@@ -2,6 +2,7 @@
 //!
 //! Implements the Canvas-style assignments API with enrollment-based access control.
 
+use axum::http::HeaderMap;
 use axum::{
     body::Bytes,
     extract::{Path, RawQuery, State},
@@ -10,7 +11,7 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use star_auth::AuthUser;
@@ -109,45 +110,50 @@ pub struct GradeSubmission {
 /// Canvas-shaped submission returned by the submissions API endpoints
 /// (lib/api/v1/submission.rb SUBMISSION_JSON_FIELDS).
 ///
-/// `url`/`preview_url` are course-relative paths: star-lms does not know its
-/// external host, so the Canvas field order is kept without the host prefix.
+/// Canvas sends every field, null where it has nothing: the nulls are part
+/// of the answer, so the port does not skip them.
 #[derive(Debug, Clone, Serialize)]
 pub struct CanvasSubmission {
     pub id: Option<i64>,
     pub assignment_id: i64,
     pub user_id: i64,
     pub attempt: i32,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub grade: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
     pub submitted_at: Option<DateTime<Utc>>,
     pub graded_at: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub grader_id: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub submission_type: Option<String>,
     pub workflow_state: String,
     pub late: bool,
     pub missing: bool,
     /// Canvas' `submissions.excused` column, sent raw: the column is
-    /// nullable (`db/migrate/*_create_submissions.rb`), and a submission
+    /// nullable (`db/migrate/*_create_submissions.rb`), so a submission
     /// that was never excused reads null, not false
     /// (`lib/api/v1/submission.rb:222`).
     pub excused: Option<bool>,
-    pub url: String,
+    /// Canvas' `Submission#url` — the submission's own url, null for a
+    /// text-entry submission (`app/models/submission.rb`). It is not the API
+    /// path: that is what `preview_url` carries.
+    pub url: Option<String>,
+    /// Canvas builds it from the request's host
+    /// (`lib/api/v1/submission.rb:292-300`).
     pub preview_url: String,
     pub grade_matches_current_submission: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub late_policy_status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub points_deducted: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grading_period_id: Option<i64>,
+    pub cached_due_date: Option<NaiveDateTime>,
+    pub extra_attempts: Option<i32>,
+    pub posted_at: Option<NaiveDateTime>,
+    pub redo_request: bool,
+    pub sticker: Option<String>,
+    pub custom_grade_status_id: Option<i64>,
+    pub seconds_late: i64,
     pub entered_grade: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub entered_score: Option<f64>,
+    pub anonymous_id: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<SubmissionAttachment>,
 }
@@ -186,19 +192,44 @@ struct SubmissionRow {
     grader_id: Option<i64>,
     submission_type: Option<String>,
     workflow_state: String,
+    /// Canvas' computed `Submission#late?` (`app/models/submission.rb:2816`).
     late: bool,
+    /// Canvas' computed `Submission#missing?` (`app/models/submission.rb:2825`).
+    missing: bool,
     excused: Option<bool>,
     late_policy_status: Option<String>,
     points_deducted: Option<f64>,
     entered_grade: Option<String>,
     entered_score: Option<f64>,
+    /// Canvas' `Submission#url` — the submission's own url, null for a
+    /// text-entry submission (`app/models/submission.rb`).
+    url: Option<String>,
+    extra_attempts: Option<i32>,
+    cached_due_date: Option<NaiveDateTime>,
+    posted_at: Option<NaiveDateTime>,
+    redo_request: bool,
+    anonymous_id: Option<String>,
+    /// Canvas' computed `Submission#seconds_late`
+    /// (`app/models/submission.rb:2854`).
+    seconds_late: i64,
+    /// Canvas' `grade_matches_current_submission` column, sent as
+    /// `value != false` (`lib/api/v1/submission.rb:288-290`), so a NULL
+    /// column reads true.
+    grade_matches_current_submission: Option<bool>,
 }
 
 impl CanvasSubmission {
     /// Canvas `show` returns a synthesized unsubmitted submission when the
     /// student has no row yet (`assignment.submission_for_student`).
-    fn unsubmitted(course_id: i64, assignment_id: i64, user_id: i64) -> Self {
-        let url = format!("/courses/{course_id}/assignments/{assignment_id}/submissions/{user_id}");
+    fn unsubmitted(
+        course_id: i64,
+        assignment_id: i64,
+        user_id: i64,
+        base_url: &str,
+        missing: bool,
+    ) -> Self {
+        let path =
+            format!("/courses/{course_id}/assignments/{assignment_id}/submissions/{user_id}");
         Self {
             id: None,
             assignment_id,
@@ -213,15 +244,25 @@ impl CanvasSubmission {
             submission_type: None,
             workflow_state: "unsubmitted".to_string(),
             late: false,
-            missing: true,
+            missing,
             excused: None,
-            preview_url: format!("{url}?preview=1"),
-            url,
+            preview_url: preview_url(base_url, &path),
+            // A submission that was never made has no url of its own.
+            url: None,
             grade_matches_current_submission: true,
             late_policy_status: None,
             points_deducted: None,
+            grading_period_id: None,
+            cached_due_date: None,
+            extra_attempts: None,
+            posted_at: None,
+            redo_request: false,
+            sticker: None,
+            custom_grade_status_id: None,
+            seconds_late: 0,
             entered_grade: None,
             entered_score: None,
+            anonymous_id: None,
             attachments: Vec::new(),
         }
     }
@@ -230,8 +271,9 @@ impl CanvasSubmission {
         row: SubmissionRow,
         course_id: i64,
         attachments: Vec<SubmissionAttachment>,
+        base_url: &str,
     ) -> Self {
-        let url = format!(
+        let path = format!(
             "/courses/{course_id}/assignments/{}/submissions/{}",
             row.assignment_id, row.user_id
         );
@@ -249,43 +291,116 @@ impl CanvasSubmission {
             submission_type: row.submission_type,
             workflow_state: row.workflow_state,
             late: row.late,
-            missing: false,
+            missing: row.missing,
             excused: row.excused,
-            preview_url: format!("{url}?preview=1"),
-            url,
-            grade_matches_current_submission: true,
+            preview_url: preview_url(base_url, &path),
+            url: row.url,
+            grade_matches_current_submission: row
+                .grade_matches_current_submission
+                .map(|value| value != false)
+                .unwrap_or(true),
             late_policy_status: row.late_policy_status,
             points_deducted: row.points_deducted,
+            grading_period_id: None,
+            cached_due_date: row.cached_due_date,
+            extra_attempts: row.extra_attempts,
+            posted_at: row.posted_at,
+            redo_request: row.redo_request,
+            sticker: None,
+            custom_grade_status_id: None,
+            seconds_late: row.seconds_late,
             entered_grade: row.entered_grade,
             entered_score: row.entered_score,
+            anonymous_id: row.anonymous_id,
             attachments,
         }
     }
 }
 
+/// Canvas' preview url for a submission
+/// (`lib/api/v1/submission.rb:292-300`): the absolute path of the
+/// submission, with `preview=1` and the attempt's version.
+fn preview_url(base_url: &str, path: &str) -> String {
+    format!("{base_url}{path}?preview=1&version=1")
+}
+
+/// The host the request came in on, for the absolute urls Canvas builds
+/// (`lib/api/v1/submission.rb:297`).
+fn request_base_url(headers: &HeaderMap) -> String {
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(',').next().unwrap_or("http").trim().to_string())
+        .unwrap_or_else(|| "http".to_string());
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "localhost".to_string());
+    format!("{scheme}://{host}")
+}
+
 /// Canvas submission SELECT shared by the submissions API handlers.
 ///
-/// `grade`/`entered_grade` use float8 text so they serialize like Canvas'
-/// `score.to_s` ("87.5", not NUMERIC's "87.50").
+/// The columns are Canvas' `SUBMISSION_JSON_FIELDS`
+/// (`lib/api/v1/submission.rb:216-241`) plus the always-sent methods
+/// (`SUBMISSION_JSON_METHODS`, line 242). `late`, `missing` and
+/// `seconds_late` are Canvas' *computed* methods, not columns
+/// (`app/models/submission.rb:2816-2859`), so they are computed here.
 const SUBMISSION_SELECT: &str = r#"
     SELECT s.id,
            s.assignment_id,
            s.user_id,
            s.attempt,
            s.body,
-           s.score::float8::text AS grade,
+           s.grade,
            s.score::float8 AS score,
            s.submitted_at,
            s.graded_at,
            s.grader_id,
            s.submission_type,
            s.workflow_state,
-           (a.due_at IS NOT NULL AND s.submitted_at > a.due_at) AS late,
+           CASE
+               WHEN s.excused IS TRUE THEN false
+               WHEN s.late_policy_status IS NOT NULL THEN (s.late_policy_status = 'late')
+               WHEN s.submitted_at IS NULL OR a.due_at IS NULL THEN false
+               ELSE s.submitted_at > a.due_at
+           END AS late,
+           CASE
+               WHEN s.excused IS TRUE THEN false
+               WHEN s.grader_id IS NOT NULL AND s.late_policy_status IS NULL THEN false
+               WHEN s.late_policy_status IS NOT NULL THEN (s.late_policy_status = 'missing')
+               WHEN s.submitted_at IS NOT NULL THEN false
+               WHEN a.due_at IS NULL OR a.due_at > now() THEN false
+               WHEN a.submission_types IS NULL OR a.submission_types = '' THEN false
+               WHEN a.submission_types IN ('on_paper', 'external_tool', 'none',
+                                           'not_graded', 'wiki_page') THEN false
+               ELSE true
+           END AS missing,
            s.excused,
            s.late_policy_status,
            s.points_deducted::float8 AS points_deducted,
-           s.score::float8::text AS entered_grade,
-           s.score::float8 AS entered_score
+           CASE
+               WHEN s.score IS NULL THEN NULL
+               WHEN COALESCE(s.points_deducted, 0) = 0 THEN s.grade
+               ELSE (s.score::float8 + COALESCE(s.points_deducted, 0)::float8)::text
+           END AS entered_grade,
+           CASE
+               WHEN s.score IS NULL THEN NULL
+               ELSE s.score::float8 + COALESCE(s.points_deducted, 0)::float8
+           END AS entered_score,
+           s.url,
+           s.extra_attempts,
+           s.cached_due_date,
+           s.posted_at,
+           COALESCE(s.redo_request, false) AS redo_request,
+           s.anonymous_id,
+           s.grade_matches_current_submission,
+           CASE
+               WHEN s.submitted_at IS NULL OR a.due_at IS NULL THEN 0
+               WHEN s.submitted_at <= a.due_at THEN 0
+               ELSE FLOOR(EXTRACT(EPOCH FROM (s.submitted_at - a.due_at)))::bigint
+           END AS seconds_late
     FROM submissions s
     JOIN assignments a ON a.id = s.assignment_id
 "#;
@@ -734,27 +849,6 @@ async fn ensure_section_user(pool: &PgPool, section_id: i64, user_id: i64) -> Re
     Ok(())
 }
 
-async fn ensure_section_enrollment(
-    pool: &PgPool,
-    section_id: i64,
-    auth: &AuthUser,
-) -> Result<(), ApiError> {
-    let row: Option<(i32,)> = sqlx::query_as(
-        r#"
-        SELECT 1 FROM enrollments
-        WHERE course_section_id = $1 AND user_id = $2 AND workflow_state <> 'deleted'
-        LIMIT 1
-        "#,
-    )
-    .bind(section_id)
-    .bind(auth.id)
-    .fetch_optional(pool)
-    .await?;
-
-    row.ok_or(ApiError::Forbidden)?;
-    Ok(())
-}
-
 /// Canvas truthy query/body values (`true`, `1`, `yes`, `on`).
 fn parse_bool(value: &str) -> bool {
     matches!(
@@ -1038,32 +1132,237 @@ fn parse_grade_value(value: &serde_json::Value) -> Result<Option<f64>, ApiError>
     }
 }
 
-/// Resolve the submitted score from either the existing `{score}` payload or
-/// Canvas' `{submission: {posted_grade}}` shape. `None` means no grade was
-/// supplied; `Some(None)` clears the grade.
-fn resolve_grade_payload(payload: &serde_json::Value) -> Result<Option<Option<f64>>, ApiError> {
-    let object = payload
-        .as_object()
-        .ok_or_else(|| ApiError::BadRequest("invalid submission payload".into()))?;
+/// Canvas' `Submission#missing?` for a submission that does not exist yet
+/// (`app/models/submission.rb:2825-2834`).
+///
+/// The student has not submitted, so the submission is missing only when the
+/// assignment is past due and expects a submission
+/// (`app/models/abstract_assignment.rb:3646`).
+async fn unsubmitted_is_missing(pool: &PgPool, assignment_id: i64) -> Result<bool, ApiError> {
+    let row: Option<(Option<DateTime<Utc>>, Option<String>)> =
+        sqlx::query_as("SELECT due_at, submission_types FROM assignments WHERE id = $1")
+            .bind(assignment_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some((due_at, submission_types)) = row else {
+        return Ok(false);
+    };
+    let Some(due_at) = due_at else {
+        return Ok(false);
+    };
+    if due_at > Utc::now() {
+        return Ok(false);
+    }
+    let Some(submission_types) = submission_types else {
+        return Ok(false);
+    };
+    if submission_types.is_empty() {
+        return Ok(false);
+    }
+    Ok(!matches!(
+        submission_types.as_str(),
+        "on_paper" | "external_tool" | "none" | "not_graded" | "wiki_page"
+    ))
+}
 
-    if let Some(inner) = object.get("submission").and_then(|value| value.as_object()) {
-        if inner.get("excuse").and_then(|value| value.as_bool()) == Some(true) {
-            return Ok(Some(None));
-        }
-        for key in ["posted_grade", "grade", "score"] {
-            if let Some(value) = inner.get(key) {
-                return parse_grade_value(value).map(Some);
-            }
-        }
+/// What Canvas' `submissions_api#update` action writes
+/// (`app/controllers/submissions_api_controller.rb:911-950`).
+///
+/// The action reads `submission[posted_grade]` and `submission[excuse]`. A
+/// request that carries neither writes nothing at all: it only has to hold
+/// the `:comment` right (`app/models/submission.rb:599`, `:613`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SubmissionUpdate {
+    /// No grade in the request: Canvas writes nothing.
+    Nothing,
+    /// `submission[posted_grade]`: the score to store.
+    Score(f64),
+    /// `submission[posted_grade]` was blank: the stored grade is cleared.
+    Clear,
+    /// `submission[excuse]`: the submission is excused.
+    Excuse,
+}
+
+/// Read the grade out of a `submissions_api#update` body.
+///
+/// Canvas reads `params[:submission][:posted_grade]` and
+/// `params[:submission][:excuse]` (`:911-916`). A null posted_grade is no
+/// grade at all, so nothing is written (`:947`).
+fn resolve_submission_update(payload: &serde_json::Value) -> Result<SubmissionUpdate, ApiError> {
+    let Some(inner) = payload
+        .get("submission")
+        .and_then(|value| value.as_object())
+    else {
+        return Ok(SubmissionUpdate::Nothing);
+    };
+
+    if inner
+        .get("excuse")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+    {
+        return Ok(SubmissionUpdate::Excuse);
     }
 
     for key in ["posted_grade", "grade", "score"] {
-        if let Some(value) = object.get(key) {
-            return parse_grade_value(value).map(Some);
+        if let Some(value) = inner.get(key) {
+            if value.is_null() {
+                return Ok(SubmissionUpdate::Nothing);
+            }
+            return match parse_grade_value(value)? {
+                Some(score) => Ok(SubmissionUpdate::Score(score)),
+                None => Ok(SubmissionUpdate::Clear),
+            };
         }
     }
 
-    Ok(None)
+    Ok(SubmissionUpdate::Nothing)
+}
+
+/// The text Canvas stores in `submissions.grade` for a points grade.
+///
+/// `score_to_grade` returns the score as a string and drops a whole
+/// fraction (`app/models/abstract_assignment.rb:1793-1832`), so 88.0 is
+/// stored as "88" and 87.5 as "87.5".
+fn score_text(score: f64) -> String {
+    format!("{score}")
+}
+
+/// Apply a submission update to the row, the way Canvas' `grade_student`
+/// does (`app/models/abstract_assignment.rb:2503-2585`).
+///
+/// * a score stores the score, its text form as the grade, the grader and
+///   the graded timestamp, and moves the submission to `graded`;
+/// * grading always writes `excused = false`, because the setter turns a
+///   falsey value into false (`app/models/submission.rb:2996-3003`);
+/// * an excuse stores `excused = true` and clears the score and the grade.
+async fn write_submission_update(
+    pool: &PgPool,
+    assignment_id: i64,
+    user_id: i64,
+    grader_id: i64,
+    update: SubmissionUpdate,
+) -> Result<(), ApiError> {
+    match update {
+        SubmissionUpdate::Nothing => Ok(()),
+        SubmissionUpdate::Score(score) => {
+            sqlx::query(
+                r#"
+                UPDATE submissions
+                SET score = $3,
+                    grade = $4,
+                    excused = false,
+                    graded_at = now(),
+                    posted_at = COALESCE(posted_at, now()),
+                    grader_id = $5,
+                    workflow_state = 'graded',
+                    updated_at = now()
+                WHERE assignment_id = $1 AND user_id = $2
+                "#,
+            )
+            .bind(assignment_id)
+            .bind(user_id)
+            .bind(score)
+            .bind(score_text(score))
+            .bind(grader_id)
+            .execute(pool)
+            .await?;
+            Ok(())
+        }
+        SubmissionUpdate::Clear => {
+            sqlx::query(
+                r#"
+                UPDATE submissions
+                SET score = NULL,
+                    grade = NULL,
+                    excused = false,
+                    grader_id = $3,
+                    updated_at = now()
+                WHERE assignment_id = $1 AND user_id = $2
+                "#,
+            )
+            .bind(assignment_id)
+            .bind(user_id)
+            .bind(grader_id)
+            .execute(pool)
+            .await?;
+            Ok(())
+        }
+        SubmissionUpdate::Excuse => {
+            sqlx::query(
+                r#"
+                UPDATE submissions
+                SET score = NULL,
+                    grade = NULL,
+                    excused = true,
+                    graded_at = now(),
+                    posted_at = COALESCE(posted_at, now()),
+                    grader_id = $3,
+                    workflow_state = 'graded',
+                    updated_at = now()
+                WHERE assignment_id = $1 AND user_id = $2
+                "#,
+            )
+            .bind(assignment_id)
+            .bind(user_id)
+            .bind(grader_id)
+            .execute(pool)
+            .await?;
+            Ok(())
+        }
+    }
+}
+
+/// Canvas' `submissions_api#update` answer
+/// (`app/controllers/submissions_api_controller.rb:1046-1094`).
+///
+/// The body is the submission, then `submission_comments` (the action always
+/// asks for them, line 1045), then `all_submissions` — the same submission
+/// rendered again without the comments (line 1078).
+async fn render_submission_update(
+    state: &AppState,
+    course_id: i64,
+    assignment_id: i64,
+    user_id: i64,
+    base_url: &str,
+) -> Result<serde_json::Value, ApiError> {
+    let row: Option<SubmissionRow> = sqlx::query_as(&format!(
+        "{SUBMISSION_SELECT} WHERE s.assignment_id = $1 AND s.user_id = $2"
+    ))
+    .bind(assignment_id)
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some(row) = row else {
+        return Err(ApiError::NotFound);
+    };
+
+    let mut attachments = load_submission_attachments(&state.db, &[row.id])
+        .await
+        .unwrap_or_default();
+    let files = attachments.remove(&row.id).unwrap_or_default();
+    let submission_id = row.id;
+    let entry = serde_json::to_value(CanvasSubmission::from_row(row, course_id, files, base_url))
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
+    // `all_submissions` carries the submission again, without the comments:
+    // the action deletes `submission_comments` from the include list before
+    // it renders them (`:1078`).
+    let mut all = entry.clone();
+    if let Some(map) = all.as_object_mut() {
+        map.remove("submission_comments");
+    }
+
+    let mut body = entry;
+    if let Some(map) = body.as_object_mut() {
+        map.insert(
+            "submission_comments".to_string(),
+            submission_comments_json(&state.db, submission_id).await?,
+        );
+        map.insert("all_submissions".to_string(), serde_json::json!([all]));
+    }
+    Ok(body)
 }
 
 /// Extract a single id from a JSON number or numeric string.
@@ -1433,8 +1732,10 @@ async fn list_student_submissions(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let base_url = request_base_url(&headers);
     // Canvas `for_students`
     // (`app/controllers/submissions_api_controller.rb:384`) answers with the
     // caller's own submissions when they hold `read_grades`, and with 403
@@ -1534,7 +1835,7 @@ async fn list_student_submissions(
         let mut submissions: Vec<serde_json::Value> = Vec::new();
         for row in rows {
             let files = attachments.remove(&row.id).unwrap_or_default();
-            let rendered = CanvasSubmission::from_row(row, course_id, files);
+            let rendered = CanvasSubmission::from_row(row, course_id, files, &base_url);
             let mut value =
                 serde_json::to_value(&rendered).map_err(|e| ApiError::BadRequest(e.to_string()))?;
             append_provisional_grades_include(
@@ -1573,7 +1874,7 @@ async fn list_student_submissions(
     let mut submissions_by_user: HashMap<i64, Vec<serde_json::Value>> = HashMap::new();
     for row in rows {
         let files = attachments.remove(&row.id).unwrap_or_default();
-        let rendered = CanvasSubmission::from_row(row, course_id, files);
+        let rendered = CanvasSubmission::from_row(row, course_id, files, &base_url);
         let mut value =
             serde_json::to_value(&rendered).map_err(|e| ApiError::BadRequest(e.to_string()))?;
         append_provisional_grades_include(
@@ -1629,8 +1930,10 @@ async fn get_student_submission(
     State(state): State<AppState>,
     Path((course_id, assignment_id, user_id_raw)): Path<(i64, i64, String)>,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let base_url = request_base_url(&headers);
     let user_id = resolve_user_id_param(&user_id_raw, auth.id)?;
     ensure_assignment_in_course(&state.db, course_id, assignment_id).await?;
     ensure_student_in_course(&state.db, course_id, user_id).await?;
@@ -1654,10 +1957,13 @@ async fn get_student_submission(
     .await?;
 
     let Some(row) = row else {
+        let missing = unsubmitted_is_missing(&state.db, assignment_id).await?;
         let mut unsubmitted = serde_json::to_value(CanvasSubmission::unsubmitted(
             course_id,
             assignment_id,
             user_id,
+            &base_url,
+            missing,
         ))
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         if query.include_user {
@@ -1672,11 +1978,13 @@ async fn get_student_submission(
     let mut attachments = load_submission_attachments(&state.db, &[row.id]).await?;
     let files = attachments.remove(&row.id).unwrap_or_default();
     let submission_id = row.id;
-    let mut entry = serde_json::to_value(CanvasSubmission::from_row(row, course_id, files))
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let mut entry =
+        serde_json::to_value(CanvasSubmission::from_row(row, course_id, files, &base_url))
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
     if query.include_submission_history {
-        entry["submission_history"] = submission_history_json(&state.db, submission_id).await?;
+        entry["submission_history"] =
+            submission_history_json(&state.db, submission_id, &base_url).await?;
     }
     if query.include_submission_comments {
         entry["submission_comments"] = submission_comments_json(&state.db, submission_id).await?;
@@ -1764,15 +2072,13 @@ struct SubmissionIncludes {
     include_provisional_grades: bool,
 }
 
-/// Parsed query for the section submissions twin routes — the parameters
-/// Canvas `submissions_api_controller#index` accepts that the section
-/// handlers act on: `student_ids[]`, `graded_since`, and
-/// `include[]=anonymous_id`/`user`/`read_status`-style includes.
+/// Parsed `include[]` of the submissions list and show routes.
+///
+/// Canvas' `submissions_api_controller#index` takes no `student_ids` and no
+/// `graded_since` — those belong to `for_students`
+/// (`app/controllers/submissions_api_controller.rb:384`).
 #[derive(Debug, Default)]
 struct SubmissionListQuery {
-    student_ids: Option<Vec<String>>,
-    graded_since: Option<String>,
-    include_anonymous_id: bool,
     include_submission_history: bool,
     include_submission_comments: bool,
     include_rubric_assessment: bool,
@@ -1794,58 +2100,9 @@ impl SubmissionListQuery {
     }
 }
 
-/// Parse the full submissions list query (student_ids[], graded_since, and
-/// include[]) for the section list route.
-fn parse_list_query(raw_query: Option<&str>) -> SubmissionListQuery {
-    let mut query = SubmissionListQuery {
-        ..SubmissionListQuery::from_includes(parse_submission_includes(raw_query))
-    };
-    let Some(raw_query) = raw_query else {
-        return query;
-    };
-
-    for pair in raw_query.split('&') {
-        let Some((raw_key, raw_value)) = pair.split_once('=') else {
-            continue;
-        };
-        let key = decode_query_component(raw_key).to_ascii_lowercase();
-        let key = key.strip_suffix("[]").unwrap_or(&key);
-        let value = decode_query_component(raw_value);
-
-        match key {
-            "student_ids" => {
-                let ids: Vec<String> = value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                if !ids.is_empty() {
-                    query.student_ids.get_or_insert_default().extend(ids);
-                }
-            }
-            "graded_since" => query.graded_since = Some(value).filter(|v| !v.is_empty()),
-            _ => {}
-        }
-    }
-    query
-}
-
-/// Parse `include[]` (plus `anonymous_id`) for the single-submission show
-/// route.
+/// Parse `include[]` for the submissions list and show routes.
 fn parse_include_query(raw_query: Option<&str>) -> SubmissionListQuery {
-    let mut query = SubmissionListQuery::from_includes(parse_submission_includes(raw_query));
-    for pair in raw_query.unwrap_or_default().split('&') {
-        let Some((raw_key, raw_value)) = pair.split_once('=') else {
-            continue;
-        };
-        let key = decode_query_component(raw_key).to_ascii_lowercase();
-        let key = key.strip_suffix("[]").unwrap_or(key.as_str());
-        if key == "include" && decode_query_component(raw_value) == "anonymous_id" {
-            query.include_anonymous_id = true;
-        }
-    }
-    query
+    SubmissionListQuery::from_includes(parse_submission_includes(raw_query))
 }
 
 async fn build_submission_entry(
@@ -1854,13 +2111,20 @@ async fn build_submission_entry(
     course_id: i64,
     attachments: Vec<SubmissionAttachment>,
     query: &SubmissionListQuery,
+    base_url: &str,
 ) -> Result<serde_json::Value, ApiError> {
     let submission_id = row.id;
-    let mut entry = serde_json::to_value(CanvasSubmission::from_row(row, course_id, attachments))
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let mut entry = serde_json::to_value(CanvasSubmission::from_row(
+        row,
+        course_id,
+        attachments,
+        base_url,
+    ))
+    .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
     if query.include_submission_history {
-        entry["submission_history"] = submission_history_json(pool, submission_id).await?;
+        entry["submission_history"] =
+            submission_history_json(pool, submission_id, base_url).await?;
     }
     if query.include_submission_comments {
         entry["submission_comments"] = submission_comments_json(pool, submission_id).await?;
@@ -1907,6 +2171,7 @@ fn parse_submission_includes(raw_query: Option<&str>) -> SubmissionIncludes {
 async fn submission_history_json(
     pool: &PgPool,
     submission_id: i64,
+    base_url: &str,
 ) -> Result<serde_json::Value, ApiError> {
     let row: Option<SubmissionRow> =
         sqlx::query_as(&format!("{SUBMISSION_SELECT} WHERE s.id = $1"))
@@ -1926,7 +2191,7 @@ async fn submission_history_json(
     .bind(submission_id)
     .fetch_one(pool)
     .await?;
-    let entry = serde_json::to_value(CanvasSubmission::from_row(row, course_id, files))
+    let entry = serde_json::to_value(CanvasSubmission::from_row(row, course_id, files, &base_url))
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(serde_json::json!([entry]))
 }
@@ -2046,7 +2311,8 @@ async fn submission_summary(
             (SELECT COUNT(DISTINCT e.user_id)
              FROM enrollments e
              WHERE e.course_id = $1 AND e.role = 'student'
-               AND e.workflow_state <> 'deleted') AS students,
+               AND e.type <> 'StudentViewEnrollment'
+               AND e.workflow_state = 'active') AS students,
             (SELECT COUNT(*) FROM submissions s
              WHERE s.assignment_id = $2
                AND ((s.score IS NOT NULL AND s.workflow_state = 'graded')
@@ -2054,10 +2320,11 @@ async fn submission_summary(
             (SELECT COUNT(*) FROM submissions s
              WHERE s.assignment_id = $2
                AND s.submission_type IS NOT NULL
-               AND s.excused = FALSE
+               AND (s.excused = FALSE OR s.excused IS NULL)
                AND (s.workflow_state = 'pending_review'
                     OR (s.workflow_state IN ('submitted', 'graded')
-                        AND s.score IS NULL))) AS ungraded
+                        AND (s.score IS NULL
+                             OR s.grade_matches_current_submission = false)))) AS ungraded
         "#,
     )
     .bind(course_id)
@@ -2726,101 +2993,39 @@ async fn load_section_course(pool: &PgPool, section_id: i64) -> Result<i64, ApiE
 
 /// Parse query params shared by section submissions twin routes.
 fn parse_section_submissions_query(raw: Option<&str>) -> SubmissionListQuery {
-    parse_list_query(raw)
+    parse_include_query(raw)
 }
 
 async fn section_list_submissions(
     State(state): State<AppState>,
     Path((section_id, assignment_id)): Path<(i64, i64)>,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
     auth: AuthUser,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let base_url = request_base_url(&headers);
     let course_id = load_section_course(&state.db, section_id).await?;
     ensure_assignment_in_course(&state.db, course_id, assignment_id).await?;
 
-    let can_grade = check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await?;
-    if !can_grade {
-        ensure_section_enrollment(&state.db, section_id, &auth).await?;
-    }
+    // Canvas' section twin of `submissions_api#index` asks for the same
+    // right as the course route: `manage_grades` or `view_all_grades` on
+    // the context (`app/controllers/submissions_api_controller.rb:256`).
+    require_grading_right(&state.db, auth.id, course_id).await?;
 
     let query = parse_section_submissions_query(raw_query.as_deref());
-    let student_ids = resolve_requested_student_ids(
-        &state.db,
+
+    // Canvas' section twin of `submissions_api#index`: the section is the
+    // context, so the answer holds the section's students.
+    let entries = list_submissions_for_context(
+        &state,
         course_id,
-        &auth,
-        can_grade,
-        query.student_ids.as_deref().unwrap_or_default(),
+        assignment_id,
+        Some(section_id),
+        &query,
+        &base_url,
     )
     .await?;
 
-    // Canvas `submissions_json` filters to section enrollments when a section
-    // is active (the section id in the path IS the active section).
-    let students_filter = if !student_ids.is_empty() {
-        "AND s.user_id = ANY($3)".to_string()
-    } else if can_grade {
-        // Teachers see all section students
-        "AND s.user_id IN (SELECT user_id FROM enrollments \
-         WHERE course_section_id = $3 AND workflow_state <> 'deleted')"
-            .to_string()
-    } else {
-        // Students see only themselves
-        "AND s.user_id = $3".to_string()
-    };
-
-    let anony_filter = if query.include_anonymous_id {
-        "s.anonymous_id,".to_string()
-    } else {
-        String::new()
-    };
-
-    let sql = format!(
-        r#"
-        SELECT s.id, s.user_id, s.body, s.score, s.submitted_at, s.workflow_state,
-               s.graded_at, s.grader_id, s.excused, s.late_policy_status,
-               s.points_deducted, s.submission_type, s.attempt, {anony_filter}
-               a.title, a.points_possible::float8
-        FROM submissions s
-        JOIN assignments a ON a.id = s.assignment_id
-        WHERE s.assignment_id = $1 {students_filter}
-        ORDER BY s.user_id ASC, s.id ASC
-        "#,
-    );
-
-    let graded_since = parse_since(query.graded_since.as_deref(), "graded_since")?;
-    let rows: Vec<SubmissionRow> = if !student_ids.is_empty() {
-        let student_id_arr: Vec<i64> = student_ids.clone();
-        sqlx::query_as(&sql)
-            .bind(assignment_id)
-            .bind(graded_since)
-            .bind(&student_id_arr)
-            .fetch_all(&state.db)
-            .await?
-    } else if can_grade {
-        sqlx::query_as(&sql)
-            .bind(assignment_id)
-            .bind(graded_since)
-            .fetch_all(&state.db)
-            .await?
-    } else {
-        sqlx::query_as(&sql)
-            .bind(assignment_id)
-            .bind(graded_since)
-            .bind(auth.id)
-            .fetch_all(&state.db)
-            .await?
-    };
-
-    let submission_ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
-    let mut attachments = load_submission_attachments(&state.db, &submission_ids).await?;
-
-    let mut entries = Vec::with_capacity(rows.len());
-    for row in rows {
-        let files = attachments.remove(&row.id).unwrap_or_default();
-        let entry = build_submission_entry(&state.db, row, course_id, files, &query).await?;
-        entries.push(entry);
-    }
-
-    // When there are no matching rows, Canvas returns [] not 404.
     Ok(Json(entries))
 }
 
@@ -2828,8 +3033,10 @@ async fn section_get_submission(
     State(state): State<AppState>,
     Path((section_id, assignment_id, user_id)): Path<(i64, i64, i64)>,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let base_url = request_base_url(&headers);
     let course_id = load_section_course(&state.db, section_id).await?;
     ensure_assignment_in_course(&state.db, course_id, assignment_id).await?;
     ensure_section_user(&state.db, section_id, user_id).await?;
@@ -2839,17 +3046,9 @@ async fn section_get_submission(
     }
 
     let query = parse_include_query(raw_query.as_deref());
-    let row: Option<SubmissionRow> = sqlx::query_as(
-        r#"
-        SELECT s.id, s.user_id, s.body, s.score, s.submitted_at, s.workflow_state,
-               s.graded_at, s.grader_id, s.excused, s.late_policy_status,
-               s.points_deducted, s.submission_type, s.attempt,
-               a.title, a.points_possible::float8
-        FROM submissions s
-        JOIN assignments a ON a.id = s.assignment_id
-        WHERE s.assignment_id = $1 AND s.user_id = $2
-        "#,
-    )
+    let row: Option<SubmissionRow> = sqlx::query_as(&format!(
+        "{SUBMISSION_SELECT} WHERE s.assignment_id = $1 AND s.user_id = $2"
+    ))
     .bind(assignment_id)
     .bind(user_id)
     .fetch_optional(&state.db)
@@ -2861,7 +3060,8 @@ async fn section_get_submission(
                 .await
                 .unwrap_or_default();
             let files = attachments.remove(&row.id).unwrap_or_default();
-            let entry = build_submission_entry(&state.db, row, course_id, files, &query).await?;
+            let entry =
+                build_submission_entry(&state.db, row, course_id, files, &query, &base_url).await?;
             Ok(Json(entry))
         }
         None => {
@@ -2885,15 +3085,15 @@ async fn section_get_submission(
                 return Err(ApiError::NotFound);
             }
 
-            let unsubmitted = serde_json::json!({
-                "assignment_id": assignment_id,
-                "user_id": user_id,
-                "submission_type": null,
-                "workflow_state": "unsubmitted",
-                "score": null,
-                "grade": null,
-                "preview": null,
-            });
+            let missing = unsubmitted_is_missing(&state.db, assignment_id).await?;
+            let unsubmitted = serde_json::to_value(CanvasSubmission::unsubmitted(
+                course_id,
+                assignment_id,
+                user_id,
+                &base_url,
+                missing,
+            ))
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             Ok(Json(unsubmitted))
         }
     }
@@ -2903,78 +3103,27 @@ async fn section_update_submission(
     State(state): State<AppState>,
     Path((section_id, assignment_id, user_id)): Path<(i64, i64, i64)>,
     RawQuery(_raw_query): RawQuery,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiJson(payload): ApiJson<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let base_url = request_base_url(&headers);
     let course_id = load_section_course(&state.db, section_id).await?;
-    ensure_assignment_in_course(&state.db, course_id, assignment_id).await?;
     ensure_section_user(&state.db, section_id, user_id).await?;
 
-    if auth.id != user_id && !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
-
-    // Upsert the submission
-    let submission_id: i64 = sqlx::query_scalar(
-        r#"
-        INSERT INTO submissions (assignment_id, user_id)
-        VALUES ($1, $2)
-        ON CONFLICT (assignment_id, user_id) DO UPDATE SET updated_at = now()
-        RETURNING id
-        "#,
+    // Canvas' section twin of `submissions_api#update`: the section's course
+    // is the context the rights are checked against.
+    update_submission(
+        &state,
+        course_id,
+        assignment_id,
+        user_id,
+        &auth,
+        &payload,
+        &base_url,
     )
-    .bind(assignment_id)
-    .bind(user_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    // Apply score if included in payload
-    let score: Option<f64> = payload.get("score").and_then(|v| v.as_f64()).or_else(|| {
-        payload
-            .get("grade")
-            .and_then(|v| v.as_str())
-            .and_then(|s| s.parse::<f64>().ok())
-    });
-
-    if let Some(score_val) = score {
-        sqlx::query(
-            r#"
-            UPDATE submissions
-            SET score = $2, graded_at = now(), grader_id = $3,
-                workflow_state = 'graded', updated_at = now()
-            WHERE id = $1
-            "#,
-        )
-        .bind(submission_id)
-        .bind(score_val)
-        .bind(auth.id)
-        .execute(&state.db)
-        .await?;
-    }
-
-    // Fetch updated row
-    let row: SubmissionRow = sqlx::query_as(
-        r#"
-        SELECT s.id, s.user_id, s.body, s.score, s.submitted_at, s.workflow_state,
-               s.graded_at, s.grader_id, s.excused, s.late_policy_status,
-               s.points_deducted, s.submission_type, s.attempt,
-               a.title, a.points_possible::float8
-        FROM submissions s
-        JOIN assignments a ON a.id = s.assignment_id
-        WHERE s.id = $1
-        "#,
-    )
-    .bind(submission_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    let mut attachments = load_submission_attachments(&state.db, &[row.id])
-        .await
-        .unwrap_or_default();
-    let files = attachments.remove(&row.id).unwrap_or_default();
-    let query = SubmissionListQuery::default();
-    let entry = build_submission_entry(&state.db, row, course_id, files, &query).await?;
-    Ok(Json(entry))
+    .await
+    .map(Json)
 }
 
 async fn section_show_anonymous_submission(
@@ -3178,10 +3327,87 @@ async fn course_delete_assignment(
 async fn course_list_submissions(
     State(state): State<AppState>,
     Path((course_id, assignment_id)): Path<(i64, i64)>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
     auth: AuthUser,
-) -> Result<Json<Vec<SubmissionWithUser>>, ApiError> {
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let base_url = request_base_url(&headers);
     ensure_assignment_in_course(&state.db, course_id, assignment_id).await?;
-    list_submissions(State(state), Path(assignment_id), auth).await
+    let query = parse_include_query(raw_query.as_deref());
+    let entries =
+        list_submissions_for_context(&state, course_id, assignment_id, None, &query, &base_url)
+            .await?;
+    Ok(Json(entries))
+}
+
+/// Canvas `SubmissionsApiController#index`
+/// (`app/controllers/submissions_api_controller.rb:255-309`).
+///
+/// The action needs `manage_grades` or `view_all_grades` on the context
+/// (line 256) and then answers one `submission_json` per submission of the
+/// assignment, for the students of the context, ordered by user id
+/// (line 285). A section context answers for the section's students only.
+async fn list_submissions_for_context(
+    state: &AppState,
+    course_id: i64,
+    assignment_id: i64,
+    section_id: Option<i64>,
+    query: &SubmissionListQuery,
+    base_url: &str,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    // Canvas' `student_enrollments` scope is the context's students
+    // (`app/models/course.rb`, `app/models/section.rb`).
+    let student_ids: Vec<i64> = match section_id {
+        Some(section_id) => {
+            sqlx::query_scalar(
+                r#"
+                SELECT DISTINCT user_id FROM enrollments
+                WHERE course_section_id = $1 AND role = 'student'
+                  AND workflow_state <> 'deleted'
+                ORDER BY user_id
+                "#,
+            )
+            .bind(section_id)
+            .fetch_all(&state.db)
+            .await?
+        }
+        None => {
+            sqlx::query_scalar(
+                r#"
+                SELECT DISTINCT user_id FROM enrollments
+                WHERE course_id = $1 AND role = 'student'
+                  AND workflow_state <> 'deleted'
+                ORDER BY user_id
+                "#,
+            )
+            .bind(course_id)
+            .fetch_all(&state.db)
+            .await?
+        }
+    };
+
+    if student_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows: Vec<SubmissionRow> = sqlx::query_as(&format!(
+        "{SUBMISSION_SELECT} WHERE s.assignment_id = $1 AND s.user_id = ANY($2) ORDER BY s.user_id"
+    ))
+    .bind(assignment_id)
+    .bind(&student_ids)
+    .fetch_all(&state.db)
+    .await?;
+
+    let submission_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+    let mut attachments = load_submission_attachments(&state.db, &submission_ids).await?;
+
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        let files = attachments.remove(&row.id).unwrap_or_default();
+        entries
+            .push(build_submission_entry(&state.db, row, course_id, files, query, base_url).await?);
+    }
+    Ok(entries)
 }
 
 async fn course_create_submission(
@@ -3197,12 +3423,49 @@ async fn course_create_submission(
 async fn course_grade_submission(
     State(state): State<AppState>,
     Path((course_id, assignment_id, user_id_raw)): Path<(i64, i64, String)>,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiJson(payload): ApiJson<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let base_url = request_base_url(&headers);
     let user_id = resolve_user_id_param(&user_id_raw, auth.id)?;
-    let assignment = load_moderated_assignment(&state.db, course_id, assignment_id).await?;
+    update_submission(
+        &state,
+        course_id,
+        assignment_id,
+        user_id,
+        &auth,
+        &payload,
+        &base_url,
+    )
+    .await
+    .map(Json)
+}
 
+/// Canvas `SubmissionsApiController#update`
+/// (`app/controllers/submissions_api_controller.rb:873-1094`).
+///
+/// The action asks for the `:grade` right when the request carries a
+/// `submission` or a `rubric_assessment` parameter, and for the weaker
+/// `:comment` right otherwise (`:899-903`). The two rights are different:
+/// `:grade` is `manage_grades` on the assignment's context, while
+/// `:comment` is the submission's own student or anybody with
+/// `manage_grades` (`app/models/submission.rb:599`, `:613`).
+///
+/// A request that carries no grade writes nothing and still answers the
+/// submission (`:947-950`).
+async fn update_submission(
+    state: &AppState,
+    course_id: i64,
+    assignment_id: i64,
+    user_id: i64,
+    auth: &AuthUser,
+    payload: &serde_json::Value,
+    base_url: &str,
+) -> Result<serde_json::Value, ApiError> {
+    ensure_assignment_in_course(&state.db, course_id, assignment_id).await?;
+
+    let assignment = load_moderated_assignment(&state.db, course_id, assignment_id).await?;
     let submission_params = payload
         .get("submission")
         .and_then(|value| value.as_object());
@@ -3213,8 +3476,8 @@ async fn course_grade_submission(
         json_value_to_boolean(submission_params.and_then(|params| params.get("final")));
 
     // Canvas rejects a non-provisional posted_grade on a moderated,
-    // unpublished assignment (render_unauthorized_action) before resolving
-    // the user.
+    // unpublished assignment (render_unauthorized_action) before it resolves
+    // the user (`:891-897`).
     if let Some(grade) = posted_grade {
         if !grade.is_null()
             && !provisional
@@ -3227,63 +3490,53 @@ async fn course_grade_submission(
 
     ensure_student_in_course(&state.db, course_id, user_id).await?;
 
-    // Canvas requires :grade, i.e. `manage_grades` on the course
-    // (`app/models/submission.rb:615-618`).
-    require_course_permission(&state.db, auth.id, course_id, "manage_grades").await?;
+    let rubric_assessment = payload
+        .get("rubric_assessment")
+        .and_then(|value| value.as_object());
+    let wants_grade = submission_params.is_some() || rubric_assessment.is_some();
+
+    if wants_grade {
+        // Canvas requires :grade, i.e. `manage_grades` on the course
+        // (`app/models/submission.rb:615-618`).
+        require_course_permission(&state.db, auth.id, course_id, "manage_grades").await?;
+    } else if auth.id != user_id {
+        // `:comment` is the submission's own student, or anybody with
+        // `manage_grades` (`app/models/submission.rb:599`, `:613`).
+        require_course_permission(&state.db, auth.id, course_id, "manage_grades").await?;
+    }
 
     if provisional {
-        return grade_submission_provisional(
-            state,
+        let value = grade_submission_provisional(
+            state.clone(),
             assignment,
             user_id,
-            auth,
-            &payload,
+            auth.clone(),
+            payload,
             posted_grade,
             final_flag,
         )
-        .await;
+        .await?;
+        return Ok(value.0);
     }
 
-    let score = resolve_grade_payload(&payload)?
-        .ok_or_else(|| ApiError::Validation("score is required".into()))?;
-    let graded_at = score.map(|_| Utc::now());
-    let workflow_state = if score.is_some() {
-        "graded"
-    } else {
-        "submitted"
-    };
-
-    let submission: Submission = sqlx::query_as(
+    // Canvas creates the submission row when the student has none
+    // (`find_or_create_by!`, `:905`).
+    sqlx::query(
         r#"
-        INSERT INTO submissions
-            (assignment_id, user_id, score, graded_at, grader_id, workflow_state)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        ON CONFLICT (assignment_id, user_id) DO UPDATE
-        SET score = EXCLUDED.score,
-            graded_at = EXCLUDED.graded_at,
-            grader_id = EXCLUDED.grader_id,
-            workflow_state = EXCLUDED.workflow_state,
-            updated_at = now()
-        RETURNING id, assignment_id, user_id, body, score::float8, submitted_at,
-                  created_at, updated_at
+        INSERT INTO submissions (assignment_id, user_id)
+        VALUES ($1, $2)
+        ON CONFLICT (assignment_id, user_id) DO NOTHING
         "#,
     )
     .bind(assignment_id)
     .bind(user_id)
-    .bind(score)
-    .bind(graded_at)
-    .bind(auth.id)
-    .bind(workflow_state)
-    .fetch_one(&state.db)
+    .execute(&state.db)
     .await?;
 
-    // `Submission` has no workflow_state column of its own, but Canvas'
-    // grading response always carries the state it just wrote, so the value
-    // is attached from the same string bound above.
-    let mut value =
-        serde_json::to_value(&submission).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    value["workflow_state"] = serde_json::Value::String(workflow_state.to_string());
-    Ok(Json(value))
+    let update = resolve_submission_update(payload)?;
+    write_submission_update(&state.db, assignment_id, user_id, auth.id, update).await?;
+
+    render_submission_update(state, course_id, assignment_id, user_id, base_url).await
 }
 
 async fn grade_submission_provisional(
