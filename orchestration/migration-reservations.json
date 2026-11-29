@@ -3,8 +3,8 @@
   "free": [
     "0111"
   ],
-  "max_merged": "0273",
-  "next_available": "0274",
+  "max_merged": "0274",
+  "next_available": "0275",
   "reservations": {
     "0001": {
       "issue": null,
@@ -949,6 +949,11 @@
     "0273": {
       "issue": null,
       "note": "the wave: the LTI children an account takes with it (Canvas dependent: :destroy)",
+      "status": "merged"
+    },
+    "0274": {
+      "issue": null,
+      "note": "submissions.excused becomes nullable, like Canvas' schema (the recorded corpus answers `excused: null`)",
       "status": "merged"
     }
   }

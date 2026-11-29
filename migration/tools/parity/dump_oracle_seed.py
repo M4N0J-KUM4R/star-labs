@@ -156,9 +156,13 @@ TABLES: dict[str, dict] = {
         "columns": ["id", "assignment_id", "user_id", "body", "score", "submitted_at",
                     "submission_type", "attempt", "workflow_state", "excused", "late",
                     "anonymous_id", "created_at", "updated_at"],
+        # `excused` is dumped raw, not coalesced: Canvas' column is nullable
+        # (`db/migrate/*_create_submissions.rb`) and the API answers the raw
+        # value (`lib/api/v1/submission.rb:222`), so a submission that was
+        # never excused reads null. Coalescing it to false hid that state.
         "canvas": "id, assignment_id, user_id, body, score, submitted_at, "
                   "submission_type, attempt, workflow_state, "
-                  "coalesce(excused, false) AS excused, "
+                  "excused, "
                   "coalesce(late, false) AS late, "
                   "anonymous_id, created_at, updated_at",
         "from": "submissions",

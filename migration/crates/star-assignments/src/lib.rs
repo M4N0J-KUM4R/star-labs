@@ -132,7 +132,11 @@ pub struct CanvasSubmission {
     pub workflow_state: String,
     pub late: bool,
     pub missing: bool,
-    pub excused: bool,
+    /// Canvas' `submissions.excused` column, sent raw: the column is
+    /// nullable (`db/migrate/*_create_submissions.rb`), and a submission
+    /// that was never excused reads null, not false
+    /// (`lib/api/v1/submission.rb:222`).
+    pub excused: Option<bool>,
     pub url: String,
     pub preview_url: String,
     pub grade_matches_current_submission: bool,
@@ -183,7 +187,7 @@ struct SubmissionRow {
     submission_type: Option<String>,
     workflow_state: String,
     late: bool,
-    excused: bool,
+    excused: Option<bool>,
     late_policy_status: Option<String>,
     points_deducted: Option<f64>,
     entered_grade: Option<String>,
@@ -210,7 +214,7 @@ impl CanvasSubmission {
             workflow_state: "unsubmitted".to_string(),
             late: false,
             missing: true,
-            excused: false,
+            excused: None,
             preview_url: format!("{url}?preview=1"),
             url,
             grade_matches_current_submission: true,

@@ -48,7 +48,9 @@ pub(crate) struct SubmissionRow {
     pub(crate) workflow_state: String,
     pub(crate) submitted_at: DateTime<Utc>,
     pub(crate) graded_at: Option<DateTime<Utc>>,
-    pub(crate) excused: bool,
+    /// Canvas' `submissions.excused` column is nullable
+    /// (`db/migrate/*_create_submissions.rb`); the port reads it raw.
+    pub(crate) excused: Option<bool>,
     pub(crate) late_policy_status: Option<String>,
     pub(crate) points_deducted: Option<f64>,
     pub(crate) created_at: DateTime<Utc>,
@@ -83,7 +85,7 @@ pub struct Submission {
     pub submission_type: Option<String>,
     pub submitted_at: DateTime<Utc>,
     pub graded_at: Option<DateTime<Utc>>,
-    pub excused: bool,
+    pub excused: Option<bool>,
     pub late_policy_status: Option<String>,
     /// Canvas `deductedPoints` — the DB `points_deducted` late-policy column.
     pub deducted_points: Option<f64>,
