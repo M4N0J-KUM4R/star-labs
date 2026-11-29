@@ -9,3 +9,8 @@
 # POST /api/v1/courses/1/rubrics/download_rubrics renders a CSV of every
 # rubric in the course, and the corpus creates rubrics in other cases.
 rubrics-api-post-courses-rubrics-download-rubrics
+
+# POST /api/v1/users/3/split merges a user, and the recorded answer depends
+# on the user's rows — which the other cases in the session create and
+# delete. It flips between runs on the same binary and the same corpus.
+users-post-users-split
