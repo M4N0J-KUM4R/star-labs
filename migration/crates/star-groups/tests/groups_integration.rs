@@ -116,6 +116,10 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
         .bind(format!("{prefix}%"))
         .execute(pool)
         .await;
+    let _ = sqlx::query("DELETE FROM accounts WHERE name LIKE $1")
+        .bind(format!("{prefix}-%"))
+        .execute(pool)
+        .await;
     let _ = sqlx::query("DELETE FROM users WHERE email LIKE $1")
         .bind(format!("{prefix}%@test.local"))
         .execute(pool)
@@ -867,6 +871,23 @@ async fn import_tags_returns_progress_for_teacher() {
     let teacher = seed_user(&pool, &prefix, "teacher", "admin").await;
     let course = seed_course(&pool, &prefix, "c1").await;
     seed_teacher(&pool, teacher, course).await;
+    // Canvas answers the tags import only for an account that enabled
+    // `allow_assign_to_differentiation_tags` (default false) — the test's
+    // authorizing account.
+    let account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (name, settings, workflow_state) \
+         VALUES ($1, '{\"allow_assign_to_differentiation_tags\": {\"value\": true, \"locked\": false}}'::jsonb, 'active') RETURNING id",
+    )
+    .bind(format!("{prefix}-acct"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed account");
+    sqlx::query("UPDATE courses SET account_id = $1 WHERE id = $2")
+        .bind(account)
+        .bind(course)
+        .execute(&pool)
+        .await
+        .expect("attach account");
 
     let resp = server
         .post(&format!("/courses/{course}/group_categories/import_tags"))
@@ -909,6 +930,23 @@ async fn export_tags_returns_csv_for_teacher() {
     let student = seed_user(&pool, &prefix, "student", "student").await;
     let course = seed_course(&pool, &prefix, "c1").await;
     seed_teacher(&pool, teacher, course).await;
+    // Canvas answers the tags export only for an account that enabled
+    // `allow_assign_to_differentiation_tags` (default false) — the test's
+    // authorizing account.
+    let account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (name, settings, workflow_state) \
+         VALUES ($1, '{\"allow_assign_to_differentiation_tags\": {\"value\": true, \"locked\": false}}'::jsonb, 'active') RETURNING id",
+    )
+    .bind(format!("{prefix}-acct"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed account");
+    sqlx::query("UPDATE courses SET account_id = $1 WHERE id = $2")
+        .bind(account)
+        .bind(course)
+        .execute(&pool)
+        .await
+        .expect("attach account");
     sqlx::query("INSERT INTO enrollments (user_id, course_id, role) VALUES ($1, $2, 'student')")
         .bind(student)
         .bind(course)

@@ -428,12 +428,14 @@ pub async fn allow_assign_to_differentiation_tags(
     let chain = account_chain(db, account_id).await?;
     let mut resolved = (false, false);
     for node in chain.iter().rev() {
+        // `fetch_one`: the account exists — the chain came from it. The
+        // column itself is nullable: an account without the key inherits.
         let stored: Option<serde_json::Value> = sqlx::query_scalar(
             "SELECT settings -> 'allow_assign_to_differentiation_tags' \
              FROM accounts WHERE id = $1",
         )
         .bind(node.id)
-        .fetch_optional(db)
+        .fetch_one(db)
         .await?;
         let Some(stored) = stored else {
             continue;
