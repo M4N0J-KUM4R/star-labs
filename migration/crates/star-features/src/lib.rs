@@ -77,6 +77,19 @@ struct FeatureDef {
 /// root account until it opts in, which is what the recorded corpus shows.
 const FEATURES: &[FeatureDef] = &[
     FeatureDef {
+        feature: "a11y_checker",
+        display_name: "Accessibility Checker Account EAP enabler",
+        description: "Course level content accessibility report and remediation wizard.",
+        applies_to: "Account",
+        state: "hidden",
+        root_opt_in: None,
+        beta: None,
+        early_access_program: None,
+        release_notes_url: None,
+        autoexpand: None,
+        feature_type: "setting",
+    },
+    FeatureDef {
         feature: "discussion_insights",
         display_name: "IgniteAI Insights for Discussions",
         description: "Allow access to discussion insights",
@@ -410,6 +423,27 @@ pub async fn course_feature_enabled(
         .find(|def| def.feature == feature)
         .ok_or_else(|| ApiError::Db(format!("unknown feature: {feature}")))?;
     let ctx = load_course_context(pool, course_id).await?;
+    let flag = lookup_feature_flag(pool, &ctx, def, false).await?;
+    Ok(flag.map(|flag| flag.enabled()).unwrap_or(false))
+}
+
+/// Canvas `Account#feature_enabled?` — the same resolution for an account
+/// context (Canvas `Account#lookup_feature_flag` walks the account chain
+/// with the account itself as the most specific context).
+///
+/// The port has no Site Admin account, so a feature Canvas gates on
+/// `Account.site_admin` resolves from the account's own chain alone — an
+/// "on" flag on the account is the one way it lights up.
+pub async fn account_feature_enabled(
+    pool: &PgPool,
+    account_id: i64,
+    feature: &str,
+) -> Result<bool, ApiError> {
+    let def = FEATURES
+        .iter()
+        .find(|def| def.feature == feature)
+        .ok_or_else(|| ApiError::Db(format!("unknown feature: {feature}")))?;
+    let ctx = load_account_context(pool, account_id).await?;
     let flag = lookup_feature_flag(pool, &ctx, def, false).await?;
     Ok(flag.map(|flag| flag.enabled()).unwrap_or(false))
 }

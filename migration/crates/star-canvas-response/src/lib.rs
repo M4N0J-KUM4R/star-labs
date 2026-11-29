@@ -309,7 +309,16 @@ fn apply_canvas_headers(
                 "cache-control",
                 "max-age=0, private, must-revalidate",
             ),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            // Canvas' 403 — `render_json_unauthorized` /
+            // `render_unauthorized_action` — is the answer that goes through
+            // `set_no_cache_headers` (`application_controller.rb:1944`):
+            // `no-store` plus the legacy `pragma: no-cache`. Its 401s do not:
+            // the controllers' explicit `render ..., status: :unauthorized`
+            // (the differentiation-tags family, the accessibility summary)
+            // leaves Rails' default in place, which is a bare
+            // `cache-control: no-cache` with no pragma — what the recorded
+            // corpus carries for every 401.
+            StatusCode::FORBIDDEN => {
                 set(headers, "cache-control", "no-store");
                 set(headers, "pragma", "no-cache");
             }

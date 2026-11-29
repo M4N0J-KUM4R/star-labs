@@ -231,6 +231,13 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     .bind(format!("{prefix}%"))
     .execute(pool)
     .await;
+    let _ = sqlx::query(
+        "DELETE FROM feature_flags WHERE context_type = 'Account' AND context_id IN \
+           (SELECT id FROM accounts WHERE name LIKE $1)",
+    )
+    .bind(format!("{prefix}%"))
+    .execute(pool)
+    .await;
     let _ = sqlx::query("DELETE FROM courses WHERE course_code LIKE $1")
         .bind(format!("{prefix}%"))
         .execute(pool)
@@ -507,6 +514,17 @@ async fn the_accessibility_summary_counts_the_course_statistics() {
     let student = seed_user(&pool, &prefix, "Student", "student").await;
     let account = seed_account(&pool, &format!("{prefix}-Account"), None).await;
     seed_account_admin(&pool, account, admin).await;
+    // Canvas answers the summary only for an account whose a11y checker is
+    // enabled (`Account#a11y_checker_account_statistics?` — default off); the
+    // test's authorizing account turns the checker on.
+    sqlx::query(
+        "INSERT INTO feature_flags (context_type, context_id, feature, display_name, state) \
+         VALUES ('Account', $1, 'a11y_checker', 'Accessibility Checker Account EAP enabler', 'on')",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .expect("seed the a11y feature flag");
     let course = seed_course(&pool, &prefix, "Course", account).await;
     seed_enrollment(&pool, student, course, "student").await;
     sqlx::query(
