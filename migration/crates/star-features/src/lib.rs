@@ -71,8 +71,37 @@ struct FeatureDef {
 /// revisions of this crate (the first two are the Canvas API documentation
 /// examples); the rest are real Canvas `config/feature_flags/00_standard.yml`
 /// entries chosen to exercise every `applies_to` and the `root_opt_in`
-/// inheritance rules.
+/// inheritance rules, plus the two discussion AI features
+/// (`discussion_summary`, `discussion_insights`) the discussion routes gate
+/// on — `hidden`/`root_opt_in` entries read as "off" everywhere below the
+/// root account until it opts in, which is what the recorded corpus shows.
 const FEATURES: &[FeatureDef] = &[
+    FeatureDef {
+        feature: "discussion_insights",
+        display_name: "IgniteAI Insights for Discussions",
+        description: "Allow access to discussion insights",
+        applies_to: "Course",
+        state: "hidden",
+        root_opt_in: Some(true),
+        beta: None,
+        early_access_program: None,
+        release_notes_url: None,
+        autoexpand: None,
+        feature_type: "setting",
+    },
+    FeatureDef {
+        feature: "discussion_summary",
+        display_name: "IgniteAI Summaries for Discussions",
+        description: "Summarize discussions using AI.",
+        applies_to: "Course",
+        state: "allowed",
+        root_opt_in: Some(true),
+        beta: None,
+        early_access_program: None,
+        release_notes_url: None,
+        autoexpand: None,
+        feature_type: "setting",
+    },
     FeatureDef {
         feature: "fancy_wickets",
         display_name: "Fancy Wickets",
@@ -360,6 +389,29 @@ async fn load_account_context(pool: &PgPool, account_id: i64) -> Result<FlagCont
         chain,
         root: parent_id.is_none(),
     })
+}
+
+/// Canvas `Course#feature_enabled?` — the flag resolution other crates ask
+/// for by feature name.
+///
+/// This is the reusable half of `feature_flags_controller`'s resolution: the
+/// flag stored for the course, else the account chain, else the definition
+/// default (a `root_opt_in` or `hidden` default reads as "off" below the
+/// root account until it opts in, which the recorded corpus shows for the
+/// discussion AI features). An unknown feature name is a wiring bug, so it
+/// fails loudly rather than quietly answering `false`.
+pub async fn course_feature_enabled(
+    pool: &PgPool,
+    course_id: i64,
+    feature: &str,
+) -> Result<bool, ApiError> {
+    let def = FEATURES
+        .iter()
+        .find(|def| def.feature == feature)
+        .ok_or_else(|| ApiError::Db(format!("unknown feature: {feature}")))?;
+    let ctx = load_course_context(pool, course_id).await?;
+    let flag = lookup_feature_flag(pool, &ctx, def, false).await?;
+    Ok(flag.map(|flag| flag.enabled()).unwrap_or(false))
 }
 
 /// Load a course context; missing or deleted courses are 404.

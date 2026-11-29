@@ -105,9 +105,9 @@
     "location_name": null,
     "start_at": "2026-11-28T08:49:56Z",
     "title": "Parity Event",
-    "updated_at": "2026-11-27T08:49:56Z",
+    "updated_at": "2026-11-27T12:32:46Z",
     "user_id": 1,
-    "workflow_state": "active"
+    "workflow_state": "deleted"
    }
   ]
  },

@@ -368,9 +368,98 @@ pub async fn can(
         .ok_or_else(|| ApiError::Db(format!("unknown permission: {permission}")))?;
     let grants = grants_for(db, user_id, context, permission).await?;
     // Canvas gates 45 permissions on `account_allows`, a lambda over the
-    // account's feature flags. The port does not carry those flags, so they
-    // are denied rather than allowed.
-    Ok(rules::evaluate(spec, &grants, false))
+    // account's settings and feature flags. The port resolves the three the
+    // differentiation-tags family needs (the inheritable account setting);
+    // the others stay denied until their flags are carried.
+    let allowed = account_allows(db, context, spec.name).await?;
+    Ok(rules::evaluate(spec, &grants, allowed))
+}
+
+/// Canvas `RoleOverride`'s `account_allows` lambda for one permission.
+///
+/// Canvas gates 45 permissions on an account condition
+/// (`config/initializers/permissions_registry.rb`); allowing what Canvas may
+/// deny is worse than refusing a route Canvas would have allowed, so the
+/// unresolved ones deny. The differentiation-tags family is resolved for
+/// real: its condition is the inheritable account setting
+/// `allow_assign_to_differentiation_tags`
+/// (`app/models/account.rb:459`), which Canvas asks "unlocked?"
+/// (`app/models/account.rb:603-609` — true when the value is set, or when
+/// no ancestor locked the default off).
+async fn account_allows(
+    db: &PgPool,
+    context: &PermissionContext,
+    permission: &str,
+) -> Result<bool, ApiError> {
+    match permission {
+        "manage_tags_add" | "manage_tags_manage" | "manage_tags_delete" => {
+            let (value, locked) = allow_assign_to_differentiation_tags(db, context).await?;
+            Ok(value || !locked)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Canvas' inheritable account setting `allow_assign_to_differentiation_tags`
+/// (`app/models/account.rb:459` — boolean, inheritable, default false,
+/// unlocked), resolved for the context's account chain.
+///
+/// Canvas stores the setting in `accounts.settings` as either a
+/// `{"value": …, "locked": …}` hash (the modern shape) or a bare boolean;
+/// the deepest account that carries the key wins, and an ancestor that
+/// locked the setting forces its value on everything below it. Accounts
+/// without the key inherit, so the default is `(false, false)`.
+pub async fn allow_assign_to_differentiation_tags(
+    db: &PgPool,
+    context: &PermissionContext,
+) -> Result<(bool, bool), ApiError> {
+    let account_id = match context {
+        PermissionContext::Account { account_id } => Some(*account_id),
+        PermissionContext::Course { course_id } => course_account_id(db, *course_id).await?,
+        PermissionContext::Group { group_id } => match group_course_id(db, *group_id).await? {
+            Some(course_id) => course_account_id(db, course_id).await?,
+            None => None,
+        },
+    };
+    let Some(account_id) = account_id else {
+        return Ok((false, false));
+    };
+    // `account_chain` is root-first; the deepest account is last.
+    let chain = account_chain(db, account_id).await?;
+    let mut resolved = (false, false);
+    for node in chain.iter().rev() {
+        let stored: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT settings -> 'allow_assign_to_differentiation_tags' \
+             FROM accounts WHERE id = $1",
+        )
+        .bind(node.id)
+        .fetch_optional(db)
+        .await?;
+        let Some(stored) = stored else {
+            continue;
+        };
+        // Canvas `Account#allow_assign_to_differentiation_tags` returns the
+        // hash `{value:, locked:}`; a bare boolean is the legacy shape.
+        let (value, locked) = match &stored {
+            serde_json::Value::Bool(value) => (*value, false),
+            other => {
+                let value = other
+                    .get("value")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let locked = other
+                    .get("locked")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                (value, locked)
+            }
+        };
+        resolved = (value, locked);
+        if locked {
+            break;
+        }
+    }
+    Ok(resolved)
 }
 
 /// [`can`] as a guard: `403 Forbidden` when the permission is not granted.
