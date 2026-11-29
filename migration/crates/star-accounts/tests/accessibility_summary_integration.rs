@@ -104,7 +104,7 @@ async fn seed_account_admin(pool: &PgPool, account_id: i64, user_id: i64) {
     .bind(user_id)
     .execute(pool)
     .await
-    .expect("seed account admin")
+    .expect("seed account admin");
 }
 
 async fn seed_course(pool: &PgPool, prefix: &str, name: &str, account_id: i64) -> i64 {
@@ -182,7 +182,7 @@ async fn the_summary_refuses_a_default_account_even_for_its_admin() {
         return;
     };
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
-    let account = seed_account(&pool, format!("{prefix}-Account")).await;
+    let account = seed_account(&pool, &format!("{prefix}-Account")).await;
     seed_account_admin(&pool, account, admin).await;
     let course = seed_course(&pool, &prefix, "Course", account).await;
     let _ = course;
@@ -208,7 +208,7 @@ async fn the_summary_counts_for_an_account_with_the_checker_on() {
     };
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let student = seed_user(&pool, &prefix, "Student", "student").await;
-    let account = seed_account(&pool, format!("{prefix}-Account")).await;
+    let account = seed_account(&pool, &format!("{prefix}-Account")).await;
     seed_account_admin(&pool, account, admin).await;
     seed_a11y_flag(&pool, account).await;
     let course = seed_course(&pool, &prefix, "Course", account).await;
