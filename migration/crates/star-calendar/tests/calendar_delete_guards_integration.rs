@@ -45,8 +45,8 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         db: pool.clone(),
         jwt_secret: "test-jwt-secret".to_string(),
     };
-    let server = TestServer::new(star_calendar::router().with_state(state))
-        .expect("build TestServer");
+    let server =
+        TestServer::new(star_calendar::router().with_state(state)).expect("build TestServer");
     Some((server, pool, run_prefix()))
 }
 
@@ -121,9 +121,11 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     ))
     .execute(pool)
     .await;
-    let _ = sqlx::query(&format!("DELETE FROM courses WHERE course_code LIKE '{prefix}%'"))
-        .execute(pool)
-        .await;
+    let _ = sqlx::query(&format!(
+        "DELETE FROM courses WHERE course_code LIKE '{prefix}%'"
+    ))
+    .execute(pool)
+    .await;
     let _ = sqlx::query("DELETE FROM users WHERE email LIKE $1")
         .bind(format!("{prefix}%@test.local"))
         .execute(pool)
@@ -152,13 +154,12 @@ async fn delete_denied_for_already_soft_deleted_event() {
 
     // Data integrity: the row keeps its recorded timestamps — the denial
     // must not have re-run the soft-delete write.
-    let state: (String,) = sqlx::query_as(
-        "SELECT workflow_state FROM calendar_events WHERE id = $1",
-    )
-    .bind(event)
-    .fetch_one(&pool)
-    .await
-    .expect("event still exists");
+    let state: (String,) =
+        sqlx::query_as("SELECT workflow_state FROM calendar_events WHERE id = $1")
+            .bind(event)
+            .fetch_one(&pool)
+            .await
+            .expect("event still exists");
     assert_eq!(state.0, "deleted");
 
     cleanup(&pool, &prefix).await;
@@ -181,13 +182,12 @@ async fn delete_succeeds_for_teacher_on_active_event() {
         .await;
     assert_eq!(resp.status_code(), 204, "body: {}", resp.text());
 
-    let state: (String,) = sqlx::query_as(
-        "SELECT workflow_state FROM calendar_events WHERE id = $1",
-    )
-    .bind(event)
-    .fetch_one(&pool)
-    .await
-    .expect("event still exists");
+    let state: (String,) =
+        sqlx::query_as("SELECT workflow_state FROM calendar_events WHERE id = $1")
+            .bind(event)
+            .fetch_one(&pool)
+            .await
+            .expect("event still exists");
     assert_eq!(state.0, "deleted");
 
     cleanup(&pool, &prefix).await;
@@ -210,13 +210,12 @@ async fn delete_denied_for_unrelated_student() {
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
     assert_eq!(resp.text(), UNAUTHORIZED_ACTION);
 
-    let state: (String,) = sqlx::query_as(
-        "SELECT workflow_state FROM calendar_events WHERE id = $1",
-    )
-    .bind(event)
-    .fetch_one(&pool)
-    .await
-    .expect("event still exists");
+    let state: (String,) =
+        sqlx::query_as("SELECT workflow_state FROM calendar_events WHERE id = $1")
+            .bind(event)
+            .fetch_one(&pool)
+            .await
+            .expect("event still exists");
     assert_eq!(state.0, "active");
 
     cleanup(&pool, &prefix).await;

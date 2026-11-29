@@ -3047,6 +3047,7 @@ dependencies = [
  "star-auth",
  "star-common",
  "star-db",
+ "star-features",
  "tokio",
  "tower",
 ]

@@ -54,8 +54,8 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         db: pool.clone(),
         jwt_secret: "test-jwt-secret".to_string(),
     };
-    let server = TestServer::new(star_discussions::router().with_state(state))
-        .expect("build TestServer");
+    let server =
+        TestServer::new(star_discussions::router().with_state(state)).expect("build TestServer");
     Some((server, pool, run_prefix()))
 }
 
@@ -152,9 +152,11 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     ))
     .execute(pool)
     .await;
-    let _ = sqlx::query(&format!("DELETE FROM courses WHERE course_code LIKE '{prefix}%'"))
-        .execute(pool)
-        .await;
+    let _ = sqlx::query(&format!(
+        "DELETE FROM courses WHERE course_code LIKE '{prefix}%'"
+    ))
+    .execute(pool)
+    .await;
     let _ = sqlx::query("DELETE FROM users WHERE email LIKE $1")
         .bind(format!("{prefix}%@test.local"))
         .execute(pool)
@@ -173,7 +175,9 @@ async fn insights_denied_for_everyone_when_course_feature_is_off() {
     let topic = seed_topic(&pool, course, "Topic").await;
 
     let resp = server
-        .get(&format!("/courses/{course}/discussion_topics/{topic}/insights"))
+        .get(&format!(
+            "/courses/{course}/discussion_topics/{topic}/insights"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
@@ -203,7 +207,9 @@ async fn insights_answered_when_course_flag_is_on() {
     .expect("seed feature flag");
 
     let resp = server
-        .get(&format!("/courses/{course}/discussion_topics/{topic}/insights"))
+        .get(&format!(
+            "/courses/{course}/discussion_topics/{topic}/insights"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
@@ -225,7 +231,9 @@ async fn summary_disable_denied_for_everyone_when_course_feature_is_off() {
     let topic = seed_topic(&pool, course, "Topic").await;
 
     let resp = server
-        .put(&format!("/courses/{course}/discussion_topics/{topic}/summaries/disable"))
+        .put(&format!(
+            "/courses/{course}/discussion_topics/{topic}/summaries/disable"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
@@ -268,13 +276,12 @@ async fn entry_rating_denied_when_topic_disallows_rating() {
     assert_eq!(resp.text(), UNAUTHORIZED_ACTION);
 
     // Data integrity: no rating row was written by the denied call.
-    let ratings: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM discussion_entry_ratings WHERE entry_id = $1",
-    )
-    .bind(entry)
-    .fetch_one(&pool)
-    .await
-    .expect("count ratings");
+    let ratings: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM discussion_entry_ratings WHERE entry_id = $1")
+            .bind(entry)
+            .fetch_one(&pool)
+            .await
+            .expect("count ratings");
     assert_eq!(ratings, 0, "no rating row may be created");
 
     cleanup(&pool, &prefix).await;
@@ -307,13 +314,12 @@ async fn entry_rating_accepted_when_topic_allows_rating() {
         .await;
     assert_eq!(resp.status_code(), 204, "body: {}", resp.text());
 
-    let ratings: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM discussion_entry_ratings WHERE entry_id = $1",
-    )
-    .bind(entry)
-    .fetch_one(&pool)
-    .await
-    .expect("count ratings");
+    let ratings: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM discussion_entry_ratings WHERE entry_id = $1")
+            .bind(entry)
+            .fetch_one(&pool)
+            .await
+            .expect("count ratings");
     assert_eq!(ratings, 1, "the rating row must exist");
 
     cleanup(&pool, &prefix).await;

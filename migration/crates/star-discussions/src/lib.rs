@@ -3140,13 +3140,7 @@ async fn course_disable_summary(
     // course without it answers 403 for everyone, instructor included,
     // which is the answer the recorded corpus carries.
     ensure_course_topic(&state.db, course_id, topic_id).await?;
-    if !star_features::course_feature_enabled(
-        &state.db,
-        course_id,
-        "discussion_summary",
-    )
-    .await?
-    {
+    if !star_features::course_feature_enabled(&state.db, course_id, "discussion_summary").await? {
         return Err(ApiError::Forbidden);
     }
     if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
@@ -3313,12 +3307,8 @@ async fn check_ctx_insight_access(
     // without the feature (the `hidden` default — the recorded corpus's
     // course) answers 403 for everyone, instructor included.
     if let TopicContext::Course(course_id) = ctx {
-        if !star_features::course_feature_enabled(
-            &state.db,
-            course_id,
-            "discussion_insights",
-        )
-        .await?
+        if !star_features::course_feature_enabled(&state.db, course_id, "discussion_insights")
+            .await?
         {
             return Err(ApiError::Forbidden);
         }

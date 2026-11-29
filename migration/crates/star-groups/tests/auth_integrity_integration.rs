@@ -121,12 +121,7 @@ async fn seed_group(pool: &PgPool, course_id: i64, name: &str) -> i64 {
     .expect("seed group")
 }
 
-async fn seed_category(
-    pool: &PgPool,
-    course_id: i64,
-    name: &str,
-    role: Option<&str>,
-) -> i64 {
+async fn seed_category(pool: &PgPool, course_id: i64, name: &str, role: Option<&str>) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO group_categories (course_id, name, role) VALUES ($1, $2, $3) RETURNING id",
     )
@@ -200,9 +195,11 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     ))
     .execute(pool)
     .await;
-    let _ = sqlx::query(&format!("DELETE FROM courses WHERE course_code LIKE '{prefix}%'"))
-        .execute(pool)
-        .await;
+    let _ = sqlx::query(&format!(
+        "DELETE FROM courses WHERE course_code LIKE '{prefix}%'"
+    ))
+    .execute(pool)
+    .await;
     let _ = sqlx::query(&format!("DELETE FROM accounts WHERE name LIKE '{prefix}%'"))
         .execute(pool)
         .await;
@@ -290,12 +287,11 @@ async fn import_tags_denied_when_account_has_not_enabled_the_setting() {
     assert_eq!(resp.text(), UNAUTHORIZED_TAGS);
 
     // Data integrity: no import progress was started for this course.
-    let started: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM progress WHERE context_id = $1")
-            .bind(course)
-            .fetch_one(&pool)
-            .await
-            .expect("count progress");
+    let started: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM progress WHERE context_id = $1")
+        .bind(course)
+        .fetch_one(&pool)
+        .await
+        .expect("count progress");
     assert_eq!(started, 0, "no progress row may be created");
 
     cleanup(&pool, &prefix).await;

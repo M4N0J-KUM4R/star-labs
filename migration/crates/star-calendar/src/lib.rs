@@ -530,12 +530,11 @@ async fn delete_calendar_event(
     auth: AuthUser,
 ) -> Result<StatusCode, ApiError> {
     // Fetch course_id and lifecycle state for the auth checks
-    let row: Option<(Option<i64>, String)> = sqlx::query_as(
-        "SELECT course_id, workflow_state FROM calendar_events WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?;
+    let row: Option<(Option<i64>, String)> =
+        sqlx::query_as("SELECT course_id, workflow_state FROM calendar_events WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
 
     let (course_id, workflow_state) = row.ok_or(ApiError::NotFound)?;
 
