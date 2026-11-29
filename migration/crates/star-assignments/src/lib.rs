@@ -295,10 +295,9 @@ impl CanvasSubmission {
             excused: row.excused,
             preview_url: preview_url(base_url, &path),
             url: row.url,
-            grade_matches_current_submission: row
-                .grade_matches_current_submission
-                .map(|value| value != false)
-                .unwrap_or(true),
+            // Canvas sends the column as `value != false`, so a NULL column
+            // reads true (`lib/api/v1/submission.rb:288-290`).
+            grade_matches_current_submission: row.grade_matches_current_submission.unwrap_or(true),
             late_policy_status: row.late_policy_status,
             points_deducted: row.points_deducted,
             grading_period_id: None,
@@ -2095,7 +2094,6 @@ impl SubmissionListQuery {
             include_rubric_assessment: includes.include_rubric_assessment,
             include_user: includes.include_user,
             include_read_status: includes.include_read_status,
-            ..Self::default()
         }
     }
 }
@@ -2191,7 +2189,7 @@ async fn submission_history_json(
     .bind(submission_id)
     .fetch_one(pool)
     .await?;
-    let entry = serde_json::to_value(CanvasSubmission::from_row(row, course_id, files, &base_url))
+    let entry = serde_json::to_value(CanvasSubmission::from_row(row, course_id, files, base_url))
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(serde_json::json!([entry]))
 }
