@@ -45,7 +45,7 @@ verdict, not a passing one.
 | assessment_question_banks | app/controllers/assessment_question_banks_controller.rb | star-quizzes | 3 | 0 | 0 | 0 | not covered by the corpus |
 | assignment_extensions | app/controllers/assignment_extensions_controller.rb | star-assignments | 1 | 0 | 0 | 0 | not covered by the corpus |
 | assignment_groups | app/controllers/assignment_groups_controller.rb | star-assignment-groups | 1 | 0 | 0 | 0 | not covered by the corpus |
-| assignment_groups_api | app/controllers/assignment_groups_api_controller.rb | star-assignment-groups | 5 | 0 | 0 | 0 | not covered by the corpus |
+| assignment_groups_api | app/controllers/assignment_groups_api_controller.rb | star-assignment-groups | 4 | 0 | 0 | 0 | not covered by the corpus |
 | assignment_overrides | app/controllers/assignment_overrides_controller.rb | star-assignments | 10 | 0 | 0 | 0 | not covered by the corpus |
 | assignments | app/controllers/assignments_controller.rb | star-assignments, star-ui | 1 | 1 | 1 | 0 | matches the recorded answers |
 | assignments_api | app/controllers/assignments_api_controller.rb | star-assignment-groups, star-assignments, star-ui | 12 | 1 | 1 | 0 | matches the recorded answers |
@@ -112,9 +112,9 @@ verdict, not a passing one.
 | grading_period_sets | app/controllers/grading_period_sets_controller.rb | star-grading-standards | 4 | 0 | 0 | 0 | not covered by the corpus |
 | grading_periods | app/controllers/grading_periods_controller.rb | star-grading-standards | 8 | 0 | 0 | 0 | not covered by the corpus |
 | grading_standards_api | app/controllers/grading_standards_api_controller.rb | star-grading-standards | 10 | 0 | 0 | 0 | not covered by the corpus |
-| group_categories | app/controllers/group_categories_controller.rb | star-groups | 16 | 17 | 3 | 14 | differs — header cache-control (missing key) ×5, status (401→200) ×3 |
-| group_memberships | app/controllers/group_memberships_controller.rb | star-groups | 11 | 1 | 0 | 1 | differs — status (200→404) ×1, header cache-control (missing key) ×1 |
-| groups | app/controllers/groups_controller.rb | star-groups | 17 | 19 | 5 | 14 | differs — header cache-control (missing key) ×7, body $ (type) ×5 |
+| group_categories | app/controllers/group_categories_controller.rb | star-groups | 15 | 17 | 3 | 14 | differs — header cache-control (missing key) ×5, status (401→200) ×3 |
+| group_memberships | app/controllers/group_memberships_controller.rb | star-groups | 9 | 1 | 0 | 1 | differs — status (200→404) ×1, header cache-control (missing key) ×1 |
+| groups | app/controllers/groups_controller.rb | star-groups | 16 | 19 | 5 | 14 | differs — header cache-control (missing key) ×7, body $ (type) ×5 |
 | history | app/controllers/history_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | immersive_reader | app/controllers/immersive_reader_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | inst_access_tokens | app/controllers/inst_access_tokens_controller.rb | star-auth | 1 | 0 | 0 | 0 | not covered by the corpus |

@@ -81,9 +81,9 @@
       "total": 1
     },
     "assignment_groups_api": {
-      "implemented": 5,
+      "implemented": 4,
       "pct": 100.0,
-      "total": 5
+      "total": 4
     },
     "assignment_overrides": {
       "implemented": 10,
@@ -416,19 +416,19 @@
       "total": 10
     },
     "group_categories": {
+      "implemented": 15,
+      "pct": 100.0,
+      "total": 15
+    },
+    "group_memberships": {
+      "implemented": 9,
+      "pct": 100.0,
+      "total": 9
+    },
+    "groups": {
       "implemented": 16,
       "pct": 100.0,
       "total": 16
-    },
-    "group_memberships": {
-      "implemented": 11,
-      "pct": 100.0,
-      "total": 11
-    },
-    "groups": {
-      "implemented": 17,
-      "pct": 100.0,
-      "total": 17
     },
     "history": {
       "implemented": 1,
@@ -1401,7 +1401,6 @@
       "PostPolicy",
       "PreferredLanguageType",
       "ProficiencyRating",
-      "ProficiencyRatingInput",
       "Progress",
       "ProgressContext",
       "ProgressState",
@@ -1463,6 +1462,7 @@
     ],
     "missing_mutation_names": [],
     "missing_type_names": [
+      "ProficiencyRatingInput",
       "QuizItem"
     ],
     "star_mutation_names_unmatched": [
@@ -1471,7 +1471,6 @@
       "deleteLearningOutcomeGroup"
     ],
     "star_type_names_unmatched": [
-      "AcceptEnrollmentInvitationInput",
       "AcceptEnrollmentInvitationPayload",
       "AddConversationMessageInput",
       "AllocationRulePayload",
@@ -1486,18 +1485,15 @@
       "BatchBConversation",
       "BatchBConversationMessage",
       "BatchBDiscussionEntry",
-      "BatchBDiscussionTopic",
       "BatchBError",
       "BatchBGroup",
       "BatchBGroupSet",
       "BatchBModule",
       "BatchBSubmission",
-      "BatchBSubmissionComment",
       "BatchCError",
-      "BatchCLearningOutcome",
-      "BatchCLearningOutcomeGroup",
       "BatchCNotificationPolicy",
       "CommentBankItemPayload",
+      "ContentTagConnection",
       "ConversationMessageConnection",
       "ConversationMessageEdge",
       "ConversationParticipantConnection",
@@ -1509,22 +1505,17 @@
       "CreateCommentBankItemInput",
       "CreateConversationInput",
       "CreateDiscussionEntryInput",
-      "CreateDiscussionTopicInput",
       "CreateDiscussionTopicPayload",
       "CreateGroupInSetInput",
       "CreateGroupSetInput",
       "CreateInstitutionalTagCategoryInput",
       "CreateInstitutionalTagInput",
-      "CreateInternalSettingInput",
       "CreateInternalSettingPayload",
-      "CreateLearningOutcomeGroupInput",
       "CreateLearningOutcomeGroupPayload",
-      "CreateLearningOutcomeInput",
       "CreateLearningOutcomePayload",
       "CreateModuleInput",
       "CreateOutcomeCalculationMethodInput",
       "CreateOutcomeProficiencyInput",
-      "CreateSubmissionCommentInput",
       "CreateSubmissionCommentPayload",
       "CreateSubmissionDraftInput",
       "CreateSubmissionInput",
@@ -1537,9 +1528,7 @@
       "DeleteConversationsInput",
       "DeleteCustomGradeStatusInput",
       "DeleteDiscussionEntryInput",
-      "DeleteDiscussionTopicInput",
       "DeleteDiscussionTopicPayload",
-      "DeleteInternalSettingInput",
       "DeleteInternalSettingPayload",
       "DeleteLearningOutcomeGroupInput",
       "DeleteLearningOutcomeInput",
@@ -1549,19 +1538,16 @@
       "DeleteSubmissionCommentInput",
       "DeleteSubmissionDraftInput",
       "DeleteUserInboxLabelInput",
+      "DiscussionConnection",
+      "DiscussionEdge",
       "DiscussionEntryConnection",
       "DiscussionEntryEdge",
       "DiscussionEntryPayload",
-      "DiscussionTopicConnection",
       "DiscussionTopicContextType",
-      "DiscussionTopicEdge",
-      "DiscussionTopicPayload",
-      "DismissAccountNotificationInput",
       "DismissAccountNotificationPayload",
       "DraftSubmissionCommentPayload",
       "EnrollmentConnection",
       "EnrollmentEdge",
-      "EnrollmentInvitationPayload",
       "ExternalToolConnection",
       "ExternalToolEdge",
       "FolderConnection",
@@ -1574,6 +1560,8 @@
       "G3Error",
       "G3SuccessPayload",
       "GradebookFilterPayload",
+      "GradesConnection",
+      "GradesEdge",
       "GroupConnection",
       "GroupEdge",
       "GroupMembershipConnection",
@@ -1586,7 +1574,6 @@
       "HideAssignmentGradesInput",
       "ImportOutcomesInput",
       "ImportOutcomesPayload",
-      "InboxSettingsPayload",
       "InstitutionalTagAssociationPayload",
       "InstitutionalTagCategoryPayload",
       "InstitutionalTagConnection",
@@ -1594,12 +1581,9 @@
       "InstitutionalTagPayload",
       "InstructorWithEnrollmentsConnection",
       "InstructorWithEnrollmentsEdge",
-      "InternalSettingPayload",
       "LearnerDashboardTabSelectionPayload",
       "LearningOutcomeConnection",
       "LearningOutcomeEdge",
-      "LearningOutcomeGroupPayload",
-      "LearningOutcomePayload",
       "MarkSubmissionCommentsReadInput",
       "ModuleConnection",
       "ModuleEdge",
@@ -1630,7 +1614,6 @@
       "QuizQuestionEdge",
       "QuizSubmissionConnection",
       "QuizSubmissionEdge",
-      "RejectEnrollmentInvitationInput",
       "RejectEnrollmentInvitationPayload",
       "RemoveInstitutionalTagInput",
       "ReorderModuleItemsInput",
@@ -1654,7 +1637,6 @@
       "StandardGradeStatusPayload",
       "StringMapEntry",
       "StudentEnteredScorePayload",
-      "SubmissionCommentPayload",
       "SubmissionConnection",
       "SubmissionDraftPayload",
       "SubmissionEdge",
@@ -1662,7 +1644,6 @@
       "SubmissionPayload",
       "SubmissionStickerPayload",
       "SubmitAutoGradeFeedbackInput",
-      "SubscribeToDiscussionTopicInput",
       "SubscribeToDiscussionTopicPayload",
       "SuccessPayload",
       "TotalCountPageInfo",
@@ -1676,7 +1657,6 @@
       "UpdateDiscussionEntryPayload",
       "UpdateDiscussionReadStateInput",
       "UpdateDiscussionThreadReadStateInput",
-      "UpdateDiscussionTopicInput",
       "UpdateDiscussionTopicParticipantInput",
       "UpdateDiscussionTopicPayload",
       "UpdateGradebookGroupFilterInput",
@@ -1684,14 +1664,10 @@
       "UpdateInstitutionalTagCategoryArchivedStateInput",
       "UpdateInstitutionalTagCategoryInput",
       "UpdateInstitutionalTagInput",
-      "UpdateInternalSettingInput",
       "UpdateInternalSettingPayload",
       "UpdateLearnerDashboardTabSelectionInput",
-      "UpdateLearningOutcomeGroupInput",
       "UpdateLearningOutcomeGroupPayload",
-      "UpdateLearningOutcomeInput",
       "UpdateLearningOutcomePayload",
-      "UpdateMyInboxSettingsInput",
       "UpdateMyInboxSettingsPayload",
       "UpdateNotificationPreferencesInput",
       "UpdateOutcomeCalculationMethodInput",
@@ -1709,7 +1685,6 @@
       "UpdateWidgetDashboardConfigInput",
       "UpdateWidgetDashboardLayoutInput",
       "UpdatedDiscussionEntry",
-      "UpdatedDiscussionTopic",
       "UpsertCustomGradeStatusInput",
       "UpsertStandardGradeStatusInput",
       "UserConnection",
@@ -3812,14 +3787,6 @@
       "path": "/api/v1/courses/:course_id/assignment_groups/:id",
       "ui_referenced": false,
       "verb": "GET"
-    },
-    {
-      "action": "update",
-      "controller": "assignment_groups_api",
-      "normalized_path": "courses/{}/assignment_groups/{}",
-      "path": "/api/v1/courses/:course_id/assignment_groups/:id",
-      "ui_referenced": false,
-      "verb": "PATCH"
     },
     {
       "action": "update",
@@ -7131,14 +7098,6 @@
       "normalized_path": "groups/{}",
       "path": "/api/v1/groups/:id",
       "ui_referenced": true,
-      "verb": "PATCH"
-    },
-    {
-      "action": "update",
-      "controller": "groups",
-      "normalized_path": "groups/{}",
-      "path": "/api/v1/groups/:id",
-      "ui_referenced": true,
       "verb": "PUT"
     },
     {
@@ -7291,14 +7250,6 @@
       "normalized_path": "groups/{}/memberships/{}",
       "path": "/api/v1/groups/:group_id/memberships/:id",
       "ui_referenced": false,
-      "verb": "PATCH"
-    },
-    {
-      "action": "update",
-      "controller": "group_memberships",
-      "normalized_path": "groups/{}/memberships/{}",
-      "path": "/api/v1/groups/:group_id/memberships/:id",
-      "ui_referenced": false,
       "verb": "PUT"
     },
     {
@@ -7316,14 +7267,6 @@
       "path": "/api/v1/groups/:group_id/users/:id",
       "ui_referenced": true,
       "verb": "GET"
-    },
-    {
-      "action": "update",
-      "controller": "group_memberships",
-      "normalized_path": "groups/{}/users/{}",
-      "path": "/api/v1/groups/:group_id/users/:id",
-      "ui_referenced": true,
-      "verb": "PATCH"
     },
     {
       "action": "update",
@@ -9724,14 +9667,6 @@
       "path": "/api/v1/group_categories/:id",
       "ui_referenced": true,
       "verb": "GET"
-    },
-    {
-      "action": "update",
-      "controller": "group_categories",
-      "normalized_path": "group_categories/{}",
-      "path": "/api/v1/group_categories/:id",
-      "ui_referenced": true,
-      "verb": "PATCH"
     },
     {
       "action": "update",
@@ -13007,7 +12942,7 @@
     }
   ],
   "summary": {
-    "canvas_api_routes": 1410,
+    "canvas_api_routes": 1405,
     "canvas_controllers": 222,
     "canvas_models": 688,
     "canvas_schema_tables": 305,
@@ -13021,9 +12956,9 @@
     "graphql_query_root_fields_canvas": 27,
     "graphql_query_root_fields_star": 32,
     "graphql_types": 246,
-    "graphql_types_implemented": 245,
+    "graphql_types_implemented": 244,
     "implemented_rest_pct": 100.0,
-    "implemented_rest_routes": 1410,
+    "implemented_rest_routes": 1405,
     "js_env_call_sites": 490,
     "js_env_files": 124,
     "js_env_files_implemented": 1,
@@ -13037,9 +12972,9 @@
     ],
     "schema_star_only": 102,
     "schema_tables_implemented": 302,
-    "star_extras": 170,
+    "star_extras": 167,
     "star_extras_by_class": {
-      "absent": 61,
+      "absent": 60,
       "api_alias": 0,
       "api_extra_nested": 0,
       "api_extra_verb": 0,
@@ -13047,19 +12982,19 @@
       "api_verb_mismatch": 0,
       "web_exact": 70,
       "web_nested": 26,
-      "web_verb_mismatch": 13
+      "web_verb_mismatch": 11
     },
-    "star_route_calls": 1175,
-    "star_route_registrations": 1594,
+    "star_route_calls": 1174,
+    "star_route_registrations": 1586,
     "star_tables": 397,
     "star_test_calls_excluded": 3,
     "star_unparsed_calls": 0,
     "star_unreachable_calls_excluded": 0,
     "ui_feature_dirs": 232,
     "ui_feature_dirs_implemented": 0,
-    "ui_referenced_implemented": 503,
+    "ui_referenced_implemented": 500,
     "ui_referenced_pct": 100.0,
-    "ui_referenced_routes": 503
+    "ui_referenced_routes": 500
   },
   "unmatched_star_routes": [
     {
@@ -13190,35 +13125,6 @@
       "router_fn": "router",
       "source": "crates/star-permissions/src/lib.rs",
       "verb": "PUT"
-    },
-    {
-      "canvas_closest": [
-        "GET"
-      ],
-      "classification": "web_verb_mismatch",
-      "crate": "star-accounts",
-      "mount": "web",
-      "normalized_path": "accounts/{}/settings",
-      "path": "/accounts/{id}/settings",
-      "router_fn": "router",
-      "source": "crates/star-accounts/src/lib.rs",
-      "verb": "PUT"
-    },
-    {
-      "canvas_closest": [
-        "DELETE",
-        "GET",
-        "PATCH",
-        "PUT"
-      ],
-      "classification": "web_verb_mismatch",
-      "crate": "star-accounts",
-      "mount": "web",
-      "normalized_path": "accounts/{}/users/{}",
-      "path": "/accounts/{id}/users/{userId}",
-      "router_fn": "router",
-      "source": "crates/star-accounts/src/lib.rs",
-      "verb": "POST"
     },
     {
       "canvas_closest": [
@@ -13619,17 +13525,6 @@
       "path": "/courses/{id}/assignments/{aid}/edit",
       "router_fn": "router",
       "source": "crates/star-ui/src/lib.rs",
-      "verb": "GET"
-    },
-    {
-      "canvas_closest": [],
-      "classification": "absent",
-      "crate": "star-assignments",
-      "mount": "web",
-      "normalized_path": "courses/{}/assignments/{}/submissions/self",
-      "path": "/courses/{courseId}/assignments/{id}/submissions/self",
-      "router_fn": "router",
-      "source": "crates/star-assignments/src/lib.rs",
       "verb": "GET"
     },
     {

@@ -403,6 +403,9 @@ def _build_resource_routes(name, options, stack, prefix, singular=False):
     seen = set()
     bindings = stack[-1]["bindings"]
     actions = SINGULAR_RESOURCE_ACTIONS if singular else RESOURCE_ACTIONS
+    if stack[0].get("api_set"):
+        # Canvas' API `resources` helper draws PUT for an update, never PATCH.
+        actions = tuple(a for a in actions if not (a[0] == "update" and a[1] == "PATCH"))
     for action, verb, path_kind in actions:
         if only is not None and action not in only:
             continue
@@ -619,6 +622,12 @@ def parse_canvas_routes(routes_file):
 
         start_indent = len(lines[i]) - len(lines[i].lstrip())
         stack = [_frame(start_indent)]
+        # Inside an ApiRouteSet block, `resources` is the route set's own
+        # helper (`lib/api_route_set.rb:92-107`), not Rails': it draws PUT
+        # for an update and never PATCH. Expanding it with Rails' verbs
+        # invents API routes Canvas does not serve — the recorded corpus
+        # answers a PATCH to one of them with Rails' routing 404.
+        stack[0]["api_set"] = True
         i += 1
         i = _scan_lines(lines, i, len(lines), start_indent, prefix, stack,
                         routes, concerns)

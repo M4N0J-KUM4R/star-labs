@@ -10,8 +10,8 @@ Every Canvas API route, the Rust crate that owns it, the Canvas file to read,
 and what the parity replay says about it. An agent working on a route should
 read this file, then the Canvas file, then the Rust crate — not the whole tree.
 
-Canvas routes: **1410** in **222** controllers.
-Implemented in the port: **1399**.
+Canvas routes: **1405** in **222** controllers.
+Implemented in the port: **1394**.
 
 ## `accessibility_course_scans` → `star-courses`
 
@@ -211,13 +211,12 @@ Canvas source: `app/controllers/assignment_groups_controller.rb`  ·  routes: 1 
 
 ## `assignment_groups_api` → `star-assignment-groups`
 
-Canvas source: `app/controllers/assignment_groups_api_controller.rb`  ·  routes: 5  ·  implemented: 5
+Canvas source: `app/controllers/assignment_groups_api_controller.rb`  ·  routes: 4  ·  implemented: 4
 
 | verb | Canvas path | implemented | recorded case | replay |
 |---|---|---|---|---|
 | DELETE | `/api/v1/courses/:course_id/assignment_groups/:id` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/assignment_groups/:id` | yes | - | - |
-| PATCH | `/api/v1/courses/:course_id/assignment_groups/:id` | yes | - | - |
 | POST | `/api/v1/courses/:course_id/assignment_groups` | yes | - | - |
 | PUT | `/api/v1/courses/:course_id/assignment_groups/:id` | yes | - | - |
 
@@ -1249,7 +1248,7 @@ Canvas source: `app/controllers/grading_standards_api_controller.rb`  ·  routes
 
 ## `group_categories` → `star-groups`
 
-Canvas source: `app/controllers/group_categories_controller.rb`  ·  routes: 16  ·  implemented: 16
+Canvas source: `app/controllers/group_categories_controller.rb`  ·  routes: 15  ·  implemented: 15
 
 | verb | Canvas path | implemented | recorded case | replay |
 |---|---|---|---|---|
@@ -1261,7 +1260,6 @@ Canvas source: `app/controllers/group_categories_controller.rb`  ·  routes: 16 
 | GET | `/api/v1/group_categories/:group_category_id/groups` | yes | - | - |
 | GET | `/api/v1/group_categories/:group_category_id/users` | yes | - | - |
 | GET | `/api/v1/group_categories/:id` | yes | - | - |
-| PATCH | `/api/v1/group_categories/:id` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/group_categories` | yes | - | - |
 | POST | `/api/v1/courses/:course_id/group_categories` | yes | - | - |
 | POST | `/api/v1/courses/:course_id/group_categories/bulk_manage_differentiation_tag` | yes | - | - |
@@ -1272,7 +1270,7 @@ Canvas source: `app/controllers/group_categories_controller.rb`  ·  routes: 16 
 
 ## `group_memberships` → `star-groups`
 
-Canvas source: `app/controllers/group_memberships_controller.rb`  ·  routes: 11  ·  implemented: 11
+Canvas source: `app/controllers/group_memberships_controller.rb`  ·  routes: 9  ·  implemented: 9
 
 | verb | Canvas path | implemented | recorded case | replay |
 |---|---|---|---|---|
@@ -1282,15 +1280,13 @@ Canvas source: `app/controllers/group_memberships_controller.rb`  ·  routes: 11
 | GET | `/api/v1/groups/:group_id/memberships` | yes | - | - |
 | GET | `/api/v1/groups/:group_id/memberships/:id` | yes | - | - |
 | GET | `/api/v1/groups/:group_id/users/:id` | yes | - | - |
-| PATCH | `/api/v1/groups/:group_id/memberships/:id` | yes | - | - |
-| PATCH | `/api/v1/groups/:group_id/users/:id` | yes | - | - |
 | POST | `/api/v1/groups/:group_id/memberships` | yes | - | - |
 | PUT | `/api/v1/groups/:group_id/memberships/:id` | yes | - | - |
 | PUT | `/api/v1/groups/:group_id/users/:id` | yes | - | - |
 
 ## `groups` → `star-groups`
 
-Canvas source: `app/controllers/groups_controller.rb`  ·  routes: 17  ·  implemented: 17
+Canvas source: `app/controllers/groups_controller.rb`  ·  routes: 16  ·  implemented: 16
 
 | verb | Canvas path | implemented | recorded case | replay |
 |---|---|---|---|---|
@@ -1304,7 +1300,6 @@ Canvas source: `app/controllers/groups_controller.rb`  ·  routes: 17  ·  imple
 | GET | `/api/v1/groups/:group_id/users` | yes | - | - |
 | GET | `/api/v1/groups/:id` | yes | - | - |
 | GET | `/api/v1/users/self/groups` | yes | `200` | pass |
-| PATCH | `/api/v1/groups/:id` | yes | - | - |
 | POST | `/api/v1/group_categories/:group_category_id/groups` | yes | - | - |
 | POST | `/api/v1/groups` | yes | `200` | **FAIL** |
 | POST | `/api/v1/groups/:group_id/files` | yes | - | - |
