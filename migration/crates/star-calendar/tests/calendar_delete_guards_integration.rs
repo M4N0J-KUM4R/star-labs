@@ -89,8 +89,8 @@ async fn seed_event(
     workflow_state: &str,
 ) -> i64 {
     sqlx::query_scalar(
-        "INSERT INTO calendar_events (course_id, user_id, title, workflow_state) \
-         VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO calendar_events (course_id, user_id, title, start_at, end_at, workflow_state) \
+         VALUES ($1, $2, $3, now() + interval '1 day', now() + interval '1 day' + interval '2 hours', $4) RETURNING id",
     )
     .bind(course_id)
     .bind(user_id)
