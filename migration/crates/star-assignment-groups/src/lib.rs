@@ -530,7 +530,6 @@ pub fn router() -> Router<AppState> {
             "/courses/{courseId}/assignment_groups/{id}",
             get(get_assignment_group)
                 .put(update_assignment_group)
-                .patch(update_assignment_group)
                 .delete(delete_assignment_group),
         )
         .route(

@@ -253,7 +253,7 @@ async fn patch_group_category_updates_name_like_put() {
     let category_id = created.json::<Value>()["id"].as_i64().expect("category id");
 
     let patched = server
-        .patch(&format!("/group_categories/{category_id}"))
+        .put(&format!("/group_categories/{category_id}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "name": "Renamed Groups" }))
         .await;
@@ -266,6 +266,30 @@ async fn patch_group_category_updates_name_like_put() {
         .await
         .expect("fetch category");
     assert_eq!(name, "Renamed Groups");
+
+    // A PATCH is not routed: Canvas' API route set draws PUT for an update,
+    // never PATCH (`lib/api_route_set.rb:92-107`); the PATCH belongs to the
+    // web routes. The recorded corpus answers a PATCH to this path with
+    // Rails' routing 404.
+    let patched_again = server
+        .patch(&format!("/group_categories/{category_id}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .json(&json!({ "name": "Should Not Apply" }))
+        .await;
+    assert!(
+        patched_again.status_code() == 405 || patched_again.status_code() == 404,
+        "a PATCH must not update the category, body: {}",
+        patched_again.text()
+    );
+    let (name,): (String,) = sqlx::query_as("SELECT name FROM group_categories WHERE id = $1")
+        .bind(category_id)
+        .fetch_one(&pool)
+        .await
+        .expect("fetch category");
+    assert_eq!(
+        name, "Renamed Groups",
+        "an unrouted PATCH must not change the category"
+    );
 
     cleanup(&pool, &prefix).await;
 }

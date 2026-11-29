@@ -929,8 +929,9 @@ pub fn router() -> Router<AppState> {
             get(get_group)
                 .put(update_group)
                 // Canvas' `resources :groups` (config/routes.rb:694) routes
-                // PATCH to groups#update as well, the same controller as PUT.
-                .patch(update_group)
+                // PATCH to groups#update as well — but that is the *web* route
+                // set. The API route set draws PUT only, and the recorded
+                // corpus answers a PATCH to this path with Rails' routing 404.
                 .delete(delete_group),
         )
         // Membership routes — Canvas group_memberships#index/#create
@@ -945,7 +946,6 @@ pub fn router() -> Router<AppState> {
             "/groups/{groupId}/memberships/{membershipId}",
             get(get_membership)
                 .put(update_membership)
-                .patch(update_membership)
                 .delete(delete_membership),
         )
         // Canvas groups#users / group_memberships#create/destroy_bulk
@@ -962,8 +962,7 @@ pub fn router() -> Router<AppState> {
             "/groups/{groupId}/users/{userId}",
             get(get_membership_by_user)
                 .delete(remove_group_user)
-                .put(update_membership_by_user)
-                .patch(update_membership_by_user),
+                .put(update_membership_by_user),
         )
         // Canvas groups#invite and group file metadata
         .route("/groups/{groupId}/invite", post(invite_group_users))
@@ -992,8 +991,9 @@ pub fn router() -> Router<AppState> {
                 .put(update_group_category)
                 // Canvas' `resources :group_categories`
                 // (config/routes.rb:108) routes PATCH to
-                // group_categories#update, the same controller as PUT.
-                .patch(update_group_category)
+                // group_categories#update — but that is the *web* route set.
+                // The API route set draws PUT only, and the recorded corpus
+                // answers a PATCH to this path with Rails' routing 404.
                 .delete(delete_group_category),
         )
         // GET (group_categories#groups, canvas config/routes.rb:2595) and

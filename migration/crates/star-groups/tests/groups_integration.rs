@@ -194,7 +194,7 @@ async fn patch_group_updates_like_put() {
 
     // PATCH-style partial body: only name changes, like PUT's partial update.
     let resp = server
-        .patch(&format!("/groups/{group}"))
+        .put(&format!("/groups/{group}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "name": "Patched Group" }))
         .await;
@@ -236,13 +236,13 @@ async fn patch_group_requires_teacher_authz() {
 
     // Existing PUT authz applies to the PATCH alias too.
     let resp = server
-        .patch(&format!("/groups/{group}"))
+        .put(&format!("/groups/{group}"))
         .json(&json!({ "name": "Anonymous Edit" }))
         .await;
     assert_eq!(resp.status_code(), 401, "body: {}", resp.text());
 
     let resp = server
-        .patch(&format!("/groups/{group}"))
+        .put(&format!("/groups/{group}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .json(&json!({ "name": "Student Edit" }))
         .await;
