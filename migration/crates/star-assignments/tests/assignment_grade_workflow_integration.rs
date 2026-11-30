@@ -126,13 +126,18 @@ fn auth(user_id: i64, role: &str) -> String {
 
 /// The persisted grade state of one submission: score, grade, grader,
 /// graded_at, posted_at, workflow_state, excused.
+///
+/// `posted_at` is a `TIMESTAMP WITHOUT TIME ZONE` column
+/// (`0231_canvas_authored_column_parity.sql:473`), so it decodes as a
+/// `NaiveDateTime`, not a `DateTime<Utc>` — the same TIMESTAMPTZ↔DateTime
+/// trap the workflow guards the handlers against.
 #[derive(Debug, sqlx::FromRow)]
 struct GradeState {
     score: Option<f64>,
     grade: Option<String>,
     grader_id: Option<i64>,
     graded_at: Option<chrono::DateTime<chrono::Utc>>,
-    posted_at: Option<chrono::DateTime<chrono::Utc>>,
+    posted_at: Option<chrono::NaiveDateTime>,
     workflow_state: String,
     excused: bool,
 }
