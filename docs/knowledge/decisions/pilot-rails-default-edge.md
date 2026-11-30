@@ -6,7 +6,7 @@ tags: [decision, cutover, pilot]
 **Decision.** A pilot deployment inverts the front door: the Rails instance
 answers every request unless its `METHOD /path` pair is explicitly enabled
 for Rust (`STAR_EDGE_RUST_ROUTES`, empty to start), the decision is made by
-the outermost layer **before** request handling, and it is final. 
+the outermost layer **before** request handling, and it is final.
 `STAR_EDGE_MODE` picks the posture: `rust-first` (the default, and what CI
 and the corpus replay measure), `rails-default` (the pilot), `rails-all`
 (the one switch that sends every pair back to Rails, enabled pairs
