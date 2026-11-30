@@ -104,7 +104,7 @@ This is the staging pilot configuration.
 
 | the request | who answers it |
 |---|---|
-| the enabled pairs in `enabled.map` (one pilot GET) | star-http |
+| explicitly enabled pairs in `enabled.map` (none on install) | star-http |
 | everything else, `/health` aside | Rails |
 
 star-http behind the front edge runs in its historical posture: no
@@ -123,14 +123,15 @@ listens on 8081, Rails stays on 3000 and star-http on 8080 behind it.
 | file | what it is |
 |---|---|
 | `nginx.conf` | the routing: Rails by default, the enabled pairs to star-http, `/health` the edge's own |
-| `enabled.map` | the allowlist the edge reloads from; one entry per pair; ships with the one pilot GET; **empty = Rails answers everything** |
+| `enabled.map` | the allowlist the edge reloads from; one entry per pair; ships with no enabled entries, so **Rails answers everything** |
 | `star-edge-rollback.sh` | the tested switch (below) |
 | `star-edge.service` | the systemd unit: the edge runs as the `nginx` user, needs neither star-http nor its database |
 
 Install: `dnf install nginx`, copy the four files, `systemctl enable
---now star-edge`. Enabling a pair is editing `enabled.map` (or a regex
-entry for a `{seg}` wildcard, see the file) and `systemctl reload
-star-edge`; write pairs stay on Rails.
+--now star-edge`. Install with the shipped empty allowlist. After the
+exact candidate passes parity and the staging rehearsal, add
+`"~^GET /api/v1/courses$" star_edge_rust;` to `enabled.map` and run
+`systemctl reload star-edge`. Keep write pairs on Rails.
 
 ### The tested switch
 
@@ -175,15 +176,16 @@ answered.
 | `STAR_EDGE_MODE` | the routing posture: unset/`rust-first` (the default), `rails-default` (the pilot), `rails-all` (the one-switch rollback) |
 | `STAR_EDGE_RUST_ROUTES` | the pilot allowlist: the `METHOD /path` pairs the port answers; unset or empty is an empty allowlist |
 
-The port applies its own migrations on start. Every migration is additive
-(`ALTER TABLE ... ADD COLUMN`), so the port can run against a Canvas database
-that already has the data: nothing is dropped, renumbered or rewritten.
+The port applies its own migrations on start. Do not point the pilot at
+the live Rails database. Boot the exact release artifact against a
+disposable target, verify schema and data reconciliation, and prepare a
+separate data cutover and rollback plan before moving any writes.
 
 ## The steps
 
 1. **Deploy the pilot edge on.** In staging, the front edge: install the
    `infra/star-edge/` files behind the running Canvas, with the allowlist
-   shipping its one pilot GET or emptied to start 100% Rails. The
+   shipping with no enabled entries, so all application traffic stays on Rails. The
    single-binary posture is the alternative for a deployment that cannot
    put a process in front: `STAR_EDGE_MODE=rails-default`,
    `STAR_CANVAS_ORIGIN` pointed at the running Canvas, the allowlist
@@ -193,8 +195,9 @@ that already has the data: nothing is dropped, renumbered or rewritten.
    answers (status, headers, body) for 460 cases. The replay in CI
    (`rust-anything app replay`) diffs the port's answers against them and
    fails when a case that passed regresses.
-3. **Enable a pair.** A route moves onto the port when its family passes the
-   corpus. On the front edge: add the `METHOD /path` entry to `enabled.map`
+3. **Enable a pair.** Opt in only after the exact artifact passes parity
+   for that route, a comparable live-Rails benchmark shows the intended
+   gain, and the staging rollback rehearsal succeeds. On the front edge: add the `METHOD /path` entry to `enabled.map`
    and reload the edge. Single-binary: add the pair to
    `STAR_EDGE_RUST_ROUTES` and restart. Remove the entry (and reload or
    restart) to hand the pair back. The scoreboard

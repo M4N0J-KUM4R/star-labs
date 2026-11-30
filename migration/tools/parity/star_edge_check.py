@@ -17,7 +17,9 @@ once in the shipped file, or the check refuses to run: a stale check is
 worse than a failing one), starts the real binary behind it in its
 historical posture, and proves, run by run:
 
-* **The pilot** — with the shipped allowlist (exactly one enabled GET),
+* **Safe install** — the shipped map enables nothing; even the candidate
+  GET reaches Rails.
+* **The pilot** — after explicitly enabling one GET in the test map,
   the enabled GET reaches star-http and the upstream is never consulted
   — a 401 included: an error answer is not retried on Rails. A POST on
   the same path reaches the upstream, and so does a GET on another path
@@ -36,9 +38,8 @@ historical posture, and proves, run by run:
 The upstream is distinguishable: it answers with an `X-Upstream-Marker`
 header, and every routed answer carries `x-star-edge-backend` naming the
 backend the edge chose (`rust`/`canvas`) — with `always`, so a 401 still
-names its backend. nginx's own answers carry no stamp: the edge's
-/health (nothing was routed) and its 502 (the chosen backend never
-answered — the stamp names the choice, the status the failure).
+names its backend. The edge's own /health carries no stamp. A 502 stamp
+names the choice, not an upstream that actually answered.
 
 Usage (the real binary, as in CI):
     star_edge_check.py --binary target/release/star-http \
@@ -50,7 +51,6 @@ import argparse
 import http.server
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -239,6 +239,12 @@ class Edge:
             detail = log.read_text() if log.exists() else "no error log"
             raise RuntimeError(f"the front edge did not start: {detail}")
 
+    def reload(self) -> None:
+        subprocess.run(
+            [self.nginx, "-c", str(self.conf), "-p", str(self.prefix), "-s", "reload"],
+            check=True,
+        )
+
     def run_the_shipped_switch(self) -> None:
         """The rollback exactly as staged, pointed at this run's prefix.
 
@@ -277,22 +283,12 @@ class Edge:
             pass
 
 
-def shipped_allowlist_is_one_get() -> tuple[bool, str]:
-    """The shipped pilot allowlist: exactly one entry, and it is a GET.
-
-    A pair list that grew a write would break the pilot's contract —
-    writes stay on Rails — so the check pins the shipped state it proves.
-    """
-    text = SHIPPED_MAP.read_text()
-    entries = [
+def active_map_entries(text: str) -> list[str]:
+    return [
         line.strip()
         for line in text.splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
-    ok = len(entries) == 1 and re.fullmatch(
-        r'"GET /[^"]*" star_edge_rust;', entries[0]
-    )
-    return ok, f"entries: {entries}"
 
 
 def main() -> int:
@@ -380,24 +376,39 @@ def main() -> int:
                 SHIPPED_CONF,
             )
         )
-        # The shipped allowlist, copied unmodified: the pilot pairs the
-        # check proves are the pairs staging ships with.
-        (prefix / "enabled.map").write_text(SHIPPED_MAP.read_text())
-
-        ok, detail = shipped_allowlist_is_one_get()
-        check(
-            "the shipped allowlist is exactly one enabled GET",
-            ok,
-            detail,
-        )
-
+        # Prove the shipping default before introducing the staging opt-in.
+        allowlist = prefix / "enabled.map"
+        shipped = SHIPPED_MAP.read_text()
+        allowlist.write_text(shipped)
+        entries = active_map_entries(shipped)
+        check("the shipped allowlist enables no Rust routes", not entries, str(entries))
         edge = Edge(args.nginx, prefix, conf, edge_port)
 
+        url = f"{edge.url}{ENABLED_PATH}"
+        before = hits()
+        status, headers, _ = request(url)
+        check(
+            "with the shipped map, even the pilot GET goes to Rails",
+            status == 200
+            and headers.get(BACKEND_HEADER) == "canvas"
+            and headers.get(MARKER_HEADER) == MARKER_VALUE
+            and hits() == before + 1,
+            f"status {status}, backend {headers.get(BACKEND_HEADER)!r}",
+        )
 
-        # --- The pilot: Rust answers the enabled GET, Rails the rest ---
+        # Opt in only in the test's temporary deployment. Wait for nginx's
+        # asynchronous reload before checking what the active worker answers.
+        allowlist.write_text(f'"~^GET {ENABLED_PATH}$" star_edge_rust;\n')
+        edge.reload()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            _, headers, _ = request(url)
+            if headers.get(BACKEND_HEADER) == "rust":
+                break
+            time.sleep(0.25)
 
         before = hits()
-        status, headers, body = request(f"{edge.url}{ENABLED_PATH}")
+        status, headers, body = request(url)
         check(
             "the enabled GET reaches star-http and the upstream is never "
             "consulted — a 401 included, an error answer is not retried",
@@ -420,6 +431,17 @@ def main() -> int:
             and hits() == before + 1,
             f"status {status}, backend {headers.get(BACKEND_HEADER)!r}, "
             f"marker {headers.get(MARKER_HEADER)!r}, body {body[:120]!r}",
+        )
+
+        before = hits()
+        status, headers, _ = request(f"{edge.url}/api/v1/Courses")
+        check(
+            "a differently cased path stays on Rails",
+            status == 200
+            and headers.get(BACKEND_HEADER) == "canvas"
+            and headers.get(MARKER_HEADER) == MARKER_VALUE
+            and hits() == before + 1,
+            f"status {status}, backend {headers.get(BACKEND_HEADER)!r}",
         )
 
         before = hits()
