@@ -1444,7 +1444,10 @@ async fn list_submissions_as_teacher_shows_user_info_newest_first() {
     // are not submission fields). Parallel tests mean the two users' ids
     // have no guaranteed relative order, so each row is matched to its
     // owner rather than assumed positionally.
-    for (user, body) in [(f.student, "first student answer"), (second, "second student answer")] {
+    for (user, body) in [
+        (f.student, "first student answer"),
+        (second, "second student answer"),
+    ] {
         let row = arr
             .iter()
             .find(|s| s["user_id"] == user)
@@ -1454,9 +1457,14 @@ async fn list_submissions_as_teacher_shows_user_info_newest_first() {
         assert_eq!(row["attempt"], 1);
     }
     // The list is ordered by user id, whichever user that is.
-    assert!(arr[0]["user_id"] <= arr[1]["user_id"], "user-id order: {arr:?}");
-    // Ungraded submissions carry no score.
-    assert!(arr.iter().all(|s| s.get("score").is_none()));
+    assert!(
+        arr[0]["user_id"] <= arr[1]["user_id"],
+        "user-id order: {arr:?}"
+    );
+    // Canvas sends every submission field, null where it has nothing
+    // (`lib/api/v1/submission.rb`): an ungraded submission carries
+    // `"score": null`, not an omitted key.
+    assert!(arr.iter().all(|s| s["score"].is_null()));
 
     cleanup(&pool, &prefix).await;
 }
