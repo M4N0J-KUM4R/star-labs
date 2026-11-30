@@ -144,6 +144,27 @@ jobs:
             --database-url "$DATABASE_URL" \
             --jwt-secret "$STAR_JWT_SECRET"
 
+      - name: Check the pilot edge (Rails by default)
+        # The pilot inversion of the front door: with
+        # STAR_EDGE_MODE=rails-default the upstream answers every request
+        # unless its METHOD /path pair is explicitly enabled for Rust
+        # (STAR_EDGE_RUST_ROUTES, which starts empty), the decision is made
+        # before request handling, STAR_EDGE_MODE=rails-all is the one-switch
+        # rollback that sends every pair back to the upstream, and unsetting
+        # STAR_CANVAS_ORIGIN disables forwarding rather than rolling back.
+        # This starts the release binary against the same mock upstream, run
+        # by run, and checks every half. The default (STAR_EDGE_MODE unset)
+        # is the historical posture, which is what the replay below measures
+        # — the two checks together prove both postures of one binary.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+        run: |
+          python3 tools/parity/rails_default_edge_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET"
+
       - name: Inject the replay token and wildcard the volatile meta fields
         env:
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
