@@ -21,8 +21,8 @@ verdict, not a passing one.
 | Canvas capabilities (controllers with API routes) | 222 |
 | Capabilities with a recorded answer | 28 |
 | Capabilities with no recorded answer | 194 |
-| Recorded cases the port reproduces | 176 |
-| Recorded cases the port does not reproduce | 260 |
+| Recorded cases the port reproduces | 175 |
+| Recorded cases the port does not reproduce | 261 |
 | Recorded cases not attributed to a capability | 24 |
 
 ## Every capability
@@ -234,7 +234,7 @@ verdict, not a passing one.
 | sub_accounts | app/controllers/sub_accounts_controller.rb | star-accounts | 2 | 1 | 0 | 1 | differs — header link (missing key) ×1, body $ (length) ×1 |
 | submission_comments_api | app/controllers/submission_comments_api_controller.rb | star-submission-comments | 4 | 0 | 0 | 0 | not covered by the corpus |
 | submissions | app/controllers/submissions_controller.rb | star-assignments, star-ui | 2 | 2 | 0 | 2 | differs — body $[0] (value) ×2 |
-| submissions_api | app/controllers/submissions_api_controller.rb | star-assignments, star-ui | 44 | 42 | 27 | 15 | differs — body $ (value) ×4, body $[0] (value) ×2 |
+| submissions_api | app/controllers/submissions_api_controller.rb | star-assignments, star-ui | 44 | 42 | 26 | 16 | differs — body $ (value) ×4, body $[0] (value) ×2 |
 | support_helpers/asset_processor | app/controllers/support_helpers/asset_processor_controller.rb | star-lti | 3 | 0 | 0 | 0 | not covered by the corpus |
 | support_helpers/plagiarism_platform | app/controllers/support_helpers/plagiarism_platform_controller.rb | star-lti | 2 | 0 | 0 | 0 | not covered by the corpus |
 | support_helpers/submission_lifecycle_manage | app/controllers/support_helpers/submission_lifecycle_manage_controller.rb | star-lti | 1 | 0 | 0 | 0 | not covered by the corpus |

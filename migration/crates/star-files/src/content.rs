@@ -14,7 +14,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
@@ -23,7 +23,10 @@ use serde::{Deserialize, Serialize};
 use star_common::{ApiError, AppState};
 use star_storage::{global_store, StorageError};
 
-use crate::user_enrolled_or_admin;
+use crate::{
+    api_show_file_json, attachment_download_allowed, attachment_read_allowed,
+    caller_can_view_hidden_files, fetch_not_deleted_attachment,
+};
 
 /// The claims of an attachment JWT.
 ///
@@ -77,41 +80,35 @@ pub struct DownloadQuery {
     pub inline: Option<String>,
     /// Canvas forces a download when this is present.
     pub download_frd: Option<String>,
-}
-
-/// The row the download needs.
-#[derive(Debug, sqlx::FromRow)]
-struct ContentRow {
-    course_id: i64,
-    uploader_id: i64,
-    filename: String,
-    display_name: String,
-    content_type: String,
-    storage_key: Option<String>,
-    encoding: Option<String>,
+    /// Canvas' attachment verifier — the uuid the show's `url` carries. A
+    /// verifier that names the file grants the access outright
+    /// (`Attachments::Verification#valid_verifier_for_permission?`, the
+    /// legacy uuid match at `app/models/attachments/verification.rb:104-110`).
+    pub verifier: Option<String>,
 }
 
 /// GET /files/{id}/download — the bytes of a file.
 ///
-/// Canvas serves them from `files_controller#show` with
-/// `send_file(..., type: content_type_with_encoding, disposition: ...,
-/// filename: display_name)` (`app/helpers/attachment_helper.rb:228`).
+/// Canvas serves them from `files_controller#show`
+/// (`app/controllers/files_controller.rb:665-764`): the **read** right opens
+/// the door — `access_allowed(attachment:, user:, access_type: :read)` denies
+/// the whole request with 403 — and the **download** right actually serves
+/// the bytes (`access_allowed(..., access_type: :download,
+/// no_error_on_failure: true)`); a caller who can read but not download gets
+/// `render_attachment` — the metadata, never the bytes. A verifier (or the
+/// port's attachment JWT) that names the file grants the access without a
+/// caller (`attachment_helper.rb:158-168`).
+///
+/// The old check granted the bytes to anyone enrolled in the file's course
+/// or the uploader — the uploader identity is not a Canvas grant, and the
+/// enrolled check ignored the file's own context and lock state.
 pub async fn download_file(
     State(state): State<AppState>,
     Path(file_id): Path<i64>,
     Query(query): Query<DownloadQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let row: Option<ContentRow> = sqlx::query_as(
-        "SELECT course_id, uploader_id, filename, display_name, content_type, \
-                storage_key, encoding \
-         FROM files WHERE id = $1 AND workflow_state <> 'deleted'",
-    )
-    .bind(file_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let row = row.ok_or(ApiError::NotFound)?;
+    let row = fetch_not_deleted_attachment(&state.db, file_id).await?;
 
     // The attachment JWT stands in for the API token: it names the file, so
     // it is all the caller needs.
@@ -123,7 +120,17 @@ pub async fn download_file(
         .and_then(|token| read_attachment_jwt(token, &state.jwt_secret))
         .is_some_and(|claims| claims.id == file_id);
 
-    if !has_jwt {
+    // Canvas' legacy verifier: the uuid the show's `url` field carries
+    // (`secure_compare(verifier, attachment.uuid)`,
+    // `app/models/attachments/verification.rb:104-110`).
+    let verifier_ok = query
+        .verifier
+        .as_deref()
+        .map(str::trim)
+        .filter(|verifier| !verifier.is_empty())
+        .is_some_and(|verifier| row.uuid.as_deref() == Some(verifier));
+
+    if !has_jwt && !verifier_ok {
         let path = format!("/api/v1/files/{file_id}/download");
         let Some(token) = bearer_token(&headers) else {
             return Err(ApiError::Unauthorized);
@@ -133,10 +140,17 @@ pub async fn download_file(
         else {
             return Err(ApiError::Unauthorized);
         };
-        let allowed =
-            user_enrolled_or_admin(&state.db, auth.user_id, row.course_id, &auth.role).await?;
-        if row.uploader_id != auth.user_id && !allowed {
+        // `access_allowed(:read)` — without it `files#show` answers
+        // `render_unauthorized_action` (`files_controller.rb:744-746`).
+        if !attachment_read_allowed(&state.db, auth.user_id, &auth.role, &row).await? {
             return Err(ApiError::Forbidden);
+        }
+        // `access_allowed(:download, no_error_on_failure: true)` — a caller
+        // who reads but may not download gets `render_attachment`: the
+        // attachment's JSON, not the bytes (`files_controller.rb:747-753`).
+        if !attachment_download_allowed(&state.db, auth.user_id, &auth.role, &row).await? {
+            let can_manage = caller_can_view_hidden_files(&state.db, auth.user_id, &row).await?;
+            return Ok(Json(api_show_file_json(&row, &headers, can_manage)).into_response());
         }
     }
 
@@ -191,20 +205,16 @@ pub async fn download_file(
 ///
 /// Canvas mints this token where it needs one (the DocViewer upload,
 /// `app/models/attachment.rb:2159`); the port exposes it so a client can ask
-/// for one.
+/// for one. The token it mints is worth the file's **bytes**, so the caller
+/// has to clear the same bar as the bytes themselves — the read *and* the
+/// download right (`files#show`'s two `access_allowed` checks,
+/// `app/controllers/files_controller.rb:744-753`).
 pub async fn mint_attachment_jwt(
     State(state): State<AppState>,
     Path(file_id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let row: Option<(i64, i64, i64)> = sqlx::query_as(
-        "SELECT id, course_id, uploader_id FROM files WHERE id = $1 AND workflow_state <> 'deleted'",
-    )
-    .bind(file_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let (_, course_id, uploader_id) = row.ok_or(ApiError::NotFound)?;
+    let row = fetch_not_deleted_attachment(&state.db, file_id).await?;
 
     let path = format!("/api/v1/files/{file_id}/attachment_jwt");
     let Some(token) = bearer_token(&headers) else {
@@ -214,8 +224,9 @@ pub async fn mint_attachment_jwt(
     else {
         return Err(ApiError::Unauthorized);
     };
-    let allowed = user_enrolled_or_admin(&state.db, auth.user_id, course_id, &auth.role).await?;
-    if uploader_id != auth.user_id && !allowed {
+    if !attachment_read_allowed(&state.db, auth.user_id, &auth.role, &row).await?
+        || !attachment_download_allowed(&state.db, auth.user_id, &auth.role, &row).await?
+    {
         return Err(ApiError::Forbidden);
     }
 

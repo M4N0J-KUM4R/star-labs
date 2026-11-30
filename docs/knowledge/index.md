@@ -84,6 +84,7 @@ cause, fix.
 | [[traps/role-model-vs-canvas-role-overrides]] | the port's role model is stricter than Canvas' role-override defaults (students, `read_roster`) |
 | [[traps/api-resources-draw-put-not-patch]] | Canvas' API `resources` draws PUT only — the port registers 9 API PATCH routes Canvas does not serve |
 | [[traps/account-gated-permissions]] | 45 permissions hang on an account feature flag the port never grants — always denied |
+| [[traps/uploader-is-not-authorization]] | Canvas grants file delete by the attachment's *context*, never by who uploaded it — a Folder context denies everyone |
 | [[traps/submission-shape-is-computed]] | `late`, `missing` and `seconds_late` are computed methods, not columns; `excused` is nullable |
 | [[traps/nginx-add-header-success-codes]] | nginx `add_header` stamps only 2xx/3xx — identification headers need `always`, or the 401/404/500 answers say nothing |
 | [[traps/nginx-compiled-temp-paths]] | nginx creates every temp directory it was compiled with at startup — name all five, or an unprivileged edge dies on `/var/lib/nginx/fastcgi` |
