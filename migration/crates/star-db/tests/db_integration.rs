@@ -290,7 +290,7 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
     // the server drops session locks automatically), and the wrapper
     // returns Err instead of hanging.
     let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
-        .bind(i64::from(pid))
+        .bind(pid)
         .fetch_one(&pool)
         .await
         .expect("terminate the wrapper's backend");
