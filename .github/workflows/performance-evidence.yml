@@ -138,19 +138,12 @@ jobs:
             curl -sf "http://localhost:$STAR_PORT/health" > /dev/null && break
             sleep 1
           done
-          if [ "$STRICT_RELEASE" = "true" ]; then
-            python3 tools/parity/equivalence_check.py --cases rust/app-cases/http \
-              --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
-              --strict-release --rails-url "$RAILS_BASE_URL" --rails-token "$RAILS_TOKEN" \
-              --out perf/equivalence.json
-          else
-            set +e
-            python3 tools/parity/equivalence_check.py --cases rust/app-cases/http --listings \
-              --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" --out perf/equivalence.json
-            status=$?
-            set -e
-            echo "diagnostic equivalence exit_code=$status (not a release gate)" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          set +e
+          python3 tools/parity/equivalence_check.py --cases rust/app-cases/http --listings \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" --out perf/equivalence.json
+          status=$?
+          set -e
+          echo "diagnostic equivalence exit_code=$status (not a release gate)" >> "$GITHUB_STEP_SUMMARY"
           kill "$(cat /tmp/star-http.pid)" || true
 
       - name: Benchmark the port on the listing workflow (baseline)
@@ -192,3 +185,71 @@ jobs:
           path: |
             migration/perf/
           if-no-files-found: error
+
+
+  strict-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.strict_release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Configure performance-staging with required reviewers, restrict its
+    # deployment branches to protected main, and store RAILS_* there only.
+    environment: performance-staging
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - name: Reject untrusted dispatch refs
+        if: github.ref != 'refs/heads/main'
+        run: exit 1
+      - uses: actions/checkout@v4
+        if: github.ref == 'refs/heads/main'
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.ref == 'refs/heads/main'
+      - name: Build release binary
+        if: github.ref == 'refs/heads/main'
+        run: cargo build --locked --release --bin star-http
+      - name: Start and seed local Rust replay fixture
+        if: github.ref == 'refs/heads/main'
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+        run: |
+          python3 -m pip install --quiet "psycopg[binary]"
+          python3 tools/parity/seed_replay_db.py
+          ./target/release/star-http & echo $! > /tmp/strict-star.pid
+          for _ in $(seq 1 120); do curl -sf http://127.0.0.1:8099/health >/dev/null && exit 0; sleep 1; done
+          exit 1
+      - name: Require recorded equivalence from Rust and trusted Rails staging
+        if: github.ref == 'refs/heads/main'
+        env:
+          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
+          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+        run: |
+          test -n "$RAILS_BASE_URL" && test -n "$RAILS_TOKEN"
+          python3 tools/parity/equivalence_check.py --cases rust/app-cases/http \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+            --strict-release --rails-url "$RAILS_BASE_URL" --rails-token "$RAILS_TOKEN" \
+            --out perf/strict-release-equivalence.json
+
+      - name: Upload strict release verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strict-release-equivalence
+          path: migration/perf/strict-release-equivalence.json
+          if-no-files-found: ignore
