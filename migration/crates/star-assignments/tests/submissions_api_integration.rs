@@ -228,7 +228,7 @@ async fn students_submissions_scopes_students_and_groups() {
     // Canvas sends `Submission#url` (the submission's own url — null for a
     // text-entry submission) and an absolute `preview_url`
     // (`lib/api/v1/submission.rb:292-300`), not the API path.
-    assert!(entries[0]["url"].is_null(), "url: {entries[0]}");
+    assert!(entries[0]["url"].is_null(), "url: {:?}", entries[0]);
     let preview = entries[0]["preview_url"].as_str().unwrap_or("");
     assert!(
         preview.ends_with(&format!(
