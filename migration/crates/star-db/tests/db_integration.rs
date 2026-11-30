@@ -187,7 +187,8 @@ async fn concurrent_run_migrations_serialize_on_the_lock() {
 
     // Two pools, like two harnesses/boots against one database, each with
     // a single connection — the tightest reproduction of both failure
-    // modes at once (pool exhaustion and DDL race).
+    // modes at once (pool exhaustion and DDL race). run_migrations owns
+    // nothing borrowed from the test body, so the futures are 'static.
     let a = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(std::time::Duration::from_secs(30))
@@ -201,9 +202,10 @@ async fn concurrent_run_migrations_serialize_on_the_lock() {
         .await
         .expect("connect pool B");
 
-    let ra = tokio::spawn(run_migrations(&a));
-    let rb = tokio::spawn(run_migrations(&b));
-    let (ra, rb) = (ra.await.expect("task A"), rb.await.expect("task B"));
+    // Run both concurrently through the same shared runtime: the local
+    // task set drives them in parallel without tokio::spawn's 'static
+    // requirement fighting the pool borrows.
+    let (ra, rb) = tokio::join!(run_migrations(&a), run_migrations(&b));
     ra.expect("concurrent run A");
     rb.expect("concurrent run B");
 
@@ -253,10 +255,18 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
         .expect("hold the migration lock");
 
     // Wrapper blocks on the lock; find its backend (the advisory waiter).
-    let wrapper = tokio::spawn(run_migrations(&pool));
-
+    // tokio::spawn needs 'static and run_migrations borrows the pool, so
+    // drive it as a local future on this task instead, polling pg_locks
+    // between awaits through tokio::select!.
+    let mut wrapper = Box::pin(run_migrations(&pool));
     let mut waiter_pid: Option<i64> = None;
     for _ in 0..50 {
+        // Poll the wrapper a little, then look for the waiter.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            wrapper.as_mut(),
+        )
+        .await;
         // The waiter's lock request shows as not-granted with our key.
         let pid: Option<i64> = sqlx::query_scalar(
             "SELECT pid FROM pg_locks WHERE locktype = 'advisory' \
@@ -270,7 +280,6 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
             waiter_pid = Some(p);
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let Some(pid) = waiter_pid else {
         panic!("wrapper's blocked backend never appeared in pg_locks");
@@ -287,7 +296,7 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
         .expect("terminate the wrapper's backend");
     assert!(killed, "pg_terminate_backend must report success");
 
-    let outcome = wrapper.await.expect("task must finish");
+    let outcome = wrapper.await;
     assert!(
         outcome.is_err(),
         "a terminated backend must surface as an Err, not Ok or a hang"
@@ -341,18 +350,6 @@ async fn run_migrations_makes_a_supabase_layout_database_bootable() {
         Ok(v) => v,
         Err(_) => {
             eprintln!("SKIP: DATABASE_URL not set");
-            return;
-        }
-    };
-
-    // A database of our own: create via the admin connection embedded in
-    // the URL, then drop+recreate so every run starts identically. When
-    // the role cannot create databases (some managed providers), the
-    // test skips rather than probing half-heartedly.
-    let _admin = match sqlx::PgConnection::connect(&db_url).await {
-        Ok(conn) => conn,
-        Err(_) => {
-            eprintln!("SKIP: cannot connect for the layout test");
             return;
         }
     };
