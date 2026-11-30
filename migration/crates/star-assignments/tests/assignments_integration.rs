@@ -1439,17 +1439,32 @@ async fn list_submissions_as_teacher_shows_user_info_newest_first() {
     let arr = listed.as_array().expect("array response");
     assert_eq!(arr.len(), 2, "both submissions: {arr:?}");
     // Canvas' index orders by user id
-    // (`app/controllers/submissions_api_controller.rb:285`), so the
-    // lower-id user comes first; the flat route answers the Canvas shape
-    // (no `user_name`/`user_email` — those are not submission fields).
-    assert_eq!(arr[0]["user_id"], f.student);
-    assert_eq!(arr[0]["body"], "first student answer");
-    assert_eq!(arr[0]["workflow_state"], "submitted");
-    assert_eq!(arr[0]["attempt"], 1);
-    assert_eq!(arr[1]["user_id"], second);
-    assert_eq!(arr[1]["body"], "second student answer");
-    // Ungraded submissions carry no score.
-    assert!(arr.iter().all(|s| s.get("score").is_none()));
+    // (`app/controllers/submissions_api_controller.rb:285`); the flat
+    // route answers the Canvas shape (no `user_name`/`user_email` — those
+    // are not submission fields). Parallel tests mean the two users' ids
+    // have no guaranteed relative order, so each row is matched to its
+    // owner rather than assumed positionally.
+    for (user, body) in [
+        (f.student, "first student answer"),
+        (second, "second student answer"),
+    ] {
+        let row = arr
+            .iter()
+            .find(|s| s["user_id"] == user)
+            .expect("submission listed");
+        assert_eq!(row["body"], body);
+        assert_eq!(row["workflow_state"], "submitted");
+        assert_eq!(row["attempt"], 1);
+    }
+    // The list is ordered by user id, whichever user that is.
+    assert!(
+        arr[0]["user_id"].as_i64() <= arr[1]["user_id"].as_i64(),
+        "user-id order: {arr:?}"
+    );
+    // Canvas sends every submission field, null where it has nothing
+    // (`lib/api/v1/submission.rb`): an ungraded submission carries
+    // `"score": null`, not an omitted key.
+    assert!(arr.iter().all(|s| s["score"].is_null()));
 
     cleanup(&pool, &prefix).await;
 }
