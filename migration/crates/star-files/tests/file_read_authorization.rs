@@ -532,7 +532,7 @@ async fn the_authorized_download_serves_the_bytes_and_the_verifier_url_works() {
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    assert_eq!(resp.as_bytes(), contents);
+    assert_eq!(resp.as_bytes(), contents.as_slice());
     assert!(resp
         .headers()
         .get("content-disposition")
@@ -559,7 +559,7 @@ async fn the_authorized_download_serves_the_bytes_and_the_verifier_url_works() {
         "the verifier url serves the bytes: {}",
         resp.text()
     );
-    assert_eq!(resp.as_bytes(), contents);
+    assert_eq!(resp.as_bytes(), contents.as_slice());
 
     // A wrong verifier is not a grant.
     let resp = server
