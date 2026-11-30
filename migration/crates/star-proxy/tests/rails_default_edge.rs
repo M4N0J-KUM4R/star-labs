@@ -395,9 +395,9 @@ async fn rust_first_installs_no_edge_and_answers_its_own() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    assert_eq!(response.text().await.unwrap(), "owned");
     assert!(
         response.headers().get(BACKEND_HEADER).is_none(),
         "rust-first must not change a single response header"
     );
+    assert_eq!(response.text().await.unwrap(), "owned");
 }
