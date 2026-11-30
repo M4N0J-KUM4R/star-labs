@@ -78,23 +78,6 @@ pub struct Submission {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Submission with user info (for teacher/admin views).
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
-pub struct SubmissionWithUser {
-    pub id: i64,
-    pub assignment_id: i64,
-    pub user_id: i64,
-    pub user_name: String,
-    pub user_email: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub body: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub score: Option<f64>,
-    pub submitted_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
 /// Request to submit an assignment.
 #[derive(Debug, Deserialize)]
 pub struct CreateSubmission {
@@ -1691,8 +1674,10 @@ async fn create_submission(
 async fn list_submissions(
     State(state): State<AppState>,
     Path(assignment_id): Path<i64>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
     auth: AuthUser,
-) -> Result<Json<Vec<SubmissionWithUser>>, ApiError> {
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     // Fetch assignment to get course_id
     let row: Option<(i64,)> = sqlx::query_as(r#"SELECT course_id FROM assignments WHERE id = $1"#)
         .bind(assignment_id)
@@ -1701,26 +1686,18 @@ async fn list_submissions(
 
     let course_id = row.ok_or(ApiError::NotFound)?.0;
 
-    // Canvas `SubmissionsApiController#index` ->
-    // `authorized_action(@context, @current_user, [:manage_grades,
-    // :view_all_grades])` (`app/controllers/submissions_api_controller.rb:256`).
-    require_grading_right(&state.db, auth.id, course_id).await?;
-
-    let rows: Vec<SubmissionWithUser> = sqlx::query_as(
-        r#"
-        SELECT s.id, s.assignment_id, s.user_id, u.name as user_name, u.email as user_email,
-               s.body, s.score::float8, s.submitted_at, s.created_at, s.updated_at
-        FROM submissions s
-        JOIN users u ON u.id = s.user_id
-        WHERE s.assignment_id = $1
-        ORDER BY s.submitted_at DESC
-        "#,
+    // The flat route is the port's own alias of Canvas' nested index
+    // (`/courses/:course_id/assignments/:assignment_id/submissions`) — it
+    // answers the same Canvas shape, so the alias and the nested route
+    // cannot drift apart.
+    course_list_submissions(
+        State(state),
+        Path((course_id, assignment_id)),
+        RawQuery(raw_query),
+        headers,
+        auth,
     )
-    .bind(assignment_id)
-    .fetch_all(&state.db)
-    .await?;
-
-    Ok(Json(rows))
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -2309,7 +2286,7 @@ async fn submission_summary(
             (SELECT COUNT(DISTINCT e.user_id)
              FROM enrollments e
              WHERE e.course_id = $1 AND e.role = 'student'
-               AND e.type <> 'StudentViewEnrollment'
+               AND e.type IS DISTINCT FROM 'StudentViewEnrollment'
                AND e.workflow_state = 'active') AS students,
             (SELECT COUNT(*) FROM submissions s
              WHERE s.assignment_id = $2
