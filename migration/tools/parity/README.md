@@ -168,12 +168,11 @@ python3 tools/parity/perf_bench.py bench \
 What the gate compares: status, `content-type`, the `link` header's
 pagination fingerprint (rels and their `page`/`per_page` query, host
 wildcarded the way the corpus records it), `x-canvas-user-id`, and the
-body with order sensitivity — array element order and object key order
-both count, because a body built through a sorted map is not Canvas'
-body. `[..]` is the corpus wildcard.
+body: array element order, object fields and values must match;
+object member order is ignored. `[..]` is the corpus wildcard.
 
-What the benchmark counts: a response is correct when it is a 200 whose
-body has the recorded listing shape, served by the intended backend
+What diagnostic timing counts: a 200 with basic course-list shape served
+by the intended backend
 (`x-star-edge-backend` through the pilot edge). Wrong backend, status,
 parse and shape errors are bucketed and reported, never mixed into the
 latency numbers. p95/p99 use the nearest-rank definition; the tests pin

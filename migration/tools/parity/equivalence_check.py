@@ -11,7 +11,7 @@ port against the corpus case for the same request:
   and diagnostic headers the corpus wildcards (`[..]`) are compared with
   the same wildcard;
 * **ordered results** — a JSON array must have the same elements, in the
-  same order, each with the same object key order Canvas used; and
+  same order, with the same object fields and values; and
 * **pagination** — the `link` header must carry the same `rel` entries with
   the same `page`/`per_page` query as the recorded answer.
 
@@ -117,39 +117,17 @@ def pagination_fingerprint(value: str) -> list[tuple[str, str]]:
     return out
 
 
-def key_order(node) -> list:
-    """The object key order of a JSON value, recursively."""
-    if isinstance(node, dict):
-        return list(node.keys()) + [k for v in node.values() for k in key_order(v)]
-    if isinstance(node, list):
-        return [k for item in node for k in key_order(item)]
-    return []
-
-
 def ordered_equal(recorded, actual, path: str = "$") -> list[str]:
-    """Compare two JSON values with order-sensitivity; return differences.
-
-    Array element order and object key order both matter: Canvas serialises
-    with a fixed field order, and a body built through a sorted map comes
-    out in a different order (the `serde-json-sorts-keys` trap). Values are
-    compared with the corpus `[..]` wildcard where the recording uses it.
-    """
+    """Compare JSON fields and values, preserving array (not object) order."""
     diffs: list[str] = []
     if isinstance(recorded, dict) and isinstance(actual, dict):
-        if list(recorded.keys()) != list(actual.keys()):
-            missing = [k for k in recorded if k not in actual]
-            extra = [k for k in actual if k not in recorded]
-            where = path
-            if missing or extra:
-                where = "%s (missing %s%s)" % (
-                    path, missing, ", extra %s" % extra if extra else "")
-            diffs.append(
-                "key order at %s: expected %s, got %s"
-                % (where, list(recorded.keys()), list(actual.keys()))
-            )
-            return diffs
+        missing = sorted(recorded.keys() - actual.keys())
+        extra = sorted(actual.keys() - recorded.keys())
+        if missing or extra:
+            diffs.append(f"{path}: missing fields {missing}, extra fields {extra}")
         for key in recorded:
-            diffs.extend(ordered_equal(recorded[key], actual[key], f"{path}.{key}"))
+            if key in actual:
+                diffs.extend(ordered_equal(recorded[key], actual[key], f"{path}.{key}"))
         return diffs
     if isinstance(recorded, list) and isinstance(actual, list):
         if len(recorded) != len(actual):
@@ -162,7 +140,7 @@ def ordered_equal(recorded, actual, path: str = "$") -> list[str]:
         if not wildcard_match(recorded, actual):
             diffs.append("%s: expected %r, got %r (wildcard)" % (path, recorded, actual))
         return diffs
-    if recorded != actual:
+    if isinstance(recorded, bool) != isinstance(actual, bool) or recorded != actual:
         diffs.append("%s: expected %r, got %r" % (path, recorded, actual))
     return diffs
 

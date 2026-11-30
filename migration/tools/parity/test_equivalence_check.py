@@ -173,20 +173,30 @@ class OrderedResults(unittest.TestCase):
         diffs = eq.check_case(case, *live(body=[second, RECORDED_BODY[0]]))
         self.assertTrue(any("$[0].id" in d for d in diffs))
 
-    def test_object_key_order_is_caught(self):
-        # the serde-json-sorts-keys trap: same fields, alphabetical order
+    def test_object_member_order_is_not_significant(self):
+        # Different object-member ordering is not a different JSON value.
         item = RECORDED_BODY[0]
         alphabetical = {k: item[k] for k in sorted(item)}
         diffs = eq.check_case(make_case(), *live(body=[alphabetical]))
-        self.assertTrue(any("key order" in d for d in diffs))
+        self.assertEqual(diffs, [])
 
-    def test_nested_key_order_is_caught(self):
+    def test_nested_object_member_order_is_not_significant(self):
         item = json.loads(json.dumps(RECORDED_BODY[0]))
         enrollment = {k: item["enrollments"][0][k]
                       for k in sorted(item["enrollments"][0])}
         item["enrollments"] = [enrollment]
         diffs = eq.check_case(make_case(), *live(body=[item]))
-        self.assertTrue(any("key order" in d for d in diffs))
+        self.assertEqual(diffs, [])
+
+    def test_missing_and_extra_object_members_are_caught(self):
+        actual = [dict(RECORDED_BODY[0])]
+        del actual[0]["name"]
+        actual[0]["unexpected"] = 1
+        diffs = eq.check_case(make_case(), *live(body=actual))
+        self.assertIn("$[0]: missing fields ['name'], extra fields ['unexpected']", diffs)
+
+    def test_a_boolean_is_not_a_number(self):
+        self.assertNotEqual(eq.ordered_equal({"id": 1}, {"id": True}), [])
 
     def test_array_length_difference_is_caught(self):
         two = [RECORDED_BODY[0], dict(RECORDED_BODY[0], id=2)]

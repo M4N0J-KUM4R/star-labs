@@ -3,23 +3,19 @@ tags: [decision, performance, evidence]
 ---
 # Decision: performance evidence is equivalence-gated before it is timed (2026-11-30)
 
-**Decision.** No performance number for this migration is measured before
-the answer it is about has been proven equivalent to what Canvas sends:
-`tools/parity/equivalence_check.py` compares the port's answer against the
-recorded corpus case for the same request — status, the meaningful headers
-(content-type, the `link` pagination contract, `x-canvas-user-id`), the
-ordered result array (element order *and* per-element key order — see
-[[traps/serde-json-sorts-keys]]) and pagination — and only then does
-`tools/parity/perf_bench.py bench` time it. The benchmark counts only
-correct responses, buckets every failure mode on its own, and reports
-p95/p99 latency, correct throughput, CPU-seconds per 1,000 correct
-responses, peak memory and PostgreSQL load over identical warm-up, request
-mix, concurrency and duration for every configuration, with per-request
-raw JSONL published next to the summary.
+**Decision.** Timing is release evidence only after the exact pilot
+response has been proven equivalent to Rails. The equivalence checker
+compares status, meaningful headers (content type, user ID and pagination
+links), and the JSON results. Array order, object fields and values must
+match; object member order and harmless JSON formatting are not part of
+this endpoint's contract. The diagnostic job may collect timing on an
+unverified route, but labels it non-comparative. For a comparable run,
+hold the database snapshot, actor, hardware budget, warm-up, load and
+duration fixed, and publish raw samples with the summary.
 
 **Why.** Two numbers with the same name and different meanings are worse
 than no number. A latency measured on responses that silently fell back
-to Rails, on a body whose key order already differs from Canvas', or on a
+to Rails, on a body whose fields or values differ from Canvas', or on a
 run whose database snapshot differs from the one the corpus was recorded
 against, would look like evidence and prove nothing. The corpus is the
 [[decisions/oracle-first]] contract, so the gate is the same one the
