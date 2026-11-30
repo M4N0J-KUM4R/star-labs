@@ -126,7 +126,7 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
 
     // Supabase-style instances keep pg_trgm outside the schema the
     // migrations were written against; move it so 0226 runs verbatim.
-    move_trgm_to_public(&mut *conn).await;
+    move_trgm_to_public(&mut conn).await;
 
     // Run on the SAME connection that holds the lock — never the pool.
     let result = MIGRATOR.run(&mut *conn).await;
