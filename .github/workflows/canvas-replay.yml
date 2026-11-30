@@ -242,7 +242,7 @@ jobs:
         # now, so this starts the binary again on a fixed port. It runs
         # before the token is restored, because the port only answers an
         # authenticated request with the meta header.
-        if: always()
+        if: always() && steps.replay.outputs.exit_code != ''
         env:
           DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
@@ -274,12 +274,15 @@ jobs:
           python3 tools/parity/token_tool.py restore rust/app-cases/http
           python3 tools/parity/meta_tool.py restore rust/app-cases/http
 
-      - name: Upload the replay report
-        if: always()
+      - name: Upload the fresh replay report
+        # Never publish the checked-in baseline as run evidence if build,
+        # seed, or the edge check stopped the workflow before replay.
+        if: always() && steps.replay.outputs.exit_code != ''
         uses: actions/upload-artifact@v4
         with:
           name: replay-report
           path: migration/rust/app-cases/replay-report.md
+          if-no-files-found: error
 
       - name: Require the committed report to match this run
         # The report's detail depends on the database it ran against: the
