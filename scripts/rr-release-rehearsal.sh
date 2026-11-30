@@ -23,70 +23,76 @@
 #     after new writes reconciles to the with-writes state).
 #
 # Requirements: bash, curl, unzip, python3, a disposable PostgreSQL
-# (PGBIN/PACKAGE paths configurable; the default uses the unpacked
-# postgresql-17 debs), and GITHUB_TOKEN with repo read access.
+# on PATH (or set PGBIN), a Linux host that can execute the release artifact,
+# and gh authenticated for read-only access to the Actions run.
 #
 # Nothing touches shared or production state: everything happens in
 # /tmp/rr-rehearsal-* and a throwaway database on a throwaway cluster.
 set -euo pipefail
 
 CAND_SHA=${CAND_SHA:?set CAND_SHA to the candidate commit SHA}
-GITHUB_TOKEN=${GITHUB_TOKEN:?set GITHUB_TOKEN}
+RUN_ID=${CAND_RUN_ID:?set CAND_RUN_ID to a successful Production build run ID}
 REPO=${REPO:-M4N0J-KUM4R/star-labs}
-PGBIN=${PGBIN:-/home/z/my-project/pg17/usr/lib/postgresql/17/bin}
 MIG_DIR=${MIG_DIR:-migration/crates/star-db/migrations}
-WORK=/tmp/rr-rehearsal-$CAND_SHA
+[[ "$CAND_SHA" =~ ^[0-9a-f]{40}$ && "$RUN_ID" =~ ^[0-9]+$ ]] || {
+    echo 'Expected a full lowercase Git SHA and numeric run ID' >&2
+    exit 2
+}
+[ "$(git rev-parse HEAD)" = "$CAND_SHA" ] || {
+    echo 'The rehearsal checkout must match the candidate SHA' >&2; exit 2;
+}
+[ "$(uname -s)" = Linux ] || {
+    echo 'Run the Linux release rehearsal inside a disposable Linux environment' >&2; exit 2;
+}
+[ -z "${PGBIN:-}" ] || export PATH="$PGBIN:$PATH"
+WORK=$(mktemp -d /tmp/rr-rehearsal.XXXXXX)
 SOCK=$WORK/sock
 PORT=${PORT:-55433}
 HEALTH_PORT=${HEALTH_PORT:-18100}
+DB_STARTED=
+BOOT_PID=
+trap 'if [ -n "$BOOT_PID" ]; then kill "$BOOT_PID" 2>/dev/null || true; wait "$BOOT_PID" 2>/dev/null || true; fi
+      if [ -n "$DB_STARTED" ]; then pg_ctl -D "$WORK/cluster" stop -m fast >/dev/null 2>&1 || true; fi
+      printf "Rehearsal logs and synthetic snapshots: %s\n" "$WORK"' EXIT
+mkdir "$SOCK"
 
-export PATH="$PGBIN:$PATH"
-mkdir -p "$WORK" "$SOCK"
-
-# ---------------------------------------------------------------------------
-# 1. Download and verify the EXACT CI artifact for the candidate SHA.
-#    The Actions release matrix uploads star-lms-release-<full-sha> (glibc)
-#    and star-lms-release-musl-<full-sha>; we take the glibc one.
-# ---------------------------------------------------------------------------
 echo "== stage 1: fetch the CI artifact for $CAND_SHA =="
-API="https://api.github.com/repos/$REPO"
-AUTH=(-H "Authorization: token $GITHUB_TOKEN")
-RUN_ID=$(curl -sf "${AUTH[@]}" \
-    "$API/actions/workflows/production-build.yml/runs?branch=pilot/release-readiness&per_page=20" \
-    | python3 -c "import json,sys
-runs=json.load(sys.stdin)['workflow_runs']
-match=[r for r in runs if r['head_sha']=='$CAND_SHA']
-print(match[0]['id'] if match else '')")
-[ -n "$RUN_ID" ] || { echo "no production-build run for $CAND_SHA"; exit 2; }
-echo "production-build run: $RUN_ID"
+gh api "repos/$REPO/actions/runs/$RUN_ID" > "$WORK/run.json"
+gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" > "$WORK/artifacts.json"
+read -r ART_ID ARCHIVE_DIGEST < <(python3 - "$WORK" "$CAND_SHA" <<'VERIFY'
+from pathlib import Path
+import json
+import re
+import sys
 
-ART_ID=$(curl -sf "${AUTH[@]}" "$API/actions/runs/$RUN_ID/artifacts" \
-    | python3 -c "import json,sys
-arts=json.load(sys.stdin)['artifacts']
-m=[a for a in arts if a['name']=='star-lms-release-$CAND_SHA']
-print(m[0]['id'] if m else '')")
-[ -n "$ART_ID" ] || { echo "no glibc artifact for $CAND_SHA"; exit 2; }
-
-curl -sfL "${AUTH[@]}" "$API/actions/artifacts/$ART_ID/zip" -o "$WORK/artifact.zip"
+directory, sha = Path(sys.argv[1]), sys.argv[2]
+run = json.loads((directory / "run.json").read_text())
+assert run["head_sha"] == sha, "Run SHA differs from the checkout"
+assert run["path"].split("@", 1)[0] == ".github/workflows/production-build.yml", "Wrong workflow"
+assert run["conclusion"] == "success", "The Production build must have passed"
+items = json.loads((directory / "artifacts.json").read_text())["artifacts"]
+artifact, = [a for a in items if a["name"] == "star-lms-release-" + sha and not a["expired"]]
+assert re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]), "Missing artifact digest"
+print(artifact["id"], artifact["digest"].split(":", 1)[1])
+VERIFY
+)
+gh api "repos/$REPO/actions/artifacts/$ART_ID/zip" > "$WORK/artifact.zip"
+printf '%s  %s\n' "$ARCHIVE_DIGEST" "$WORK/artifact.zip" | sha256sum --check -
 BIN="$WORK/star-http"
-unzip -oq "$WORK/artifact.zip" -d "$WORK"
+unzip -oq "$WORK/artifact.zip" star-http BUILD_INFO -d "$WORK"
 chmod +x "$BIN"
-grep -q "commit=$CAND_SHA" "$WORK/BUILD_INFO" || { echo "BUILD_INFO mismatch"; cat "$WORK/BUILD_INFO"; exit 2; }
-
-# Artifact checksum — the number to put in the release record.
+grep -Fxq "commit=$CAND_SHA" "$WORK/BUILD_INFO" || { echo 'BUILD_INFO mismatch'; exit 2; }
 ARTIFACT_SHA256=$(sha256sum "$BIN" | awk '{print $1}')
 echo "artifact star-http sha256: $ARTIFACT_SHA256"
-cat "$WORK/BUILD_INFO"
 
 # ---------------------------------------------------------------------------
 # 2. Disposable cluster + database.
 # ---------------------------------------------------------------------------
 echo "== stage 2: disposable cluster =="
-pg_ctl -D "$WORK/cluster" -o "-p $PORT -k $SOCK" -l "$WORK/pg.log" start >/dev/null 2>&1 \
-    || { initdb -D "$WORK/cluster" --auth=trust --encoding=UTF8 --locale=C -U star >/dev/null
-         echo "listen_addresses = ''" >> "$WORK/cluster/postgresql.conf"
-         pg_ctl -D "$WORK/cluster" -o "-p $PORT -k $SOCK" -l "$WORK/pg.log" start >/dev/null; }
-trap 'pg_ctl -D "$WORK/cluster" -o "-p $PORT -k $SOCK" stop -m fast >/dev/null 2>&1 || true' EXIT
+initdb -D "$WORK/cluster" --auth=trust --encoding=UTF8 --locale=C -U star >/dev/null
+echo "listen_addresses = ''" >> "$WORK/cluster/postgresql.conf"
+pg_ctl -D "$WORK/cluster" -o "-p $PORT -k $SOCK" -l "$WORK/pg.log" -w start >/dev/null
+DB_STARTED=1
 export PGHOST=$SOCK PGPORT=$PORT PGUSER=star
 
 db() { psql -d postgres -Atc "$1"; }
@@ -157,7 +163,7 @@ psql -d rehearsal -v ON_ERROR_STOP=1 -q -f "$WORK/fixtures.sql"
 
 # The reconciliation fingerprint: CONTENT, not counts.
 fingerprint() {
-    psql -d rehearsal -Atc "
+    psql -d "${1:-rehearsal}" -v ON_ERROR_STOP=1 -Atc "
     SELECT 'users',    string_agg(id::text || ':' || email, ',' ORDER BY id) FROM users WHERE email LIKE 'rr-%'
     UNION ALL SELECT 'courses', string_agg(id::text || ':' || course_code, ',' ORDER BY id) FROM courses WHERE course_code LIKE 'RR-%'
     UNION ALL SELECT 'enroll',  string_agg(user_id::text || ':' || course_id::text || ':' || role, ',' ORDER BY user_id, course_id) FROM enrollments WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'rr-%')
@@ -165,7 +171,7 @@ fingerprint() {
     UNION ALL SELECT 'grades',  string_agg(assignment_id::text || ':' || user_id::text || ':' || score::text, ',' ORDER BY user_id) FROM submissions WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'rr-%')
     "
 }
-sha() { fingerprint | sha256sum | awk '{print $1}'; }
+sha() { fingerprint "$@" | sha256sum | awk '{print $1}'; }
 
 BEFORE_FP=$(sha)
 BEFORE_COUNTS=$(psqlq "SELECT (SELECT count(*) FROM users WHERE email LIKE 'rr-%')
@@ -187,10 +193,11 @@ DATABASE_URL="$URL" STAR_JWT_SECRET=rehearsal-secret STAR_PORT=$HEALTH_PORT \
 BOOT_PID=$!
 ok=""
 for _ in $(seq 1 60); do
+    kill -0 "$BOOT_PID" 2>/dev/null || break
     curl -fsS "http://127.0.0.1:$HEALTH_PORT/health" >/dev/null 2>&1 && { ok=1; break; }
     sleep 1
 done
-kill $BOOT_PID 2>/dev/null || true; wait $BOOT_PID 2>/dev/null || true
+kill "$BOOT_PID" 2>/dev/null || true; wait "$BOOT_PID" 2>/dev/null || true; BOOT_PID=
 [ -n "$ok" ] || { echo "BOOT FAILED"; cat "$WORK/boot.log"; exit 1; }
 echo "binary booted, /health answered"
 
@@ -243,13 +250,7 @@ psql -d rehearsal -q -c "UPDATE submissions SET score = 88.50 WHERE user_id = 90
 echo "== stage 6: R1 snapshot recovery =="
 db "CREATE DATABASE rehearsal_r1" >/dev/null
 psql -d rehearsal_r1 -v ON_ERROR_STOP=1 -q -f "$WORK/pre-release.dump" >/dev/null
-R1_FP=$(psql -d rehearsal_r1 -Atc "
-    SELECT 'users', string_agg(id::text || ':' || email, ',' ORDER BY id) FROM users WHERE email LIKE 'rr-%'
-    UNION ALL SELECT 'grades', string_agg(assignment_id::text || ':' || user_id::text || ':' || score::text, ',' ORDER BY user_id) FROM submissions WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'rr-%')")
-R1_EXPECTED=$(psql -d rehearsal -Atc "
-    SELECT 'users', string_agg(id::text || ':' || email, ',' ORDER BY id) FROM users WHERE email LIKE 'rr-%'
-    UNION ALL SELECT 'grades', string_agg(assignment_id::text || ':' || user_id::text || ':' || score::text, ',' ORDER BY user_id) FROM submissions WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'rr-%')")
-[ "$R1_FP" = "$R1_EXPECTED" ] || { echo "R1 RECOVERY MISMATCH"; exit 1; }
+[ "$(sha rehearsal_r1)" = "$BEFORE_FP" ] || { echo "R1 RECOVERY MISMATCH"; exit 1; }
 echo "R1: snapshot restored to a fresh database — content identical to pre-release"
 db "DROP DATABASE rehearsal_r1" >/dev/null
 
@@ -264,44 +265,48 @@ echo "== stage 7: R2 recovery after new writes =="
 # POST through the running release binary).
 DATABASE_URL="$URL" STAR_JWT_SECRET=rehearsal-secret STAR_PORT=$HEALTH_PORT \
     "$BIN" > "$WORK/boot2.log" 2>&1 &
-BOOT2_PID=$!
+BOOT_PID=$!
+ok=
 for _ in $(seq 1 60); do
-    curl -fsS "http://127.0.0.1:$HEALTH_PORT/health" >/dev/null 2>&1 && break
+    kill -0 "$BOOT_PID" 2>/dev/null || break
+    curl -fsS "http://127.0.0.1:$HEALTH_PORT/health" >/dev/null 2>&1 && { ok=1; break; }
     sleep 1
 done
+[ -n "$ok" ] || { echo "SECOND BOOT FAILED"; exit 1; }
 # Register a new user through the REAL binary (public route:
 # /api/v1/auth/register — star-auth router nested under /api/v1).
-REG=$(curl -s -X POST "http://127.0.0.1:$HEALTH_PORT/api/v1/auth/register" \
+curl -fsS -o /dev/null -X POST "http://127.0.0.1:$HEALTH_PORT/api/v1/auth/register" \
     -H 'Content-Type: application/json' \
-    -d '{"name":"RR Post-Write User","email":"rr-postwrite@rehearsal.invalid","password":"rehearsal-pass-123"}')
-echo "post-write registration: ${REG:0:120}..."
+    -d '{"name":"RR Post-Write User","email":"rr-postwrite@rehearsal.invalid","password":"rehearsal-pass-123"}'
 POSTWRITE_COUNT=$(psqlq "SELECT count(*) FROM users WHERE email LIKE 'rr-%'")
-kill $BOOT2_PID 2>/dev/null || true; wait $BOOT2_PID 2>/dev/null || true
+kill "$BOOT_PID" 2>/dev/null || true; wait "$BOOT_PID" 2>/dev/null || true; BOOT_PID=
 echo "users after the write: $POSTWRITE_COUNT (pre-release had 3)"
 [ "$POSTWRITE_COUNT" = "4" ] || { echo "post-write through the binary failed"; cat "$WORK/boot2.log" | tail -5; exit 1; }
+
+POSTWRITE_FP=$(sha)
+pg_dump -d rehearsal -f "$WORK/postwrites.dump"
 
 # Restore the PRE-migration snapshot over the database.
 db "DROP DATABASE rehearsal" >/dev/null
 db "CREATE DATABASE rehearsal" >/dev/null
 psql -d rehearsal -v ON_ERROR_STOP=1 -q -f "$WORK/pre-release.dump" >/dev/null
 RESTORED_COUNT=$(psqlq "SELECT count(*) FROM users WHERE email LIKE 'rr-%'")
-[ "$RESTORED_COUNT" = "3" ] || { echo "R2 restore count wrong: $RESTORED_COUNT"; exit 1; }
+[ "$RESTORED_COUNT" = "3" ] && [ "$(sha)" = "$BEFORE_FP" ] || {
+    echo "R2 restore did not return to the pre-release snapshot"; exit 1;
+}
 echo "R2: pre-migration snapshot restored — post-write row is GONE (point-in-time recovery)"
 
 # The honest operational statement: to recover WITH the new writes you
 # need a snapshot taken AFTER them. Prove that a post-write snapshot
 # round-trips.
-# (recreate the write, snapshot, restore, assert)
 echo "== stage 7b: post-writes snapshot round-trip =="
-psql -d rehearsal -q -c "INSERT INTO users (id, name, email, password_hash, role)
-    VALUES (9100, 'RR Post-Write User', 'rr-postwrite@rehearsal.invalid', 'rr-hash', 'student')
-    ON CONFLICT (id) DO NOTHING"
-pg_dump -d rehearsal -f "$WORK/postwrites.dump"
 db "DROP DATABASE rehearsal" >/dev/null
 db "CREATE DATABASE rehearsal" >/dev/null
 psql -d rehearsal -v ON_ERROR_STOP=1 -q -f "$WORK/postwrites.dump" >/dev/null
 PW=$(psqlq "SELECT count(*) FROM users WHERE email LIKE 'rr-%'")
-[ "$PW" = "4" ] || { echo "post-writes restore count wrong: $PW"; exit 1; }
+[ "$PW" = "4" ] && [ "$(sha)" = "$POSTWRITE_FP" ] || {
+    echo "post-writes snapshot did not restore the expected content"; exit 1;
+}
 echo "post-writes snapshot restores WITH the new row ($PW users) — recovery-with-writes needs a post-write snapshot"
 
 db "DROP DATABASE rehearsal" >/dev/null
