@@ -209,13 +209,20 @@ jobs:
         run: |
           git fetch --no-tags origin "$EDGE_BRANCH"
           git worktree add --detach /tmp/edge-tree "origin/$EDGE_BRANCH"
-          cd /tmp/edge-tree/migration
-          cargo build --locked --release --bin star-http
+          # Build their binary in their tree; the harness itself stays this
+          # PR's — the benchmark must be the one whose gate this workflow
+          # proved, and the worktree does not carry it. The target directory
+          # is shared with the baseline build above: the two trees' locked
+          # dependency sets are the same, so the artifacts are reused and
+          # only star-http's own crates recompile.
+          (cd /tmp/edge-tree/migration && \
+             CARGO_TARGET_DIR="$GITHUB_WORKSPACE/migration/target" \
+             cargo build --locked --release --bin star-http)
           STAR_PORT=$STAR_EDGE_PORT \
           STAR_EDGE_MODE=rails-default \
           STAR_EDGE_RUST_ROUTES="GET /api/v1/courses" \
           STAR_CANVAS_ORIGIN=http://127.0.0.1:1 \
-            ./target/release/star-http &
+            "$GITHUB_WORKSPACE/migration/target/release/star-http" &
           echo $! > /tmp/edge-http.pid
           for _ in $(seq 1 120); do
             curl -sf "http://localhost:$STAR_EDGE_PORT/health" > /dev/null && break
