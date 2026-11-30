@@ -371,16 +371,15 @@ async fn run_migrations_makes_a_supabase_layout_database_bootable() {
         .expect("connect pool");
 
     // Precondition: pg_trgm is installed (0223 did it on the shared DB).
-    let installed: Option<String> =
-        sqlx::query_scalar(
-            "SELECT n.nspname FROM pg_extension pe \
-             JOIN pg_namespace n ON n.oid = pe.extnamespace \
-             WHERE pe.extname = 'pg_trgm'",
-        )
-        .fetch_optional(&pool)
-        .await
-        .expect("check pg_trgm")
-        .flatten();
+    let installed: Option<String> = sqlx::query_scalar(
+        "SELECT n.nspname FROM pg_extension pe \
+         JOIN pg_namespace n ON n.oid = pe.extnamespace \
+         WHERE pe.extname = 'pg_trgm'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("check pg_trgm")
+    .flatten();
     let Some(schema) = installed else {
         eprintln!("SKIP: pg_trgm not installed on this instance");
         return;
@@ -416,7 +415,10 @@ async fn run_migrations_makes_a_supabase_layout_database_bootable() {
     .fetch_one(&pool)
     .await
     .expect("check pg_trgm after run");
-    assert_eq!(now, "public", "pg_trgm must be in public after run_migrations");
+    assert_eq!(
+        now, "public",
+        "pg_trgm must be in public after run_migrations"
+    );
 
     // And the trigram indexes exist and are valid — 0226 ran verbatim.
     let valid: i64 = sqlx::query_scalar(

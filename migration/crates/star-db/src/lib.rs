@@ -109,7 +109,10 @@ async fn move_trgm_to_public(conn: &mut sqlx::PgConnection) {
 /// `max_connections(1)`) can serve the whole call without deadlining
 /// itself.
 pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
-    let mut conn = pool.acquire().await.map_err(sqlx::migrate::MigrateError::Execute)?;
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(sqlx::migrate::MigrateError::Execute)?;
 
     // Session-level lock: held by this connection until the unlock below.
     // A blocked acquire (another harness is migrating) returns as soon as
@@ -117,23 +120,23 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
     // surfaces as an error, not a hang.
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(MIGRATION_LOCK_KEY)
-        .execute(&mut conn)
+        .execute(&mut *conn)
         .await
         .map_err(sqlx::migrate::MigrateError::Execute)?;
 
     // Supabase-style instances keep pg_trgm outside the schema the
     // migrations were written against; move it so 0226 runs verbatim.
-    move_trgm_to_public(&mut conn).await;
+    move_trgm_to_public(&mut *conn).await;
 
     // Run on the SAME connection that holds the lock — never the pool.
-    let result = MIGRATOR.run(&mut conn).await;
+    let result = MIGRATOR.run(&mut *conn).await;
 
     // Release even on failure: the session guard would drop with the
     // connection anyway, but an explicit release keeps pooled connections
     // clean when the pool reuses this connection for other work.
     let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(MIGRATION_LOCK_KEY)
-        .execute(&mut conn)
+        .execute(&mut *conn)
         .await;
     drop(conn);
     result
