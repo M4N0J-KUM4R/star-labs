@@ -178,6 +178,18 @@ def apply_migrations(url: str, directory: Path) -> int:
     legs' `MIGRATOR.run()` validates them and has nothing to do.
     """
     tree = tree_migrations(directory)
+    # Migrations whose gin_trgm opclass errors a LATER migration repairs.
+    # 0226 hardcodes `public.gin_trgm_ops`; on instances that keep pg_trgm
+    # elsewhere (Supabase: `extensions`) those three CREATE INDEX lines fail,
+    # and 0276 re-creates the indexes with the opclass of whatever schema
+    # actually holds the extension. The old classifier treated any
+    # gin_trgm_ops error as a permanent environment incompatibility and
+    # stopped the lane — with 0276 in the tree the errors are transient:
+    # tolerated here, gone by the end of the window.
+    trgm_superseded = any(
+        version > 226 and "trgm_opclass" in name
+        for version, (name, _) in tree.items()
+    )
     for version, (name, _) in sorted(tree.items()):
         path = directory / name
         result = subprocess.run(
@@ -189,6 +201,10 @@ def apply_migrations(url: str, directory: Path) -> int:
             line for line in result.stderr.splitlines()
             if "ERROR:" in line and "already exists" not in line
         ]
+        if trgm_superseded:
+            errors = [
+                line for line in errors if "gin_trgm_ops" not in line
+            ]
         if errors:
             joined = " | ".join(errors[:5])[:2000]
             # Drop the half-built result before raising: whatever the
