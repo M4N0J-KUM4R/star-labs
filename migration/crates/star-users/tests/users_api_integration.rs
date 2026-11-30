@@ -45,7 +45,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::run_migrations(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     // The course nicknames table is new; the coordinator turns it into a
     // migration, the test creates it on its own so it runs either way.

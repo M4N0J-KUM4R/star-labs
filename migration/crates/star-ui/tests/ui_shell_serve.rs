@@ -42,7 +42,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .connect(&db_url)
         .await
         .expect("connect to Postgres");
-    star_db::run_migrations(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);

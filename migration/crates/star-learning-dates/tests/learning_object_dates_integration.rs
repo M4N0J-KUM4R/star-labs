@@ -77,7 +77,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::run_migrations(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let server = TestServer::new(star_learning_dates::router().with_state(state(pool.clone())))
         .expect("build TestServer");

@@ -47,7 +47,9 @@ async fn db_pool() -> Option<PgPool> {
         .connect(&db_url)
         .await
         .expect("connect to Postgres");
-    star_db::run_migrations(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
     Some(pool)
 }
 
