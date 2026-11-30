@@ -1,120 +1,156 @@
 #!/usr/bin/env bash
-# rr-binary-layout-proof.sh — prove the RELEASE BINARY migrates both
-# PostgreSQL extension layouts.
-#
-# The binary (star-http from the CI release artifact) runs
-# star_db::run_migrations(&pool) at boot (crates/star-http/src/main.rs:87),
-# so booting it against a disposable database IS the migration. This
-# script boots the artifact twice:
-#
-#   layout A: pg_trgm in `public`    (vanilla PostgreSQL default)
-#   layout B: pg_trgm in `extensions` (Supabase-style: the extension schema
-#             is created beforehand and CREATE EXTENSION IF NOT EXISTS
-#             cannot move it)
-#
-# and after each boot checks the REAL SQLx ledger (_sqlx_migrations):
-#   - every migration version recorded with success=true
-#   - count == the tree's migration count
-#   - the three portable gin_trgm indexes exist and are valid
-#   - checksums recorded as 48-byte (SHA-384) digests, one per version
-#
-# A FAILED migration may never be recorded as applied: sqlx itself refuses
-# (a failed migration aborts the transaction and the ledger row is not
-# written); we assert success=true on every row so any future breakage
-# is caught here, not just absence of failure.
-#
-# For an artifact built BEFORE the layout pre-step landed (run_migrations
-# moving pg_trgm into public), set PRE_MOVE=1: the script performs the
-# move before booting, which is exactly what the fixed run_migrations
-# does in-process. With an artifact that contains the fix, leave PRE_MOVE
-# unset and the binary must do it itself — that is the point.
-#
-# Nothing here touches shared or production state: both databases are
-# created and dropped on the disposable local cluster.
+# Prove the exact release binary migrates both pg_trgm extension layouts.
+# DATABASE_URL must point to a disposable local PostgreSQL service. This
+# script rejects non-loopback hosts and creates only uniquely named test DBs.
+# It deliberately has no PRE_MOVE path: the binary must perform its own boot
+# migration preparation before the embedded SQLx migrations run.
 set -euo pipefail
 
-PGBIN=/home/z/my-project/pg17/usr/lib/postgresql/17/bin
-export PATH="$PGBIN:$PATH"
-SOCK=/tmp/rr-sock
-PORT=55432
-BIN=${BIN:-/tmp/artifact/star-http}
-MIG_DIR=migration/crates/star-db/migrations
-HEALTH_PORT=18099
-PRE_MOVE=${PRE_MOVE:-}
+BIN=${BIN:-migration/target/release/star-http}
+MIG_DIR=${MIG_DIR:-migration/crates/star-db/migrations}
+DATABASE_URL=${DATABASE_URL:?DATABASE_URL must target disposable local PostgreSQL}
+STAR_JWT_SECRET=${STAR_JWT_SECRET:-release-proof-test-secret}
+HEALTH_PORT=${HEALTH_PORT:-18099}
 
-[ -x "$BIN" ] || { echo "artifact binary missing: $BIN"; exit 2; }
+[ -z "${PRE_MOVE:-}" ] || {
+    echo "PRE_MOVE is unsupported: the release binary must move pg_trgm itself" >&2
+    exit 2
+}
+[ -x "$BIN" ] || { echo "release artifact binary missing or not executable: $BIN" >&2; exit 2; }
+[ -d "$MIG_DIR" ] || { echo "migration directory missing: $MIG_DIR" >&2; exit 2; }
+command -v psql >/dev/null || { echo "psql is required" >&2; exit 2; }
+command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
 
-psql_sock() { psql -h "$SOCK" -p "$PORT" -U star -d postgres -Atc "$1"; }
+# The proof is permitted only against a loopback PostgreSQL service. This
+# guard is intentionally independent of the DB name or caller's intent.
+python3 - "$DATABASE_URL" <<'PY'
+import ipaddress
+import sys
+from urllib.parse import urlsplit
 
-for LAYOUT in public extensions; do
-    DB="layout_${LAYOUT}"
-    echo "══════ layout: pg_trgm in ${LAYOUT} ══════"
-    psql_sock "DROP DATABASE IF EXISTS ${DB}" >/dev/null
-    psql_sock "CREATE DATABASE ${DB}" >/dev/null
+host = urlsplit(sys.argv[1]).hostname
+try:
+    local = host in {"localhost", "localhost.localdomain"} or ipaddress.ip_address(host).is_loopback
+except (TypeError, ValueError):
+    local = False
+if not local:
+    raise SystemExit(f"refusing non-loopback DATABASE_URL host: {host!r}")
+PY
 
-    # Establish the extension layout BEFORE the binary migrates.
-    if [ "$LAYOUT" = "public" ]; then
-        psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
-            "CREATE EXTENSION IF NOT EXISTS pg_trgm" >/dev/null
+db_url() {
+    python3 - "$DATABASE_URL" "$1" <<'PY'
+import sys
+from urllib.parse import quote, urlsplit, urlunsplit
+
+parts = urlsplit(sys.argv[1])
+print(urlunsplit((parts.scheme, parts.netloc, "/" + quote(sys.argv[2], safe=""), parts.query, "")))
+PY
+}
+
+RUN_SUFFIX="${GITHUB_RUN_ID:-$$}_${GITHUB_RUN_ATTEMPT:-1}"
+[[ "$RUN_SUFFIX" =~ ^[0-9]+_[0-9]+$ ]] || { echo "invalid run suffix" >&2; exit 2; }
+ADMIN_URL=$(db_url postgres)
+DBS=("layout_public_${RUN_SUFFIX}" "layout_extensions_${RUN_SUFFIX}")
+PIDS=()
+
+cleanup() {
+    for pid in "${PIDS[@]:-}"; do
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    for db in "${DBS[@]}"; do
+        psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -q -c \
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${db}' AND pid <> pg_backend_pid()" \
+            >/dev/null 2>&1 || true
+        psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -q -c "DROP DATABASE IF EXISTS \"${db}\"" >/dev/null 2>&1 || true
+    done
+}
+trap cleanup EXIT
+
+for layout in public extensions; do
+    if [ "$layout" = public ]; then db=${DBS[0]}; else db=${DBS[1]}; fi
+    TARGET_URL=$(db_url "$db")
+    echo "══════ release binary / pg_trgm in ${layout} ══════"
+    psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE \"${db}\""
+
+    # Establish the extension layout before the binary starts. No schema or
+    # extension in the configured fixture database is touched.
+    if [ "$layout" = public ]; then
+        psql "$TARGET_URL" -v ON_ERROR_STOP=1 -q -c "CREATE EXTENSION pg_trgm SCHEMA public"
     else
-        psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
-            "CREATE SCHEMA extensions;
-             CREATE EXTENSION pg_trgm SCHEMA extensions" >/dev/null
+        psql "$TARGET_URL" -v ON_ERROR_STOP=1 -q -c \
+            "CREATE SCHEMA extensions; CREATE EXTENSION pg_trgm SCHEMA extensions"
     fi
-    EXT_SCHEMA=$(psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
+    EXT_BEFORE=$(psql "$TARGET_URL" -v ON_ERROR_STOP=1 -Atc \
         "SELECT n.nspname FROM pg_extension pe JOIN pg_namespace n ON n.oid=pe.extnamespace WHERE pe.extname='pg_trgm'")
-    echo "pg_trgm lives in: $EXT_SCHEMA"
+    expected=$layout
+    [ "$EXT_BEFORE" = "$expected" ] || {
+        echo "fixture layout mismatch: expected $expected, found $EXT_BEFORE" >&2
+        exit 1
+    }
 
-    # When proving a pre-fix artifact, perform the pre-step the fixed
-    # run_migrations does itself. With a fixed artifact this is a no-op
-    # the binary must do without us.
-    if [ -n "$PRE_MOVE" ] && [ "$EXT_SCHEMA" != "public" ]; then
-        echo "PRE_MOVE: moving pg_trgm into public (as the fixed run_migrations does)"
-        psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
-            "ALTER EXTENSION pg_trgm SET SCHEMA public" >/dev/null
-    fi
-
-    # Boot the RELEASE binary — this runs the migrations.
-    URL="postgres://star@localhost/${DB}?host=${SOCK}&port=${PORT}"
-    DATABASE_URL="$URL" STAR_JWT_SECRET=rehearsal-secret STAR_PORT=$HEALTH_PORT \
-        "$BIN" >/tmp/boot-$LAYOUT.log 2>&1 &
-    BOOT_PID=$!
-    ok=""
-    for _ in $(seq 1 60); do
-        if curl -fsS "http://127.0.0.1:$HEALTH_PORT/health" >/dev/null 2>&1; then ok=1; break; fi
+    port=$HEALTH_PORT
+    DATABASE_URL="$TARGET_URL" STAR_JWT_SECRET="$STAR_JWT_SECRET" STAR_PORT="$port" \
+        "$BIN" >"/tmp/rr-boot-${layout}-${RUN_SUFFIX}.log" 2>&1 &
+    pid=$!
+    PIDS+=("$pid")
+    ok=
+    for _ in $(seq 1 90); do
+        if curl -fsS "http://127.0.0.1:$port/health" >/dev/null 2>&1; then ok=1; break; fi
+        if ! kill -0 "$pid" 2>/dev/null; then break; fi
         sleep 1
     done
-    kill "$BOOT_PID" 2>/dev/null || true
-    wait "$BOOT_PID" 2>/dev/null || true
-    [ -n "$ok" ] || { echo "BOOT FAILED ($LAYOUT)"; cat /tmp/boot-$LAYOUT.log; exit 1; }
-    echo "binary booted, /health answered"
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    PIDS=()
+    [ -n "$ok" ] || {
+        echo "release binary boot failed ($layout)" >&2
+        cat "/tmp/rr-boot-${layout}-${RUN_SUFFIX}.log" >&2
+        exit 1
+    }
+    echo "release binary booted and /health answered"
 
-    TREE_COUNT=$(ls "$MIG_DIR" | wc -l)
-    LEDGER=$(psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
-        "SELECT count(*) FROM _sqlx_migrations")
-    NOT_OK=$(psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
-        "SELECT count(*) FROM _sqlx_migrations WHERE NOT success")
-    BAD_DIGEST=$(psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
-        "SELECT count(*) FROM _sqlx_migrations WHERE length(checksum) <> 48")
-    TRGM=$(psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
-        "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid \
-         WHERE c.relname LIKE 'index_gin_trgm_pseudonyms%' AND i.indisvalid")
-    EXT_NOW=$(psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
+    ROWS=$(psql "$TARGET_URL" -v ON_ERROR_STOP=1 -Atc \
+        "SELECT version || '|' || encode(checksum, 'hex') || '|' || success FROM _sqlx_migrations ORDER BY version")
+    RR_LEDGER_ROWS="$ROWS" python3 - "$MIG_DIR" <<'PY'
+import hashlib
+import os
+import pathlib
+import sys
+
+migrations = {}
+for path in pathlib.Path(sys.argv[1]).glob("*.sql"):
+    prefix = path.name.split("_", 1)[0]
+    if prefix.isdigit():
+        migrations[int(prefix)] = hashlib.sha384(path.read_bytes()).hexdigest()
+
+# stdin carries the live SQLx ledger rows; compare exact versions, checksums,
+# and success flags, not only the row count.
+rows = []
+for line in os.environ.get("RR_LEDGER_ROWS", "").splitlines():
+    if line.strip():
+        version, checksum, success = line.rstrip("\n").split("|", 2)
+        rows.append((int(version), checksum, success))
+expected_versions = sorted(migrations)
+actual_versions = [version for version, _, _ in rows]
+if actual_versions != expected_versions:
+    raise SystemExit(f"ledger versions differ: expected {len(expected_versions)} rows, got {actual_versions[:8]}…")
+for version, checksum, success in rows:
+    if success != "t":
+        raise SystemExit(f"migration {version} is marked unsuccessful")
+    if checksum != migrations[version]:
+        raise SystemExit(f"migration {version} checksum differs from the source tree")
+print(f"SQLx ledger: {len(rows)} exact versions, successful, SHA-384 checksums match")
+PY
+
+    EXT_AFTER=$(psql "$TARGET_URL" -v ON_ERROR_STOP=1 -Atc \
         "SELECT n.nspname FROM pg_extension pe JOIN pg_namespace n ON n.oid=pe.extnamespace WHERE pe.extname='pg_trgm'")
-    TABLES=$(psql -h "$SOCK" -p "$PORT" -U star -d "$DB" -Atc \
-        "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")
-
-    echo "ledger rows=$LEDGER (tree=$TREE_COUNT)  failed=0? $([ "$NOT_OK" = "0" ] && echo yes || echo NO)"
-    echo "bad digests=$BAD_DIGEST  valid trgm indexes=$TRGM  pg_trgm now in: $EXT_NOW  tables=$TABLES"
-    [ "$LEDGER" = "$TREE_COUNT" ] || { echo "LEDGER COUNT MISMATCH ($LAYOUT)"; exit 1; }
-    [ "$NOT_OK" = "0" ] || { echo "A FAILED MIGRATION IS RECORDED ($LAYOUT)"; exit 1; }
-    [ "$BAD_DIGEST" = "0" ] || { echo "BAD CHECKSUM DIGESTS ($LAYOUT)"; exit 1; }
-    [ "$TRGM" = "3" ] || { echo "TRGM INDEX COUNT WRONG ($LAYOUT): $TRGM"; exit 1; }
-    [ "$EXT_NOW" = "public" ] || { echo "PG_TRGM NOT IN PUBLIC AFTER BOOT ($LAYOUT): $EXT_NOW"; exit 1; }
-
-    echo "layout $LAYOUT: PASS"
-    psql_sock "DROP DATABASE ${DB}" >/dev/null
+    TRGM=$(psql "$TARGET_URL" -v ON_ERROR_STOP=1 -Atc \
+        "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname LIKE 'index_gin_trgm_pseudonyms%' AND i.indisvalid")
+    [ "$EXT_AFTER" = public ] || { echo "binary did not move pg_trgm to public: $EXT_AFTER" >&2; exit 1; }
+    [ "$TRGM" = 3 ] || { echo "expected 3 valid public trigram indexes, found $TRGM" >&2; exit 1; }
+    echo "pg_trgm moved to public; three valid trigram indexes present"
+    echo "layout $layout: PASS"
 done
 
-echo
-echo "BOTH LAYOUTS MIGRATED BY THE RELEASE BINARY — PASS"
+echo "BOTH EXTENSION LAYOUTS MIGRATED BY THE RELEASE BINARY — PASS"
