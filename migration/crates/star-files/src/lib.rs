@@ -1608,7 +1608,7 @@ pub(crate) async fn caller_can_view_hidden_files(
         // `manage_contents`/`read_as_admin` come from the folder's context
         // (`app/models/folder.rb:601,611-634`).
         "Folder" => match file.context_id {
-            Some(folder_id) => folder_grants_manage_contents(db, user_id, folder_id).await?,
+            Some(folder_id) => folder_grants_manage_contents(db, user_id, folder_id).await,
             None => Ok(false),
         },
         _ => Ok(false),
