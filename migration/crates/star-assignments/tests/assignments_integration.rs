@@ -1458,7 +1458,7 @@ async fn list_submissions_as_teacher_shows_user_info_newest_first() {
     }
     // The list is ordered by user id, whichever user that is.
     assert!(
-        arr[0]["user_id"] <= arr[1]["user_id"],
+        arr[0]["user_id"].as_i64() <= arr[1]["user_id"].as_i64(),
         "user-id order: {arr:?}"
     );
     // Canvas sends every submission field, null where it has nothing
