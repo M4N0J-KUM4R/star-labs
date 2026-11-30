@@ -380,12 +380,17 @@ pub async fn can(
 /// Canvas gates 45 permissions on an account condition
 /// (`config/initializers/permissions_registry.rb`); allowing what Canvas may
 /// deny is worse than refusing a route Canvas would have allowed, so the
-/// unresolved ones deny. The differentiation-tags family is resolved for
-/// real: its condition is the inheritable account setting
-/// `allow_assign_to_differentiation_tags`
-/// (`app/models/account.rb:459`), which Canvas asks "unlocked?"
-/// (`app/models/account.rb:603-609` — true when the value is set, or when
-/// no ancestor locked the default off).
+/// unresolved ones deny. The resolved families:
+///
+/// * the differentiation-tags setting (`app/models/account.rb:459`, asked
+///   "unlocked?" at `:603-609`);
+/// * the feature-flag gates — `manage_users_in_bulk` (root account's
+///   `horizon_bulk_api_permission`, `:2357-2363`), `view_analytics_hub`
+///   (`a.feature_enabled?(:analytics_hub)`, `:2109-2115`),
+///   `block_editor_template_editor` (two flags ANDed, `:2324-2334`) —
+///   resolved through `feature_enabled` below;
+/// * `manage_catalog` (`a.settings[:catalog_enabled]`, `:182-188`), where
+///   Ruby truthiness reads a bare settings value.
 async fn account_allows(
     db: &PgPool,
     context: &PermissionContext,
@@ -396,8 +401,127 @@ async fn account_allows(
             let (value, locked) = allow_assign_to_differentiation_tags(db, context).await?;
             Ok(value || !locked)
         }
+        "manage_users_in_bulk" => {
+            // The registry asks the *root* account's flag, not the account
+            // the permission is resolved on (`:2360`:
+            // `a.root_account.feature_enabled?`).
+            let Some(account_id) = context_account_id(db, context).await? else {
+                return Ok(false);
+            };
+            let chain = account_chain(db, account_id).await?;
+            let Some(root) = chain.first() else {
+                return Ok(false);
+            };
+            Ok(feature_enabled(db, root.id, "horizon_bulk_api_permission").await?)
+        }
+        "view_analytics_hub" => {
+            Ok(feature_enabled_for_context(db, context, "analytics_hub").await?)
+        }
+        "block_editor_template_editor" | "block_editor_global_template_editor" => Ok(
+            feature_enabled_for_context(db, context, "block_editor").await?
+                && feature_enabled_for_context(db, context, "block_template_editor").await?,
+        ),
+        "manage_catalog" => {
+            // `a.settings[:catalog_enabled]` with Ruby truthiness: only
+            // `false` (and a missing key) is false; any other JSON value
+            // read through `as_bool` defaults per the Ruby semantics.
+            let Some(account_id) = context_account_id(db, context).await? else {
+                return Ok(false);
+            };
+            let stored: Option<serde_json::Value> = sqlx::query_scalar(
+                "SELECT settings -> 'catalog_enabled' FROM accounts WHERE id = $1",
+            )
+            .bind(account_id)
+            .fetch_optional(db)
+            .await?;
+            Ok(match stored {
+                Some(serde_json::Value::Bool(value)) => value,
+                Some(_) => true,
+                None => false,
+            })
+        }
         _ => Ok(false),
     }
+}
+
+/// The account a permission context resolves on.
+async fn context_account_id(
+    db: &PgPool,
+    context: &PermissionContext,
+) -> Result<Option<i64>, ApiError> {
+    let account_id = match context {
+        PermissionContext::Account { account_id } => Some(*account_id),
+        PermissionContext::Course { course_id } => course_account_id(db, *course_id).await?,
+        PermissionContext::Group { group_id } => match group_course_id(db, *group_id).await? {
+            Some(course_id) => course_account_id(db, course_id).await?,
+            None => None,
+        },
+    };
+    Ok(account_id)
+}
+
+/// Canvas `FeatureFlags#feature_enabled?` for one account's own flag row
+/// (`lib/feature_flags.rb:26-33`): enabled when the state is `on` or
+/// `allowed_on` (`app/models/feature_flag.rb:54-56`); no row, or any other
+/// state (`off`, `allowed`), is off. The port's schema also carries the
+/// plain word `enabled` for an on flag (migration 0088's default is
+/// `disabled`, and the account routes read `state = 'enabled'`), so an
+/// `enabled` row is on too.
+///
+/// The chain walk that `lookup_feature_flag` does
+/// (`lib/feature_flags.rb:109-132`) — the most specific flag on the
+/// account chain wins, a locked (`on`/`off`) ancestor overrides a
+/// sub-account's `allowed` row — is what `feature_enabled_for_context`
+/// resolves below; this helper answers the one-row question for the root
+/// account the `manage_users_in_bulk` gate asks about.
+async fn feature_enabled(db: &PgPool, account_id: i64, feature: &str) -> Result<bool, ApiError> {
+    let state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM feature_flags \
+         WHERE context_type = 'Account' AND context_id = $1 AND feature = $2",
+    )
+    .bind(account_id)
+    .bind(feature)
+    .fetch_optional(db)
+    .await?;
+    Ok(matches!(
+        state.as_deref(),
+        Some("on") | Some("allowed_on") | Some("enabled")
+    ))
+}
+
+/// `feature_enabled?` resolved for the context's whole account chain, the
+/// way Canvas' `lookup_feature_flag` walks it: root-first, the most
+/// specific row decides, and a locked ancestor (`on`/`off`) forces its
+/// state on everything below it — a sub-account's `allowed` row cannot
+/// override an ancestor's locked row.
+async fn feature_enabled_for_context(
+    db: &PgPool,
+    context: &PermissionContext,
+    feature: &str,
+) -> Result<bool, ApiError> {
+    let Some(account_id) = context_account_id(db, context).await? else {
+        return Ok(false);
+    };
+    let chain = account_chain(db, account_id).await?;
+    for node in chain.iter().rev() {
+        let state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM feature_flags \
+             WHERE context_type = 'Account' AND context_id = $1 AND feature = $2",
+        )
+        .bind(node.id)
+        .bind(feature)
+        .fetch_optional(db)
+        .await?;
+        if let Some(state) = state {
+            // The most specific row decides. `on`/`allowed_on` (and the
+            // port's `enabled`) is on; `off`/`allowed`/`disabled` is not —
+            // `allowed` means "the default, which sub-accounts may
+            // override", and the definition default is off, so it reads
+            // off here.
+            return Ok(matches!(state.as_str(), "on" | "allowed_on" | "enabled"));
+        }
+    }
+    Ok(false)
 }
 
 /// Canvas' inheritable account setting `allow_assign_to_differentiation_tags`
