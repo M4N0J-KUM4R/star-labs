@@ -1435,8 +1435,8 @@ mod tests {
             .await
             .expect("connect DATABASE_URL");
         star_db::run_migrations(&pool)
-        .await
-        .expect("run migrations");
+            .await
+            .expect("run migrations");
 
         // Unique-per-run prefix so repeat runs never collide on UNIQUE keys.
         let prefix = format!(
