@@ -242,6 +242,11 @@ LISTING_PATHS = (
 )
 
 
+def is_strict_release_case(case: dict) -> bool:
+    request = case.get("request", {})
+    return request.get("method", "GET") == "GET" and request.get("path") == "/api/v1/courses"
+
+
 def is_listing_case(case: dict) -> bool:
     """True when the case is one of the read-only listing workflows.
 
@@ -271,7 +276,48 @@ def main(argv=None) -> int:
     parser.add_argument("--token", required=True, help="the replay bearer token")
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--out", type=Path, help="write a JSON verdict file")
+    parser.add_argument("--strict-release", action="store_true",
+                        help="require exactly GET /api/v1/courses and a live Rails URL/token; fail closed")
+    parser.add_argument("--rails-url", help="Rails staging base URL (strict release only)")
+    parser.add_argument("--rails-token", help="Rails staging bearer token (strict release only)")
     args = parser.parse_args(argv)
+
+    if args.strict_release:
+        if not args.rails_url or not args.rails_token:
+            parser.error("--strict-release requires --rails-url and --rails-token; Rails evidence is unavailable")
+        if args.case:
+            paths = [args.case]
+        else:
+            paths = sorted(args.cases.glob("*.toml"))
+        paths = [p for p in paths if p.exists() and
+                 load_case(p).get("request", {}).get("method", "GET") == "GET" and
+                 load_case(p).get("request", {}).get("path") == "/api/v1/courses"]
+        if len(paths) != 1:
+            parser.error("--strict-release requires exactly one recorded GET /api/v1/courses case")
+        case = load_case(paths[0])
+        release_verdicts = []
+        for label, url, token in (("Rust", args.url, args.token),
+                                  ("Rails", args.rails_url, args.rails_token)):
+            try:
+                status, headers, body = request_case(case, url, token, args.timeout)
+            except Exception as error:
+                print("%s evidence unavailable: %s" % (label, error), file=sys.stderr)
+                return 3
+            diffs = check_case(case, status, headers, body)
+            print("%s %s" % (label, "EQUIVALENT" if not diffs else "DIFFERS"))
+            release_verdicts.append({"backend": label, "case": case["name"],
+                                     "equivalent": not diffs, "differences": diffs[:12]})
+            for diff in diffs[:6]:
+                print("    " + diff)
+            if diffs:
+                if args.out:
+                    args.out.parent.mkdir(parents=True, exist_ok=True)
+                    args.out.write_text(json.dumps({"mode": "strict_release", "verdicts": release_verdicts}, indent=2) + "\n", encoding="utf-8")
+                return 2
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps({"mode": "strict_release", "verdicts": release_verdicts}, indent=2) + "\n", encoding="utf-8")
+        return 0
 
     paths = []
     if args.case:

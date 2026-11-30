@@ -29,10 +29,11 @@ replay uses, applied before timing instead of after.
 `courses-get-courses` is in the committed replay report's failing set, so
 the equivalence gate honestly reports DIFFERS on it; the CI job
 (`performance-evidence.yml`) treats that verdict as evidence — the replay
-gate owns the failure — while the gate's own negative controls
-(`test_equivalence_check.py`, 25 tests: every difference the checker
-polices is injected and proven caught) *do* gate, because a checker that
-cannot turn red is not a checker. The benchmark's measurement core is
+gate owns the failure — while the checker negative controls gate the checker itself. The default workflow
+labels timing as diagnostic only. An explicit `workflow_dispatch` strict-release
+run requires Rails staging URL/token secrets and checks the exact recorded
+`GET /api/v1/courses` answer against both Rails and Rust; missing evidence or
+either mismatch fails before timing. The benchmark's measurement core is
 gated the same way (`test_perf_bench.py`, 17 tests, plus a stub-upstream
 self-test of 23 checks covering correct-only counting, percentile math,
 backend attribution through `x-star-edge-backend` and every error
@@ -42,9 +43,4 @@ bucket).
 in CI, so no Rails/Rust comparison is claimed; the numbers the job
 publishes describe the Rust port serving the seeded replay database, and
 the summary records `rails_comparison: unverified` rather than letting the
-gap pass silently. The edge-overhead measurement builds the pilot edge
-([[decisions/pilot-rails-default-edge]]) from its own branch in a
-detached worktree and runs the same binary in `rails-default` mode with
-the listing enabled, so the difference against the baseline is the
-middleware's cost on the identical request — measured against their
-code, without modifying or merging it here.
+gap pass silently. No edge-overhead or Rails/Rust latency comparison is currently measured. Earlier runs used separate branch/binary builds and produced inconsistent directions while equivalence failed; those figures are not speed evidence. The only current timing is a Rust-only diagnostic on the seeded replay database.
