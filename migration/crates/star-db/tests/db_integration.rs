@@ -163,7 +163,7 @@ async fn run_migrations_works_on_a_single_connection_pool() {
     );
 
     // And the pool is usable afterwards — the connection came back.
-    let one: i64 = sqlx::query_scalar("SELECT 1")
+    let one: i32 = sqlx::query_scalar("SELECT 1")
         .fetch_one(&pool)
         .await
         .expect("pool must serve queries after run_migrations");
@@ -273,7 +273,7 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
              AND objid = $1 AND NOT granted LIMIT 1",
         )
         .bind(0x53544152i64)
-        .fetch_optional(&blocker)
+        .fetch_optional(&pool)
         .await
         .expect("look for the waiter");
         if let Some(p) = pid {
@@ -291,7 +291,7 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
     // returns Err instead of hanging.
     let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
         .bind(pid)
-        .fetch_one(&blocker)
+        .fetch_one(&pool)
         .await
         .expect("terminate the wrapper's backend");
     assert!(killed, "pg_terminate_backend must report success");
@@ -322,7 +322,7 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
 
     // The pool survived: its dead connection was discarded, and a fresh
     // acquire serves a query.
-    let one: i64 = sqlx::query_scalar("SELECT 1")
+    let one: i32 = sqlx::query_scalar("SELECT 1")
         .fetch_one(&pool)
         .await
         .expect("pool must serve queries after a failed run");
