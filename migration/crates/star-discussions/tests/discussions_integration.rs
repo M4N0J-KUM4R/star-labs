@@ -1768,6 +1768,14 @@ async fn rate_entry_accepts_zero_or_one_and_rejects_other_values() {
     )
     .await;
     let topic_id = topic["id"].as_i64().unwrap();
+    // Canvas' `:rate` right needs `allow_rating` on the topic (nil → false in
+    // `default_values`, app/models/discussion_topic.rb): this test exercises
+    // the rating value mechanics, so the topic is one that allows rating.
+    sqlx::query("UPDATE discussion_topics SET allow_rating = TRUE WHERE id = $1")
+        .bind(topic_id)
+        .execute(&pool)
+        .await
+        .expect("allow rating");
     let entry = create_entry_ok(
         &server,
         course,

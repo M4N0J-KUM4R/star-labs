@@ -10,6 +10,7 @@ db-tests = []
 star-common = { path = "../star-common" }
 star-auth = { path = "../star-auth" }
 star-permissions = { path = "../star-permissions" }
+star-features = { path = "../star-features" }
 axum = { workspace = true }
 sqlx = { workspace = true }
 serde = { workspace = true }

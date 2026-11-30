@@ -1329,9 +1329,20 @@ async fn delete_group(
         return Err(ApiError::NotFound);
     }
 
-    if !is_teacher_in_group(&state.db, auth.id, group_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
+    // Canvas `groups#destroy` asks the group's `:delete` right
+    // (`app/controllers/groups_controller.rb`), and the Group policy grants
+    // it through the context's `manage_groups_delete`
+    // (`app/models/group.rb:750`). The permission layer reads the role
+    // overrides, so an account that has turned the granular delete right
+    // off answers the same 403 Canvas answers — the recorded corpus's
+    // account has exactly that locked override.
+    star_permissions::check::require(
+        &state.db,
+        auth.id,
+        &star_permissions::PermissionContext::Group { group_id },
+        "manage_groups_delete",
+    )
+    .await?;
 
     let result = sqlx::query(
         "UPDATE groups SET workflow_state = 'deleted', updated_at = now() WHERE id = $1",
@@ -3018,6 +3029,22 @@ async fn import_category_users(
         return Err(ApiError::Forbidden);
     }
 
+    // Canvas `group_categories#import` (`group_categories_controller.rb:548`)
+    // refuses a protected category that is not the student-organized one
+    // with 401 and the plain `"status"` body — `protected?` is any present
+    // role besides "imported" (`app/models/group_category.rb:188`), and
+    // `student_organized?` is `role == "student_organized"`. The recorded
+    // corpus's category 1 carries `role = "StudentEnrollment"`, so it is
+    // protected and not student-organized: the import is refused.
+    if let Some(role) = category.role.as_deref() {
+        if role != "imported" && role != "student_organized" {
+            return Err(ApiError::canvas_json(
+                axum::http::StatusCode::UNAUTHORIZED,
+                serde_json::json!({ "status": "unauthorized" }),
+            ));
+        }
+    }
+
     let csv_str = String::from_utf8_lossy(&body);
     let lines = csv_str.lines().skip(1); // skip header
     let mut added = 0;
@@ -3332,24 +3359,54 @@ async fn bulk_manage_differentiation_tag(
 }
 
 /// POST /courses/{courseId}/group_categories/import_tags
-/// CSV import → returns a progress object. Stub: validates auth, checks account
-/// allow_assign_to_differentiation_tags, returns a minimal progress payload.
+/// CSV import → returns a progress object.
+///
+/// Canvas `group_categories#import_tags`
+/// (`app/controllers/group_categories_controller.rb:473`): the context
+/// (404), then the tag-add right (403 — the account must *unlock* the
+/// differentiation-tags family), then the account setting itself — a course
+/// whose account has not *enabled* `allow_assign_to_differentiation_tags`
+/// answers 401 `{"status":"unauthorized"}` even for a holder of the right,
+/// which is the answer the recorded corpus carries.
 async fn import_tags(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Auth: must be teacher/admin on the course.
-    if !check_teacher_or_admin_for_course(&state.db, auth.id, course_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
-
+    // Canvas `require_context` runs first (`before_action`), so a missing
+    // course is 404 before any permission is consulted.
     let course_exists: Option<(i32,)> = sqlx::query_as("SELECT 1 FROM courses WHERE id = $1")
         .bind(course_id)
         .fetch_optional(&state.db)
         .await?;
     if course_exists.is_none() {
         return Err(ApiError::NotFound);
+    }
+
+    // `check_group_authorization(:add, non_collaborative: true)` → the
+    // registry's `manage_tags_add`, whose `account_allows` is the setting's
+    // *unlocked* half — the permission layer resolves it.
+    star_permissions::check::require(
+        &state.db,
+        auth.id,
+        &star_permissions::PermissionContext::Course { course_id },
+        "manage_tags_add",
+    )
+    .await?;
+
+    // The enabled half of the setting: Canvas renders 401 with the plain
+    // `"status"` body for a disabled family
+    // (`group_categories_controller.rb:478-480`).
+    let (value, _locked) = star_permissions::check::allow_assign_to_differentiation_tags(
+        &state.db,
+        &star_permissions::PermissionContext::Course { course_id },
+    )
+    .await?;
+    if !value {
+        return Err(ApiError::canvas_json(
+            axum::http::StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "status": "unauthorized" }),
+        ));
     }
 
     // Return a minimal progress object (same shape as Canvas).
@@ -3406,17 +3463,39 @@ async fn export_tags(
     auth: AuthUser,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
-    // Auth.
-    if !check_teacher_or_admin_for_course(&state.db, auth.id, course_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
-
+    // Canvas `export_tags` (`group_categories_controller.rb:751`) mirrors
+    // `import_tags`: the context (404), then the tag-manage right (403),
+    // then the account setting — a disabled family answers 401 with the
+    // plain `"status"` body, which is what the recorded corpus carries.
     let course_exists: Option<(i32,)> = sqlx::query_as("SELECT 1 FROM courses WHERE id = $1")
         .bind(course_id)
         .fetch_optional(&state.db)
         .await?;
     if course_exists.is_none() {
         return Err(ApiError::NotFound);
+    }
+
+    // `check_group_authorization(:manage, non_collaborative: true)` →
+    // `manage_tags_manage` (the permission layer resolves its
+    // `account_allows` — the setting's *unlocked* half).
+    star_permissions::check::require(
+        &state.db,
+        auth.id,
+        &star_permissions::PermissionContext::Course { course_id },
+        "manage_tags_manage",
+    )
+    .await?;
+
+    let (value, _locked) = star_permissions::check::allow_assign_to_differentiation_tags(
+        &state.db,
+        &star_permissions::PermissionContext::Course { course_id },
+    )
+    .await?;
+    if !value {
+        return Err(ApiError::canvas_json(
+            axum::http::StatusCode::UNAUTHORIZED,
+            serde_json::json!({ "status": "unauthorized" }),
+        ));
     }
 
     // include_sis_id from params (not implemented in this stub — default false).

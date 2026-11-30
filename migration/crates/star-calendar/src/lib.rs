@@ -529,14 +529,23 @@ async fn delete_calendar_event(
     Path(id): Path<i64>,
     auth: AuthUser,
 ) -> Result<StatusCode, ApiError> {
-    // Fetch course_id for auth check
-    let row: Option<(Option<i64>,)> =
-        sqlx::query_as("SELECT course_id FROM calendar_events WHERE id = $1")
+    // Fetch course_id and lifecycle state for the auth checks
+    let row: Option<(Option<i64>, String)> =
+        sqlx::query_as("SELECT course_id, workflow_state FROM calendar_events WHERE id = $1")
             .bind(id)
             .fetch_optional(&state.db)
             .await?;
 
-    let (course_id,) = row.ok_or(ApiError::NotFound)?;
+    let (course_id, workflow_state) = row.ok_or(ApiError::NotFound)?;
+
+    // Canvas' `:delete` right requires `!deleted?` — the CalendarEvent
+    // policy's grant block (`app/models/calendar_event.rb`, `can :delete`)
+    // refuses an already-soft-deleted event, so `authorized_action` answers
+    // 403 with the standard unauthorized body. The recorded corpus's event 1
+    // was already deleted when the case ran, and Canvas denied it.
+    if workflow_state == "deleted" {
+        return Err(ApiError::Forbidden);
+    }
 
     // Check permission: course teacher/admin or admin
     if let Some(cid) = course_id {

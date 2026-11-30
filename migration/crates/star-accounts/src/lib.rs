@@ -1710,6 +1710,18 @@ async fn accessibility_issue_summary(
             Json(json!({ "error": "Not authorized to view accessibility data" })),
         ));
     }
+    // Canvas refuses the summary — 401 with the error body, even for an
+    // account admin — unless `Account#a11y_checker_account_statistics?`
+    // holds (`app/models/account.rb`): the site-admin feature plus one of
+    // the account a11y features, all default-off. The port has no Site Admin
+    // account, so the account's own `a11y_checker` flag decides, and a
+    // default account answers 401 — the recorded corpus's answer.
+    if !star_features::account_feature_enabled(&state.db, account_id, "a11y_checker").await? {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Not authorized to view accessibility data" })),
+        ));
+    }
 
     let term_id =
         param_value(&params, "enrollment_term_id").and_then(|value| value.parse::<i64>().ok());

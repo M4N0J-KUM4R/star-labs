@@ -1073,6 +1073,19 @@ async fn mark_entry_unread(
 /// Canvas coerces a missing `rating` via `params[:rating].to_i`, so an absent
 /// argument behaves like `rating=0`; anything outside 0/1 is a 400 with
 /// `{"message":"Invalid rating given"}`.
+///
+/// The topic must allow rating at all: Canvas' `:rate` right resolves
+/// through the topic's `allow_rating` toggle (default false), and the
+/// recorded corpus's topic answers 403 with Canvas' unauthorized body.
+async fn topic_allows_rating(pool: &PgPool, topic_id: i64) -> Result<bool, ApiError> {
+    let allow: Option<(bool,)> =
+        sqlx::query_as("SELECT allow_rating FROM discussion_topics WHERE id = $1")
+            .bind(topic_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(allow.is_some_and(|(allow,)| allow))
+}
+
 #[allow(clippy::result_large_err)]
 async fn rate_entry(
     State(state): State<AppState>,
@@ -1103,6 +1116,16 @@ async fn rate_entry(
             Json(serde_json::json!({ "message": "Invalid rating given" })),
         )
             .into_response());
+    }
+
+    // Canvas `authorized_action(@entry, user, :rate)`
+    // (`discussion_topics_api_controller.rb:1067`) — the topic's
+    // `allow_rating` toggle decides, and it defaults to false.
+    if !topic_allows_rating(&state.db, topic_id)
+        .await
+        .map_err(|e| e.into_response())?
+    {
+        return Err(ApiError::Forbidden.into_response());
     }
 
     sqlx::query(
@@ -2565,6 +2588,15 @@ async fn group_rate_entry(
             .into_response());
     }
 
+    // Same `:rate` right as the course route: the topic's `allow_rating`
+    // toggle decides, and it defaults to false.
+    if !topic_allows_rating(&state.db, topic_id)
+        .await
+        .map_err(|e| e.into_response())?
+    {
+        return Err(ApiError::Forbidden.into_response());
+    }
+
     sqlx::query(
         r#"
         INSERT INTO discussion_entry_ratings (entry_id, user_id, rating)
@@ -3101,10 +3133,19 @@ async fn course_disable_summary(
     Path((course_id, topic_id)): Path<(i64, i64)>,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
+    // Canvas `disable_summary` (`discussion_topics_api_controller.rb:258`)
+    // resolves the topic first (`get_topic`, 404), then asks
+    // `user_can_summarize?` — the course's `discussion_summary` feature AND
+    // an instructor. The feature is `root_opt_in` and off by default, so a
+    // course without it answers 403 for everyone, instructor included,
+    // which is the answer the recorded corpus carries.
+    ensure_course_topic(&state.db, course_id, topic_id).await?;
+    if !star_features::course_feature_enabled(&state.db, course_id, "discussion_summary").await? {
+        return Err(ApiError::Forbidden);
+    }
     if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    ensure_course_topic(&state.db, course_id, topic_id).await?;
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -3261,6 +3302,17 @@ async fn check_ctx_insight_access(
     auth: &AuthUser,
 ) -> Result<(), ApiError> {
     ensure_ctx_topic(&state.db, ctx, topic_id).await?;
+    // Canvas `user_can_access_insights?` (`app/models/discussion_topic.rb:1571`)
+    // asks the course's `discussion_insights` feature first: a course
+    // without the feature (the `hidden` default — the recorded corpus's
+    // course) answers 403 for everyone, instructor included.
+    if let TopicContext::Course(course_id) = ctx {
+        if !star_features::course_feature_enabled(&state.db, course_id, "discussion_insights")
+            .await?
+        {
+            return Err(ApiError::Forbidden);
+        }
+    }
     if !check_ctx_read_access(&state.db, ctx, auth).await? {
         return Err(ApiError::Forbidden);
     }
