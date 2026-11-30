@@ -1183,11 +1183,20 @@ async fn list_course_files(
         .fetch_all(&state.db)
         .await?
     } else {
+        // Canvas' unscoped course listing is the course's polymorphic
+        // attachments association — `context.attachments.not_deleted`
+        // (`app/models/attachments/scoped_to_user.rb:31-33`,
+        // `app/controllers/files_controller.rb:361`) — so an attachment whose
+        // Canvas context is not this Course (the oracle's folder-context
+        // file, for instance) is invisible here no matter what course the
+        // port's row names. The port's own writes leave context_type NULL,
+        // which is the course-file default.
         sqlx::query_as::<_, FileRow>(
             r#"
             SELECT id, course_id, folder, folder_id, filename, display_name, content_type, size, created_at, updated_at
             FROM files
             WHERE course_id = $1
+              AND (context_type IS NULL OR context_type = 'Course')
             ORDER BY created_at DESC
             LIMIT $2 OFFSET $3
             "#,
@@ -1929,7 +1938,8 @@ async fn get_course_file(
     }
 
     let sql = format!(
-        "{ATTACHMENT_SELECT} WHERE f.id = $1 AND f.course_id = $2 AND f.workflow_state <> 'deleted'"
+        "{ATTACHMENT_SELECT} WHERE f.id = $1 AND f.course_id = $2 AND f.workflow_state <> 'deleted' \
+         AND (f.context_type IS NULL OR f.context_type = 'Course')"
     );
     let file = sqlx::query_as::<_, AttachmentRow>(&sql)
         .bind(file_id)

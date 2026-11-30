@@ -4,8 +4,12 @@ tags: [trap, permissions, files]
 # Trap: uploader identity is not file-delete authorization
 
 **Status: FIXED for `DELETE /files/{id}`** (`star-files` delete policy now
-runs through the shared evaluator). The read path (`GET /files/{id}`) still
-answers from a bespoke enrollment check — see the end of this note.
+runs through the shared evaluator), and for the course listing and the
+course-scoped show, which Canvas scopes through the same polymorphic
+context association (`context.attachments`, `scoped_to_user.rb:31-33`) —
+a folder-context file is invisible to both. The unscoped read paths
+(`GET /files/{id}`) still answer from a bespoke enrollment check — see the
+end of this note.
 
 **Symptom.** The recorded case `files-delete-files`
 (`migration/rust/app-cases/http/files-delete-files.toml`): Canvas answered
