@@ -21,8 +21,8 @@ verdict, not a passing one.
 | Canvas capabilities (controllers with API routes) | 222 |
 | Capabilities with a recorded answer | 28 |
 | Capabilities with no recorded answer | 194 |
-| Recorded cases the port reproduces | 175 |
-| Recorded cases the port does not reproduce | 261 |
+| Recorded cases the port reproduces | 176 |
+| Recorded cases the port does not reproduce | 260 |
 | Recorded cases not attributed to a capability | 24 |
 
 ## Every capability
@@ -102,7 +102,7 @@ verdict, not a passing one.
 | external_tools | app/controllers/external_tools_controller.rb | star-lti | 25 | 25 | 6 | 19 | differs — header cache-control (missing key) ×7, header content-type (missing key) ×6 |
 | favorites | app/controllers/favorites_controller.rb | star-dashboard, star-users | 8 | 0 | 0 | 0 | not covered by the corpus |
 | feature_flags | app/controllers/feature_flags_controller.rb | star-features | 17 | 0 | 0 | 0 | not covered by the corpus |
-| files | app/controllers/files_controller.rb | star-files, star-groups, star-ui, star-users | 26 | 26 | 8 | 18 | differs — header cache-control (missing key) ×7, body ×3 |
+| files | app/controllers/files_controller.rb | star-files, star-groups, star-ui, star-users | 26 | 26 | 9 | 17 | differs — header cache-control (missing key) ×7, body ×3 |
 | folders | app/controllers/folders_controller.rb | star-files | 34 | 35 | 5 | 30 | differs — header cache-control ×11, body ×10 |
 | grade_change_audit_api | app/controllers/grade_change_audit_api_controller.rb | star-audit | 12 | 0 | 0 | 0 | not covered by the corpus |
 | gradebook_filters_api | app/controllers/gradebook_filters_api_controller.rb | star-courses | 5 | 0 | 0 | 0 | not covered by the corpus |
