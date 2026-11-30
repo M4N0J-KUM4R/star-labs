@@ -604,25 +604,22 @@ async fn list_as_enrolled_teacher_sees_only_their_non_deleted_courses() {
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
 
-    // Six live courses for this run (created through the API as the teacher,
-    // which also auto-enrolls the creator), plus one soft-deleted course.
-    // Six guarantees page 2 (per_page=2) is full regardless of what other
-    // suites leave in the shared database.
-    let list_account = seed_account(&pool, &prefix, "ListAccount").await;
+    // Seed six live enrollments plus one deleted course with an enrollment.
+    // Course-creation authorization is independent of listing visibility.
     for name in ["ListA", "ListB", "ListC", "ListD", "ListE", "ListF"] {
-        let resp = server
-            .post(&format!("/accounts/{list_account}/courses"))
-            .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-            .json(&json!({ "name": name, "course_code": format!("{prefix}-{name}") }))
-            .await;
-        assert_eq!(resp.status_code(), 201, "seed course: {}", resp.text());
+        let course = seed_course(&pool, &prefix, name).await;
+        seed_course_teacher(&pool, teacher, course).await;
     }
     let deleted_course = seed_course(&pool, &prefix, "ListDeleted").await;
+    seed_course_teacher(&pool, teacher, deleted_course).await;
     sqlx::query("UPDATE courses SET workflow_state = 'deleted' WHERE id = $1")
         .bind(deleted_course)
         .execute(&pool)
         .await
         .unwrap();
+
+    let unrelated_admin = list_courses(&server, &auth(admin, "admin"), "").await;
+    assert!(our_courses(&unrelated_admin, &prefix).is_empty());
 
     let body = list_courses(&server, &auth(teacher, "teacher"), "").await;
     let all = body.as_array().expect(
@@ -751,10 +748,23 @@ async fn course_list_emits_sis_fields_only_for_canvas_sis_permissions() {
         return;
     };
 
-    let site_admin = seed_user(&pool, &prefix, "SiteAdmin", "admin").await;
+    let account_admin = seed_user(&pool, &prefix, "SisAccountAdmin", "teacher").await;
     let student = seed_user(&pool, &prefix, "SisStudent", "student").await;
+    let account = seed_account(&pool, &prefix, "SisRoot").await;
     let course = seed_course(&pool, &prefix, "SisFields").await;
-    seed_course_teacher(&pool, site_admin, course).await;
+    sqlx::query("UPDATE courses SET account_id = $1, root_account_id = $1 WHERE id = $2")
+        .bind(account)
+        .bind(course)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO account_users (account_id, user_id, role) VALUES ($1, $2, 'admin')")
+        .bind(account)
+        .bind(account_admin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_course_teacher(&pool, account_admin, course).await;
     seed_enrollment(&pool, student, course, "student").await;
     sqlx::query(
         "UPDATE courses SET sis_source_id = 'SIS-COURSE', sis_batch_id = 42, integration_id = 'INT-COURSE' WHERE id = $1",
@@ -764,11 +774,11 @@ async fn course_list_emits_sis_fields_only_for_canvas_sis_permissions() {
     .await
     .unwrap();
 
-    let admin_body = list_courses(&server, &auth(site_admin, "admin"), "").await;
+    let admin_body = list_courses(&server, &auth(account_admin, "teacher"), "").await;
     let admin_course = our_courses(&admin_body, &prefix)
         .into_iter()
         .next()
-        .expect("site admin's enrolled course");
+        .expect("root-account admin's enrolled course");
     assert_eq!(admin_course["sis_course_id"], "SIS-COURSE");
     assert_eq!(admin_course["sis_import_id"], 42);
     assert_eq!(admin_course["integration_id"], "INT-COURSE");
