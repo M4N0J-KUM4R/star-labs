@@ -268,7 +268,7 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
         )
         .await;
         // The waiter's lock request shows as not-granted with our key.
-        let pid: Option<i64> = sqlx::query_scalar(
+        let pid: Option<i32> = sqlx::query_scalar(
             "SELECT pid FROM pg_locks WHERE locktype = 'advisory' \
              AND objid = $1 AND NOT granted LIMIT 1",
         )
@@ -290,7 +290,7 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
     // the server drops session locks automatically), and the wrapper
     // returns Err instead of hanging.
     let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
-        .bind(pid)
+        .bind(i64::from(pid))
         .fetch_one(&pool)
         .await
         .expect("terminate the wrapper's backend");
