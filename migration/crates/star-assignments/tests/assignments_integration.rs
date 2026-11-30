@@ -1444,10 +1444,7 @@ async fn list_submissions_as_teacher_shows_user_info_newest_first() {
     // are not submission fields). Parallel tests mean the two users' ids
     // have no guaranteed relative order, so each row is matched to its
     // owner rather than assumed positionally.
-    for (user, body) in [
-        (f.student, "first student answer"),
-        (second, "second student answer"),
-    ] {
+    for (user, body) in [(f.student, "first student answer"), (second, "second student answer")] {
         let row = arr
             .iter()
             .find(|s| s["user_id"] == user)
