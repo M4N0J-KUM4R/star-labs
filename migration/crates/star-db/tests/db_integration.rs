@@ -259,7 +259,7 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
     // drive it as a local future on this task instead, polling pg_locks
     // between awaits through tokio::select!.
     let mut wrapper = Box::pin(run_migrations(&pool));
-    let mut waiter_pid: Option<i64> = None;
+    let mut waiter_pid: Option<i32> = None;
     for _ in 0..50 {
         // Poll the wrapper a little, then look for the waiter.
         let _ = tokio::time::timeout(
