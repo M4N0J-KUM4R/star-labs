@@ -10,12 +10,17 @@
 //! - the bulk user routes answer a Canvas progress object and the restore
 //!   route only works on the root account;
 //! - the quiz IP filters come from `account.settings[:ip_filters]`;
-//! - the accessibility summary answers 401 — not 403 — for a caller that may
-//!   not see the accessibility tab;
 //! - the user scoped notification aliases are 404 for another user;
 //! - the career routes need a career affiliated root account;
 //! - the error report route is public and the honeypot field answers 400 with
 //!   an empty body.
+//!
+//! The accessibility-summary tests live apart in
+//! `accessibility_summary_integration.rs`: their feature flags target that
+//! file's dedicated accounts, and the test-isolation guard (issue #75)
+//! rejects a file that both writes `feature_flags` rows and looks up the
+//! globally-first root account — the lookups this file's environment,
+//! restore and career tests genuinely need (`@domain_root_account`).
 //!
 //! Fleet rule: dedicated users, accounts and courses per test, every seeded
 //! row is cleaned up. Skipped cleanly when DATABASE_URL is unset.
@@ -132,20 +137,6 @@ async fn seed_enrollment(pool: &PgPool, user_id: i64, course_id: i64, role: &str
     .expect("seed enrollment");
 }
 
-/// A plain member of the account (no admin right).
-async fn seed_account_member(pool: &PgPool, account_id: i64, user_id: i64) {
-    sqlx::query(
-        "INSERT INTO account_users (account_id, user_id, role, workflow_state) \
-         VALUES ($1, $2, 'member', 'active') \
-         ON CONFLICT (account_id, user_id) DO NOTHING",
-    )
-    .bind(account_id)
-    .bind(user_id)
-    .execute(pool)
-    .await
-    .expect("seed account member");
-}
-
 async fn seed_account_admin(pool: &PgPool, account_id: i64, user_id: i64) {
     sqlx::query(
         "INSERT INTO account_users (account_id, user_id, role, workflow_state) \
@@ -211,13 +202,6 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     .execute(pool)
     .await;
     let _ = sqlx::query(
-        "DELETE FROM accessibility_course_statistics WHERE course_id IN \
-           (SELECT id FROM courses WHERE course_code LIKE $1)",
-    )
-    .bind(format!("{prefix}%"))
-    .execute(pool)
-    .await;
-    let _ = sqlx::query(
         "DELETE FROM enrollments WHERE course_id IN \
            (SELECT id FROM courses WHERE course_code LIKE $1)",
     )
@@ -226,13 +210,6 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     .await;
     let _ = sqlx::query(
         "DELETE FROM account_users WHERE account_id IN \
-           (SELECT id FROM accounts WHERE name LIKE $1)",
-    )
-    .bind(format!("{prefix}%"))
-    .execute(pool)
-    .await;
-    let _ = sqlx::query(
-        "DELETE FROM feature_flags WHERE context_type = 'Account' AND context_id IN \
            (SELECT id FROM accounts WHERE name LIKE $1)",
     )
     .bind(format!("{prefix}%"))
@@ -254,6 +231,7 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
 
 #[tokio::test]
 async fn the_environment_route_answers_the_root_account_settings() {
+    let _settings = ROOT_SETTINGS.lock().await;
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -262,10 +240,11 @@ async fn the_environment_route_answers_the_root_account_settings() {
 
     // The root account carries the public settings. The route (like Canvas
     // `AccountsController#environment` -> `cached_js_env_root_account_settings`)
-    // reads ONE domain root account, so seed and restore that single account
-    // only — touching every `parent_account_id IS NULL` account would clobber
+    // reads ONE domain root account, so the test seeds and restores that
+    // single account only — writing every parent-less account would clobber
     // the settings of the accounts other tests in this binary create in
-    // parallel (they are parent-less too).
+    // parallel (they are parent-less too). The lock serializes this seed and
+    // the career test's own root settings swap.
     let (root_account_id, original): (i64, Value) = sqlx::query_as(
         "SELECT id, settings FROM accounts WHERE parent_account_id IS NULL ORDER BY id ASC LIMIT 1",
     )
@@ -505,66 +484,6 @@ async fn the_quiz_ip_filters_come_from_the_account_settings() {
 }
 
 #[tokio::test]
-async fn the_accessibility_summary_counts_the_course_statistics() {
-    let Some((server, pool, prefix)) = setup().await else {
-        println!("SKIP: DATABASE_URL not set");
-        return;
-    };
-    let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
-    let student = seed_user(&pool, &prefix, "Student", "student").await;
-    let account = seed_account(&pool, &format!("{prefix}-Account"), None).await;
-    seed_account_admin(&pool, account, admin).await;
-    // Canvas answers the summary only for an account whose a11y checker is
-    // enabled (`Account#a11y_checker_account_statistics?` — default off); the
-    // test's authorizing account turns the checker on.
-    sqlx::query(
-        "INSERT INTO feature_flags (context_type, context_id, feature, display_name, state) \
-         VALUES ('Account', $1, 'a11y_checker', 'Accessibility Checker Account EAP enabler', 'on')",
-    )
-    .bind(account)
-    .execute(&pool)
-    .await
-    .expect("seed the a11y feature flag");
-    let course = seed_course(&pool, &prefix, "Course", account).await;
-    seed_enrollment(&pool, student, course, "student").await;
-    sqlx::query(
-        "INSERT INTO accessibility_course_statistics \
-         (course_id, active_issue_count, resolved_issue_count) VALUES ($1, 4, 2)",
-    )
-    .bind(course)
-    .execute(&pool)
-    .await
-    .expect("seed the course statistics");
-
-    let resp = server
-        .get(&format!("/accounts/{account}/accessibility_issue_summary"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
-        .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let body: Value = resp.json();
-    assert_eq!(body["active"], 4);
-    assert_eq!(body["resolved"], 2);
-
-    // A caller without the read right on the account is a 403.
-    let resp = server
-        .get(&format!("/accounts/{account}/accessibility_issue_summary"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
-        .await;
-    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
-
-    // Canvas answers 401 — not 403 — for a caller that may read the account
-    // but may not see the accessibility tab.
-    seed_account_member(&pool, account, student).await;
-    let resp = server
-        .get(&format!("/accounts/{account}/accessibility_issue_summary"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
-        .await;
-    assert_eq!(resp.status_code(), 401, "body: {}", resp.text());
-
-    cleanup(&pool, &prefix).await;
-}
-
-#[tokio::test]
 async fn the_user_scoped_notification_aliases_are_scoped_to_the_caller() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
@@ -648,9 +567,13 @@ async fn the_career_routes_follow_the_root_account_flag() {
 
     // The career flag lives on the root account, so the test starts from a
     // root account without it: a run that failed half way through would
-    // otherwise leave the flag on for the next one. The original settings
-    // are restored at the end of the test.
-    sqlx::query("UPDATE accounts SET settings = '{}'::jsonb WHERE parent_account_id IS NULL")
+    // otherwise leave the flag on for the next one. The wipe targets the one
+    // root account the test restores at the end — writing every parent-less
+    // account would clobber the settings of the accounts other tests in this
+    // binary seed in parallel (they are parent-less too). The original
+    // settings are restored at the end of the test.
+    sqlx::query("UPDATE accounts SET settings = '{}'::jsonb WHERE id = $1")
+        .bind(root_account)
         .execute(&pool)
         .await
         .expect("clear the root account settings");
