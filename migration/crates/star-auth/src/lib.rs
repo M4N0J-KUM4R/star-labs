@@ -3371,8 +3371,7 @@ mod tests {
             .connect(&database_url)
             .await
             .expect("connect to DATABASE_URL");
-        star_db::MIGRATOR
-            .run(&db)
+        star_db::run_migrations(&db)
             .await
             .expect("run star-lms database migrations");
         Some(AppState {

@@ -13,7 +13,7 @@
 //!   repeatedly and in parallel with the other crates' DB tests.
 
 use sqlx::PgPool;
-use star_db::MIGRATOR;
+use star_db::{run_migrations, MIGRATOR};
 
 // ---------------------------------------------------------------------------
 // Test harness
@@ -81,6 +81,45 @@ async fn migrator_runs_cleanly_and_is_idempotent() {
     assert!(
         applied > 0,
         "expected at least one row in _sqlx_migrations, got {applied}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The advisory-lock wrapper the boot path and the integration harnesses use
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn run_migrations_takes_and_releases_the_advisory_lock() {
+    let Some(pool) = db_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    // The wrapper must succeed against the shared, already-migrated DB
+    // (the idempotent no-op path) — the 42P07 shard race is invisible
+    // here, but a failure to take or release the lock is not.
+    run_migrations(&pool)
+        .await
+        .expect("run_migrations must succeed on the shared DB");
+
+    // The session lock must be released: a second immediate run succeeds
+    // (pg_advisory_lock would block forever if the unlock failed, and the
+    // test would time out, not error).
+    run_migrations(&pool)
+        .await
+        .expect("run_migrations must be repeatable (lock released)");
+
+    // No lock is left behind on the server for our key.
+    let locked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = $1)",
+    )
+    .bind(0x53544152i64)
+    .fetch_one(&pool)
+    .await
+    .expect("check pg_locks");
+    assert!(
+        !locked,
+        "pg_advisory_unlock must have released the migration lock"
     );
 }
 

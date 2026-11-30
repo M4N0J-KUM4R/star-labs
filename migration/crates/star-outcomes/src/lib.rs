@@ -2600,7 +2600,7 @@ mod tests {
             .connect(&database_url)
             .await
             .expect("connect DATABASE_URL");
-        star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+        star_db::run_migrations(&pool).await.expect("run migrations");
 
         let prefix = format!(
             "outcomes-authz-{}-{}",
@@ -2770,7 +2770,7 @@ mod tests {
             .connect(&database_url)
             .await
             .expect("connect DATABASE_URL");
-        star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+        star_db::run_migrations(&pool).await.expect("run migrations");
         Some(pool)
     }
 

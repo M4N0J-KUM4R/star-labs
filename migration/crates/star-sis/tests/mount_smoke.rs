@@ -22,7 +22,7 @@ async fn setup() -> Option<TestServer> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool).await.expect("run migrations");
 
     let state = AppState {
         db: pool,

@@ -55,7 +55,7 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool).await.expect("run migrations");
 
     // The course_reports table comes from migration 0241; skip until it
     // landed.
