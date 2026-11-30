@@ -63,9 +63,15 @@ set: one variable and a restart, not a redeploy.
 mode: a deployment's health check must not depend on the upstream it is being
 cut over from.
 
-## The staging configuration
+## The staging configuration (star-http as the edge)
 
-The pilot staging deployment sets:
+This is the single-binary staging posture: star-http itself is the edge,
+and `rails_default_edge_check.py` (CI) proves it. The pilot deployment
+with the switch that survives star-http being down is the front edge in
+the next section — the two are alternatives, not layers: run one or the
+other, never both, or two deciders decide.
+
+The single-binary pilot sets:
 
 ```sh
 STAR_EDGE_MODE=rails-default
@@ -82,6 +88,80 @@ the `x-star-edge-backend` header: `rust` when the port answered, `canvas`
 when the Rails instance behind `STAR_CANVAS_ORIGIN` answered:
 
     curl -sD - -o /dev/null "$EDGE_URL/api/v1/courses" | grep -i x-star-edge-backend
+
+## The staging front edge: the switch outside star-http
+
+The single-binary pilot above routes correctly while star-http is up —
+but its switch lives inside the binary. If star-http cannot start, or its
+PostgreSQL is unavailable, there is no process left to route anything
+anywhere: the site is dark, and the rollback cannot be served.
+
+The front edge (`infra/star-edge/`) moves the decision in front of the
+binary. nginx answers every request with Rails unless the pair is enabled
+in the allowlist file, and the rollback is a file plus a reload — nothing
+star-http owns, so it works exactly when star-http cannot be restarted.
+This is the staging pilot configuration.
+
+| the request | who answers it |
+|---|---|
+| the enabled pairs in `enabled.map` (one pilot GET) | star-http |
+| everything else, `/health` aside | Rails |
+
+star-http behind the front edge runs in its historical posture: no
+`STAR_EDGE_MODE`, no `STAR_CANVAS_ORIGIN` — none of the variables above.
+The front edge is the only decider, and a pair enabled on the edge by
+mistake answers star-http's own 404, visibly, never silently from Rails.
+A request routed to star-http is never retried on Rails: if star-http
+cannot answer, the edge answers its own 502 — and a write never reaches
+star-http at all, because the method is part of the pair.
+
+### The files
+
+staging: `/etc/star-edge/`, the unit is `star-edge.service`, the edge
+listens on 8081, Rails stays on 3000 and star-http on 8080 behind it.
+
+| file | what it is |
+|---|---|
+| `nginx.conf` | the routing: Rails by default, the enabled pairs to star-http, `/health` the edge's own |
+| `enabled.map` | the allowlist the edge reloads from; one entry per pair; ships with the one pilot GET; **empty = Rails answers everything** |
+| `star-edge-rollback.sh` | the tested switch (below) |
+| `star-edge.service` | the systemd unit: the edge runs as the `nginx` user, needs neither star-http nor its database |
+
+Install: `dnf install nginx`, copy the four files, `systemctl enable
+--now star-edge`. Enabling a pair is editing `enabled.map` (or a regex
+entry for a `{seg}` wildcard, see the file) and `systemctl reload
+star-edge`; write pairs stay on Rails.
+
+### The tested switch
+
+```sh
+sudo /etc/star-edge/star-edge-rollback.sh
+```
+
+One command, run while star-http is down — that is what it is for. It
+empties `enabled.map` and reloads the edge (the unit's `ExecReload` is
+the same nginx reload the script runs without systemd). An empty
+allowlist is the default posture, so after the switch Rails answers
+everything, the enabled pair included, without star-http being up at
+all. Re-enable a pair by restoring its line in `enabled.map` and
+reloading. `star_edge_check.py` (CI, "Canvas parity replay") drives this
+script as shipped and proves the sequence: the enabled GET reaches
+star-http; star-http stops, and a restart whose PostgreSQL is
+unavailable never comes up; the switch sends the same URL to Rails
+**while star-http is still down**; and a write on the same path never
+reaches star-http.
+
+### How to tell which backend answered
+
+Every routed answer carries the `x-star-edge-backend` header — the same
+header the single-binary pilot uses: `rust` when star-http answered,
+`canvas` when Rails did. It is stamped with `always`, so Canvas' 401 and
+404 answers carry it too. Two answers carry no stamp because nothing was
+routed: the edge's own `/health`, and the edge's own 502 — whose stamp
+names the backend the edge *chose* while the status says it never
+answered.
+
+    curl -sD - -o /dev/null http://staging:8081/api/v1/courses | grep -i x-star-edge-backend
 
 ## The environment
 
@@ -101,22 +181,31 @@ that already has the data: nothing is dropped, renumbered or rewritten.
 
 ## The steps
 
-1. **Deploy the pilot edge on.** `STAR_EDGE_MODE=rails-default`,
-   `STAR_CANVAS_ORIGIN` pointed at the running Canvas, the allowlist empty.
-   Canvas answers every request; the port answers nothing but `/health`; the
-   port is now the edge, and no traffic moved.
+1. **Deploy the pilot edge on.** In staging, the front edge: install the
+   `infra/star-edge/` files behind the running Canvas, with the allowlist
+   shipping its one pilot GET or emptied to start 100% Rails. The
+   single-binary posture is the alternative for a deployment that cannot
+   put a process in front: `STAR_EDGE_MODE=rails-default`,
+   `STAR_CANVAS_ORIGIN` pointed at the running Canvas, the allowlist
+   empty. Either way Canvas answers every request and no traffic moved —
+   but only the front edge's switch answers while star-http is down.
 2. **Watch the corpus.** `migration/rust/app-cases/` holds Canvas' recorded
    answers (status, headers, body) for 460 cases. The replay in CI
    (`rust-anything app replay`) diffs the port's answers against them and
    fails when a case that passed regresses.
 3. **Enable a pair.** A route moves onto the port when its family passes the
-   corpus: add its `METHOD /path` pair to `STAR_EDGE_RUST_ROUTES` and
-   restart. Remove the entry and restart to hand the pair back. The
-   scoreboard (`tools/parity/parity.py report`) says how many of Canvas'
+   corpus. On the front edge: add the `METHOD /path` entry to `enabled.map`
+   and reload the edge. Single-binary: add the pair to
+   `STAR_EDGE_RUST_ROUTES` and restart. Remove the entry (and reload or
+   restart) to hand the pair back. The scoreboard
+   (`tools/parity/parity.py report`) says how many of Canvas'
    routes the port owns.
-4. **Roll back** one pair by removing its entry, or everything at once with
-   `STAR_EDGE_MODE=rails-all`. No redeploy, no data change. Unsetting
-   `STAR_CANVAS_ORIGIN` does **not** roll back — see the pilot edge above.
+4. **Roll back** one pair by removing its entry, or everything at once. On
+   the front edge: `star-edge-rollback.sh` — it needs nothing from
+   star-http, which is the point. Single-binary: `STAR_EDGE_MODE=rails-all`
+   with the origin set — a switch that needs star-http restarted. Unsetting
+   `STAR_CANVAS_ORIGIN` does **not** roll back in either posture — see the
+   pilot edge above.
 
 ## What the corpus does not cover
 

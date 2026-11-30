@@ -41,5 +41,23 @@ disables forwarding, and every request the policy decided for Rails fails
 503 naming the variable until the origin is set again. The runbook
 (`docs/production-cutover.md`) carries the staging configuration.
 
+**What moved outside (2026-11-30).** A switch inside the binary cannot be
+served when the binary cannot start — if star-http's PostgreSQL is
+unavailable there is no process left to route anything anywhere. The
+staging front edge (`infra/star-edge/`) moves the same decision in front
+of the binary: nginx answers with Rails by default, the enabled pairs go
+to star-http, and the rollback is `star-edge-rollback.sh` — empty the
+allowlist file, reload the edge — which touches nothing star-http owns,
+so it works exactly while star-http is down. `star-http` behind the front
+edge runs in its historical posture (no edge env): the front edge is the
+only decider, and a mis-enabled pair answers the port's own 404, visibly.
+`tools/parity/star_edge_check.py` proves the five claims, including the
+one the layer exists for: after the shipped switch runs, the same URL
+reaches Rails **while star-http is still down**. The identification
+header is the same on both edges; see
+[[traps/nginx-add-header-success-codes]] and
+[[traps/nginx-compiled-temp-paths]] for what the front edge's
+configuration had to get right.
+
 **Related.** [[decisions/cutover-front-door]],
 [[traps/front-door-delegation]], [[traps/front-door-original-path]].

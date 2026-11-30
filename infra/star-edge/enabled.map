@@ -1,0 +1,6 @@
+# The enabled pairs: one nginx map entry per line, `"METHOD /path"
+# star_edge_rust;`. An empty file enables nothing — Rails answers
+# everything, which is the default posture and where the switch returns
+# the edge to. The pilot ships exactly one enabled GET; writes stay on
+# Rails, because the method is part of the pair.
+"GET /api/v1/courses" star_edge_rust;

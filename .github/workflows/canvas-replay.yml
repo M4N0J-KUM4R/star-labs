@@ -27,10 +27,12 @@ on:
     paths:
       - 'migration/**'
       - '.github/workflows/canvas-replay.yml'
+      - 'infra/star-edge/**'
   pull_request:
     paths:
       - 'migration/**'
       - '.github/workflows/canvas-replay.yml'
+      - 'infra/star-edge/**'
   merge_group:
   workflow_dispatch:
 
@@ -161,6 +163,28 @@ jobs:
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
         run: |
           python3 tools/parity/rails_default_edge_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET"
+
+      - name: Check the staging front edge (the switch outside star-http)
+        # The pilot edge above routes while star-http is up; its switch
+        # lives inside the binary. This checks the front edge that moves
+        # the routing outside star-http entirely (infra/star-edge/):
+        # Rails answers by default, the one enabled pilot GET reaches
+        # star-http, a write on the same path never reaches Rust, and the
+        # shipped rollback script sends the same URL to Rails while
+        # star-http is still down — the state a binary that cannot start
+        # leaves the staging site in. The check renders the shipped
+        # nginx.conf with its own addresses, so the configuration it
+        # proves is the one staging runs.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx-light
+          python3 tools/parity/star_edge_check.py \
             --binary target/release/star-http \
             --database-url "$DATABASE_URL" \
             --jwt-secret "$STAR_JWT_SECRET"
