@@ -162,7 +162,7 @@ impl EnabledRoute {
 
     /// Whether this pair answers `method path`.
     fn matches(&self, method: &Method, path: &str) -> bool {
-        method == &self.method && segments_match(&self.segments, path)
+        *method == self.method && segments_match(&self.segments, path)
     }
 }
 
