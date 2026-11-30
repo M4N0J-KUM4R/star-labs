@@ -307,6 +307,20 @@ def main() -> int:
     if not url:
         print("migration_state: DATABASE_URL is not set", file=sys.stderr)
         return 2
+    if args.apply or args.reset:
+        try:
+            actual_schema = psql(url, "SELECT current_schema()")
+        except Exception as error:  # noqa: BLE001
+            print(f"migration_state: cannot verify the isolated schema: {error}", file=sys.stderr)
+            return 2
+        if actual_schema != isolated:
+            print(
+                "migration_state: refusing schema rebuild: current_schema() is "
+                f"{actual_schema!r}, expected isolated schema {isolated!r}; "
+                "check PGOPTIONS search_path",
+                file=sys.stderr,
+            )
+            return 2
 
     tree = tree_migrations(args.migrations)
     if not tree:
