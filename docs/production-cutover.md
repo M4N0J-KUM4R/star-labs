@@ -68,3 +68,42 @@ never the reason a cutover stalls.
 the schema and the seed the corpus was recorded against. It is how a
 disagreement is settled: the recorded answer wins, and when the port and
 the tests disagree with it, the oracle is asked directly.
+
+## Measuring the cutover (performance evidence)
+
+A cutover step is not done when the route moves; it is done when the
+numbers say moving it was safe. The measurement pair for that is
+`tools/parity/equivalence_check.py` (the gate: the port's answer must
+match the recorded Canvas case for the same request — status, meaningful
+headers, ordered results, pagination — before anything is timed) and
+`tools/parity/perf_bench.py bench` (the benchmark: only correct responses
+count, with the same snapshot, actor, warm-up, request mix, concurrency
+and duration for every configuration). Both live in
+`migration/tools/parity/` with their regression tests, and CI runs them
+in `.github/workflows/performance-evidence.yml`.
+
+When the pilot edge (`STAR_EDGE_MODE`, agent 1's slice) is on the branch,
+the backend attribution is already wired: the benchmark's
+`--expected-backend rust` makes only answers carrying
+`x-star-edge-backend: rust` count, so a request the edge silently sent
+to Canvas can never be counted as a Rust answer. The edge-hop comparison
+is then two runs of the same command, one against the port directly and
+one against the edge, with the same database, token and budget:
+
+```sh
+# direct Rust
+python3 tools/parity/perf_bench.py bench \
+  --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+  --label rust_direct --out-dir perf --expected-backend rust ...
+# through the edge, same budget
+python3 tools/parity/perf_bench.py bench \
+  --url http://127.0.0.1:8199 --token "$STAR_REPLAY_TOKEN" \
+  --label edge_rust --out-dir perf --expected-backend rust ...
+```
+
+If Rails must keep running beside the port, the combined footprint is
+measured by pointing the same benchmark at the edge with the mixed
+routing (`--server-pid` of both processes, summed in the report), and
+reported against Rails alone. Until a Canvas staging URL is reachable,
+the Rails side of every comparison is unverified — the summary records
+that instead of leaving it silent.

@@ -94,6 +94,7 @@ cause, fix.
 | [[decisions/chaining-not-deleting]] | chain same-path routes; never drop a Canvas method |
 | [[decisions/vault-is-a-cache-not-a-store]] | facts are generated and CI-diffed; only traps and decisions are hand-written |
 | [[decisions/cutover-front-door]] | cut over per route behind a front door, not in one big bang |
+| [[decisions/performance-evidence-gating]] | equivalence is proven before anything is timed; the benchmark counts only correct responses |
 
 ## How this compares to the research
 

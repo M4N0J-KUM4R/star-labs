@@ -1,0 +1,183 @@
+name: Performance evidence
+
+# Performance-evidence harness for the read-only listing workflow
+# (`GET /api/v1/courses`).
+#
+# Two halves:
+#
+# 1. The equivalence gate: before anything is timed, the port's answer is
+#    compared against the recorded Canvas corpus case for the same request
+#    (status, meaningful headers, ordered results, pagination). The
+#    expectations are source-derived (the corpus was recorded from a
+#    running Canvas once); they are not a live Rails comparison. The
+#    corpus case `courses-get-courses` is in the committed replay report's
+#    failing set, so this job reports the gate's verdict as evidence and
+#    does not fail the build on it: the replay gate owns that failure.
+#    Its own negative controls (test_equivalence_check) DO gate: a checker
+#    that cannot detect a difference is not a checker.
+#
+# 2. The benchmark: `perf_bench.py bench` measures the port serving the
+#    listing against the seeded replay database — the same snapshot and
+#    actor the corpus was recorded with. Only correct responses are
+#    counted, warm-up, request mix, concurrency and duration are identical
+#    across repeats, raw per-request JSONL and a summary are published as
+#    artifacts. The measurement core's own self-test (correct-only
+#    counting, percentile math, backend attribution, error bucketing) runs
+#    first and gates.
+#
+# What this job cannot verify and does not claim: Rails/Rust latency,
+# CPU-seconds and memory comparisons need a Rails staging instance with
+# the same data; when none is configured the benchmark numbers describe
+# the Rust port alone and the summary records `rails_comparison:
+# unverified`. Agent 1's edge (STAR_EDGE_MODE) is not yet on this base
+# branch; the `--expected-backend` wiring is prepared in the workflow
+# below and the runbook names the commands to run when it lands.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'migration/tools/parity/perf_bench.py'
+      - 'migration/tools/parity/equivalence_check.py'
+      - 'migration/tools/parity/test_perf_bench.py'
+      - 'migration/tools/parity/test_equivalence_check.py'
+      - '.github/workflows/performance-evidence.yml'
+  pull_request:
+    paths:
+      - 'migration/tools/parity/perf_bench.py'
+      - 'migration/tools/parity/equivalence_check.py'
+      - 'migration/tools/parity/test_perf_bench.py'
+      - 'migration/tools/parity/test_equivalence_check.py'
+      - '.github/workflows/performance-evidence.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Gate the measurement core
+        # the benchmark's own regression tests: correct-only counting,
+        # percentile math, backend attribution, error bucketing
+        run: python3 -m unittest discover -s tools/parity -p 'test_perf_bench.py'
+
+      - name: Gate the equivalence checker
+        # every check the checker makes must be provable to fail
+        run: python3 -m unittest discover -s tools/parity -p 'test_equivalence_check.py'
+
+      - name: Self-test the benchmark end to end
+        # the stub-upstream proof: 23 checks, no port needed
+        run: python3 tools/parity/perf_bench.py self-test
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the migration binary
+        run: cargo build --locked --release --bin star-http
+
+      - name: Start the port and seed the replay database
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+        run: |
+          ./target/release/star-http &
+          server_pid=$!
+          echo "$server_pid" > /tmp/star-http.pid
+          for _ in $(seq 1 180); do
+            if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          python3 -m pip install --quiet "psycopg[binary]"
+          python3 tools/parity/seed_replay_db.py
+
+      - name: Run the equivalence gate
+        # Evidence, not a gate: the listing case is in the committed
+        # replay report's failing set, so the verdict is reported and
+        # uploaded, and the job does not fail on it. The gate's own
+        # tests (previous step) are what gate here.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+        run: |
+          set +e
+          python3 tools/parity/equivalence_check.py \
+            --cases rust/app-cases/http --listings \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+            --out perf/equivalence.json
+          status=$?
+          set -e
+          echo "equivalence exit_code=$status" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "## Performance evidence"
+            echo ""
+            echo "- equivalence gate exit code: $status (evidence, not a gate — see the artifact)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Benchmark the port on the listing workflow
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+        run: |
+          python3 tools/parity/perf_bench.py bench \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+            --label rust_direct --out-dir perf \
+            --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
+            --server-pid "$(cat /tmp/star-http.pid)" \
+            --database-url "$DATABASE_URL" \
+            --note "Rust port alone, seeded replay database; no Rails comparison (no staging)"
+
+      - name: Stop the port
+        if: always()
+        run: |
+          [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" || true
+
+      - name: Record what remains unverified
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          print("- Rails comparison: unverified — no reachable Canvas staging in this job")
+          print("- Edge overhead: unverified — the pilot edge is not on this base branch yet")
+          print("- Numbers describe the Rust port serving the seeded replay database")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-evidence
+          path: |
+            migration/perf/
+          if-no-files-found: error
