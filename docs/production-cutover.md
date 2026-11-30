@@ -227,3 +227,13 @@ reason a cutover stalls.
 the schema and the seed the corpus was recorded against. It is how a
 disagreement is settled: the recorded answer wins, and when the port and
 the tests disagree with it, the oracle is asked directly.
+
+## Measuring the cutover
+
+Run the equivalence checker for the exact pilot route before benchmarking.
+A recorded match alone is not a live Rails comparison. For release evidence,
+run the candidate and live Rails on equivalent non-production data, check
+authentication and pagination, and use the actual nginx front edge. Record
+the artifact SHA, repeat the measurement, and include the total Rails + Rust
+CPU and memory if both have to run. Diagnostic timings against a synthetic
+replay DB do not authorize enabling a route.

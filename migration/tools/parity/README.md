@@ -141,3 +141,52 @@ still writes `coverage.json` and `report.md` but leaves the baseline untouched.
   `*AccountDomainLookup` mutations).
 - UI is 0 because the Rust workspace has no frontend; schema tables count
   `CREATE TABLE` in `star-db` migrations (sqlx bookkeeping excluded).
+
+## Performance evidence
+
+`equivalence_check.py` and `perf_bench.py` are the performance-evidence
+pair: equivalence is proven against the recorded corpus before anything is
+timed, and only correct responses are measured.
+
+```sh
+cd migration
+# the gate first: compare the port's answer with the recorded Canvas case
+python3 tools/parity/equivalence_check.py \
+  --cases rust/app-cases/http --listings \
+  --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+  --out perf/equivalence.json
+
+# then the benchmark: same snapshot, same actor, same warm-up, mix,
+# concurrency and duration; raw per-request JSONL plus a summary
+python3 tools/parity/perf_bench.py bench \
+  --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+  --label rust_direct --out-dir perf \
+  --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
+  --server-pid "$server_pid" --database-url "$DATABASE_URL"
+```
+
+What the gate compares: status, `content-type`, the `link` header's
+pagination fingerprint (rels and their `page`/`per_page` query, host
+wildcarded the way the corpus records it), `x-canvas-user-id`, and the
+body with order sensitivity — array element order and object key order
+both count, because a body built through a sorted map is not Canvas'
+body. `[..]` is the corpus wildcard.
+
+What the benchmark counts: a response is correct when it is a 200 whose
+body has the recorded listing shape, served by the intended backend
+(`x-star-edge-backend` through the pilot edge). Wrong backend, status,
+parse and shape errors are bucketed and reported, never mixed into the
+latency numbers. p95/p99 use the nearest-rank definition; the tests pin
+the arithmetic. CPU-seconds per 1,000 correct responses come from
+`/proc/<pid>` of the server the harness measured; peak memory likewise;
+PostgreSQL load from `pg_stat_database` deltas, recorded as
+`available: false` with the reason when the database is not reachable.
+
+Both tools are stdlib-only and carry their own regression tests
+(`test_equivalence_check.py`, `test_perf_bench.py`) and a stub-upstream
+self-test (`perf_bench.py self-test`) that prove the gate can turn red
+and the benchmark refuses to count incorrect responses. CI:
+`.github/workflows/performance-evidence.yml`. The expectations are
+source-derived — recorded once from a running Canvas — and a live Rails
+comparison remains unverified until a staging URL exists; the summary
+says so rather than leaving the gap silent.

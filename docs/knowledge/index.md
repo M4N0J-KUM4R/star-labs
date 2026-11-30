@@ -99,6 +99,7 @@ cause, fix.
 | [[decisions/vault-is-a-cache-not-a-store]] | facts are generated and CI-diffed; only traps and decisions are hand-written |
 | [[decisions/cutover-front-door]] | cut over per route behind a front door, not in one big bang |
 | [[decisions/pilot-rails-default-edge]] | a pilot runs Rails-by-default: Rust answers only enabled pairs, decided before handling, one switch back |
+| [[decisions/performance-evidence-gating]] | separate diagnostic timing from release evidence with demonstrated equivalence |
 
 ## How this compares to the research
 
