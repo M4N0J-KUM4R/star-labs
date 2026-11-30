@@ -153,7 +153,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     for statement in ACCOUNT_REPORTS_DDL {
         sqlx::query(statement)

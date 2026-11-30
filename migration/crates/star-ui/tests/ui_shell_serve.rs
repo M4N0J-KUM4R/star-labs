@@ -42,7 +42,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .connect(&db_url)
         .await
         .expect("connect to Postgres");
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
@@ -308,7 +310,7 @@ async fn a_cookie_get_reaches_the_bearer_only_handler() {
         }
     };
     let pool = PgPool::connect(&db_url).await.expect("connect");
-    star_db::MIGRATOR.run(&pool).await.expect("migrate");
+    star_db::run_migrations(&pool).await.expect("migrate");
     let state = AppState {
         db: pool.clone(),
         jwt_secret: JWT_SECRET.to_string(),
@@ -344,7 +346,7 @@ async fn a_cookie_post_needs_the_csrf_header() {
         }
     };
     let pool = PgPool::connect(&db_url).await.expect("connect");
-    star_db::MIGRATOR.run(&pool).await.expect("migrate");
+    star_db::run_migrations(&pool).await.expect("migrate");
     let state = AppState {
         db: pool.clone(),
         jwt_secret: JWT_SECRET.to_string(),
@@ -402,7 +404,7 @@ async fn cross_site_is_refused_and_bearer_is_untouched() {
         }
     };
     let pool = PgPool::connect(&db_url).await.expect("connect");
-    star_db::MIGRATOR.run(&pool).await.expect("migrate");
+    star_db::run_migrations(&pool).await.expect("migrate");
     let state = AppState {
         db: pool.clone(),
         jwt_secret: JWT_SECRET.to_string(),

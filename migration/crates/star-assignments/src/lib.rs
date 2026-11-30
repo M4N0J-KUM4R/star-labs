@@ -9657,7 +9657,7 @@ mod db_tests {
         let pool = PgPool::connect(&db_url).await.unwrap();
 
         // Run pending migrations so the tables exist.
-        star_db::MIGRATOR.run(&pool).await.unwrap();
+        star_db::run_migrations(&pool).await.unwrap();
 
         // Create a user and course so we can create a real assignment.
         let teacher_id: i64 = sqlx::query_scalar(
@@ -9759,7 +9759,7 @@ mod db_tests {
             }
         };
         let pool = PgPool::connect(&db_url).await.unwrap();
-        star_db::MIGRATOR.run(&pool).await.unwrap();
+        star_db::run_migrations(&pool).await.unwrap();
 
         // Create fixture: user, course, assignment, enrollment.
         let user_id: i64 = sqlx::query_scalar(

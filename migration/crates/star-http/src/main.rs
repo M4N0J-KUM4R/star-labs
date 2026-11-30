@@ -84,7 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .connect(&database_url)
         .await?;
 
-    star_db::MIGRATOR.run(&pool).await?;
+    star_db::run_migrations(&pool).await?;
 
     // -------------------------------------------------------------------------
     // App state

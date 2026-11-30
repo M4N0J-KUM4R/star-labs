@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0275",
- "next_available": "0276",
+ "max_merged": "0276",
+ "next_available": "0277",
  "reservations": {
   "0001": {
    "issue": null,
@@ -959,6 +959,11 @@
   "0275": {
    "issue": null,
    "note": "discussion_topics rating columns (allow_rating, only_graders_can_rate) for the entry-rate right, added with the authorization-integrity slice",
+   "status": "merged"
+  },
+  "0276": {
+   "issue": null,
+   "note": "schema-agnostic pg_trgm operator class indexes for Supabase compatibility",
    "status": "merged"
   }
  }
