@@ -221,13 +221,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .with_state(state)
         .layer(TraceLayer::new_for_http());
 
-    // The edge decides before request handling, so its layer is the
-    // outermost one on the app — added after every other layer. Nothing is
-    // installed in `rust-first`, so the replay and CI see byte-for-byte
-    // what they saw before the edge existed.
+    // The edge decides before request handling, so nothing that handles a
+    // request may sit outside it. The Extension that carries the policy is
+    // the one exception, and the order is load-bearing: the last layer
+    // added is the outermost, so the Extension goes after the middleware —
+    // added before it, the middleware would run outside the layer that
+    // inserts the policy and every request would 500 with `Missing
+    // request extension`. Nothing is installed in `rust-first`, so the
+    // replay and CI see byte-for-byte what they saw before the edge.
     let app = if edge_policy.is_active() {
-        app.layer(Extension(std::sync::Arc::new(edge_policy)))
-            .layer(axum::middleware::from_fn(star_proxy::edge::middleware))
+        app.layer(axum::middleware::from_fn(star_proxy::edge::middleware))
+            .layer(Extension(std::sync::Arc::new(edge_policy)))
     } else {
         app
     };

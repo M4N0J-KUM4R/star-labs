@@ -76,6 +76,7 @@ cause, fix.
 | [[traps/replay-fixture-rules]] | the replay database must hold the state the corpus was recorded in, or every case 401s |
 | [[traps/canvas-token-self-expiry]] | a route that ends sessions must not end the replay's own token |
 | [[traps/ci-never-assembled-the-router]] | `cargo test -p` never assembles the app router — that is why the boot bug was invisible |
+| [[traps/extension-layer-order]] | an `Extension` read by a middleware must be layered outside it — middleware added after it runs too early and every request 500s |
 | [[traps/star-http-is-the-only-binary]] | the binary is `star-http`; `PORT` is the fallback for `STAR_PORT` |
 | [[traps/front-door-delegation]] | the front door delegates on axum's fallback **and** its method-not-allowed fallback; Canvas answers 404, never 405 |
 | [[traps/front-door-original-path]] | `nest("/api/v1")` strips the prefix before the fallback runs — forward `OriginalUri`, not `parts.uri` |

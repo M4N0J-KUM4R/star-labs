@@ -97,9 +97,12 @@ fn edge_app(inner_origin: Option<Arc<CanvasOrigin>>, policy: Option<EdgePolicy>)
         .layer(Extension(inner_origin));
     match policy {
         None => app,
+        // The Extension goes after the middleware: the last layer added is
+        // the outermost, and the middleware reads the extension, so the
+        // layer that inserts it has to run first on the request path.
         Some(policy) => app
-            .layer(Extension(Arc::new(policy)))
-            .layer(axum::middleware::from_fn(star_proxy::edge::middleware)),
+            .layer(axum::middleware::from_fn(star_proxy::edge::middleware))
+            .layer(Extension(Arc::new(policy))),
     }
 }
 
