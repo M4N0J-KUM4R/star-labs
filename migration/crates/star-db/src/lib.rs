@@ -37,7 +37,7 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
     let mut conn = pool
         .acquire()
         .await
-        .map_err(|e| sqlx::migrate::MigrateError::Execute(e))?;
+        .map_err(sqlx::migrate::MigrateError::Execute)?;
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(MIGRATION_LOCK_KEY)
         .execute(&mut *conn)
