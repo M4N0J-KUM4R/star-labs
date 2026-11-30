@@ -1186,16 +1186,18 @@ fn resolve_submission_update(payload: &serde_json::Value) -> Result<SubmissionUp
         return Ok(SubmissionUpdate::Excuse);
     }
 
-    for key in ["posted_grade", "grade", "score"] {
-        if let Some(value) = inner.get(key) {
-            if value.is_null() {
-                return Ok(SubmissionUpdate::Nothing);
-            }
-            return match parse_grade_value(value)? {
-                Some(score) => Ok(SubmissionUpdate::Score(score)),
-                None => Ok(SubmissionUpdate::Clear),
-            };
+    // Canvas reads `posted_grade` and nothing else out of the parameter
+    // (`app/controllers/submissions_api_controller.rb:910-911`): a
+    // `submission[grade]` or `submission[score]` is not a grade request, and
+    // the port must not write one where Canvas writes none.
+    if let Some(value) = inner.get("posted_grade") {
+        if value.is_null() {
+            return Ok(SubmissionUpdate::Nothing);
         }
+        return match parse_grade_value(value)? {
+            Some(score) => Ok(SubmissionUpdate::Score(score)),
+            None => Ok(SubmissionUpdate::Clear),
+        };
     }
 
     Ok(SubmissionUpdate::Nothing)
