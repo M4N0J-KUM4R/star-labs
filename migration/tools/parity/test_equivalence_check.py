@@ -69,6 +69,19 @@ def live(body=None, status=200, headers=None) -> tuple[int, list, str]:
     return status, hdrs, body_text
 
 
+class StrictReleaseTests(unittest.TestCase):
+    def test_strict_release_requires_rails_evidence(self):
+        with self.assertRaises(SystemExit) as raised:
+            eq.main(["--cases", ".", "--url", "http://rust", "--token", "t", "--strict-release"])
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_listing_selector_is_exact_get_courses(self):
+        self.assertTrue(eq.is_strict_release_case(make_case()))
+        case = make_case()
+        case["request"]["path"] = "/api/v1/accounts/6/courses"
+        self.assertFalse(eq.is_strict_release_case(case))
+
+
 class Wildcards(unittest.TestCase):
     def test_plain_value_matches_exactly(self):
         self.assertTrue(eq.wildcard_match("600.0", "600.0"))

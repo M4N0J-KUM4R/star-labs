@@ -5,16 +5,15 @@ name: Performance evidence
 #
 # Two halves:
 #
-# 1. The equivalence gate: before anything is timed, the port's answer is
+# 1. The diagnostic equivalence check: the port's answer is
 #    compared against the recorded Canvas corpus case for the same request
 #    (status, meaningful headers, ordered results, pagination). The
 #    expectations are source-derived (the corpus was recorded from a
 #    running Canvas once); they are not a live Rails comparison. The
-#    corpus case `courses-get-courses` is in the committed replay report's
-#    failing set, so this job reports the gate's verdict as evidence and
-#    does not fail the build on it: the replay gate owns that failure.
-#    Its own negative controls (test_equivalence_check) DO gate: a checker
-#    that cannot detect a difference is not a checker.
+#    corpus case currently differs, so default CI reports it diagnostically.
+#    Strict release mode (workflow_dispatch input) requires reachable Rails
+#    staging and fails closed on either backend's mismatch. Negative controls
+#    (test_equivalence_check) gate the checker itself.
 #
 # 2. The benchmark: `perf_bench.py bench` measures the port serving the
 #    listing against the seeded replay database — the same snapshot and
@@ -25,16 +24,8 @@ name: Performance evidence
 #    counting, percentile math, backend attribution, error bucketing) runs
 #    first and gates.
 #
-# What this job cannot verify and does not claim: Rails/Rust latency,
-# CPU-seconds and memory comparisons need a Rails staging instance with
-# the same data; when none is configured the benchmark numbers describe
-# the Rust port alone and the summary records `rails_comparison:
-# unverified`. The edge-overhead step builds agent 1's binary from their
-# branch (pilot/rails-default-edge) in a detached worktree — the same
-# star-http in rails-default mode with the listing enabled — so the
-# difference against the baseline is the middleware's cost; nothing of
-# theirs is modified, and a missing branch fails that step, not silently
-# skips it.
+# Timings are Rust-only diagnostics, not comparative speed evidence. No
+# second branch or independently built binary is used for comparison.
 
 on:
   push:
@@ -53,6 +44,11 @@ on:
       - 'migration/tools/parity/test_equivalence_check.py'
       - '.github/workflows/performance-evidence.yml'
   workflow_dispatch:
+    inputs:
+      strict_release:
+        description: Require Rails staging and exact GET /api/v1/courses equivalence
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -129,12 +125,7 @@ jobs:
         run: |
           [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" || true
 
-      - name: Run the equivalence gate
-        # Evidence, not a gate: the listing case is in the committed
-        # replay report's failing set, so the verdict is reported and
-        # uploaded, and the job does not fail on it. The gate's own
-        # tests (the earlier step) are what gate here. The port is
-        # restarted for this step so its process identity is fresh.
+      - name: Run equivalence check
         env:
           DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
@@ -147,21 +138,20 @@ jobs:
             curl -sf "http://localhost:$STAR_PORT/health" > /dev/null && break
             sleep 1
           done
-          set +e
-          python3 tools/parity/equivalence_check.py \
-            --cases rust/app-cases/http --listings \
-            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
-            --out perf/equivalence.json
-          status=$?
-          set -e
+          if [ "$STRICT_RELEASE" = "true" ]; then
+            python3 tools/parity/equivalence_check.py --cases rust/app-cases/http \
+              --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+              --strict-release --rails-url "$RAILS_BASE_URL" --rails-token "$RAILS_TOKEN" \
+              --out perf/equivalence.json
+          else
+            set +e
+            python3 tools/parity/equivalence_check.py --cases rust/app-cases/http --listings \
+              --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" --out perf/equivalence.json
+            status=$?
+            set -e
+            echo "diagnostic equivalence exit_code=$status (not a release gate)" >> "$GITHUB_STEP_SUMMARY"
+          fi
           kill "$(cat /tmp/star-http.pid)" || true
-          echo "equivalence exit_code=$status" >> "$GITHUB_STEP_SUMMARY"
-          {
-            echo "## Performance evidence"
-            echo ""
-            echo "- equivalence gate exit code: $status (evidence, not a gate — see the artifact)"
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit 0
 
       - name: Benchmark the port on the listing workflow (baseline)
         # The reference configuration: the binary as this branch builds
@@ -186,69 +176,13 @@ jobs:
             --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
             --server-pid "$(cat /tmp/star-http.pid)" \
             --database-url "$DATABASE_URL" \
-            --note "Rust port alone (base binary, no edge), seeded replay database; no Rails comparison (no staging)"
+            --note "Diagnostic Rust-only timing on seeded replay DB; not a speedup or Rails comparison"
           kill "$(cat /tmp/star-http.pid)" || true
 
-      - name: Benchmark edge overhead (pilot rails-default mode)
-        # The pilot posture from agent 1's slice (PR #277,
-        # pilot/rails-default-edge): the same star-http binary, run with
-        # STAR_EDGE_MODE=rails-default and the listing enabled in
-        # STAR_EDGE_RUST_ROUTES. The listing request is decided for Rust
-        # before routing, so the difference against the baseline above is
-        # the middleware's cost on the identical request; the benchmark's
-        # --expected-backend rust refuses to count an answer that did not
-        # come from the enabled backend. Their branch is checked out in a
-        # separate directory and built there; nothing of theirs is
-        # modified here.
-        env:
-          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
-          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
-          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
-          STAR_EDGE_PORT: "8199"
-          EDGE_BRANCH: pilot/rails-default-edge
-        run: |
-          git fetch --no-tags origin "$EDGE_BRANCH"
-          git worktree add --detach /tmp/edge-tree "origin/$EDGE_BRANCH"
-          # Build their binary in their tree; the harness itself stays this
-          # PR's — the benchmark must be the one whose gate this workflow
-          # proved, and the worktree does not carry it. The target directory
-          # is shared with the baseline build above: the two trees' locked
-          # dependency sets are the same, so the artifacts are reused and
-          # only star-http's own crates recompile.
-          (cd /tmp/edge-tree/migration && \
-             CARGO_TARGET_DIR="$GITHUB_WORKSPACE/migration/target" \
-             cargo build --locked --release --bin star-http)
-          STAR_PORT=$STAR_EDGE_PORT \
-          STAR_EDGE_MODE=rails-default \
-          STAR_EDGE_RUST_ROUTES="GET /api/v1/courses" \
-          STAR_CANVAS_ORIGIN=http://127.0.0.1:1 \
-            "$GITHUB_WORKSPACE/migration/target/release/star-http" &
-          echo $! > /tmp/edge-http.pid
-          for _ in $(seq 1 120); do
-            curl -sf "http://localhost:$STAR_EDGE_PORT/health" > /dev/null && break
-            sleep 1
-          done
-          python3 tools/parity/perf_bench.py bench \
-            --url http://127.0.0.1:$STAR_EDGE_PORT --token "$STAR_REPLAY_TOKEN" \
-            --label edge_rails_default --out-dir perf \
-            --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
-            --expected-backend rust \
-            --server-pid "$(cat /tmp/edge-http.pid)" \
-            --database-url "$DATABASE_URL" \
-            --note "Same binary from pilot/rails-default-edge in rails-default mode, listing enabled; middleware overhead vs rust_direct"
-          kill "$(cat /tmp/edge-http.pid)" || true
-
-      - name: Record what remains unverified
+      - name: Label diagnostic evidence
         if: always()
         run: |
-          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          print("- Rails comparison: unverified — no reachable Canvas staging in this job")
-          print("- Numbers describe the port serving the seeded replay database")
-          print("- Edge overhead: measured as the same request with the edge middleware")
-          print("  installed (rails-default mode, listing enabled) against the base")
-          print("  binary without it — from agent 1's branch, not this PR")
-          PY
-          [ -f /tmp/edge-http.pid ] && kill "$(cat /tmp/edge-http.pid)" 2>/dev/null || true
+          echo "- Rust-only diagnostic numbers; no Rails latency or edge-overhead comparison is claimed." >> "$GITHUB_STEP_SUMMARY"
           [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
