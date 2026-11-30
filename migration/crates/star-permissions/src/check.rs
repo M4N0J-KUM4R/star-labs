@@ -428,16 +428,19 @@ async fn account_allows(
             let Some(account_id) = context_account_id(db, context).await? else {
                 return Ok(false);
             };
-            let stored: Option<serde_json::Value> = sqlx::query_scalar(
-                "SELECT settings -> 'catalog_enabled' FROM accounts WHERE id = $1",
+            // `->>` reads the value as text: a missing key reads as SQL
+            // null, so `Option<String>` carries the absent case.
+            let stored: Option<String> = sqlx::query_scalar(
+                "SELECT settings ->> 'catalog_enabled' FROM accounts WHERE id = $1",
             )
             .bind(account_id)
             .fetch_optional(db)
             .await?;
-            Ok(match stored {
-                Some(serde_json::Value::Bool(value)) => value,
+            Ok(match stored.as_deref() {
+                None | Some("false") => false,
+                // Ruby truthiness: any other value — "true", a string, a
+                // number — is truthy, and `nil`/`false` are not.
                 Some(_) => true,
-                None => false,
             })
         }
         _ => Ok(false),
