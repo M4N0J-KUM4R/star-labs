@@ -22,6 +22,8 @@ Exit codes:
     0  the database agrees with the tree (or it was reset)
     1  the database disagrees with the tree and --reset was not given
     2  the check could not run
+    3  the database cannot hold the port's schema (the lane does not run);
+       the schema is left empty, never half-built
 """
 
 from __future__ import annotations
@@ -164,6 +166,13 @@ def apply_migrations(url: str, directory: Path) -> int:
     statements that fail because their relation is already there are
     skipped, and any other error fails the run.
 
+    A failure is loud AND leaves the schema empty: the half-built
+    result of the failed run is dropped before the error is raised. The
+    nightly's Supabase lane stops at the preflight, and no leg — this
+    lane's or the still-unwired one on main — replays 0001's plain
+    `CREATE INDEX` over tables that exist but indexes that do not, which
+    is the 42P07 storm the shard logs recorded on 2026-11-28.
+
     The `_sqlx_migrations` rows are written with the checksum sqlx computes
     (SHA-384 of the file, `sqlx-core/src/migrate/migration.rs:25`), so the
     legs' `MIGRATOR.run()` validates them and has nothing to do.
@@ -182,6 +191,13 @@ def apply_migrations(url: str, directory: Path) -> int:
         ]
         if errors:
             joined = " | ".join(errors[:5])[:2000]
+            # Drop the half-built result before raising: whatever the
+            # failure was, the schema the lane measures must never be a
+            # partial migration run.
+            try:
+                reset_schema(url, directory)
+            except Exception as reset_error:  # noqa: BLE001
+                joined += f" | the half-built schema could not be dropped: {reset_error}"
             if "gin_trgm_ops" in joined:
                 # The port's trigram index names `public.gin_trgm_ops`, and the
                 # extension has to be in `public` for that to resolve. On
