@@ -563,6 +563,60 @@ async fn require_grading_right(
     .await
 }
 
+/// Whether the caller holds `manage_grades`/`view_all_grades` on the course
+/// (Canvas' `manage_grades` right answers "who may read any grade").
+async fn holds_grading_right(
+    db: &PgPool,
+    caller_id: i64,
+    course_id: i64,
+) -> Result<bool, ApiError> {
+    Ok(star_permissions::check::require_any(
+        db,
+        caller_id,
+        &star_permissions::PermissionContext::Course { course_id },
+        &["manage_grades", "view_all_grades"],
+    )
+    .await
+    .is_ok())
+}
+
+/// Canvas `Submission#user_can_read_grade?`
+/// (`app/models/submission.rb:656-663`): a caller with the grading rights on
+/// the assignment's context reads the grade first; the submission's own
+/// student loses it while `hide_grade_from_student?` holds — the unposted
+/// state, which the port models as `posted_at IS NULL` (Canvas' muted
+/// assignment / manual post policy); everybody else never reaches the row.
+///
+/// The official spec pins the observable contract
+/// (`spec/apis/v1/submissions_api_spec.rb`, "does not show grades … to
+/// students on muted assignments"): the student's own submission answers
+/// `score`/`grade` (and `published_score`/`published_grade`) as nil, while
+/// the teacher and an unenrolled account admin still read the grade.
+fn grade_visible_to_caller(
+    caller_holds_grading_right: bool,
+    caller_id: i64,
+    submission_user_id: i64,
+    posted_at: Option<NaiveDateTime>,
+) -> bool {
+    if caller_holds_grading_right {
+        return true;
+    }
+    if caller_id == submission_user_id {
+        return posted_at.is_some();
+    }
+    false
+}
+
+/// Null the grade fields of a rendered submission for a caller who cannot
+/// read the grade (Canvas' muted/unposted answer to the submission's own
+/// student). `entered_score`/`entered_grade` are computed from the score
+/// (`Submission#entered_score`), so they hide with it.
+fn hide_unread_grade_fields(entry: &mut serde_json::Value) {
+    for key in ["score", "grade", "entered_score", "entered_grade"] {
+        entry[key] = serde_json::Value::Null;
+    }
+}
+
 async fn check_enrolled_or_admin(
     pool: &PgPool,
     user_id: i64,
@@ -1309,6 +1363,8 @@ async fn render_submission_update(
     assignment_id: i64,
     user_id: i64,
     base_url: &str,
+    caller_id: i64,
+    caller_holds_grading_right: bool,
 ) -> Result<serde_json::Value, ApiError> {
     let row: Option<SubmissionRow> = sqlx::query_as(&format!(
         "{SUBMISSION_SELECT} WHERE s.assignment_id = $1 AND s.user_id = $2"
@@ -1322,13 +1378,27 @@ async fn render_submission_update(
         return Err(ApiError::NotFound);
     };
 
+    let (submission_user_id, posted_at) = (row.user_id, row.posted_at);
     let mut attachments = load_submission_attachments(&state.db, &[row.id])
         .await
         .unwrap_or_default();
     let files = attachments.remove(&row.id).unwrap_or_default();
     let submission_id = row.id;
-    let entry = serde_json::to_value(CanvasSubmission::from_row(row, course_id, files, base_url))
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let mut entry =
+        serde_json::to_value(CanvasSubmission::from_row(row, course_id, files, base_url))
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
+    // Canvas renders the answer through the same serializer, so a student
+    // who only commented does not learn an unposted grade from the update
+    // answer either (`Submission#user_can_read_grade?`).
+    if !grade_visible_to_caller(
+        caller_holds_grading_right,
+        caller_id,
+        submission_user_id,
+        posted_at,
+    ) {
+        hide_unread_grade_fields(&mut entry);
+    }
 
     // `all_submissions` carries the submission again, without the comments:
     // the action deletes `submission_comments` from the include list before
@@ -1813,9 +1883,17 @@ async fn list_student_submissions(
         let mut submissions: Vec<serde_json::Value> = Vec::new();
         for row in rows {
             let files = attachments.remove(&row.id).unwrap_or_default();
+            let (submission_user_id, posted_at) = (row.user_id, row.posted_at);
             let rendered = CanvasSubmission::from_row(row, course_id, files, &base_url);
             let mut value =
                 serde_json::to_value(&rendered).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            // `can_view_all` is the `manage_grades`/`view_all_grades` right;
+            // a student reading their own submissions through the
+            // `read_grades` path only reads a posted grade
+            // (`Submission#user_can_read_grade?`).
+            if !grade_visible_to_caller(can_view_all, auth.id, submission_user_id, posted_at) {
+                hide_unread_grade_fields(&mut value);
+            }
             append_provisional_grades_include(
                 &state.db,
                 &moderated_includes,
@@ -1852,9 +1930,13 @@ async fn list_student_submissions(
     let mut submissions_by_user: HashMap<i64, Vec<serde_json::Value>> = HashMap::new();
     for row in rows {
         let files = attachments.remove(&row.id).unwrap_or_default();
+        let (submission_user_id, posted_at) = (row.user_id, row.posted_at);
         let rendered = CanvasSubmission::from_row(row, course_id, files, &base_url);
         let mut value =
             serde_json::to_value(&rendered).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        if !grade_visible_to_caller(can_view_all, auth.id, submission_user_id, posted_at) {
+            hide_unread_grade_fields(&mut value);
+        }
         append_provisional_grades_include(
             &state.db,
             &moderated_includes,
@@ -1956,9 +2038,29 @@ async fn get_student_submission(
     let mut attachments = load_submission_attachments(&state.db, &[row.id]).await?;
     let files = attachments.remove(&row.id).unwrap_or_default();
     let submission_id = row.id;
+    let (submission_user_id, posted_at) = (row.user_id, row.posted_at);
     let mut entry =
         serde_json::to_value(CanvasSubmission::from_row(row, course_id, files, &base_url))
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
+    // Canvas `SubmissionsApiController#show` renders through
+    // `Submission#user_can_read_grade?` (`app/models/submission.rb:656-663`):
+    // a caller who passed the grading-right gate above reads the grade; the
+    // submission's own student reads it only once it is posted — an unposted
+    // grade (Canvas' muted assignment / manual post policy) answers
+    // `score`/`grade` as null to the student while the teacher still sees
+    // it (`spec/apis/v1/submissions_api_spec.rb`, "does not show grades …
+    // to students on muted assignments").
+    let caller_holds_grading_right =
+        auth.id != user_id || holds_grading_right(&state.db, auth.id, course_id).await?;
+    if !grade_visible_to_caller(
+        caller_holds_grading_right,
+        auth.id,
+        submission_user_id,
+        posted_at,
+    ) {
+        hide_unread_grade_fields(&mut entry);
+    }
 
     if query.include_submission_history {
         entry["submission_history"] =
@@ -2577,23 +2679,48 @@ impl AnonymousSubmission {
 
 async fn clear_unread(
     State(state): State<AppState>,
-    Path((course_id, submission_id)): Path<(i64, i64)>,
+    Path((course_id, user_id)): Path<(i64, i64)>,
     auth: AuthUser,
 ) -> Result<StatusCode, ApiError> {
+    // Canvas `submissions_api_controller#submissions_clear_unread` is one
+    // action for both the course and the section route
+    // (`config/routes.rb:1538`): it clears the *user's* unread markers in the
+    // context, and only after
+    // `authorized_action(Account.site_admin, @current_user, :manage_students)`
+    // — the same gate the section twin below documents. The recorded corpus
+    // pins the denial for the course spelling too:
+    // `PUT /api/v1/courses/1/submissions/3/clear_unread` answers 403
+    // (`migration/rust/app-cases/http/submissions-api-put-courses-submissions-clear-unread.toml`).
+    //
+    // The route's second path segment is Canvas' `:user_id`, not a submission
+    // id: the upsert below writes read markers for the *target* user's
+    // submissions, exactly like the section twin.
+    let course: Option<(i64,)> = sqlx::query_as(r#"SELECT id FROM courses WHERE id = $1"#)
+        .bind(course_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if course.is_none() {
+        // Canvas loads the context before it checks the right, so an unknown
+        // course is a 404 even for a caller who could not act anyway.
+        return Err(ApiError::NotFound);
+    }
+    if !is_admin(&auth) {
+        return Err(ApiError::Forbidden);
+    }
+
     sqlx::query(
         r#"
         INSERT INTO submission_reads (submission_id, user_id, read_state, read_at, source)
         SELECT s.id, $2, 'read', now(), 'clear_unread'
         FROM submissions s
         JOIN assignments a ON a.id = s.assignment_id
-        WHERE s.id = $1 AND a.course_id = $3
+        WHERE s.user_id = $2 AND a.course_id = $1
         ON CONFLICT (submission_id, user_id) DO UPDATE
         SET read_state = 'read', read_at = now(), source = 'clear_unread', updated_at = now()
         "#,
     )
-    .bind(submission_id)
-    .bind(auth.id)
     .bind(course_id)
+    .bind(user_id)
     .execute(&state.db)
     .await?;
 
@@ -3519,7 +3646,24 @@ async fn update_submission(
     let update = resolve_submission_update(payload)?;
     write_submission_update(&state.db, assignment_id, user_id, auth.id, update).await?;
 
-    render_submission_update(state, course_id, assignment_id, user_id, base_url).await
+    // The caller reads the grade in the answer like Canvas'
+    // `Submission#user_can_read_grade?`: the grader passed the `manage_grades`
+    // gate above; the submission's own student — who may have reached this
+    // point with a comment-only request — only reads a posted grade.
+    let caller_holds_grading_right = wants_grade
+        || auth.id != user_id
+        || holds_grading_right(&state.db, auth.id, course_id).await?;
+
+    render_submission_update(
+        state,
+        course_id,
+        assignment_id,
+        user_id,
+        base_url,
+        auth.id,
+        caller_holds_grading_right,
+    )
+    .await
 }
 
 async fn grade_submission_provisional(

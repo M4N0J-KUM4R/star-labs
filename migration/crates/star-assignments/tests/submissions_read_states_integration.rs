@@ -1,7 +1,8 @@
 //! Integration tests for Phase 4 submission parity in star-assignments.
 //!
 //! Covers:
-//! - PUT /courses/{courseId}/submissions/{id}/clear_unread
+//! - PUT /courses/{courseId}/submissions/{userId}/clear_unread
+//!   (site-admin only; the target user's markers)
 //! - GET /courses/{courseId}/assignments/{assignmentId}/gradeable_students
 //! - GET/PUT /courses/{courseId}/assignments/{assignmentId}/anonymous_submissions/{anonymousId}
 //!
@@ -175,11 +176,19 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// PUT /courses/{courseId}/submissions/{id}/clear_unread
+// PUT /courses/{courseId}/submissions/{userId}/clear_unread
 // ---------------------------------------------------------------------------
 
+/// Canvas `submissions_api#submissions_clear_unread` clears the *user's*
+/// unread markers in the course — the path segment is Canvas' `:user_id`,
+/// not a submission id — and only after
+/// `authorized_action(Account.site_admin, @current_user, :manage_students)`
+/// (`config/routes.rb:1538`). The recorded corpus pins the denial for the
+/// course spelling: `PUT /api/v1/courses/1/submissions/3/clear_unread`
+/// answers 403 (`migration/rust/app-cases/http/submissions-api-put-courses-
+/// submissions-clear-unread.toml`); the section twin asserts the same gate.
 #[tokio::test]
-async fn clear_unread_marks_submission_read_and_always_returns_204() {
+async fn clear_unread_is_site_admin_only_and_marks_the_users_submissions_read() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -187,52 +196,76 @@ async fn clear_unread_marks_submission_read_and_always_returns_204() {
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let course = seed_course(&pool, &prefix, "ClearRead").await;
     seed_enrollment(&pool, teacher, course, "teacher").await;
     seed_enrollment(&pool, student, course, "student").await;
     let assignment = seed_assignment(&pool, course, "Reading").await;
     let submission = seed_submission(&pool, assignment, student, None).await;
 
-    let path = format!("/courses/{course}/submissions/{submission}/clear_unread");
-    let resp = server
+    let path = format!("/courses/{course}/submissions/{student}/clear_unread");
+
+    // A course teacher does not hold manage_students on the site admin
+    // account: Canvas answers the recorded 403.
+    let denied = server
         .put(&path)
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
-    assert_eq!(resp.status_code(), 204, "{}", resp.text());
+    assert_eq!(denied.status_code(), 403, "{}", denied.text());
 
-    let (read_state, source): (String, String) = sqlx::query_as(
-        "SELECT read_state, source FROM submission_reads WHERE submission_id = $1 AND user_id = $2",
+    // The denial must leave the unread state untouched: no marker row for
+    // the caller, none for the target user.
+    let markers: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1")
+            .bind(submission)
+            .fetch_one(&pool)
+            .await
+            .expect("count markers");
+    assert_eq!(markers, 0, "denial must not write a read marker");
+
+    // The site admin clears the TARGET USER's unread markers — the read
+    // marker belongs to the path user, not to the admin caller.
+    let allowed = server
+        .put(&path)
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
+        .await;
+    assert_eq!(allowed.status_code(), 204, "{}", allowed.text());
+
+    let (read_state, source, marker_user): (String, String, i64) = sqlx::query_as(
+        "SELECT read_state, source, user_id FROM submission_reads WHERE submission_id = $1",
     )
     .bind(submission)
-    .bind(teacher)
     .fetch_one(&pool)
     .await
     .expect("read marker exists");
     assert_eq!(read_state, "read");
     assert_eq!(source, "clear_unread");
+    assert_eq!(
+        marker_user, student,
+        "the marker belongs to the target user"
+    );
 
     // Repeating the call upserts instead of duplicating.
     let resp = server
         .put(&path)
-        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
     assert_eq!(resp.status_code(), 204, "{}", resp.text());
-    let rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1 AND user_id = $2",
-    )
-    .bind(submission)
-    .bind(teacher)
-    .fetch_one(&pool)
-    .await
-    .expect("count markers");
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1")
+            .bind(submission)
+            .fetch_one(&pool)
+            .await
+            .expect("count markers");
     assert_eq!(rows, 1);
 
-    // Unknown submission ids are ignored, still 204 (Canvas semantics).
-    let resp = server
-        .put(&format!("/courses/{course}/submissions/0/clear_unread"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+    // Canvas loads the context before it checks the right, so an unknown
+    // course is a 404 even for the admin.
+    let missing = server
+        .put(&format!("/courses/0/submissions/{student}/clear_unread"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
-    assert_eq!(resp.status_code(), 204, "{}", resp.text());
+    assert_eq!(missing.status_code(), 404, "{}", missing.text());
 
     // Anonymous callers are rejected by the auth extractor.
     let resp = server.put(&path).await;
