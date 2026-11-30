@@ -164,7 +164,7 @@ async fn grant_account_admin(pool: &PgPool, account_id: i64, user_id: i64) {
         .bind(user_id)
         .execute(pool)
         .await
-        .expect("grant account admin")
+        .expect("grant account admin");
 }
 
 fn auth(user_id: i64, role: &str) -> String {
