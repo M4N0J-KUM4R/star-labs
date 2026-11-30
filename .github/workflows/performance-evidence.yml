@@ -29,9 +29,12 @@ name: Performance evidence
 # CPU-seconds and memory comparisons need a Rails staging instance with
 # the same data; when none is configured the benchmark numbers describe
 # the Rust port alone and the summary records `rails_comparison:
-# unverified`. Agent 1's edge (STAR_EDGE_MODE) is not yet on this base
-# branch; the `--expected-backend` wiring is prepared in the workflow
-# below and the runbook names the commands to run when it lands.
+# unverified`. The edge-overhead step builds agent 1's binary from their
+# branch (pilot/rails-default-edge) in a detached worktree — the same
+# star-http in rails-default mode with the listing enabled — so the
+# difference against the baseline is the middleware's cost; nothing of
+# theirs is modified, and a missing branch fails that step, not silently
+# skips it.
 
 on:
   push:
@@ -121,16 +124,29 @@ jobs:
           python3 -m pip install --quiet "psycopg[binary]"
           python3 tools/parity/seed_replay_db.py
 
+      - name: Stop the port
+        if: always()
+        run: |
+          [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" || true
+
       - name: Run the equivalence gate
         # Evidence, not a gate: the listing case is in the committed
         # replay report's failing set, so the verdict is reported and
         # uploaded, and the job does not fail on it. The gate's own
-        # tests (previous step) are what gate here.
+        # tests (the earlier step) are what gate here. The port is
+        # restarted for this step so its process identity is fresh.
         env:
           DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
           STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
         run: |
+          ./target/release/star-http &
+          echo $! > /tmp/star-http.pid
+          for _ in $(seq 1 120); do
+            curl -sf "http://localhost:$STAR_PORT/health" > /dev/null && break
+            sleep 1
+          done
           set +e
           python3 tools/parity/equivalence_check.py \
             --cases rust/app-cases/http --listings \
@@ -138,6 +154,7 @@ jobs:
             --out perf/equivalence.json
           status=$?
           set -e
+          kill "$(cat /tmp/star-http.pid)" || true
           echo "equivalence exit_code=$status" >> "$GITHUB_STEP_SUMMARY"
           {
             echo "## Performance evidence"
@@ -146,33 +163,86 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
-      - name: Benchmark the port on the listing workflow
+      - name: Benchmark the port on the listing workflow (baseline)
+        # The reference configuration: the binary as this branch builds
+        # it, no edge (rust-first is the default posture). CPU and RSS are
+        # accounted per configuration, so the port is restarted before each
+        # one and its pid is passed to the benchmark.
         env:
           DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
           STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
         run: |
+          ./target/release/star-http &
+          echo $! > /tmp/star-http.pid
+          for _ in $(seq 1 120); do
+            curl -sf "http://localhost:$STAR_PORT/health" > /dev/null && break
+            sleep 1
+          done
           python3 tools/parity/perf_bench.py bench \
             --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
             --label rust_direct --out-dir perf \
             --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
             --server-pid "$(cat /tmp/star-http.pid)" \
             --database-url "$DATABASE_URL" \
-            --note "Rust port alone, seeded replay database; no Rails comparison (no staging)"
+            --note "Rust port alone (base binary, no edge), seeded replay database; no Rails comparison (no staging)"
+          kill "$(cat /tmp/star-http.pid)" || true
 
-      - name: Stop the port
-        if: always()
+      - name: Benchmark edge overhead (pilot rails-default mode)
+        # The pilot posture from agent 1's slice (PR #277,
+        # pilot/rails-default-edge): the same star-http binary, run with
+        # STAR_EDGE_MODE=rails-default and the listing enabled in
+        # STAR_EDGE_RUST_ROUTES. The listing request is decided for Rust
+        # before routing, so the difference against the baseline above is
+        # the middleware's cost on the identical request; the benchmark's
+        # --expected-backend rust refuses to count an answer that did not
+        # come from the enabled backend. Their branch is checked out in a
+        # separate directory and built there; nothing of theirs is
+        # modified here.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_EDGE_PORT: "8199"
+          EDGE_BRANCH: pilot/rails-default-edge
         run: |
-          [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" || true
+          git fetch --no-tags origin "$EDGE_BRANCH"
+          git worktree add --detach /tmp/edge-tree "origin/$EDGE_BRANCH"
+          cd /tmp/edge-tree/migration
+          cargo build --locked --release --bin star-http
+          STAR_PORT=$STAR_EDGE_PORT \
+          STAR_EDGE_MODE=rails-default \
+          STAR_EDGE_RUST_ROUTES="GET /api/v1/courses" \
+          STAR_CANVAS_ORIGIN=http://127.0.0.1:1 \
+            ./target/release/star-http &
+          echo $! > /tmp/edge-http.pid
+          for _ in $(seq 1 120); do
+            curl -sf "http://localhost:$STAR_EDGE_PORT/health" > /dev/null && break
+            sleep 1
+          done
+          python3 tools/parity/perf_bench.py bench \
+            --url http://127.0.0.1:$STAR_EDGE_PORT --token "$STAR_REPLAY_TOKEN" \
+            --label edge_rails_default --out-dir perf \
+            --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
+            --expected-backend rust \
+            --server-pid "$(cat /tmp/edge-http.pid)" \
+            --database-url "$DATABASE_URL" \
+            --note "Same binary from pilot/rails-default-edge in rails-default mode, listing enabled; middleware overhead vs rust_direct"
+          kill "$(cat /tmp/edge-http.pid)" || true
 
       - name: Record what remains unverified
         if: always()
         run: |
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           print("- Rails comparison: unverified — no reachable Canvas staging in this job")
-          print("- Edge overhead: unverified — the pilot edge is not on this base branch yet")
-          print("- Numbers describe the Rust port serving the seeded replay database")
+          print("- Numbers describe the port serving the seeded replay database")
+          print("- Edge overhead: measured as the same request with the edge middleware")
+          print("  installed (rails-default mode, listing enabled) against the base")
+          print("  binary without it — from agent 1's branch, not this PR")
           PY
+          [ -f /tmp/edge-http.pid ] && kill "$(cat /tmp/edge-http.pid)" 2>/dev/null || true
+          [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()

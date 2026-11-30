@@ -42,7 +42,9 @@ bucket).
 in CI, so no Rails/Rust comparison is claimed; the numbers the job
 publishes describe the Rust port serving the seeded replay database, and
 the summary records `rails_comparison: unverified` rather than letting the
-gap pass silently. The edge-overhead measurement needs the pilot edge
-([[decisions/pilot-rails-default-edge]]), which is not on this base
-branch; the workflow's `--expected-backend` wiring and the runbook
-commands in `docs/production-cutover.md` are ready for it.
+gap pass silently. The edge-overhead measurement builds the pilot edge
+([[decisions/pilot-rails-default-edge]]) from its own branch in a
+detached worktree and runs the same binary in `rails-default` mode with
+the listing enabled, so the difference against the baseline is the
+middleware's cost on the identical request — measured against their
+code, without modifying or merging it here.
