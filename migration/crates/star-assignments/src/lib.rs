@@ -590,10 +590,7 @@ async fn holds_grading_right(
 /// and an ordinary account admin — a membership of a different account —
 /// are all refused. The shared permission evaluator answers exactly that
 /// question in that context.
-async fn require_site_admin_manage_students(
-    pool: &PgPool,
-    user_id: i64,
-) -> Result<(), ApiError> {
+async fn require_site_admin_manage_students(pool: &PgPool, user_id: i64) -> Result<(), ApiError> {
     let Some(account_id) = star_permissions::check::site_admin_account_id(pool).await? else {
         return Err(ApiError::Forbidden);
     };

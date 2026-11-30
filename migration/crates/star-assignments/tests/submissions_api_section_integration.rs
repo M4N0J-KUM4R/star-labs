@@ -586,7 +586,10 @@ async fn section_clear_unread_resolves_the_context_first_and_keeps_the_site_admi
         .put(&format!(
             "/sections/999999999/submissions/{student}/clear_unread"
         ))
-        .add_header(axum::http::header::AUTHORIZATION, auth(account_admin, "user"))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(account_admin, "user"),
+        )
         .await;
     assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
 
@@ -596,16 +599,18 @@ async fn section_clear_unread_resolves_the_context_first_and_keeps_the_site_admi
         .put(&format!(
             "/sections/{section}/submissions/{student}/clear_unread"
         ))
-        .add_header(axum::http::header::AUTHORIZATION, auth(account_admin, "user"))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(account_admin, "user"),
+        )
         .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1",
-    )
-    .bind(submission)
-    .fetch_one(&pool)
-    .await
-    .expect("count read markers");
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1")
+            .bind(submission)
+            .fetch_one(&pool)
+            .await
+            .expect("count read markers");
     assert_eq!(count, 0, "the denial writes no marker");
 
     // A missing target user is a 404 *after* the right
@@ -617,13 +622,12 @@ async fn section_clear_unread_resolves_the_context_first_and_keeps_the_site_admi
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
     assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1",
-    )
-    .bind(submission)
-    .fetch_one(&pool)
-    .await
-    .expect("count read markers");
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1")
+            .bind(submission)
+            .fetch_one(&pool)
+            .await
+            .expect("count read markers");
     assert_eq!(count, 0, "the missing-user answer writes no marker");
 
     // The site admin's success marks the target student's submission read.

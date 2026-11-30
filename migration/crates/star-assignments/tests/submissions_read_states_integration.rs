@@ -373,7 +373,10 @@ async fn clear_unread_gates_on_the_site_admin_account_and_scopes_the_writes() {
     // act gets the not-found answer, not the 403.
     let resp = server
         .put(&format!("/courses/0/submissions/{student}/clear_unread"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(account_admin, "user"))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(account_admin, "user"),
+        )
         .await;
     assert_eq!(resp.status_code(), 404, "{}", resp.text());
 
@@ -381,7 +384,10 @@ async fn clear_unread_gates_on_the_site_admin_account_and_scopes_the_writes() {
     // admin account: 403, and the denial writes no marker anywhere.
     let resp = server
         .put(&path)
-        .add_header(axum::http::header::AUTHORIZATION, auth(account_admin, "user"))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(account_admin, "user"),
+        )
         .await;
     assert_eq!(resp.status_code(), 403, "{}", resp.text());
     assert_eq!(read_marker_count(&pool, submission).await, 0);
