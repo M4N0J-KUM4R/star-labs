@@ -2073,7 +2073,7 @@ pub(crate) async fn attachment_read_allowed(
     // `given do |user| attachment_associations.joins(:submission)
     // .where(submissions: { user: }).exists? end can :read`
     // (`app/models/attachment.rb:1540-1542`) — the caller's own submission.
-    Ok(submission_belongs_to_caller(db, user_id, file.id).await?)
+    submission_belongs_to_caller(db, user_id, file.id).await
 }
 
 /// Does the attachment's policy grant `user_id` the **download** right —
