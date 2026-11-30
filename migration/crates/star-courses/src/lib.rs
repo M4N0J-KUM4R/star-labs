@@ -608,8 +608,19 @@ async fn course_exists(pool: &PgPool, course_id: i64) -> Result<bool, ApiError> 
 // Handlers
 // ---------------------------------------------------------------------------
 
+#[derive(sqlx::FromRow)]
+struct CourseListEnrollment {
+    course_id: i64,
+    enrollment_type: Option<String>,
+    port_role: String,
+    role_id: Option<i64>,
+    enrollment_state: String,
+    role_name: String,
+    limit_privileges_to_course_section: bool,
+}
+
 /// GET /courses — list the caller's courses as the bare array Canvas sends.
-/// Paginated: ?page=1&per_page=50, max per_page=100; Canvas pages this with
+/// Paginated: ?page=1&per_page=10, max per_page=100; Canvas pages this with
 /// Link headers, so there is no {data, page, total} envelope.
 async fn list_courses(
     State(state): State<AppState>,
@@ -620,9 +631,8 @@ async fn list_courses(
     // Canvas' course index paginates at ten records by default (the generic
     // API list default is fifty). Keep this route's default local so unrelated
     // endpoints retain their own pagination contract.
-    let (page, per_page, offset) = course_list_pagination(&pag);
+    let (_, per_page, offset) = course_list_pagination(&pag);
     let base_url = request_base_url(&headers);
-    let _ = page; // Link headers are attached by the API response middleware.
 
     // `CoursesController#courses_for_user` is enrollment-backed for every
     // caller, including administrators. DISTINCT avoids duplicate courses
@@ -634,7 +644,7 @@ async fn list_courses(
          JOIN enrollments e ON e.course_id = c.id
          WHERE e.user_id = $1 AND e.workflow_state != 'deleted'
            AND c.workflow_state != 'deleted'
-           AND ($4::boolean = false OR c.workflow_state = 'available')
+           AND (e.role IN ('teacher', 'ta', 'designer') OR c.workflow_state = 'available')
          ORDER BY c.name, c.id
          LIMIT $2 OFFSET $3",
         course_json_cols("c")
@@ -642,7 +652,6 @@ async fn list_courses(
     .bind(auth.id)
     .bind(per_page)
     .bind(offset)
-    .bind(matches!(auth.role.as_str(), "student" | "observer"))
     .fetch_all(&state.db)
     .await?;
 
@@ -653,12 +662,13 @@ async fn list_courses(
     // page so it does not disclose other users' enrollments.
     let course_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     if !course_ids.is_empty() {
-        let enrollments: Vec<(i64, Option<String>, String, Option<i64>, String, String, bool)> = sqlx::query_as(
-            "SELECT e.course_id, e.type, e.role, e.role_id, e.workflow_state, \
+        let enrollments = sqlx::query_as::<_, CourseListEnrollment>(
+            "SELECT e.course_id, e.type AS enrollment_type, e.role AS port_role, e.role_id, \
+                    e.workflow_state AS enrollment_state, \
                     COALESCE(r.name, e.type, CASE e.role \
                       WHEN 'teacher' THEN 'TeacherEnrollment' WHEN 'ta' THEN 'TaEnrollment' \
                       WHEN 'designer' THEN 'DesignerEnrollment' WHEN 'observer' THEN 'ObserverEnrollment' \
-                      ELSE 'StudentEnrollment' END), e.limit_privileges_to_course_section \
+                      ELSE 'StudentEnrollment' END) AS role_name, e.limit_privileges_to_course_section \
              FROM enrollments e LEFT JOIN roles r ON r.id = e.role_id \
              WHERE e.user_id = $1 AND e.course_id = ANY($2) \
              AND e.workflow_state != 'deleted' ORDER BY e.id",
@@ -667,33 +677,24 @@ async fn list_courses(
         .bind(&course_ids)
         .fetch_all(&state.db)
         .await?;
-        for course in &mut courses {
-            let id = course["id"].as_i64().unwrap_or_default();
-            let values: Vec<Value> = enrollments
-                .iter()
-                .filter(|(course_id, _, _, _, _, _, _)| *course_id == id)
-                .map(
-                    |(_, enrollment_type, port_role, role_id, state, role_name, limited)| {
-                        json!({
-                            "type": sis_enrollment_type(enrollment_type.as_deref(), port_role),
-                            "role": role_name,
-                            "role_id": role_id,
-                            "user_id": auth.id,
-                            "enrollment_state": state,
-                            "limit_privileges_to_course_section": limited,
-                        })
-                    },
-                )
-                .collect();
-            course["enrollments"] = json!(values);
+        let mut by_course = std::collections::HashMap::<i64, Vec<Value>>::new();
+        for enrollment in enrollments {
+            by_course.entry(enrollment.course_id).or_default().push(json!({
+                "type": sis_enrollment_type(enrollment.enrollment_type.as_deref(), &enrollment.port_role),
+                "role": enrollment.role_name,
+                "role_id": enrollment.role_id,
+                "user_id": auth.id,
+                "enrollment_state": enrollment.enrollment_state,
+                "limit_privileges_to_course_section": enrollment.limit_privileges_to_course_section,
+            }));
         }
-
         for (row, course) in rows.iter().zip(courses.iter_mut()) {
+            course["enrollments"] = json!(by_course.remove(&row.id).unwrap_or_default());
             let context = star_permissions::PermissionContext::Course { course_id: row.id };
-            let can_read_sis =
-                star_permissions::can(&state.db, auth.id, &context, "read_sis").await?;
             let can_manage_sis =
                 star_permissions::can(&state.db, auth.id, &context, "manage_sis").await?;
+            let can_read_sis = can_manage_sis
+                || star_permissions::can(&state.db, auth.id, &context, "read_sis").await?;
             if can_read_sis || can_manage_sis {
                 course["sis_course_id"] = json!(row.sis_source_id);
                 course["integration_id"] = json!(row.integration_id);
@@ -709,7 +710,7 @@ async fn list_courses(
 /// Canvas `Enrollment#sis_type`: API's enrollment `type` is the short SIS
 /// value, while `role` is the role record's full Canvas name.
 fn sis_enrollment_type(raw: Option<&str>, fallback_role: &str) -> &'static str {
-    match raw.unwrap_or_else(|| match fallback_role {
+    match raw.unwrap_or(match fallback_role {
         "teacher" => "TeacherEnrollment",
         "ta" => "TaEnrollment",
         "designer" => "DesignerEnrollment",
