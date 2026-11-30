@@ -612,38 +612,24 @@ async fn list_courses(
     auth: AuthUser,
     Query(pag): Query<Pagination>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
-    let (_, per_page, offset) = pag.resolve();
+    // Canvas' course index paginates at ten records by default (the generic
+    // API list default is fifty). Keep this route's default local so unrelated
+    // endpoints retain their own pagination contract.
+    let (page, per_page, offset) = course_list_pagination(&pag);
     let base_url = request_base_url(&headers);
+    let _ = page; // Link headers are attached by the API response middleware.
 
-    // Canvas' index actions render the serializer's array directly; pagination
-    // travels in Link headers, not a {data, page, total} envelope.
-    if is_admin(&auth) {
-        // Admin sees all courses except soft-deleted
-        let rows: Vec<CourseJsonRow> = sqlx::query_as::<_, CourseJsonRow>(&format!(
-            "SELECT {} FROM courses
-             WHERE workflow_state != 'deleted'
-             ORDER BY created_at DESC, id DESC
-             LIMIT $1 OFFSET $2",
-            COURSE_JSON_COLS
-        ))
-        .bind(per_page)
-        .bind(offset)
-        .fetch_all(&state.db)
-        .await?;
-
-        return Ok(Json(
-            rows.iter().map(|row| course_json(row, &base_url)).collect(),
-        ));
-    }
-
-    // Non-admin: only courses the user is enrolled in
-    // DISTINCT on the course id: a user can hold multiple roles (student +
-    // teacher) in the same course, so raw enrollment rows overcount.
+    // `CoursesController#courses_for_user` is enrollment-backed for every
+    // caller, including administrators. DISTINCT avoids duplicate courses
+    // when a user has multiple enrollments in one course. Canvas sorts this
+    // list by the course nickname (the name when no nickname is configured),
+    // not by course creation time.
     let rows: Vec<CourseJsonRow> = sqlx::query_as::<_, CourseJsonRow>(&format!(
         "SELECT DISTINCT {} FROM courses c
          JOIN enrollments e ON e.course_id = c.id
-         WHERE e.user_id = $1 AND c.workflow_state != 'deleted'
-         ORDER BY c.created_at DESC, c.id DESC
+         WHERE e.user_id = $1 AND e.workflow_state != 'deleted'
+           AND c.workflow_state != 'deleted'
+         ORDER BY c.name, c.id
          LIMIT $2 OFFSET $3",
         course_json_cols("c")
     ))
@@ -653,9 +639,55 @@ async fn list_courses(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(
-        rows.iter().map(|row| course_json(row, &base_url)).collect(),
-    ))
+    let mut courses: Vec<Value> = rows.iter().map(|row| course_json(row, &base_url)).collect();
+
+    // Canvas includes the caller's enrollment records in the list response,
+    // even without an `include` parameter. Keep the join constrained to this
+    // page so it does not disclose other users' enrollments.
+    let course_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+    if !course_ids.is_empty() {
+        let enrollments: Vec<(i64, Option<String>, Option<i64>, String, bool)> = sqlx::query_as(
+            "SELECT course_id, type, role_id, workflow_state, limit_privileges_to_course_section \
+             FROM enrollments WHERE user_id = $1 AND course_id = ANY($2) \
+             AND workflow_state != 'deleted' ORDER BY id",
+        )
+        .bind(auth.id)
+        .bind(&course_ids)
+        .fetch_all(&state.db)
+        .await?;
+        for course in &mut courses {
+            let id = course["id"].as_i64().unwrap_or_default();
+            let values: Vec<Value> = enrollments
+                .iter()
+                .filter(|(course_id, _, _, _, _)| *course_id == id)
+                .map(|(_, enrollment_type, role_id, state, limited)| {
+                    let enrollment_type = enrollment_type
+                        .clone()
+                        .unwrap_or_else(|| "StudentEnrollment".to_string());
+                    json!({
+                        "type": &enrollment_type,
+                        "role": &enrollment_type,
+                        "role_id": role_id,
+                        "user_id": auth.id,
+                        "enrollment_state": state,
+                        "limit_privileges_to_course_section": limited,
+                    })
+                })
+                .collect();
+            course["enrollments"] = json!(values);
+        }
+    }
+    Ok(Json(courses))
+}
+
+/// The course index uses Canvas' per_page=10 default, unlike the generic
+/// list extractor's per_page=50 default.
+fn course_list_pagination(pag: &Pagination) -> (i64, i64, i64) {
+    Pagination {
+        page: pag.page,
+        per_page: pag.per_page.or(Some(10)),
+    }
+    .resolve()
 }
 
 /// Validate a create-course payload. Shared by both create routes.
@@ -5213,6 +5245,24 @@ mod tests {
             "workflow_state",
         ];
         assert_eq!(keys, expected, "key set drifted from Api::V1::CourseJson");
+    }
+
+    #[test]
+    fn course_list_uses_canvas_default_page_size_and_honors_explicit_page_size() {
+        assert_eq!(
+            course_list_pagination(&Pagination {
+                page: None,
+                per_page: None,
+            }),
+            (1, 10, 0)
+        );
+        assert_eq!(
+            course_list_pagination(&Pagination {
+                page: Some(2),
+                per_page: Some(3),
+            }),
+            (2, 3, 3)
+        );
     }
 
     /// The strongest claim this crate can make without a live Canvas: the body
