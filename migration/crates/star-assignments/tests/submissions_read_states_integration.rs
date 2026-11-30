@@ -135,6 +135,50 @@ async fn seed_submission(
     .expect("seed submission")
 }
 
+/// A dedicated account for the ordinary account admin (issue #75: never the
+/// shared root account). Its `account_users` membership sits on *this*
+/// account — not on the site admin account the clear-unread gate checks.
+async fn seed_account(pool: &PgPool, name: &str) -> i64 {
+    sqlx::query_scalar(
+        r#"
+        INSERT INTO accounts (name)
+        VALUES ($1)
+        RETURNING id
+        "#,
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("seed account")
+}
+
+/// Grant an ordinary account admin membership: an `account_users` row on
+/// the dedicated account, with `users.role` left a non-admin role — the
+/// port's site-admin marker. The membership is real account administration,
+/// just not on the site admin account.
+async fn grant_account_admin(pool: &PgPool, account_id: i64, user_id: i64) {
+    sqlx::query(
+        r#"
+        INSERT INTO account_users (account_id, user_id, role)
+        VALUES ($1, $2, 'admin')
+        "#,
+    )
+    .bind(account_id)
+    .bind(user_id)
+    .execute(pool)
+    .await
+    .expect("grant account admin")
+}
+
+/// Read markers recorded for one submission.
+async fn read_marker_count(pool: &PgPool, submission_id: i64) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1")
+        .bind(submission_id)
+        .fetch_one(pool)
+        .await
+        .expect("count read markers")
+}
+
 fn auth(user_id: i64, role: &str) -> String {
     format!(
         "Bearer {}",
@@ -171,6 +215,11 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
         .await;
     let _ = sqlx::query("DELETE FROM users WHERE email LIKE $1")
         .bind(format!("{prefix}%@test.local"))
+        .execute(pool)
+        .await;
+    // The dedicated account goes last: `account_users` rows cascade on it.
+    let _ = sqlx::query("DELETE FROM accounts WHERE name LIKE $1")
+        .bind(format!("{prefix}%"))
         .execute(pool)
         .await;
 }
@@ -270,6 +319,108 @@ async fn clear_unread_is_site_admin_only_and_marks_the_users_submissions_read() 
     // Anonymous callers are rejected by the auth extractor.
     let resp = server.put(&path).await;
     assert_eq!(resp.status_code(), 401, "{}", resp.text());
+
+    cleanup(&pool, &prefix).await;
+}
+
+/// The clear-unread gate is the *site admin account* permission, not a
+/// generic admin role: pinned Rails checks
+/// `authorized_action(Account.site_admin, @current_user, :manage_students)`
+/// (`app/controllers/submissions_api_controller.rb:1520`), which the shared
+/// permission evaluator answers in that account context. So an ordinary
+/// account admin — an `account_users` membership of a different account —
+/// is denied exactly like a teacher; `User.find(user_id)` runs *after* the
+/// right (`submissions_api_controller.rb:1523`), so a missing target user
+/// is a 404 while an unknown course stays a 404 *before* it; and a
+/// success writes read markers only for the target user's submissions in
+/// the named course.
+#[tokio::test]
+async fn clear_unread_gates_on_the_site_admin_account_and_scopes_the_writes() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let classmate = seed_user(&pool, &prefix, "Classmate", "student").await;
+    let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
+    // The ordinary account admin: a real account_users membership of a
+    // dedicated account, `users.role` not the port's site-admin marker.
+    let account_admin = seed_user(&pool, &prefix, "AcctAdmin", "user").await;
+    let account = seed_account(&pool, &format!("{prefix}-GateAccount")).await;
+    grant_account_admin(&pool, account, account_admin).await;
+
+    let course = seed_course(&pool, &prefix, "GateCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    seed_enrollment(&pool, classmate, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "GateWork").await;
+    let submission = seed_submission(&pool, assignment, student, None).await;
+    let classmate_submission = seed_submission(&pool, assignment, classmate, None).await;
+
+    // The same student in another course: a success must not leak outside
+    // the course the route names.
+    let other_course = seed_course(&pool, &prefix, "GateOther").await;
+    seed_enrollment(&pool, student, other_course, "student").await;
+    let other_assignment = seed_assignment(&pool, other_course, "OtherWork").await;
+    let other_course_submission = seed_submission(&pool, other_assignment, student, None).await;
+
+    let path = format!("/courses/{course}/submissions/{student}/clear_unread");
+
+    // An unknown course is a 404 *before* the right (`get_context`,
+    // application_controller.rb:1492-1505): even a caller who could never
+    // act gets the not-found answer, not the 403.
+    let resp = server
+        .put(&format!("/courses/0/submissions/{student}/clear_unread"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(account_admin, "user"))
+        .await;
+    assert_eq!(resp.status_code(), 404, "{}", resp.text());
+
+    // An ordinary account admin does not hold manage_students on the site
+    // admin account: 403, and the denial writes no marker anywhere.
+    let resp = server
+        .put(&path)
+        .add_header(axum::http::header::AUTHORIZATION, auth(account_admin, "user"))
+        .await;
+    assert_eq!(resp.status_code(), 403, "{}", resp.text());
+    assert_eq!(read_marker_count(&pool, submission).await, 0);
+    assert_eq!(read_marker_count(&pool, classmate_submission).await, 0);
+    let other_course_markers = read_marker_count(&pool, other_course_submission).await;
+    assert_eq!(other_course_markers, 0);
+
+    // A teacher is denied through the same evaluator, state still untouched.
+    let resp = server
+        .put(&path)
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 403, "{}", resp.text());
+    assert_eq!(read_marker_count(&pool, submission).await, 0);
+
+    // A missing target user is a 404 *after* the right
+    // (`User.find(user_id)`, submissions_api_controller.rb:1523).
+    let resp = server
+        .put(&format!(
+            "/courses/{course}/submissions/999999999/clear_unread"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
+        .await;
+    assert_eq!(resp.status_code(), 404, "{}", resp.text());
+    assert_eq!(read_marker_count(&pool, submission).await, 0);
+
+    // The site admin succeeds, and the markers land only on the target
+    // user's submissions in the named course: the classmate's submission
+    // in the same course and the student's submission in the other course
+    // stay unread.
+    let resp = server
+        .put(&path)
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
+        .await;
+    assert_eq!(resp.status_code(), 204, "{}", resp.text());
+    assert_eq!(read_marker_count(&pool, submission).await, 1);
+    assert_eq!(read_marker_count(&pool, classmate_submission).await, 0);
+    let other_course_markers = read_marker_count(&pool, other_course_submission).await;
+    assert_eq!(other_course_markers, 0);
 
     cleanup(&pool, &prefix).await;
 }

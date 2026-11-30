@@ -580,6 +580,32 @@ async fn holds_grading_right(
     .is_ok())
 }
 
+/// Whether the caller holds the site-admin gate `submissions_clear_unread`
+/// (both spellings) checks.
+///
+/// Canvas `authorized_action(Account.site_admin, @current_user,
+/// :manage_students)` (`app/controllers/submissions_api_controller.rb:1520`)
+/// is a permission on the *site admin account*, not a generic admin role:
+/// the caller must hold `manage_students` there, so a teacher, a student,
+/// and an ordinary account admin — a membership of a different account —
+/// are all refused. The shared permission evaluator answers exactly that
+/// question in that context.
+async fn require_site_admin_manage_students(
+    pool: &PgPool,
+    user_id: i64,
+) -> Result<(), ApiError> {
+    let Some(account_id) = star_permissions::check::site_admin_account_id(pool).await? else {
+        return Err(ApiError::Forbidden);
+    };
+    star_permissions::check::require(
+        pool,
+        user_id,
+        &star_permissions::PermissionContext::Account { account_id },
+        "manage_students",
+    )
+    .await
+}
+
 /// Canvas `Submission#user_can_read_grade?`
 /// (`app/models/submission.rb:656-663`): a caller with the grading rights on
 /// the assignment's context reads the grade first; the submission's own
@@ -2684,17 +2710,25 @@ async fn clear_unread(
 ) -> Result<StatusCode, ApiError> {
     // Canvas `submissions_api_controller#submissions_clear_unread` is one
     // action for both the course and the section route
-    // (`config/routes.rb:1538`): it clears the *user's* unread markers in the
-    // context, and only after
-    // `authorized_action(Account.site_admin, @current_user, :manage_students)`
-    // — the same gate the section twin below documents. The recorded corpus
-    // pins the denial for the course spelling too:
-    // `PUT /api/v1/courses/1/submissions/3/clear_unread` answers 403
-    // (`migration/rust/app-cases/http/submissions-api-put-courses-submissions-clear-unread.toml`).
+    // (`config/routes.rb:1538`), and it checks in a fixed order:
+    //
+    // 1. `get_context` loads the course first
+    //    (`application_controller.rb:1492-1505`), so an unknown course is a
+    //    404 even for a caller who could not act anyway.
+    // 2. `authorized_action(Account.site_admin, @current_user,
+    //    :manage_students)` (`submissions_api_controller.rb:1520`) — the
+    //    shared permission evaluator answers it in the site admin account
+    //    context, so a teacher, a student, and an ordinary account admin
+    //    (a membership of a different account) are all refused with 403.
+    //    The recorded corpus pins the denial for the course spelling too:
+    //    `PUT /api/v1/courses/1/submissions/3/clear_unread` answers 403
+    //    (`migration/rust/app-cases/http/submissions-api-put-courses-submissions-clear-unread.toml`).
+    // 3. `User.find(user_id)` (`submissions_api_controller.rb:1523`) — an
+    //    unknown target user is a 404, checked *after* the right.
     //
     // The route's second path segment is Canvas' `:user_id`, not a submission
     // id: the upsert below writes read markers for the *target* user's
-    // submissions, exactly like the section twin.
+    // submissions in this course, exactly like the section twin.
     let course: Option<(i64,)> = sqlx::query_as(r#"SELECT id FROM courses WHERE id = $1"#)
         .bind(course_id)
         .fetch_optional(&state.db)
@@ -2704,8 +2738,14 @@ async fn clear_unread(
         // course is a 404 even for a caller who could not act anyway.
         return Err(ApiError::NotFound);
     }
-    if !is_admin(&auth) {
-        return Err(ApiError::Forbidden);
+    require_site_admin_manage_students(&state.db, auth.id).await?;
+
+    let user: Option<(i64,)> = sqlx::query_as(r#"SELECT id FROM users WHERE id = $1"#)
+        .bind(user_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if user.is_none() {
+        return Err(ApiError::NotFound);
     }
 
     sqlx::query(
@@ -8477,11 +8517,24 @@ async fn section_submissions_clear_unread(
     Path((section_id, user_id)): Path<(i64, i64)>,
     auth: AuthUser,
 ) -> Result<StatusCode, ApiError> {
-    // Canvas: authorized_action(Account.site_admin, @current_user, :manage_students)
-    if !is_admin(&auth) {
-        return Err(ApiError::Forbidden);
-    }
+    // The section spelling resolves its context before the right, exactly
+    // like the course twin: Canvas's `get_course_from_section` runs as a
+    // before_action (`application_controller.rb:3103-3108`), so an unknown
+    // section is a 404 even for a caller who could never act. Then the
+    // action checks `authorized_action(Account.site_admin, @current_user,
+    // :manage_students)` (`submissions_api_controller.rb:1520`) — the shared
+    // evaluator in the site admin account context, a 403 — and only then
+    // `User.find(user_id)` (`submissions_api_controller.rb:1523`), a 404.
     let course_id = load_section_course(&state.db, section_id).await?;
+    require_site_admin_manage_students(&state.db, auth.id).await?;
+
+    let user: Option<(i64,)> = sqlx::query_as(r#"SELECT id FROM users WHERE id = $1"#)
+        .bind(user_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if user.is_none() {
+        return Err(ApiError::NotFound);
+    }
 
     sqlx::query(
         r#"
