@@ -224,16 +224,20 @@ TABLES: dict[str, dict] = {
         # delete policy (`app/models/attachment.rb:1501-1506` asks the
         # *context* for manage_files_delete, and a Folder context never
         # grants it — `app/models/folder.rb:596-635`), so the seed must carry
-        # them or the port cannot reproduce a Canvas denial.
+        # them or the port cannot reproduce a Canvas denial. modified_at is
+        # what `attachment_json` reports (`attachment.modified_at ||
+        # attachment.updated_at`, lib/api/v1/attachment.rb:136) and Canvas
+        # sets it at creation (lib/api/v1/attachment.rb:445), so the seed
+        # carries it or the show's body drifts.
         "columns": ["id", "course_id", "uploader_id", "filename", "display_name",
                     "content_type", "size", "folder", "folder_id", "uuid",
-                    "workflow_state", "created_at", "updated_at",
+                    "workflow_state", "created_at", "updated_at", "modified_at",
                     "context_type", "context_id"],
         "canvas": "id, "
                   "(SELECT f.context_id FROM folders f WHERE f.id = attachments.context_id) "
                   "AS course_id, user_id AS uploader_id, filename, display_name, "
                   "content_type, size, NULL AS folder, folder_id, uuid, "
-                  "workflow_state, created_at, updated_at, "
+                  "workflow_state, created_at, updated_at, modified_at, "
                   "context_type, context_id",
         "from": "attachments",
         "extra": {"folder": "course files"},

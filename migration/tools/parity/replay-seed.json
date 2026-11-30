@@ -374,6 +374,7 @@
    "workflow_state",
    "created_at",
    "updated_at",
+   "modified_at",
    "context_type",
    "context_id"
   ],
@@ -393,7 +394,8 @@
     "uuid": "0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa",
     "workflow_state": "processed",
     "context_type": "Folder",
-    "context_id": 1
+    "context_id": 1,
+    "modified_at": "2026-11-27T12:26:02Z"
    }
   ]
  },

@@ -4,12 +4,15 @@ tags: [trap, permissions, files]
 # Trap: uploader identity is not file-delete authorization
 
 **Status: FIXED for `DELETE /files/{id}`** (`star-files` delete policy now
-runs through the shared evaluator), and for the course listing and the
+runs through the shared evaluator), for the course listing and the
 course-scoped show, which Canvas scopes through the same polymorphic
 context association (`context.attachments`, `scoped_to_user.rb:31-33`) —
-a folder-context file is invisible to both. The unscoped read paths
-(`GET /files/{id}`) still answer from a bespoke enrollment check — see the
-end of this note.
+a folder-context file is invisible to both — and for the unscoped read
+paths (`GET`/`POST /files/{id}` and the bytes at `/files/{id}/download`),
+which now evaluate Canvas' attachment-read policy through the same
+context resolution (`attachment.rb:1495-1554` via
+`attachment_helper.rb:157-179`; the recorded `files-get-files` case pins
+the 200 shape).
 
 **Symptom.** The recorded case `files-delete-files`
 (`migration/rust/app-cases/http/files-delete-files.toml`): Canvas answered
@@ -48,7 +51,14 @@ and `dump_oracle_seed.py` dumps it for future recordings.
 for the same callers the policy allows is still wrong: it answers "yes" for
 the callers the policy *denies* — and the only way to notice is a recorded
 case whose actor sits exactly there (the uploading teacher of a
-folder-context file).
+folder-context file). The read side had its own spelling of this: the old
+`GET /files/{id}` granted the read whenever the **file's id** happened to
+equal the **caller's user id** — `is_uploader = file.id == auth.id`, an id
+collision dressed up as authorization. Canvas denies an authenticated
+reader with 403 `{"status":"unauthorized","errors":[{"message":"user
+not authorized to perform that action"}]}`
+(`lib/authentication_methods.rb:413-426`), and the denial carries neither
+the file's bytes nor a download URL.
 
 **For handlers that need a permission** (agent 5, submissions): call the
 shared evaluator — `star_permissions::can(db, user_id,
