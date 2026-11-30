@@ -57,8 +57,13 @@ TABLES: dict[str, dict] = {
         "extra": {"password_hash": "not-a-real-hash", "role": "teacher"},
     },
     "courses": {
-        "columns": ["id", "name", "course_code", "account_id"],
-        "canvas": "id, name, course_code, account_id",
+        "columns": ["id", "name", "course_code", "account_id", "created_at", "start_at",
+                    "end_at", "default_view", "enrollment_term_id", "is_public", "root_account_id",
+                    "uuid", "public_syllabus", "public_syllabus_to_auth", "is_public_to_auth_users",
+                    "time_zone", "storage_quota"],
+        "canvas": "id, name, course_code, account_id, created_at, start_at, end_at, default_view, "
+                  "enrollment_term_id, is_public, root_account_id, uuid, public_syllabus, "
+                  "public_syllabus_to_auth, is_public_to_auth_users, time_zone, storage_quota",
         "from": "courses",
         "extra": {"course_code": "PARITY"},
     },
@@ -72,9 +77,9 @@ TABLES: dict[str, dict] = {
         # enrollment (StudentViewEnrollment) is not a student for Canvas's
         # submission summary, so it is not one in the port either.
         "columns": ["id", "user_id", "course_id", "role", "workflow_state", "type",
-                    "course_section_id", "root_account_id"],
+                    "course_section_id", "root_account_id", "role_id"],
         "canvas": "id, user_id, course_id, type, workflow_state, "
-                  "type AS enrollment_type, course_section_id, root_account_id",
+                  "type AS enrollment_type, course_section_id, root_account_id, role_id",
         "from": "enrollments",
         "role_from_type": True,
     },
