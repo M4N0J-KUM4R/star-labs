@@ -44,3 +44,13 @@
 0273_lti_account_children_cascade.sql:59 DROP
 0273_lti_account_children_cascade.sql:65 DROP
 0273_lti_account_children_cascade.sql:71 DROP
+
+# 0276 drops the three pseudonyms trigram indexes 0226 created with the
+# hardcoded `public.gin_trgm_ops` opclass, and re-creates them in the same
+# file with the unqualified opclass so the index resolves wherever the
+# instance keeps the pg_trgm extension (Supabase: the `extensions`
+# schema). The expressions are identical; only the opclass binding is
+# portable, which is what lets the nightly Supabase lane actually run.
+0276_trgm_opclass_portable.sql:40 DROP
+0276_trgm_opclass_portable.sql:41 DROP
+0276_trgm_opclass_portable.sql:42 DROP
