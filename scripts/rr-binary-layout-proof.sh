@@ -26,9 +26,14 @@ command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
 python3 - "$DATABASE_URL" <<'PY'
 import ipaddress
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
-host = urlsplit(sys.argv[1]).hostname
+parts = urlsplit(sys.argv[1])
+host = parts.hostname
+if parts.scheme not in {"postgres", "postgresql"} or (
+    parse_qs(parts.query, keep_blank_values=True).keys() & {"host", "hostaddr", "service"}
+):
+    raise SystemExit("DATABASE_URL must be a local PostgreSQL URL without a host or service override")
 try:
     local = host in {"localhost", "localhost.localdomain"} or ipaddress.ip_address(host).is_loopback
 except (TypeError, ValueError):
@@ -47,18 +52,20 @@ print(urlunsplit((parts.scheme, parts.netloc, "/" + quote(sys.argv[2], safe=""),
 PY
 }
 
-RUN_SUFFIX="${GITHUB_RUN_ID:-$$}_${GITHUB_RUN_ATTEMPT:-1}"
-[[ "$RUN_SUFFIX" =~ ^[0-9]+_[0-9]+$ ]] || { echo "invalid run suffix" >&2; exit 2; }
+unset PGSERVICE PGSERVICEFILE PGHOSTADDR
+RUN_SUFFIX="${GITHUB_RUN_ID:-$$}_${GITHUB_RUN_ATTEMPT:-1}_$RANDOM"
+[[ "$RUN_SUFFIX" =~ ^[0-9]+_[0-9]+_[0-9]+$ ]] || { echo "invalid run suffix" >&2; exit 2; }
 ADMIN_URL=$(db_url postgres)
 DBS=("layout_public_${RUN_SUFFIX}" "layout_extensions_${RUN_SUFFIX}")
 PIDS=()
+CREATED_DBS=()
 
 cleanup() {
     for pid in "${PIDS[@]:-}"; do
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     done
-    for db in "${DBS[@]}"; do
+    for db in "${CREATED_DBS[@]}"; do
         psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -q -c \
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${db}' AND pid <> pg_backend_pid()" \
             >/dev/null 2>&1 || true
@@ -72,6 +79,7 @@ for layout in public extensions; do
     TARGET_URL=$(db_url "$db")
     echo "══════ release binary / pg_trgm in ${layout} ══════"
     psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE \"${db}\""
+    CREATED_DBS+=("$db")
 
     # Establish the extension layout before the binary starts. No schema or
     # extension in the configured fixture database is touched.
@@ -111,7 +119,7 @@ for layout in public extensions; do
     echo "release binary booted and /health answered"
 
     ROWS=$(psql "$TARGET_URL" -v ON_ERROR_STOP=1 -Atc \
-        "SELECT version || '|' || encode(checksum, 'hex') || '|' || success FROM _sqlx_migrations ORDER BY version")
+        "SELECT version || '|' || encode(checksum, 'hex') || '|' || CASE WHEN success THEN 't' ELSE 'f' END FROM _sqlx_migrations ORDER BY version")
     RR_LEDGER_ROWS="$ROWS" python3 - "$MIG_DIR" <<'PY'
 import hashlib
 import os
