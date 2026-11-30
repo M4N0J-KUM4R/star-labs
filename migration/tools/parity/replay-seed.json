@@ -373,7 +373,9 @@
    "uuid",
    "workflow_state",
    "created_at",
-   "updated_at"
+   "updated_at",
+   "context_type",
+   "context_id"
   ],
   "rows": [
    {
@@ -389,7 +391,9 @@
     "updated_at": "2026-11-27T13:00:59Z",
     "uploader_id": 1,
     "uuid": "0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa",
-    "workflow_state": "processed"
+    "workflow_state": "processed",
+    "context_type": "Folder",
+    "context_id": 1
    }
   ]
  },

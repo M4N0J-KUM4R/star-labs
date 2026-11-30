@@ -2,7 +2,7 @@
 
 Build: `target/release/star-http`
 
-Passed: 176/460
+Passed: 177/460
 
 Fallback rate: not reported by this build
 
@@ -33,7 +33,7 @@ Fallback rate: not reported by this build
 | 7 | `59f28678` | `status` | 200→415 |
 | 6 | `0d525965` | `header link` | text |
 | 6 | `bf07e979` | `status` | 403→400 |
-| 6 | `d62ae6e8` | `body` | lines missing |
+| 5 | `d62ae6e8` | `body` | lines missing |
 | 6 | `847351ab` | `status` | 404→415 |
 | 6 | `7ad71360` | `body $.revision_id` | missing key |
 | 5 | `363352ad` | `body $.error` | missing key |
@@ -45,7 +45,7 @@ Fallback rate: not reported by this build
 | 4 | `b61a6028` | `status` | 500→200 |
 | 4 | `96a328ab` | `status` | 404→200 |
 | 4 | `59f5ef78` | `status` | 200→400 |
-| 4 | `8caa558f` | `header content-type` | missing key |
+| 3 | `8caa558f` | `header content-type` | missing key |
 | 4 | `7a1c3f36` | `body $.errors[].code` | missing key |
 | 3 | `ce5768af` | `body $.id` | value |
 | 3 | `847652ab` | `status` | 404→400 |
@@ -103,7 +103,6 @@ Fallback rate: not reported by this build
 | 1 | `5fbb16ad` | `body $.custom_fields` | type |
 | 1 | `f810c9ea` | `status` | 302→404 |
 | 1 | `96ce38d3` | `body $[].custom_fields` | type |
-| 1 | `19fe88fe` | `status` | 401→204 |
 | 1 | `2f763e2b` | `body $.public_url` | missing key |
 | 1 | `6c093fbb` | `body $[].position` | type |
 | 1 | `062cfda0` | `body $[].progress` | missing key |
@@ -2423,36 +2422,6 @@ body:
 ```diff
 - {"id":1,"name":"Parity Tool","description":"Parity tool.","url":"https://example.invalid/parity","domain":null,"consumer_key":"parity-consumer-key","created_at":"2026-11-27T12:16:13Z","updated_at":"2026-11-27T14:51:05Z","privacy_level":"public","custom_fields":null,"workflow_state":"public","message_settings":null,"account_navigation":null,"analytics_hub":null,"assignment_edit":null,"assignment_group_menu":null,"assignment_index_menu":null,"assignment_menu":null,"assignment_selection":null,"assignment_view":null,"collaboration":null,"course_assignments_menu":null,"course_home_sub_navigation":null,"course_navigation":null,"course_settings_sub_navigation":null,"discussion_topic_index_menu":null,"discussion_topic_menu":null,"file_index_menu":null,"file_menu":null,"global_navigation":null,"homework_submission":null,"link_selection":null,"migration_selection":null,"module_group_menu":null,"module_index_menu":null,"module_index_menu_modal":null,"module_menu_modal":null,"module_menu":null,"post_grades":null,"quiz_index_menu":null,"quiz_menu":null,"resource_selection":null,"similarity_detection":null,"student_context_card":null,"submission_type_selection":null,"tool_configuration":null,"user_navigation":null,"wiki_index_menu":null,"wiki_page_menu":null,"editor_button":null,"not_selectable":false,"version":"1.1","unified_tool_id":null,"developer_key_id":1,"deployment_id":"1:34a568660fc7e61983c10ff732ab1ecb3021677e"}
 + {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-```
-
-### files-delete-files
-
-Arguments: `DELETE /api/v1/files/7`
-
-at status (401→204)
-
-status:
-
-```diff
-expected 401, got 204
-```
-
-at header content-type (missing key)
-
-header content-type:
-
-```diff
-- application/json; charset=utf-8
-(missing)
-```
-
-at body (lines missing), line 1, length 46 expected, 0 got
-
-body:
-
-```diff
-- {"message":"Unauthorized to delete this file"}
-(trailing newline: expected false, got true)
 ```
 
 ### files-get-courses-files-quota

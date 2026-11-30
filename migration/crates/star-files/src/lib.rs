@@ -76,6 +76,7 @@ use sqlx::PgPool;
 use star_common::{ApiError, ApiJson, AppState};
 
 use star_auth::AuthUser;
+use star_permissions::{can as can_permission, PermissionContext};
 
 mod content;
 mod file_gaps;
@@ -1288,8 +1289,8 @@ async fn create_file(
 
     let row = sqlx::query_as::<_, FileRow>(
         r#"
-        INSERT INTO files (course_id, uploader_id, filename, display_name, content_type, size, folder, folder_id, md5, file_state, encoding)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        INSERT INTO files (course_id, uploader_id, filename, display_name, content_type, size, folder, folder_id, md5, file_state, encoding, context_type, context_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'Course', $1)
         RETURNING id, course_id, folder, folder_id, filename, display_name, content_type, size, created_at, updated_at
         "#,
     )
@@ -1452,32 +1453,99 @@ async fn update_word_count(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// DELETE /files/{id} — delete a file (uploader or course teacher or admin)
+/// What Canvas' `files#destroy` decided for one caller and one attachment.
+///
+/// The mapping is `app/controllers/files_controller.rb:1443-1476`: a caller
+/// who holds `:delete` destroys the file (and the API shape is the destroyed
+/// attachment's JSON, not 204); a caller who does not, but whose file is
+/// submission-associated, is told which rule fired (403); everyone else gets
+/// the plain 401.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeleteDecision {
+    /// `can_do(@attachment, @current_user, :delete)` held: destroy.
+    Allowed,
+    /// Denied and the attachment is associated with a submission.
+    SubmissionProtected,
+    /// Denied for any other reason.
+    Unauthorized,
+}
+
+/// A files row with everything Canvas' delete policy reads.
+#[derive(Debug, sqlx::FromRow)]
+struct DeletableFileRow {
+    id: i64,
+    course_id: i64,
+    /// Canvas `attachments.context_type`. The port's own writes leave it
+    /// NULL, which reads as "Course" — the port's files are course files by
+    /// construction (`files.course_id` is NOT NULL); the Canvas-authored
+    /// rows (migration 0231) carry what Canvas carried.
+    context_type: Option<String>,
+    /// Canvas `attachments.context_id`.
+    context_id: Option<i64>,
+    folder_id: Option<i64>,
+    storage_key: Option<String>,
+}
+
+/// DELETE /files/{id} — Canvas `files#destroy`
+/// (`app/controllers/files_controller.rb:1443-1476`).
+///
+/// Authorization is the attachment's own policy
+/// (`app/models/attachment.rb:1501-1506`), not the uploader's identity:
+///
+/// ```ruby
+/// given do |user, session|
+///   context&.grants_right?(user, session, :manage_files_delete) &&
+///     !associated_with_submission? &&
+///     (!folder || folder.grants_right?(user, session, :manage_contents))
+/// end
+/// can :read and can :delete
+/// ```
+///
+/// The controller then answers, in order: allowed → destroy and render the
+/// attachment's JSON (200); denied but the file rides a submission → 403
+/// "Cannot delete a file that has been submitted as part of an assignment";
+/// anything else → 401 "Unauthorized to delete this file". The recorded
+/// corpus case `files-delete-files` is exactly the last branch: the caller
+/// was the uploading teacher, and Canvas still answered 401 — because the
+/// attachment's context decides, and that attachment's context was a
+/// Folder, whose policy never grants `manage_files_delete`.
 async fn delete_file(
     State(state): State<AppState>,
     Path(file_id): Path<i64>,
     auth: AuthUser,
-) -> Result<impl IntoResponse, ApiError> {
-    let existing: Option<(i64, i64, Option<String>)> =
-        sqlx::query_as("SELECT course_id, uploader_id, storage_key FROM files WHERE id = $1")
-            .bind(file_id)
-            .fetch_optional(&state.db)
-            .await?;
+) -> Result<Response, ApiError> {
+    let file: Option<DeletableFileRow> = sqlx::query_as(
+        "SELECT id, course_id, context_type, context_id, folder_id, storage_key \
+         FROM files WHERE id = $1",
+    )
+    .bind(file_id)
+    .fetch_optional(&state.db)
+    .await?;
 
-    let (course_id, uploader_id, storage_key) = existing.ok_or(ApiError::NotFound)?;
+    // Canvas `Attachment.find(params[:id])`: the lookup precedes every
+    // permission question, so a missing file is 404 for any caller.
+    let file = file.ok_or(ApiError::NotFound)?;
 
-    let is_uploader = uploader_id == auth.id;
-    let allowed = user_teacher_of_course(&state.db, auth.id, course_id, &auth.role).await?;
-
-    if !is_uploader && !allowed {
-        // Canvas answers a caller who may not delete the file with a 401 and
-        // a single `message` key of its own
-        // (`app/controllers/files_controller.rb:1472`).
-        return Err(ApiError::canvas_message(
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized to delete this file",
-        ));
+    match attachment_delete_decision(&state.db, auth.id, &file).await? {
+        DeleteDecision::Allowed => {}
+        DeleteDecision::SubmissionProtected => {
+            return Err(ApiError::canvas_message(
+                StatusCode::FORBIDDEN,
+                "Cannot delete a file that has been submitted as part of an assignment",
+            ));
+        }
+        DeleteDecision::Unauthorized => {
+            return Err(ApiError::canvas_message(
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized to delete this file",
+            ));
+        }
     }
+
+    // Canvas renders the destroyed attachment's JSON for an API request
+    // (`files_controller.rb:1462-1466`), so the body is read before the row
+    // goes away.
+    let body = file_response(&state.db, file.id).await?;
 
     sqlx::query("DELETE FROM files WHERE id = $1")
         .bind(file_id)
@@ -1486,13 +1554,180 @@ async fn delete_file(
 
     // The bytes go with the row (Canvas destroys the file with the
     // attachment, `app/models/attachment.rb:2011`).
-    if let Some(storage_key) = storage_key {
+    if let Some(storage_key) = file.storage_key {
         if let Ok(store) = star_storage::global_store() {
             let _ = store.delete(&storage_key).await;
         }
     }
 
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(body).into_response())
+}
+
+/// The attachment's delete decision, evaluated the way Canvas does
+/// (`can_do(@attachment, @current_user, :delete)`).
+///
+/// Three clauses, all of which must hold:
+///
+/// 1. *the context grants `manage_files_delete`* — resolved through the
+///    shared permission layer for the contexts that can carry the right.
+///    A `Folder` context can never grant it: Canvas' Folder policy
+///    (`app/models/folder.rb:596-635`) declares `:read`, `:read_contents`,
+///    `:read_as_admin`, `:create`, `:update`, `:delete` and
+///    `:manage_contents` — `manage_files_delete` is not among them, so
+///    `grants_right?` on a Folder fails for every caller, uploader
+///    included. A `User` context grants it only to the file's own user
+///    (`app/models/user.rb:1470-1492`, `given { |user| user == self }`).
+/// 2. *the attachment is not associated with a submission*
+///    (`app/models/attachment.rb:1429-1431` — an `attachment_associations`
+///    row with a `Submission` context).
+/// 3. *the file's folder, when it has one, grants `manage_contents`*
+///    (`app/models/folder.rb:619-634`: not `for_submissions`, and the
+///    folder's context grants any of the granular file permissions).
+async fn attachment_delete_decision(
+    db: &PgPool,
+    user_id: i64,
+    file: &DeletableFileRow,
+) -> Result<DeleteDecision, ApiError> {
+    // Canvas `Attachment#associated_with_submission?`.
+    let (submission_linked,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM attachment_associations \
+         WHERE attachment_id = $1 AND context_type = 'Submission')",
+    )
+    .bind(file.id)
+    .fetch_one(db)
+    .await?;
+
+    // Clause 1: the context grants manage_files_delete.
+    let context_grants = context_grants_manage_files_delete(db, user_id, file).await?;
+
+    // Clause 3: the folder grants manage_contents.
+    let folder_grants = match file.folder_id {
+        None => true,
+        Some(folder_id) => folder_grants_manage_contents(db, user_id, folder_id).await?,
+    };
+
+    if context_grants && !submission_linked && folder_grants {
+        Ok(DeleteDecision::Allowed)
+    } else if submission_linked {
+        Ok(DeleteDecision::SubmissionProtected)
+    } else {
+        Ok(DeleteDecision::Unauthorized)
+    }
+}
+
+/// Clause 1 of the attachment delete policy: does the attachment's context
+/// grant `manage_files_delete` to `user_id`?
+///
+/// NULL `context_type` is the port's own course-file default (see
+/// [`DeletableFileRow::context_type`]).
+async fn context_grants_manage_files_delete(
+    db: &PgPool,
+    user_id: i64,
+    file: &DeletableFileRow,
+) -> Result<bool, ApiError> {
+    match file.context_type.as_deref().unwrap_or("Course") {
+        // The port's course files: the shared evaluator answers from the
+        // enrollments, the account memberships and the role overrides.
+        "Course" => {
+            let course_id = file.context_id.unwrap_or(file.course_id);
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Course { course_id },
+                "manage_files_delete",
+            )
+            .await
+        }
+        "Account" => {
+            let Some(account_id) = file.context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Account { account_id },
+                "manage_files_delete",
+            )
+            .await
+        }
+        "Group" => {
+            let Some(group_id) = file.context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Group { group_id },
+                "manage_files_delete",
+            )
+            .await
+        }
+        // Canvas' User policy grants the granular file permissions to the
+        // user themself and to nobody else (`app/models/user.rb:1470`).
+        "User" => Ok(file.context_id == Some(user_id)),
+        // Canvas' Folder policy declares no manage_files_delete right, so a
+        // folder-context attachment denies delete for every caller — the
+        // uploader included. This is the branch the recorded case
+        // `files-delete-files` exercises.
+        _ => Ok(false),
+    }
+}
+
+/// Clause 3 of the attachment delete policy: does the file's folder grant
+/// `manage_contents`?
+///
+/// Canvas' Folder policy grants `manage_contents` alongside `:create`,
+/// `:update` or `:delete` when the folder is not `for_submissions` and its
+/// *context* grants the matching granular file permission
+/// (`app/models/folder.rb:619-634`) — so any of the three opens the folder.
+async fn folder_grants_manage_contents(
+    db: &PgPool,
+    user_id: i64,
+    folder_id: i64,
+) -> Result<bool, ApiError> {
+    let folder: Option<(Option<String>, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT context_type, context_id, for_submissions FROM folders WHERE id = $1",
+    )
+    .bind(folder_id)
+    .fetch_optional(db)
+    .await?;
+    let Some((context_type, context_id, for_submissions)) = folder else {
+        // Canvas' association is gone with the folder row; `!folder` in the
+        // policy reads the same way.
+        return Ok(true);
+    };
+    if for_submissions {
+        return Ok(false);
+    }
+    let context = match (context_type.as_deref(), context_id) {
+        (Some("Course"), Some(id)) => PermissionContext::Course { course_id: id },
+        (Some("Account"), Some(id)) => PermissionContext::Account { account_id: id },
+        (Some("Group"), Some(id)) => PermissionContext::Group { group_id: id },
+        _ => return Ok(false),
+    };
+    for permission in [
+        "manage_files_add",
+        "manage_files_edit",
+        "manage_files_delete",
+    ] {
+        if can_permission(db, user_id, &context, permission).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The `FileResponse` for a file that still exists — the body Canvas renders
+/// for a successful API delete.
+async fn file_response(db: &PgPool, file_id: i64) -> Result<FileResponse, ApiError> {
+    let file: Option<FileRow> = sqlx::query_as(
+        "SELECT id, course_id, folder, folder_id, filename, display_name, content_type, size, \
+         created_at, updated_at FROM files WHERE id = $1",
+    )
+    .bind(file_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(FileResponse::from(file.ok_or(ApiError::NotFound)?))
 }
 
 // ─── file update / public_url / context show handlers (Phase 5) ────────────

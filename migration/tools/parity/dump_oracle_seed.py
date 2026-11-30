@@ -219,15 +219,22 @@ TABLES: dict[str, dict] = {
     },
     "files": {
         # Canvas calls them attachments and keeps the course in the folder the
-        # attachment hangs in.
+        # attachment hangs in. context_type/context_id are Canvas' own
+        # polymorphic context (`attachments.context_type`); they decide the
+        # delete policy (`app/models/attachment.rb:1501-1506` asks the
+        # *context* for manage_files_delete, and a Folder context never
+        # grants it — `app/models/folder.rb:596-635`), so the seed must carry
+        # them or the port cannot reproduce a Canvas denial.
         "columns": ["id", "course_id", "uploader_id", "filename", "display_name",
                     "content_type", "size", "folder", "folder_id", "uuid",
-                    "workflow_state", "created_at", "updated_at"],
+                    "workflow_state", "created_at", "updated_at",
+                    "context_type", "context_id"],
         "canvas": "id, "
                   "(SELECT f.context_id FROM folders f WHERE f.id = attachments.context_id) "
                   "AS course_id, user_id AS uploader_id, filename, display_name, "
                   "content_type, size, NULL AS folder, folder_id, uuid, "
-                  "workflow_state, created_at, updated_at",
+                  "workflow_state, created_at, updated_at, "
+                  "context_type, context_id",
         "from": "attachments",
         "extra": {"folder": "course files"},
     },
