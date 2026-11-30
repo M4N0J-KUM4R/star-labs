@@ -292,7 +292,10 @@ async fn api_grade(
             "/courses/{course_id}/assignments/{assignment_id}/submissions/{user_id}"
         ))
         .add_header(axum::http::header::AUTHORIZATION, token)
-        .json(&json!({ "score": score }))
+        // Canvas takes the grade as `submission[posted_grade]`
+        // (`app/controllers/submissions_api_controller.rb:910`), not as a
+        // flat `score`.
+        .json(&json!({ "submission": { "posted_grade": score } }))
         .await;
     assert_eq!(resp.status_code(), 200, "grade: {}", resp.text());
     resp.json()
@@ -1435,17 +1438,16 @@ async fn list_submissions_as_teacher_shows_user_info_newest_first() {
 
     let arr = listed.as_array().expect("array response");
     assert_eq!(arr.len(), 2, "both submissions: {arr:?}");
-    // Ordered by submitted_at DESC: the later submission comes first.
-    assert_eq!(arr[0]["user_id"], second);
-    assert_eq!(arr[0]["user_name"], "SecondStudent");
-    assert_eq!(
-        arr[0]["user_email"],
-        format!("{prefix}-SecondStudent@test.local")
-    );
-    assert_eq!(arr[1]["user_id"], f.student);
-    assert_eq!(arr[1]["user_name"], "Student");
-    assert_eq!(arr[1]["user_email"], format!("{prefix}-Student@test.local"));
-    assert_eq!(arr[1]["body"], "first student answer");
+    // Canvas' index orders by user id
+    // (`app/controllers/submissions_api_controller.rb:285`), so the
+    // lower-id user comes first; the flat route answers the Canvas shape
+    // (no `user_name`/`user_email` — those are not submission fields).
+    assert_eq!(arr[0]["user_id"], f.student);
+    assert_eq!(arr[0]["body"], "first student answer");
+    assert_eq!(arr[0]["workflow_state"], "submitted");
+    assert_eq!(arr[0]["attempt"], 1);
+    assert_eq!(arr[1]["user_id"], second);
+    assert_eq!(arr[1]["body"], "second student answer");
     // Ungraded submissions carry no score.
     assert!(arr.iter().all(|s| s.get("score").is_none()));
 
@@ -1621,7 +1623,7 @@ async fn grade_as_student_is_403_and_score_unchanged() {
             axum::http::header::AUTHORIZATION,
             auth(f.student, "student"),
         )
-        .json(&json!({ "score": 100.0 }))
+        .json(&json!({ "submission": { "posted_grade": 100.0 } }))
         .await;
 
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
@@ -1658,7 +1660,7 @@ async fn grade_as_other_course_teacher_is_403() {
             axum::http::header::AUTHORIZATION,
             auth(other_teacher, "teacher"),
         )
-        .json(&json!({ "score": 100.0 }))
+        .json(&json!({ "submission": { "posted_grade": 100.0 } }))
         .await;
 
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
@@ -1705,7 +1707,7 @@ async fn grade_missing_submission_is_404() {
     let resp = server
         .put("/courses/999999998/assignments/999999997/submissions/999999999")
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .json(&json!({ "score": 1.0 }))
+        .json(&json!({ "submission": { "posted_grade": 1.0 } }))
         .await;
 
     assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
@@ -2065,7 +2067,7 @@ async fn nested_aliases_cross_course_are_404() {
     let resp = server
         .put(&format!("{nested}/submissions/{}", f.student))
         .add_header(axum::http::header::AUTHORIZATION, token)
-        .json(&json!({ "score": 100.0 }))
+        .json(&json!({ "submission": { "posted_grade": 100.0 } }))
         .await;
     assert_eq!(resp.status_code(), 404, "grade: {}", resp.text());
 
@@ -2135,7 +2137,7 @@ async fn unauthenticated_requests_are_401() {
 
     let resp = server
         .put("/courses/1/assignments/1/submissions/1")
-        .json(&json!({ "score": 1.0 }))
+        .json(&json!({ "submission": { "posted_grade": 1.0 } }))
         .await;
     assert_eq!(resp.status_code(), 401, "grade: {}", resp.text());
 

@@ -225,9 +225,16 @@ async fn students_submissions_scopes_students_and_groups() {
     assert_eq!(entries[0]["workflow_state"], "submitted");
     assert_eq!(entries[0]["missing"], false);
     assert_eq!(entries[0]["attempt"], 1);
-    assert_eq!(
-        entries[0]["url"],
-        format!("/courses/{course}/assignments/{a1}/submissions/{alice}")
+    // Canvas sends `Submission#url` (the submission's own url — null for a
+    // text-entry submission) and an absolute `preview_url`
+    // (`lib/api/v1/submission.rb:292-300`), not the API path.
+    assert!(entries[0]["url"].is_null(), "url: {entries[0]}");
+    let preview = entries[0]["preview_url"].as_str().unwrap_or("");
+    assert!(
+        preview.ends_with(&format!(
+            "/courses/{course}/assignments/{a1}/submissions/{alice}?preview=1&version=1"
+        )),
+        "preview_url: {preview}"
     );
     assert_eq!(entries[1]["user_id"], bob);
 
