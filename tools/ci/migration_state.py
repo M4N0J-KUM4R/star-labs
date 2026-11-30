@@ -257,7 +257,18 @@ def reset_schema(url: str, directory: Path) -> str:
     test seeds and tears down its own rows. Supabase's `auth` and `storage`
     schemas are left alone.
     """
-    schemas = occupied_schemas(url, directory)
+    # Nightly compatibility must never drop a shared/default schema. Its
+    # caller supplies a run-unique schema name; rebuilding that isolated
+    # namespace avoids a single DROP SCHEMA CASCADE transaction acquiring
+    # locks for the entire hosted database (and exhausting Supabase's
+    # max_locks_per_transaction/shared lock table).
+    isolated = os.environ.get("STAR_MIGRATION_SCHEMA", "").strip()
+    if isolated:
+        if not re.fullmatch(r"star_lms_[0-9]+", isolated):
+            raise ValueError("STAR_MIGRATION_SCHEMA must be star_lms_<numeric-run-id>")
+        schemas = [isolated]
+    else:
+        schemas = occupied_schemas(url, directory)
     for name in schemas:
         psql(url, f'DROP SCHEMA IF EXISTS "{name}" CASCADE')
         psql(url, f'CREATE SCHEMA "{name}"')
@@ -275,12 +286,26 @@ def main() -> int:
                              "instead of all migrating at once")
     args = parser.parse_args()
 
+    if not args.migrations.is_dir():
+        print(f"migration_state: {args.migrations} is not a directory", file=sys.stderr)
+        return 2
+    isolated = os.environ.get("STAR_MIGRATION_SCHEMA", "").strip()
+    if (args.apply or args.reset) and not isolated:
+        print(
+            "migration_state: --apply requires STAR_MIGRATION_SCHEMA=star_lms_<numeric-run-id>; "
+            "refusing to rebuild a shared/default schema",
+            file=sys.stderr,
+        )
+        return 2
+    if (args.apply or args.reset) and not re.fullmatch(r"star_lms_[0-9]+", isolated):
+        print(
+            "migration_state: STAR_MIGRATION_SCHEMA must be star_lms_<numeric-run-id>",
+            file=sys.stderr,
+        )
+        return 2
     url = os.environ.get("DATABASE_URL", "").strip()
     if not url:
         print("migration_state: DATABASE_URL is not set", file=sys.stderr)
-        return 2
-    if not args.migrations.is_dir():
-        print(f"migration_state: {args.migrations} is not a directory", file=sys.stderr)
         return 2
 
     tree = tree_migrations(args.migrations)

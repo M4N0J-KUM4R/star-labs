@@ -65,7 +65,10 @@ jobs:
       # first — so the extension would land outside `public` and the index
       # would not resolve. The lane pins the path for the migration and for
       # the legs, so both agree on where the tables are.
-      PGOPTIONS: "-c search_path=public"
+      # A per-run schema keeps this disposable compatibility fixture isolated
+      # from shared Supabase schemas and avoids dropping a large public schema.
+      STAR_MIGRATION_SCHEMA: star_lms_${{ github.run_id }}
+      PGOPTIONS: "-c search_path=star_lms_${{ github.run_id }},public,extensions"
     steps:
       - name: Check secret
         id: gate
@@ -85,6 +88,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS ${STAR_MIGRATION_SCHEMA}"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "SELECT current_schema()"
       - name: Make the test schema match the tree
         id: migrate
@@ -172,7 +176,8 @@ jobs:
       STAR_JWT_SECRET: nightly-supabase-test-secret
       # The same search path the preflight migrated with — see the note in
       # the preflight's environment.
-      PGOPTIONS: "-c search_path=public"
+      STAR_MIGRATION_SCHEMA: star_lms_${{ github.run_id }}
+      PGOPTIONS: "-c search_path=star_lms_${{ github.run_id }},public,extensions"
     defaults:
       run:
         working-directory: migration

@@ -262,11 +262,7 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
     let mut waiter_pid: Option<i32> = None;
     for _ in 0..50 {
         // Poll the wrapper a little, then look for the waiter.
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            wrapper.as_mut(),
-        )
-        .await;
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(50), wrapper.as_mut()).await;
         // The waiter's lock request shows as not-granted with our key.
         let pid: Option<i32> = sqlx::query_scalar(
             "SELECT pid FROM pg_locks WHERE locktype = 'advisory' \
