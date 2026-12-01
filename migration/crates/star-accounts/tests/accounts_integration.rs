@@ -32,8 +32,10 @@
 //!   renders the collection
 //!   (`app/controllers/accounts_controller.rb:1059-1067`); the pagination
 //!   travels in the `Link` header, not in an envelope. The rows carry this
-//!   route's narrow course fields — the recorded Canvas body carries the full
-//!   course serializer, and that field difference stays open.
+//!   route's course fields — `id`, `name`, `course_code`, `account_id`,
+//!   `description`, `created_at`, `updated_at` and `workflow_state`. The
+//!   recorded Canvas body carries the full course serializer, and that field
+//!   difference stays open.
 //! - GET /accounts/{id}/users reads account_users JOIN users only — course
 //!   enrollments are never consulted.
 //! - No handler filters on accounts.workflow_state: 'deleted' accounts are
@@ -156,6 +158,34 @@ async fn seed_course(
     .fetch_one(pool)
     .await
     .expect("seed course")
+}
+
+/// Create a course directly in the DB, tied to the given account, with an
+/// explicit `workflow_state`. The name is the plain course name; the unique
+/// prefix is carried by course_code. Returns course id.
+async fn seed_course_with_workflow_state(
+    pool: &PgPool,
+    prefix: &str,
+    name: &str,
+    account_id: i64,
+    description: Option<&str>,
+    workflow_state: &str,
+) -> i64 {
+    sqlx::query_scalar(
+        r#"
+        INSERT INTO courses (name, course_code, description, account_id, workflow_state)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id
+        "#,
+    )
+    .bind(name)
+    .bind(format!("{prefix}-{name}"))
+    .bind(description)
+    .bind(account_id)
+    .bind(workflow_state)
+    .fetch_one(pool)
+    .await
+    .expect("seed course with workflow_state")
 }
 
 /// Insert an account_users row directly, with an explicit created_at so an
@@ -859,11 +889,12 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
 
     let listed = body.as_array().expect("bare array");
     assert_eq!(listed.len(), 1);
-    // The row carries this route's narrow course fields. The recorded Canvas
-    // answer carries the full course serializer (`account_id`, `uuid`,
-    // `workflow_state`, `sis_course_id` and more), so the field set still
-    // differs from Canvas' — that difference is open on purpose and is not
-    // closed by this envelope slice.
+    // The row carries this route's course fields. `account_id` and
+    // `workflow_state` are course attributes of Canvas' course serializer
+    // (`canvas-src/lib/api/v1/course_json.rb:22-35`, `:81`); the recorded
+    // Canvas answer carries the whole serializer (`uuid`, `sis_course_id`
+    // and more), so the field set still differs from Canvas' — that
+    // difference is open on purpose and is not closed by this envelope slice.
     let mut keys: Vec<&str> = listed[0]
         .as_object()
         .expect("course object")
@@ -873,9 +904,46 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        vec!["course_code", "created_at", "id", "name", "updated_at"],
-        "the narrow course fields: {body}"
+        vec![
+            "account_id",
+            "course_code",
+            "created_at",
+            "id",
+            "name",
+            "updated_at",
+            "workflow_state",
+        ],
+        "the course fields of this route: {body}"
     );
+
+    // The account the course itself belongs to, and the state Canvas reports
+    // for it. The seeded course is stored as `available`, which Canvas
+    // reports as itself (`Course#api_state`,
+    // `canvas-src/app/models/course.rb:1934-1938`).
+    assert_eq!(
+        listed[0]["account_id"], account,
+        "the course's account: {body}"
+    );
+    assert_eq!(
+        listed[0]["workflow_state"], "available",
+        "the course state: {body}"
+    );
+
+    // The SIS fields and the calendar feed are still not rendered on this
+    // route: Canvas sends the SIS ones only to a caller with SIS rights
+    // (`course_json.rb:117-130`), and the calendar URL is derived from the
+    // request's host, which this slice does not do.
+    for absent in [
+        "sis_course_id",
+        "sis_import_id",
+        "integration_id",
+        "calendar",
+    ] {
+        assert!(
+            listed[0].get(absent).is_none(),
+            "{absent} must not be rendered on this route: {body}"
+        );
+    }
 
     // The pagination is in the header, not in the body. Canvas' default page
     // size for an API list is ten (`PER_PAGE`, `lib/api.rb:23`).
@@ -889,6 +957,96 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
     assert!(link.contains("rel=\"current\""), "link: {link}");
     assert!(link.contains("rel=\"first\""), "link: {link}");
     assert!(link.contains("per_page=10"), "link: {link}");
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn list_account_courses_reports_the_api_state_of_a_pre_publication_course() {
+    // Canvas answers the account course list with the course serializer, and
+    // the serializer reports `Course#api_state`, not the stored column
+    // (`canvas-src/lib/api/v1/course_json.rb:81`). A course stored in one of
+    // the two pre-publication states is answered as `unpublished`
+    // (`canvas-src/app/models/course.rb:1934-1938`); every other state is
+    // answered as itself.
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+    seed_account_user(
+        &pool,
+        account,
+        admin,
+        chrono::Utc::now() - chrono::Duration::seconds(60),
+    )
+    .await;
+
+    // The one course of the account the caller is allowed to read, stored in
+    // a pre-publication state.
+    let course = seed_course_with_workflow_state(
+        &pool,
+        &prefix,
+        "PrePublication",
+        account,
+        Some("a test course"),
+        "created",
+    )
+    .await;
+
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+
+    let body: Value = resp.json();
+    let listed = body
+        .as_array()
+        .unwrap_or_else(|| panic!("the bare collection: {body}"));
+    assert_eq!(listed.len(), 1, "the one seeded course: {body}");
+    let row = &listed[0];
+
+    // The account the course itself belongs to.
+    assert_eq!(row["account_id"], account, "the course's account: {body}");
+    // The stored state is `created`; Canvas reports it as `unpublished`.
+    assert_eq!(
+        row["workflow_state"], "unpublished",
+        "the course state: {body}"
+    );
+
+    // The rest of the row is untouched by this slice.
+    assert_eq!(row["id"], course, "the course id: {body}");
+    assert_eq!(row["name"], "PrePublication", "the course name: {body}");
+    assert_eq!(
+        row["course_code"],
+        format!("{prefix}-PrePublication"),
+        "the course code: {body}"
+    );
+    assert_eq!(
+        row["description"], "a test course",
+        "the description: {body}"
+    );
+    assert!(row["created_at"].is_string(), "created_at: {body}");
+    assert!(row["updated_at"].is_string(), "updated_at: {body}");
+
+    // The SIS fields and the calendar feed stay absent on this route: the
+    // SIS ones are only sent to a caller with SIS rights
+    // (`course_json.rb:117-130`), and the calendar URL is derived from the
+    // request's host.
+    for absent in [
+        "sis_course_id",
+        "sis_import_id",
+        "integration_id",
+        "calendar",
+    ] {
+        assert!(
+            row.get(absent).is_none(),
+            "{absent} must not be rendered on this route: {body}"
+        );
+    }
 
     cleanup(&pool, &prefix).await;
 }
