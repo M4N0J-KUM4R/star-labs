@@ -57,8 +57,13 @@ TABLES: dict[str, dict] = {
         "extra": {"password_hash": "not-a-real-hash", "role": "teacher"},
     },
     "courses": {
-        "columns": ["id", "name", "course_code", "account_id"],
-        "canvas": "id, name, course_code, account_id",
+        "columns": ["id", "name", "course_code", "account_id", "created_at", "start_at",
+                    "end_at", "default_view", "enrollment_term_id", "is_public", "root_account_id",
+                    "uuid", "public_syllabus", "public_syllabus_to_auth", "is_public_to_auth_users",
+                    "time_zone", "storage_quota"],
+        "canvas": "id, name, course_code, account_id, created_at, start_at, end_at, default_view, "
+                  "enrollment_term_id, is_public, root_account_id, uuid, public_syllabus, "
+                  "public_syllabus_to_auth, is_public_to_auth_users, time_zone, storage_quota",
         "from": "courses",
         "extra": {"course_code": "PARITY"},
     },
@@ -72,9 +77,9 @@ TABLES: dict[str, dict] = {
         # enrollment (StudentViewEnrollment) is not a student for Canvas's
         # submission summary, so it is not one in the port either.
         "columns": ["id", "user_id", "course_id", "role", "workflow_state", "type",
-                    "course_section_id", "root_account_id"],
+                    "course_section_id", "root_account_id", "role_id"],
         "canvas": "id, user_id, course_id, type, workflow_state, "
-                  "type AS enrollment_type, course_section_id, root_account_id",
+                  "type AS enrollment_type, course_section_id, root_account_id, role_id",
         "from": "enrollments",
         "role_from_type": True,
     },
@@ -91,15 +96,16 @@ TABLES: dict[str, dict] = {
         # The oracle denied the destructive permissions to the account admin
         # role and to the teacher role, so that the corpus' own DELETE routes
         # could not take a seeded resource (and every read route that points
-        # at it) with it. The port's role ids are its own built-in ones.
+        # at it) with it. Enrollment role IDs are copied from Canvas, so
+        # keep those override IDs in the same ID space. Account membership
+        # carries only a role name; the permission layer uses built-in 6
+        # for AccountAdmin and therefore needs that one translation.
         "columns": ["id", "permission", "enabled", "locked", "context_type",
                     "context_id", "role_id"],
         "canvas": "id, permission, enabled, locked, context_type, context_id, "
                   "CASE role_id "
                   "WHEN (SELECT r.id FROM roles r WHERE r.name = 'AccountAdmin' "
                   "ORDER BY r.id LIMIT 1) THEN 6 "
-                  "WHEN (SELECT r.id FROM roles r WHERE r.name = 'TeacherEnrollment' "
-                  "ORDER BY r.id LIMIT 1) THEN 2 "
                   "ELSE role_id END AS role_id",
         "from": "role_overrides",
     },
@@ -219,15 +225,26 @@ TABLES: dict[str, dict] = {
     },
     "files": {
         # Canvas calls them attachments and keeps the course in the folder the
-        # attachment hangs in.
+        # attachment hangs in. context_type/context_id are Canvas' own
+        # polymorphic context (`attachments.context_type`); they decide the
+        # delete policy (`app/models/attachment.rb:1501-1506` asks the
+        # *context* for manage_files_delete, and a Folder context never
+        # grants it — `app/models/folder.rb:596-635`), so the seed must carry
+        # them or the port cannot reproduce a Canvas denial. modified_at is
+        # what `attachment_json` reports (`attachment.modified_at ||
+        # attachment.updated_at`, lib/api/v1/attachment.rb:136) and Canvas
+        # sets it at creation (lib/api/v1/attachment.rb:445), so the seed
+        # carries it or the show's body drifts.
         "columns": ["id", "course_id", "uploader_id", "filename", "display_name",
                     "content_type", "size", "folder", "folder_id", "uuid",
-                    "workflow_state", "created_at", "updated_at"],
+                    "workflow_state", "created_at", "updated_at", "modified_at",
+                    "context_type", "context_id"],
         "canvas": "id, "
                   "(SELECT f.context_id FROM folders f WHERE f.id = attachments.context_id) "
                   "AS course_id, user_id AS uploader_id, filename, display_name, "
                   "content_type, size, NULL AS folder, folder_id, uuid, "
-                  "workflow_state, created_at, updated_at",
+                  "workflow_state, created_at, updated_at, modified_at, "
+                  "context_type, context_id",
         "from": "attachments",
         "extra": {"folder": "course files"},
     },

@@ -24,6 +24,11 @@
 //! The forwarded path is the path the request came in with, not the path the
 //! router matched: axum's `nest` strips the `/api/v1` prefix before the
 //! fallback runs, and Canvas serves its API under that prefix.
+//!
+//! The pilot inversion of this posture lives in [`edge`]: Rails by default,
+//! Rust by explicit allowlist, decided before request handling.
+
+pub mod edge;
 
 use std::{sync::Arc, time::Duration};
 

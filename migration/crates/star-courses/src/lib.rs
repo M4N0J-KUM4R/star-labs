@@ -89,6 +89,9 @@ pub struct CourseJsonRow {
     pub blueprint: Option<bool>,
     pub template: Option<bool>,
     pub locale: Option<String>,
+    pub sis_source_id: Option<String>,
+    pub sis_batch_id: Option<i64>,
+    pub integration_id: Option<String>,
 }
 
 /// The select list behind [`CourseJsonRow`], kept in one place because five
@@ -98,7 +101,8 @@ const COURSE_JSON_COLS: &str = "id, name, course_code, account_id, root_account_
     default_view, is_public, public_syllabus, public_syllabus_to_auth, \
     is_public_to_auth_users, homeroom_course, storage_quota, start_at, end_at, created_at, \
     workflow_state, apply_assignment_group_weights, hide_final_grades, \
-    restrict_enrollments_to_course_dates, time_zone, blueprint, template, locale";
+    restrict_enrollments_to_course_dates, time_zone, blueprint, template, locale, \
+    sis_source_id, sis_batch_id, integration_id";
 
 /// [`COURSE_JSON_COLS`] qualified for a query that joins other tables, where
 /// bare `id` or `created_at` is ambiguous. sqlx still decodes by the unqualified
@@ -162,11 +166,12 @@ fn request_base_url(headers: &HeaderMap) -> String {
 /// answer, not a stub.
 pub fn course_json(row: &CourseJsonRow, base_url: &str) -> Value {
     // Canvas derives the feed code rather than storing it:
-    // `"#{class}_#{uuid || id}"` (canvas-src/config/initializers/active_record.rb:105-108),
+    // `"#{reflection_type_name}_#{uuid || id}"`; reflection_type_name
+    // is the underscored base class (Canvas config/initializers/active_record.rb),
     // and the ics URL is `feeds_calendar_url(feed_code) + ".ics"`
     // (canvas-src/lib/api/v1/course.rb:206).
     let row_id = row.id.to_string();
-    let feed_code = format!("Course_{}", row.uuid.as_deref().unwrap_or(&row_id));
+    let feed_code = format!("course_{}", row.uuid.as_deref().unwrap_or(&row_id));
 
     let mut body = json!({
         "id": row.id,
@@ -198,7 +203,7 @@ pub fn course_json(row: &CourseJsonRow, base_url: &str) -> Value {
         "workflow_state": api_state(&row.workflow_state),
         "restrict_enrollments_to_course_dates":
             row.restrict_enrollments_to_course_dates.unwrap_or(false),
-        "calendar": { "ics": format!("{base_url}/feeds/calendars/course_{feed_code}.ics") },
+        "calendar": { "ics": format!("{base_url}/feeds/calendars/{feed_code}.ics") },
         "time_zone": row.time_zone,
         "blueprint": row.blueprint.unwrap_or(false),
         "template": row.template.unwrap_or(false),
@@ -603,8 +608,19 @@ async fn course_exists(pool: &PgPool, course_id: i64) -> Result<bool, ApiError> 
 // Handlers
 // ---------------------------------------------------------------------------
 
+#[derive(sqlx::FromRow)]
+struct CourseListEnrollment {
+    course_id: i64,
+    enrollment_type: Option<String>,
+    port_role: String,
+    role_id: Option<i64>,
+    enrollment_state: String,
+    role_name: String,
+    limit_privileges_to_course_section: bool,
+}
+
 /// GET /courses — list the caller's courses as the bare array Canvas sends.
-/// Paginated: ?page=1&per_page=50, max per_page=100; Canvas pages this with
+/// Paginated: ?page=1&per_page=10, max per_page=100; Canvas pages this with
 /// Link headers, so there is no {data, page, total} envelope.
 async fn list_courses(
     State(state): State<AppState>,
@@ -612,38 +628,24 @@ async fn list_courses(
     auth: AuthUser,
     Query(pag): Query<Pagination>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
-    let (_, per_page, offset) = pag.resolve();
+    // Canvas' course index paginates at ten records by default (the generic
+    // API list default is fifty). Keep this route's default local so unrelated
+    // endpoints retain their own pagination contract.
+    let (_, per_page, offset) = course_list_pagination(&pag);
     let base_url = request_base_url(&headers);
 
-    // Canvas' index actions render the serializer's array directly; pagination
-    // travels in Link headers, not a {data, page, total} envelope.
-    if is_admin(&auth) {
-        // Admin sees all courses except soft-deleted
-        let rows: Vec<CourseJsonRow> = sqlx::query_as::<_, CourseJsonRow>(&format!(
-            "SELECT {} FROM courses
-             WHERE workflow_state != 'deleted'
-             ORDER BY created_at DESC, id DESC
-             LIMIT $1 OFFSET $2",
-            COURSE_JSON_COLS
-        ))
-        .bind(per_page)
-        .bind(offset)
-        .fetch_all(&state.db)
-        .await?;
-
-        return Ok(Json(
-            rows.iter().map(|row| course_json(row, &base_url)).collect(),
-        ));
-    }
-
-    // Non-admin: only courses the user is enrolled in
-    // DISTINCT on the course id: a user can hold multiple roles (student +
-    // teacher) in the same course, so raw enrollment rows overcount.
+    // `CoursesController#courses_for_user` is enrollment-backed for every
+    // caller, including administrators. DISTINCT avoids duplicate courses
+    // when a user has multiple enrollments in one course. Canvas sorts this
+    // list by the course nickname (the name when no nickname is configured),
+    // not by course creation time.
     let rows: Vec<CourseJsonRow> = sqlx::query_as::<_, CourseJsonRow>(&format!(
         "SELECT DISTINCT {} FROM courses c
          JOIN enrollments e ON e.course_id = c.id
-         WHERE e.user_id = $1 AND c.workflow_state != 'deleted'
-         ORDER BY c.created_at DESC, c.id DESC
+         WHERE e.user_id = $1 AND e.workflow_state != 'deleted'
+           AND c.workflow_state != 'deleted'
+           AND (e.role IN ('teacher', 'ta', 'designer') OR c.workflow_state = 'available')
+         ORDER BY c.name, c.id
          LIMIT $2 OFFSET $3",
         course_json_cols("c")
     ))
@@ -653,9 +655,84 @@ async fn list_courses(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(
-        rows.iter().map(|row| course_json(row, &base_url)).collect(),
-    ))
+    let mut courses: Vec<Value> = rows.iter().map(|row| course_json(row, &base_url)).collect();
+
+    // Canvas includes the caller's enrollment records in the list response,
+    // even without an `include` parameter. Keep the join constrained to this
+    // page so it does not disclose other users' enrollments.
+    let course_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+    if !course_ids.is_empty() {
+        let enrollments = sqlx::query_as::<_, CourseListEnrollment>(
+            "SELECT e.course_id, e.type AS enrollment_type, e.role AS port_role, e.role_id, \
+                    e.workflow_state AS enrollment_state, \
+                    COALESCE(r.name, e.type, CASE e.role \
+                      WHEN 'teacher' THEN 'TeacherEnrollment' WHEN 'ta' THEN 'TaEnrollment' \
+                      WHEN 'designer' THEN 'DesignerEnrollment' WHEN 'observer' THEN 'ObserverEnrollment' \
+                      ELSE 'StudentEnrollment' END) AS role_name, e.limit_privileges_to_course_section \
+             FROM enrollments e LEFT JOIN roles r ON r.id = e.role_id \
+             WHERE e.user_id = $1 AND e.course_id = ANY($2) \
+             AND e.workflow_state != 'deleted' ORDER BY e.id",
+        )
+        .bind(auth.id)
+        .bind(&course_ids)
+        .fetch_all(&state.db)
+        .await?;
+        let mut by_course = std::collections::HashMap::<i64, Vec<Value>>::new();
+        for enrollment in enrollments {
+            by_course.entry(enrollment.course_id).or_default().push(json!({
+                "type": sis_enrollment_type(enrollment.enrollment_type.as_deref(), &enrollment.port_role),
+                "role": enrollment.role_name,
+                "role_id": enrollment.role_id,
+                "user_id": auth.id,
+                "enrollment_state": enrollment.enrollment_state,
+                "limit_privileges_to_course_section": enrollment.limit_privileges_to_course_section,
+            }));
+        }
+        for (row, course) in rows.iter().zip(courses.iter_mut()) {
+            course["enrollments"] = json!(by_course.remove(&row.id).unwrap_or_default());
+            let context = star_permissions::PermissionContext::Course { course_id: row.id };
+            let can_manage_sis =
+                star_permissions::can(&state.db, auth.id, &context, "manage_sis").await?;
+            let can_read_sis = can_manage_sis
+                || star_permissions::can(&state.db, auth.id, &context, "read_sis").await?;
+            if can_read_sis || can_manage_sis {
+                course["sis_course_id"] = json!(row.sis_source_id);
+                course["integration_id"] = json!(row.integration_id);
+            }
+            if can_manage_sis {
+                course["sis_import_id"] = json!(row.sis_batch_id);
+            }
+        }
+    }
+    Ok(Json(courses))
+}
+
+/// Canvas `Enrollment#sis_type`: API's enrollment `type` is the short SIS
+/// value, while `role` is the role record's full Canvas name.
+fn sis_enrollment_type(raw: Option<&str>, fallback_role: &str) -> &'static str {
+    match raw.unwrap_or(match fallback_role {
+        "teacher" => "TeacherEnrollment",
+        "ta" => "TaEnrollment",
+        "designer" => "DesignerEnrollment",
+        "observer" => "ObserverEnrollment",
+        _ => "StudentEnrollment",
+    }) {
+        "TeacherEnrollment" => "teacher",
+        "TaEnrollment" => "ta",
+        "DesignerEnrollment" => "designer",
+        "ObserverEnrollment" => "observer",
+        _ => "student",
+    }
+}
+
+/// The course index uses Canvas' per_page=10 default, unlike the generic
+/// list extractor's per_page=50 default.
+fn course_list_pagination(pag: &Pagination) -> (i64, i64, i64) {
+    Pagination {
+        page: pag.page,
+        per_page: pag.per_page.or(Some(10)),
+    }
+    .resolve()
 }
 
 /// Validate a create-course payload. Shared by both create routes.
@@ -5155,6 +5232,9 @@ mod tests {
             blueprint: Some(false),
             template: Some(false),
             locale: None,
+            sis_source_id: None,
+            sis_batch_id: None,
+            integration_id: None,
         }
     }
 
@@ -5213,6 +5293,24 @@ mod tests {
             "workflow_state",
         ];
         assert_eq!(keys, expected, "key set drifted from Api::V1::CourseJson");
+    }
+
+    #[test]
+    fn course_list_uses_canvas_default_page_size_and_honors_explicit_page_size() {
+        assert_eq!(
+            course_list_pagination(&Pagination {
+                page: None,
+                per_page: None,
+            }),
+            (1, 10, 0)
+        );
+        assert_eq!(
+            course_list_pagination(&Pagination {
+                page: Some(2),
+                per_page: Some(3),
+            }),
+            (2, 3, 3)
+        );
     }
 
     /// The strongest claim this crate can make without a live Canvas: the body
@@ -5286,13 +5384,13 @@ mod tests {
 
     #[test]
     fn calendar_ics_uses_the_derived_feed_code() {
-        // ActiveRecord#feed_code = "<Class>_<uuid or id>"
+        // ActiveRecord#feed_code = "<underscored base class>_<uuid or id>"
         // (canvas-src/config/initializers/active_record.rb:105-108).
         let body = course_json(&row(), "https://star.example");
         assert_eq!(
             body["calendar"]["ics"],
             format!(
-                "https://star.example/feeds/calendars/course_Course_{}.ics",
+                "https://star.example/feeds/calendars/course_{}.ics",
                 "a".repeat(40)
             )
         );
@@ -5302,15 +5400,15 @@ mod tests {
         let body = course_json(&row, "https://star.example");
         assert_eq!(
             body["calendar"]["ics"],
-            "https://star.example/feeds/calendars/course_Course_7.ics"
+            "https://star.example/feeds/calendars/course_7.ics"
         );
     }
 
     #[test]
     fn locale_and_sis_keys_stay_absent() {
         // course.rb:151 only sets locale when the column is set; the SIS keys
-        // need :read_sis/:manage_sis (course_json.rb:117-130) and star has no
-        // SIS rights model, so the no-rights shape is the honest one.
+        // need :read_sis/:manage_sis (course_json.rb:117-130). Those fields
+        // are added by handlers that have an actor and permission context.
         let body = course_json(&row(), "http://s");
         let map = body.as_object().expect("object");
         assert!(!map.contains_key("locale"));

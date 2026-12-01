@@ -14,7 +14,7 @@ on:
       - 'migration/parity/**'
       - 'migration/rust/app-cases/**'
       - 'migration/crates/star-db/migrations/**'
-      - 'migration/tools/knowledge/**'
+      - 'tools/knowledge/**'
       - 'docs/knowledge/**'
       - '.github/workflows/knowledge-check.yml'
   pull_request:
@@ -22,7 +22,7 @@ on:
       - 'migration/parity/**'
       - 'migration/rust/app-cases/**'
       - 'migration/crates/star-db/migrations/**'
-      - 'migration/tools/knowledge/**'
+      - 'tools/knowledge/**'
       - 'docs/knowledge/**'
       - '.github/workflows/knowledge-check.yml'
   workflow_dispatch:

@@ -1,0 +1,4 @@
+# No routes are enabled on install: every application request goes to Rails.
+# Add a case-sensitive GET pair only after the exact release artifact passes
+# parity and staging checks. Example (intentionally disabled):
+# "~^GET /api/v1/courses$" star_edge_rust;

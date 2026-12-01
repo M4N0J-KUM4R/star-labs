@@ -1,0 +1,255 @@
+name: Performance evidence
+
+# Performance-evidence harness for the read-only listing workflow
+# (`GET /api/v1/courses`).
+#
+# Two halves:
+#
+# 1. The diagnostic equivalence check: the port's answer is
+#    compared against the recorded Canvas corpus case for the same request
+#    (status, meaningful headers, ordered results, pagination). The
+#    expectations are source-derived (the corpus was recorded from a
+#    running Canvas once); they are not a live Rails comparison. The
+#    corpus case currently differs, so default CI reports it diagnostically.
+#    Strict release mode (workflow_dispatch input) requires reachable Rails
+#    staging and fails closed on either backend's mismatch. Negative controls
+#    (test_equivalence_check) gate the checker itself.
+#
+# 2. The benchmark: `perf_bench.py bench` measures the port serving the
+#    listing against the seeded replay database — the same snapshot and
+#    actor the corpus was recorded with. Only correct responses are
+#    counted, warm-up, request mix, concurrency and duration are identical
+#    across repeats, raw per-request JSONL and a summary are published as
+#    artifacts. The measurement core's own self-test (correct-only
+#    counting, percentile math, backend attribution, error bucketing) runs
+#    first and gates.
+#
+# Timings are Rust-only diagnostics, not comparative speed evidence. No
+# second branch or independently built binary is used for comparison.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'migration/tools/parity/perf_bench.py'
+      - 'migration/tools/parity/equivalence_check.py'
+      - 'migration/tools/parity/test_perf_bench.py'
+      - 'migration/tools/parity/test_equivalence_check.py'
+      - '.github/workflows/performance-evidence.yml'
+  pull_request:
+    paths:
+      - 'migration/tools/parity/perf_bench.py'
+      - 'migration/tools/parity/equivalence_check.py'
+      - 'migration/tools/parity/test_perf_bench.py'
+      - 'migration/tools/parity/test_equivalence_check.py'
+      - '.github/workflows/performance-evidence.yml'
+  workflow_dispatch:
+    inputs:
+      strict_release:
+        description: Require Rails staging and exact GET /api/v1/courses equivalence
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Gate the measurement core
+        # the benchmark's own regression tests: correct-only counting,
+        # percentile math, backend attribution, error bucketing
+        run: python3 -m unittest discover -s tools/parity -p 'test_perf_bench.py'
+
+      - name: Gate the equivalence checker
+        # every check the checker makes must be provable to fail
+        run: python3 -m unittest discover -s tools/parity -p 'test_equivalence_check.py'
+
+      - name: Self-test the benchmark end to end
+        # the stub-upstream proof: 23 checks, no port needed
+        run: python3 tools/parity/perf_bench.py self-test
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the migration binary
+        run: cargo build --locked --release --bin star-http
+
+      - name: Start the port and seed the replay database
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+        run: |
+          ./target/release/star-http &
+          server_pid=$!
+          echo "$server_pid" > /tmp/star-http.pid
+          for _ in $(seq 1 180); do
+            if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          python3 -m pip install --quiet "psycopg[binary]"
+          python3 tools/parity/seed_replay_db.py
+
+      - name: Stop the port
+        if: always()
+        run: |
+          [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" || true
+
+      - name: Run equivalence check
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+        run: |
+          ./target/release/star-http &
+          echo $! > /tmp/star-http.pid
+          for _ in $(seq 1 120); do
+            curl -sf "http://localhost:$STAR_PORT/health" > /dev/null && break
+            sleep 1
+          done
+          set +e
+          python3 tools/parity/equivalence_check.py --cases rust/app-cases/http --listings \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" --out perf/equivalence.json
+          status=$?
+          set -e
+          echo "diagnostic equivalence exit_code=$status (not a release gate)" >> "$GITHUB_STEP_SUMMARY"
+          kill "$(cat /tmp/star-http.pid)" || true
+
+      - name: Benchmark the port on the listing workflow (baseline)
+        # The reference configuration: the binary as this branch builds
+        # it, no edge (rust-first is the default posture). CPU and RSS are
+        # accounted per configuration, so the port is restarted before each
+        # one and its pid is passed to the benchmark.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+        run: |
+          ./target/release/star-http &
+          echo $! > /tmp/star-http.pid
+          for _ in $(seq 1 120); do
+            curl -sf "http://localhost:$STAR_PORT/health" > /dev/null && break
+            sleep 1
+          done
+          python3 tools/parity/perf_bench.py bench \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+            --label rust_direct --out-dir perf \
+            --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
+            --server-pid "$(cat /tmp/star-http.pid)" \
+            --database-url "$DATABASE_URL" \
+            --note "Diagnostic Rust-only timing on seeded replay DB; not a speedup or Rails comparison"
+          kill "$(cat /tmp/star-http.pid)" || true
+
+      - name: Label diagnostic evidence
+        if: always()
+        run: |
+          echo "- Rust-only diagnostic numbers; no Rails latency or edge-overhead comparison is claimed." >> "$GITHUB_STEP_SUMMARY"
+          [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-evidence
+          path: |
+            migration/perf/
+          if-no-files-found: error
+
+
+  strict-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.strict_release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Configure performance-staging with required reviewers, restrict its
+    # deployment branches to protected main, and store RAILS_* there only.
+    environment: performance-staging
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - name: Reject untrusted dispatch refs
+        if: github.ref != 'refs/heads/main'
+        run: exit 1
+      - uses: actions/checkout@v4
+        if: github.ref == 'refs/heads/main'
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.ref == 'refs/heads/main'
+      - name: Build release binary
+        if: github.ref == 'refs/heads/main'
+        run: cargo build --locked --release --bin star-http
+      - name: Start and seed local Rust replay fixture
+        if: github.ref == 'refs/heads/main'
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+        run: |
+          python3 -m pip install --quiet "psycopg[binary]"
+          python3 tools/parity/seed_replay_db.py
+          ./target/release/star-http & echo $! > /tmp/strict-star.pid
+          for _ in $(seq 1 120); do curl -sf http://127.0.0.1:8099/health >/dev/null && exit 0; sleep 1; done
+          exit 1
+      - name: Require recorded equivalence from Rust and trusted Rails staging
+        if: github.ref == 'refs/heads/main'
+        env:
+          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
+          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+        run: |
+          test -n "$RAILS_BASE_URL" && test -n "$RAILS_TOKEN"
+          python3 tools/parity/equivalence_check.py --cases rust/app-cases/http \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+            --strict-release --rails-url "$RAILS_BASE_URL" --rails-token "$RAILS_TOKEN" \
+            --out perf/strict-release-equivalence.json
+
+      - name: Upload strict release verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strict-release-equivalence
+          path: migration/perf/strict-release-equivalence.json
+          if-no-files-found: ignore

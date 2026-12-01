@@ -13,7 +13,7 @@
 //!   repeatedly and in parallel with the other crates' DB tests.
 
 use sqlx::PgPool;
-use star_db::MIGRATOR;
+use star_db::{run_migrations, MIGRATOR};
 
 // ---------------------------------------------------------------------------
 // Test harness
@@ -82,6 +82,361 @@ async fn migrator_runs_cleanly_and_is_idempotent() {
         applied > 0,
         "expected at least one row in _sqlx_migrations, got {applied}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The advisory-lock wrapper the boot path and the integration harnesses use
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn run_migrations_takes_and_releases_the_advisory_lock() {
+    let Some(pool) = db_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    // The wrapper must succeed against the shared, already-migrated DB
+    // (the idempotent no-op path) — the 42P07 shard race is invisible
+    // here, but a failure to take or release the lock is not.
+    run_migrations(&pool)
+        .await
+        .expect("run_migrations must succeed on the shared DB");
+
+    // The session lock must be released: a second immediate run succeeds
+    // (pg_advisory_lock would block forever if the unlock failed, and the
+    // test would time out, not error).
+    run_migrations(&pool)
+        .await
+        .expect("run_migrations must be repeatable (lock released)");
+
+    // No lock is left behind on the server for our key.
+    let locked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = $1)",
+    )
+    .bind(0x53544152i64)
+    .fetch_one(&pool)
+    .await
+    .expect("check pg_locks");
+    assert!(
+        !locked,
+        "pg_advisory_unlock must have released the migration lock"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Regression: the wrapper must work with max_connections(1) — the very
+// shape Rust validation run 46438693903 timed out on. The first version
+// took the advisory lock on one pool connection and then asked the same
+// pool (through MIGRATOR::run(&pool)) for a second connection; with one
+// connection in the pool the run deadlined itself with PoolTimedOut
+// (star-auth's extractor test at crates/star-auth/src/lib.rs:3370).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn run_migrations_works_on_a_single_connection_pool() {
+    let db_url = match std::env::var("DATABASE_URL") {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("SKIP: DATABASE_URL not set");
+            return;
+        }
+    };
+
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(30))
+        .connect(&db_url)
+        .await
+        .expect("connect with max_connections(1)");
+
+    // This is the exact call that deadlocked the old wrapper: lock on one
+    // connection, then a second acquire through MIGRATOR::run(&pool).
+    // The single-connection pool must complete it well inside the timeout.
+    let started = std::time::Instant::now();
+    run_migrations(&pool)
+        .await
+        .expect("run_migrations with max_connections(1)");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(25),
+        "single-connection pool must not self-deadline (took {:?})",
+        started.elapsed()
+    );
+
+    // And the pool is usable afterwards — the connection came back.
+    let one: i32 = sqlx::query_scalar("SELECT 1")
+        .fetch_one(&pool)
+        .await
+        .expect("pool must serve queries after run_migrations");
+    assert_eq!(one, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Concurrent startups serialize on the advisory lock instead of racing
+// DDL (the 42P07 storm the nightly shards recorded).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn concurrent_run_migrations_serialize_on_the_lock() {
+    let db_url = match std::env::var("DATABASE_URL") {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("SKIP: DATABASE_URL not set");
+            return;
+        }
+    };
+
+    // Two pools, like two harnesses/boots against one database, each with
+    // a single connection — the tightest reproduction of both failure
+    // modes at once (pool exhaustion and DDL race). run_migrations owns
+    // nothing borrowed from the test body, so the futures are 'static.
+    let a = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(30))
+        .connect(&db_url)
+        .await
+        .expect("connect pool A");
+    let b = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(30))
+        .connect(&db_url)
+        .await
+        .expect("connect pool B");
+
+    // Run both concurrently through the same shared runtime: the local
+    // task set drives them in parallel without tokio::spawn's 'static
+    // requirement fighting the pool borrows.
+    let (ra, rb) = tokio::join!(run_migrations(&a), run_migrations(&b));
+    ra.expect("concurrent run A");
+    rb.expect("concurrent run B");
+
+    // Both ran; the ledger is intact (not double-applied, not corrupt).
+    let applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+        .fetch_one(&a)
+        .await
+        .expect("count applied migrations");
+    assert!(applied > 0, "ledger must be populated: {applied}");
+}
+
+// ---------------------------------------------------------------------------
+// A failed run must not leave the advisory lock held on a pooled
+// connection — the next caller through the same pool would deadlock.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
+    let db_url = match std::env::var("DATABASE_URL") {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("SKIP: DATABASE_URL not set");
+            return;
+        }
+    };
+
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(30))
+        .connect(&db_url)
+        .await
+        .expect("connect pool");
+
+    // Hold the migration lock from a separate session so the wrapper's
+    // pg_advisory_lock blocks — its backend then sits in pg_locks as a
+    // NOT-granted waiter, which makes it findable and terminatable.
+    let blocker = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db_url)
+        .await
+        .expect("connect blocker pool");
+    let mut blocker_conn = blocker.acquire().await.expect("acquire blocker");
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(0x53544152i64)
+        .execute(&mut *blocker_conn)
+        .await
+        .expect("hold the migration lock");
+
+    // Wrapper blocks on the lock; find its backend (the advisory waiter).
+    // tokio::spawn needs 'static and run_migrations borrows the pool, so
+    // drive it as a local future on this task instead, polling pg_locks
+    // between awaits through tokio::select!.
+    let mut wrapper = Box::pin(run_migrations(&pool));
+    let mut waiter_pid: Option<i32> = None;
+    for _ in 0..50 {
+        // Poll the wrapper a little, then look for the waiter.
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(50), wrapper.as_mut()).await;
+        // The waiter's lock request shows as not-granted with our key.
+        let pid: Option<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' \
+             AND objid = $1 AND NOT granted LIMIT 1",
+        )
+        .bind(0x53544152i64)
+        .fetch_optional(&pool)
+        .await
+        .expect("look for the waiter");
+        if let Some(p) = pid {
+            waiter_pid = Some(p);
+            break;
+        }
+    }
+    let Some(pid) = waiter_pid else {
+        panic!("wrapper's blocked backend never appeared in pg_locks");
+    };
+
+    // Force the wrapper's session to die mid-acquire: the lock request
+    // fails with a connection error, the unlock no-ops (dead session —
+    // the server drops session locks automatically), and the wrapper
+    // returns Err instead of hanging.
+    let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .expect("terminate the wrapper's backend");
+    assert!(killed, "pg_terminate_backend must report success");
+
+    let outcome = wrapper.await;
+    assert!(
+        outcome.is_err(),
+        "a terminated backend must surface as an Err, not Ok or a hang"
+    );
+
+    // Release our hold and prove nothing leaked: no advisory lock (granted
+    // or waiting) for our key anywhere on the instance.
+    sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(0x53544152i64)
+        .execute(&mut *blocker_conn)
+        .await
+        .expect("release the migration lock");
+    drop(blocker_conn);
+
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = $1",
+    )
+    .bind(0x53544152i64)
+    .fetch_one(&pool)
+    .await
+    .expect("count leftover advisory locks");
+    assert_eq!(leaked, 0, "no advisory lock may leak after a failed run");
+
+    // The pool survived: its dead connection was discarded, and a fresh
+    // acquire serves a query.
+    let one: i32 = sqlx::query_scalar("SELECT 1")
+        .fetch_one(&pool)
+        .await
+        .expect("pool must serve queries after a failed run");
+    assert_eq!(one, 1);
+}
+
+// ---------------------------------------------------------------------------
+// The pg_trgm layout pre-step: instances that keep pg_trgm outside
+// `public` (Supabase keeps it in `extensions`) cannot resolve migration
+// 0226's hardcoded `public.gin_trgm_ops` — the boot dies at 42704
+// before migration 0276 runs. run_migrations moves the extension into
+// the schema the migration set was written against, and 0226's own
+// statements run verbatim. This is the shape the release binary must
+// boot on BOTH layouts.
+//
+// The test needs its own database (it moves an extension; the shared
+// test DB's layout must not be disturbed), so it opts in via
+// DATABASE_URL. The extension move requires ownership of the extension,
+// which the CI Postgres service grants the connecting role.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn run_migrations_makes_a_supabase_layout_database_bootable() {
+    let db_url = match std::env::var("DATABASE_URL") {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("SKIP: DATABASE_URL not set");
+            return;
+        }
+    };
+
+    // Build the Supabase-like layout on a scratch schema instead of a
+    // scratch database (managed providers allow one database per URL):
+    // the migration set runs inside search_path=public, so we simulate
+    // "extension pre-installed elsewhere" by moving pg_trgm out to
+    // `extensions` BEFORE run_migrations, then asserting run_migrations
+    // brings it back to `public` and the ledger completes.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(30))
+        .connect(&db_url)
+        .await
+        .expect("connect pool");
+
+    // Precondition: pg_trgm is installed (0223 did it on the shared DB).
+    let installed: Option<String> = sqlx::query_scalar(
+        "SELECT n.nspname FROM pg_extension pe \
+         JOIN pg_namespace n ON n.oid = pe.extnamespace \
+         WHERE pe.extname = 'pg_trgm'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("check pg_trgm")
+    .flatten();
+    let Some(schema) = installed else {
+        eprintln!("SKIP: pg_trgm not installed on this instance");
+        return;
+    };
+
+    // Only the layout we can fix from: if the instance keeps pg_trgm in
+    // `public` already, there is nothing to prove here.
+    if schema == "public" {
+        // Push it out to `extensions` to simulate the Supabase layout,
+        // run, and assert it comes back. If the move is not permitted
+        // (extensions can be locked on managed instances), skip loudly.
+        let moved = sqlx::query("ALTER EXTENSION pg_trgm SET SCHEMA extensions")
+            .execute(&pool)
+            .await;
+        if moved.is_err() {
+            eprintln!("SKIP: cannot move pg_trgm on this instance");
+            return;
+        }
+    }
+
+    // The Supabase-like layout is in place; the wrapper must move it back
+    // and complete the migration set (42704 would fail this line).
+    run_migrations(&pool)
+        .await
+        .expect("run_migrations must boot on the extensions layout");
+
+    // The extension is back where the migration set expects it.
+    let now: String = sqlx::query_scalar(
+        "SELECT n.nspname FROM pg_extension pe \
+         JOIN pg_namespace n ON n.oid = pe.extnamespace \
+         WHERE pe.extname = 'pg_trgm'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check pg_trgm after run");
+    assert_eq!(
+        now, "public",
+        "pg_trgm must be in public after run_migrations"
+    );
+
+    // And the trigram indexes exist and are valid — 0226 ran verbatim.
+    let valid: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_index i \
+         JOIN pg_class c ON c.oid = i.indexrelid \
+         WHERE c.relname LIKE 'index_gin_trgm_pseudonyms%' AND i.indisvalid",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count valid trgm indexes");
+    assert_eq!(valid, 3, "the three 0226 trgm indexes must be valid");
+
+    // Insert-safety: the moved extension indexes real writes (the alias
+    // approach crashed the server here; the move must not).
+    let probe: i64 = sqlx::query_scalar(
+        "INSERT INTO pseudonyms (unique_id) VALUES ('layout-probe') \
+         RETURNING 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert through the trgm-indexed table");
+    assert_eq!(probe, 1);
+    let _ = sqlx::query("DELETE FROM pseudonyms WHERE unique_id = 'layout-probe'")
+        .execute(&pool)
+        .await;
 }
 
 // ---------------------------------------------------------------------------

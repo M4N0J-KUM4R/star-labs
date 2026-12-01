@@ -76,6 +76,7 @@ use sqlx::PgPool;
 use star_common::{ApiError, ApiJson, AppState};
 
 use star_auth::AuthUser;
+use star_permissions::{can as can_permission, PermissionContext};
 
 mod content;
 mod file_gaps;
@@ -712,6 +713,102 @@ pub struct FoldersAndFilesQuery {
     search_term: Option<String>,
 }
 
+/// The body of the unscoped show — Canvas `attachment_json` exactly as
+/// `files#api_show` renders it (`app/controllers/files_controller.rb:563-612`
+/// calling `lib/api/v1/attachment.rb:46-166`).
+///
+/// The fields and their order are the recorded contract
+/// (`migration/rust/app-cases/http/files-get-files.body`):
+/// id … filename, uuid, upload_status, content-type, url, size, timestamps,
+/// lock/hidden flags, thumbnail_url, modified_at, mime_class, media_entry_id,
+/// category, locked_for_user, canvadoc_session_url. `visibility_level` is the
+/// one conditional key Canvas emits — only when the attachment's context
+/// supports file visibility (`Attachment#supports_visibility?`,
+/// `app/models/attachment.rb:2685` — a Course context); the recorded
+/// folder-context file carries none.
+#[derive(Debug, Serialize)]
+pub struct ApiShowFileResponse {
+    pub id: i64,
+    pub folder_id: Option<i64>,
+    pub display_name: String,
+    pub filename: String,
+    pub uuid: Option<String>,
+    /// `AttachmentUploadStatus.upload_status` — "failed" only when the
+    /// attachment has an upload-status row, else "success"
+    /// (`app/models/attachment_upload_status.rb:47-61`); the port models no
+    /// upload-status rows, so it is always "success".
+    pub upload_status: String,
+    #[serde(rename = "content-type")]
+    pub content_type: String,
+    /// The download URL Canvas builds in `attachment_json`: absolute, with
+    /// `download_frd=1` and the attachment's uuid as the legacy verifier
+    /// (`lib/api/v1/attachment.rb:111-124` — `download: "1"` is a route
+    /// default and Rails drops it from the query, `config/routes.rb:1161`).
+    pub url: String,
+    pub size: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub unlock_at: Option<DateTime<Utc>>,
+    pub locked: bool,
+    pub hidden: bool,
+    pub lock_at: Option<DateTime<Utc>>,
+    pub hidden_for_user: bool,
+    /// `nil` (the JSON null) when the file is not thumbnailable — the local
+    /// Ruby variable is never assigned on that path (`lib/api/v1/attachment.rb:
+    /// 127-131` read an unassigned local as nil).
+    pub thumbnail_url: Option<String>,
+    pub modified_at: DateTime<Utc>,
+    pub mime_class: String,
+    pub media_entry_id: Option<String>,
+    /// Canvas `attachments.category` — `NOT NULL DEFAULT 'uncategorized'`
+    /// (`db/migrate/20101210192618_init_canvas_db.rb:1043`), so a NULL in the
+    /// port's thinner schema reads as the default.
+    pub category: String,
+    pub locked_for_user: bool,
+    /// `doc_preview_json` — null unless the file is canvadocable
+    /// (`app/controllers/files_controller.rb:606-609`); the port has no
+    /// canvadoc session service, so it is always null.
+    pub canvadoc_session_url: Option<String>,
+    /// Only emitted when the context supports file visibility (a Course);
+    /// a Course context emits the column's value even when it is NULL,
+    /// which `Option`'s skip cannot express — hence the wrapper.
+    #[serde(skip_serializing_if = "OptionalVisibility::is_omit")]
+    pub visibility_level: OptionalVisibility,
+}
+
+/// A struct field Canvas emits only for some rows: `attachment_json` adds
+/// `visibility_level` exactly when `Attachment#supports_visibility?` holds
+/// (`lib/api/v1/attachment.rb:139-141`), and then serializes the column's
+/// value — including nil. `Option`'s `skip_serializing_if` cannot tell
+/// "omit the key" from "emit null", so this enum does.
+#[derive(Debug, Default)]
+pub enum OptionalVisibility {
+    /// The key is not part of the body.
+    #[default]
+    Omit,
+    /// The key is emitted, with the column's value (possibly null).
+    Emit(Option<String>),
+}
+
+impl Serialize for OptionalVisibility {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            // Never serialized: `is_omit` skips the field first.
+            OptionalVisibility::Omit => serializer.serialize_none(),
+            OptionalVisibility::Emit(value) => value.serialize(serializer),
+        }
+    }
+}
+
+impl OptionalVisibility {
+    fn is_omit(&self) -> bool {
+        matches!(self, Self::Omit)
+    }
+}
+
 /// Canvas attachment_json shape (lib/api/v1/attachment.rb).
 ///
 /// Metadata only — `url`/`thumbnail_url` are empty because no binary storage
@@ -1182,11 +1279,20 @@ async fn list_course_files(
         .fetch_all(&state.db)
         .await?
     } else {
+        // Canvas' unscoped course listing is the course's polymorphic
+        // attachments association — `context.attachments.not_deleted`
+        // (`app/models/attachments/scoped_to_user.rb:31-33`,
+        // `app/controllers/files_controller.rb:361`) — so an attachment whose
+        // Canvas context is not this Course (the oracle's folder-context
+        // file, for instance) is invisible here no matter what course the
+        // port's row names. The port's own writes leave context_type NULL,
+        // which is the course-file default.
         sqlx::query_as::<_, FileRow>(
             r#"
             SELECT id, course_id, folder, folder_id, filename, display_name, content_type, size, created_at, updated_at
             FROM files
             WHERE course_id = $1
+              AND (context_type IS NULL OR context_type = 'Course')
             ORDER BY created_at DESC
             LIMIT $2 OFFSET $3
             "#,
@@ -1288,8 +1394,8 @@ async fn create_file(
 
     let row = sqlx::query_as::<_, FileRow>(
         r#"
-        INSERT INTO files (course_id, uploader_id, filename, display_name, content_type, size, folder, folder_id, md5, file_state, encoding)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        INSERT INTO files (course_id, uploader_id, filename, display_name, content_type, size, folder, folder_id, md5, file_state, encoding, context_type, context_id, modified_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'Course', $1, now())
         RETURNING id, course_id, folder, folder_id, filename, display_name, content_type, size, created_at, updated_at
         "#,
     )
@@ -1340,29 +1446,191 @@ fn infer_encoding(bytes: &[u8]) -> String {
     }
 }
 
-/// GET /files/{id} — get a single file (uploader or enrolled or admin)
+/// GET /files/{id} — Canvas `files#api_show`, the unscoped show
+/// (`app/controllers/files_controller.rb:563-612`, route
+/// `config/routes.rb:2242`).
+///
+/// Canvas looks the attachment up in `Attachment.not_deleted` first — a
+/// missing or deleted file is 404 for any caller — and then asks
+/// `access_allowed(attachment:, user:, access_type: :read)`
+/// (`app/helpers/attachment_helper.rb:157-179`): the attachment's own
+/// policy, evaluated by [`attachment_read_allowed`]. A caller the policy
+/// denies meets `authorized_action` → `render_unauthorized_action` →
+/// `render_json_unauthorized`, which for an authenticated API caller is
+/// **403** `{"status":"unauthorized","errors":[{"message":"user not
+/// authorized to perform that action"}]}`
+/// (`lib/authentication_methods.rb:413-426`) — the port's `ApiError::Forbidden`
+/// body. The old check granted the read whenever the *file id* happened to
+/// equal the caller's *user id* — an id collision, not authorization.
 async fn get_file(
     State(state): State<AppState>,
     Path(file_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<FileResponse>, ApiError> {
-    let file: Option<FileRow> = sqlx::query_as(
-        "SELECT id, course_id, folder, folder_id, filename, display_name, content_type, size, created_at, updated_at FROM files WHERE id = $1",
-    )
-    .bind(file_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    let file = file.ok_or(ApiError::NotFound)?;
-
-    let is_uploader = file.id == auth.id;
-    let allowed = user_enrolled_or_admin(&state.db, auth.id, file.course_id, &auth.role).await?;
-
-    if !is_uploader && !allowed {
+    headers: HeaderMap,
+) -> Result<Json<ApiShowFileResponse>, ApiError> {
+    let file = fetch_not_deleted_attachment(&state.db, file_id).await?;
+    if !attachment_read_allowed(&state.db, auth.id, &auth.role, &file).await? {
         return Err(ApiError::Forbidden);
     }
+    let can_manage = caller_can_view_hidden_files(&state.db, auth.id, &file).await?;
+    Ok(Json(api_show_file_json(&file, &headers, can_manage)))
+}
 
-    Ok(Json(FileResponse::from(file)))
+/// Fetch one attachment the way `api_show` does —
+/// `Attachment.not_deleted.find_by(id: params[:id])`
+/// (`app/controllers/files_controller.rb:566`).
+pub(crate) async fn fetch_not_deleted_attachment(
+    db: &PgPool,
+    file_id: i64,
+) -> Result<AttachmentRow, ApiError> {
+    let sql = format!("{ATTACHMENT_SELECT} WHERE f.id = $1 AND f.workflow_state <> 'deleted'");
+    sqlx::query_as::<_, AttachmentRow>(&sql)
+        .bind(file_id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(ApiError::NotFound)
+}
+
+/// The `attachment_json` of `files#api_show` — the recorded body of
+/// `files-get-files` is the contract for every field and their order
+/// (`lib/api/v1/attachment.rb:46-166`).
+///
+/// * `hidden_for_user` is false unless the file is hidden, and then only for
+///   callers without the hidden-files view (`can_view_hidden_files?`,
+///   `lib/api/v1/attachment.rb:28-35` — resolved caller-side by
+///   [`caller_can_view_hidden_files`]).
+/// * `url` is only built when the file is downloadable — not locked for this
+///   caller — and carries the uuid as the legacy verifier
+///   (`lib/api/v1/attachment.rb:108-124`); a locked file answers empty strings.
+/// * `locked_for_user` follows `locked_json` (`lib/api/v1/locked.rb:24-34`):
+///   the boolean is always emitted, `lock_info`/`lock_explanation` only when
+///   locked. The port computes Canvas' `Attachment#currently_locked`
+///   (`app/models/attachment.rb:1652-1654`); module-progression locks are not
+///   modelled yet.
+pub(crate) fn api_show_file_json(
+    file: &AttachmentRow,
+    headers: &HeaderMap,
+    can_manage: bool,
+) -> ApiShowFileResponse {
+    let downloadable = !currently_locked(file);
+    let url = if downloadable {
+        let verifier = file.uuid.clone().unwrap_or_default();
+        format!(
+            "{}/files/{}/download?download_frd=1&verifier={verifier}",
+            request_base_url(headers),
+            file.id
+        )
+    } else {
+        String::new()
+    };
+    ApiShowFileResponse {
+        id: file.id,
+        folder_id: file.folder_id,
+        display_name: file.display_name.clone(),
+        filename: file.filename.clone(),
+        uuid: file.uuid.clone(),
+        upload_status: "success".to_string(),
+        content_type: file.content_type.clone(),
+        url,
+        size: file.size,
+        created_at: file.created_at,
+        updated_at: file.updated_at,
+        unlock_at: file.unlock_at,
+        locked: file.locked,
+        hidden: file.hidden,
+        lock_at: file.lock_at,
+        hidden_for_user: file.hidden && !can_manage,
+        thumbnail_url: None,
+        modified_at: file.modified_at,
+        mime_class: mime_class(&file.content_type).to_string(),
+        media_entry_id: None,
+        category: file
+            .category
+            .clone()
+            .unwrap_or_else(|| "uncategorized".to_string()),
+        locked_for_user: !can_manage && currently_locked(file),
+        canvadoc_session_url: None,
+        // `Attachment#supports_visibility?` — only a Course context carries
+        // the files visibility option (`app/models/attachment.rb:2681-2686`).
+        visibility_level: if file.context_type.as_deref().unwrap_or("Course") == "Course" {
+            OptionalVisibility::Emit(file.visibility_level.clone())
+        } else {
+            OptionalVisibility::Omit
+        },
+    }
+}
+
+/// Canvas `Attachment#currently_locked?`
+/// (`app/models/attachment.rb:1652-1654`): the locked flag, the lock window,
+/// or a hidden *file_state* (not the `hidden` boolean).
+fn currently_locked(file: &AttachmentRow) -> bool {
+    let now = Utc::now();
+    file.locked
+        || file.lock_at.map(|at| at <= now).unwrap_or(false)
+        || file.unlock_at.map(|at| at > now).unwrap_or(false)
+        || file.file_state.as_deref() == Some("hidden")
+}
+
+/// `can_view_hidden_files?` — whether this caller sees hidden files
+/// (`lib/api/v1/attachment.rb:28-35`): the attachment's context grants
+/// `read_as_admin`, `manage_contents` or any of the granular file
+/// permissions. The port resolves the granular file permissions through the
+/// shared evaluator (they are registry permissions); `read_as_admin` and
+/// `manage_contents` are not registry permissions, so a caller who holds
+/// only those (a read-only admin) is approximated by the granular set.
+///
+/// A Folder context is asked through its own policy
+/// (`app/models/folder.rb:596-635`): `manage_contents` when the folder's
+/// context grants a granular file permission, `read_as_admin` when the
+/// folder's context does — both reduce to the folder's context here.
+pub(crate) async fn caller_can_view_hidden_files(
+    db: &PgPool,
+    user_id: i64,
+    file: &AttachmentRow,
+) -> Result<bool, ApiError> {
+    match file.context_type.as_deref().unwrap_or("Course") {
+        "Course" | "Account" | "Group" => {
+            for permission in [
+                "manage_files_add",
+                "manage_files_edit",
+                "manage_files_delete",
+            ] {
+                if attachment_context_grants(db, user_id, file, permission).await? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        // Canvas' User policy grants the granular file permissions to the
+        // user themself and nobody else (`app/models/user.rb:1470`).
+        "User" => Ok(file.context_id == Some(user_id)),
+        // A Folder context carries no granular file permission of its own;
+        // `manage_contents`/`read_as_admin` come from the folder's context
+        // (`app/models/folder.rb:601,611-634`).
+        "Folder" => match file.context_id {
+            Some(folder_id) => folder_grants_manage_contents(db, user_id, folder_id).await,
+            None => Ok(false),
+        },
+        _ => Ok(false),
+    }
+}
+
+/// The request's `scheme://host`, the base Canvas builds absolute URLs from
+/// (`Rails.application.routes.url_helpers` reads the request's host). The
+/// replay compares the recorded `http://127.0.0.1:[..]/...` with the port's
+/// own wildcarded port, so the host has to come off the request.
+fn request_base_url(headers: &HeaderMap) -> String {
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .unwrap_or("http");
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    format!("{scheme}://{host}")
 }
 
 /// The body of `POST /files/update_word_count`.
@@ -1452,32 +1720,99 @@ async fn update_word_count(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// DELETE /files/{id} — delete a file (uploader or course teacher or admin)
+/// What Canvas' `files#destroy` decided for one caller and one attachment.
+///
+/// The mapping is `app/controllers/files_controller.rb:1443-1476`: a caller
+/// who holds `:delete` destroys the file (and the API shape is the destroyed
+/// attachment's JSON, not 204); a caller who does not, but whose file is
+/// submission-associated, is told which rule fired (403); everyone else gets
+/// the plain 401.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeleteDecision {
+    /// `can_do(@attachment, @current_user, :delete)` held: destroy.
+    Allowed,
+    /// Denied and the attachment is associated with a submission.
+    SubmissionProtected,
+    /// Denied for any other reason.
+    Unauthorized,
+}
+
+/// A files row with everything Canvas' delete policy reads.
+#[derive(Debug, sqlx::FromRow)]
+struct DeletableFileRow {
+    id: i64,
+    course_id: i64,
+    /// Canvas `attachments.context_type`. The port's own writes leave it
+    /// NULL, which reads as "Course" — the port's files are course files by
+    /// construction (`files.course_id` is NOT NULL); the Canvas-authored
+    /// rows (migration 0231) carry what Canvas carried.
+    context_type: Option<String>,
+    /// Canvas `attachments.context_id`.
+    context_id: Option<i64>,
+    folder_id: Option<i64>,
+    storage_key: Option<String>,
+}
+
+/// DELETE /files/{id} — Canvas `files#destroy`
+/// (`app/controllers/files_controller.rb:1443-1476`).
+///
+/// Authorization is the attachment's own policy
+/// (`app/models/attachment.rb:1501-1506`), not the uploader's identity:
+///
+/// ```ruby
+/// given do |user, session|
+///   context&.grants_right?(user, session, :manage_files_delete) &&
+///     !associated_with_submission? &&
+///     (!folder || folder.grants_right?(user, session, :manage_contents))
+/// end
+/// can :read and can :delete
+/// ```
+///
+/// The controller then answers, in order: allowed → destroy and render the
+/// attachment's JSON (200); denied but the file rides a submission → 403
+/// "Cannot delete a file that has been submitted as part of an assignment";
+/// anything else → 401 "Unauthorized to delete this file". The recorded
+/// corpus case `files-delete-files` is exactly the last branch: the caller
+/// was the uploading teacher, and Canvas still answered 401 — because the
+/// attachment's context decides, and that attachment's context was a
+/// Folder, whose policy never grants `manage_files_delete`.
 async fn delete_file(
     State(state): State<AppState>,
     Path(file_id): Path<i64>,
     auth: AuthUser,
-) -> Result<impl IntoResponse, ApiError> {
-    let existing: Option<(i64, i64, Option<String>)> =
-        sqlx::query_as("SELECT course_id, uploader_id, storage_key FROM files WHERE id = $1")
-            .bind(file_id)
-            .fetch_optional(&state.db)
-            .await?;
+) -> Result<Response, ApiError> {
+    let file: Option<DeletableFileRow> = sqlx::query_as(
+        "SELECT id, course_id, context_type, context_id, folder_id, storage_key \
+         FROM files WHERE id = $1",
+    )
+    .bind(file_id)
+    .fetch_optional(&state.db)
+    .await?;
 
-    let (course_id, uploader_id, storage_key) = existing.ok_or(ApiError::NotFound)?;
+    // Canvas `Attachment.find(params[:id])`: the lookup precedes every
+    // permission question, so a missing file is 404 for any caller.
+    let file = file.ok_or(ApiError::NotFound)?;
 
-    let is_uploader = uploader_id == auth.id;
-    let allowed = user_teacher_of_course(&state.db, auth.id, course_id, &auth.role).await?;
-
-    if !is_uploader && !allowed {
-        // Canvas answers a caller who may not delete the file with a 401 and
-        // a single `message` key of its own
-        // (`app/controllers/files_controller.rb:1472`).
-        return Err(ApiError::canvas_message(
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized to delete this file",
-        ));
+    match attachment_delete_decision(&state.db, auth.id, &file).await? {
+        DeleteDecision::Allowed => {}
+        DeleteDecision::SubmissionProtected => {
+            return Err(ApiError::canvas_message(
+                StatusCode::FORBIDDEN,
+                "Cannot delete a file that has been submitted as part of an assignment",
+            ));
+        }
+        DeleteDecision::Unauthorized => {
+            return Err(ApiError::canvas_message(
+                StatusCode::UNAUTHORIZED,
+                "Unauthorized to delete this file",
+            ));
+        }
     }
+
+    // Canvas renders the destroyed attachment's JSON for an API request
+    // (`files_controller.rb:1462-1466`), so the body is read before the row
+    // goes away.
+    let body = file_response(&state.db, file.id).await?;
 
     sqlx::query("DELETE FROM files WHERE id = $1")
         .bind(file_id)
@@ -1486,13 +1821,528 @@ async fn delete_file(
 
     // The bytes go with the row (Canvas destroys the file with the
     // attachment, `app/models/attachment.rb:2011`).
-    if let Some(storage_key) = storage_key {
+    if let Some(storage_key) = file.storage_key {
         if let Ok(store) = star_storage::global_store() {
             let _ = store.delete(&storage_key).await;
         }
     }
 
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(body).into_response())
+}
+
+/// The attachment's delete decision, evaluated the way Canvas does
+/// (`can_do(@attachment, @current_user, :delete)`).
+///
+/// Three clauses, all of which must hold:
+///
+/// 1. *the context grants `manage_files_delete`* — resolved through the
+///    shared permission layer for the contexts that can carry the right.
+///    A `Folder` context can never grant it: Canvas' Folder policy
+///    (`app/models/folder.rb:596-635`) declares `:read`, `:read_contents`,
+///    `:read_as_admin`, `:create`, `:update`, `:delete` and
+///    `:manage_contents` — `manage_files_delete` is not among them, so
+///    `grants_right?` on a Folder fails for every caller, uploader
+///    included. A `User` context grants it only to the file's own user
+///    (`app/models/user.rb:1470-1492`, `given { |user| user == self }`).
+/// 2. *the attachment is not associated with a submission*
+///    (`app/models/attachment.rb:1429-1431` — an `attachment_associations`
+///    row with a `Submission` context).
+/// 3. *the file's folder, when it has one, grants `manage_contents`*
+///    (`app/models/folder.rb:619-634`: not `for_submissions`, and the
+///    folder's context grants any of the granular file permissions).
+async fn attachment_delete_decision(
+    db: &PgPool,
+    user_id: i64,
+    file: &DeletableFileRow,
+) -> Result<DeleteDecision, ApiError> {
+    // Canvas `Attachment#associated_with_submission?`.
+    let (submission_linked,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM attachment_associations \
+         WHERE attachment_id = $1 AND context_type = 'Submission')",
+    )
+    .bind(file.id)
+    .fetch_one(db)
+    .await?;
+
+    // Clause 1: the context grants manage_files_delete.
+    let context_grants = context_grants_manage_files_delete(db, user_id, file).await?;
+
+    // Clause 3: the folder grants manage_contents.
+    let folder_grants = match file.folder_id {
+        None => true,
+        Some(folder_id) => folder_grants_manage_contents(db, user_id, folder_id).await?,
+    };
+
+    if context_grants && !submission_linked && folder_grants {
+        Ok(DeleteDecision::Allowed)
+    } else if submission_linked {
+        Ok(DeleteDecision::SubmissionProtected)
+    } else {
+        Ok(DeleteDecision::Unauthorized)
+    }
+}
+
+/// Clause 1 of the attachment delete policy: does the attachment's context
+/// grant `manage_files_delete` to `user_id`?
+///
+/// NULL `context_type` is the port's own course-file default (see
+/// [`DeletableFileRow::context_type`]).
+async fn context_grants_manage_files_delete(
+    db: &PgPool,
+    user_id: i64,
+    file: &DeletableFileRow,
+) -> Result<bool, ApiError> {
+    match file.context_type.as_deref().unwrap_or("Course") {
+        // The port's course files: the shared evaluator answers from the
+        // enrollments, the account memberships and the role overrides.
+        "Course" => {
+            let course_id = file.context_id.unwrap_or(file.course_id);
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Course { course_id },
+                "manage_files_delete",
+            )
+            .await
+        }
+        "Account" => {
+            let Some(account_id) = file.context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Account { account_id },
+                "manage_files_delete",
+            )
+            .await
+        }
+        "Group" => {
+            let Some(group_id) = file.context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Group { group_id },
+                "manage_files_delete",
+            )
+            .await
+        }
+        // Canvas' User policy grants the granular file permissions to the
+        // user themself and to nobody else (`app/models/user.rb:1470`).
+        "User" => Ok(file.context_id == Some(user_id)),
+        // Canvas' Folder policy declares no manage_files_delete right, so a
+        // folder-context attachment denies delete for every caller — the
+        // uploader included. This is the branch the recorded case
+        // `files-delete-files` exercises.
+        _ => Ok(false),
+    }
+}
+
+/// Clause 3 of the attachment delete policy: does the file's folder grant
+/// `manage_contents`?
+///
+/// Canvas' Folder policy grants `manage_contents` alongside `:create`,
+/// `:update` or `:delete` when the folder is not `for_submissions` and its
+/// *context* grants the matching granular file permission
+/// (`app/models/folder.rb:619-634`) — so any of the three opens the folder.
+async fn folder_grants_manage_contents(
+    db: &PgPool,
+    user_id: i64,
+    folder_id: i64,
+) -> Result<bool, ApiError> {
+    let folder: Option<(Option<String>, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT context_type, context_id, for_submissions FROM folders WHERE id = $1",
+    )
+    .bind(folder_id)
+    .fetch_optional(db)
+    .await?;
+    let Some((context_type, context_id, for_submissions)) = folder else {
+        // Canvas' association is gone with the folder row; `!folder` in the
+        // policy reads the same way.
+        return Ok(true);
+    };
+    if for_submissions {
+        return Ok(false);
+    }
+    let context = match (context_type.as_deref(), context_id) {
+        (Some("Course"), Some(id)) => PermissionContext::Course { course_id: id },
+        (Some("Account"), Some(id)) => PermissionContext::Account { account_id: id },
+        (Some("Group"), Some(id)) => PermissionContext::Group { group_id: id },
+        _ => return Ok(false),
+    };
+    for permission in [
+        "manage_files_add",
+        "manage_files_edit",
+        "manage_files_delete",
+    ] {
+        if can_permission(db, user_id, &context, permission).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The `FileResponse` for a file that still exists — the body Canvas renders
+/// for a successful API delete.
+async fn file_response(db: &PgPool, file_id: i64) -> Result<FileResponse, ApiError> {
+    let file: Option<FileRow> = sqlx::query_as(
+        "SELECT id, course_id, folder, folder_id, filename, display_name, content_type, size, \
+         created_at, updated_at FROM files WHERE id = $1",
+    )
+    .bind(file_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(FileResponse::from(file.ok_or(ApiError::NotFound)?))
+}
+
+// ─── the attachment read policy (files#api_show / files#show) ─────────────
+
+/// Does the attachment's policy grant `user_id` the **read** right — what
+/// `access_allowed(attachment:, user:, access_type: :read)` decides for
+/// `files#api_show` (`app/helpers/attachment_helper.rb:157-179`)?
+///
+/// The checks in Canvas' order:
+///
+/// 1. a submission the file is attached to grants the caller the right —
+///    Canvas asks each associated submission's policy
+///    (`attachment_helper.rb:170-172`; `app/models/submission.rb` grants
+///    `:read` to the submitter of a published assignment and to course
+///    `manage_grades` holders);
+/// 2. the attachment's own `:read` grants (`app/models/attachment.rb:1495-1554`):
+///    * the context grants `manage_files_edit` (or `_delete`) and the file
+///      rides no submission and its folder allows `manage_contents`;
+///    * the context grants `manage_files_add`;
+///    * the file is public (`file_state == 'public'`);
+///    * the caller can read through the context
+///      (`user_can_read_through_context?`);
+///    * the caller's own submission carries the file
+///      (`attachment.rb:1540-1542`).
+pub(crate) async fn attachment_read_allowed(
+    db: &PgPool,
+    user_id: i64,
+    role: &str,
+    file: &AttachmentRow,
+) -> Result<bool, ApiError> {
+    // Canvas asks the associated submissions before the attachment's own
+    // policy (`attachment_helper.rb:170-172`).
+    if associated_submission_grants(db, user_id, file.id, "read").await? {
+        return Ok(true);
+    }
+
+    // `given do |user, session| context&.grants_right?(user, session,
+    // :manage_files_edit) && !associated_with_submission? &&
+    // (!folder || folder.grants_right?(user, session, :manage_contents)) end
+    // can :read and can :update` — and the same clause for
+    // `:manage_files_delete` (`app/models/attachment.rb:1499-1510`).
+    let submission_linked = associated_with_submission(db, file.id).await?;
+    let folder_ok = match file.folder_id {
+        None => true,
+        Some(folder_id) => folder_grants_manage_contents(db, user_id, folder_id).await?,
+    };
+    if !submission_linked && folder_ok {
+        for permission in ["manage_files_edit", "manage_files_delete"] {
+            if attachment_context_grants(db, user_id, file, permission).await? {
+                return Ok(true);
+            }
+        }
+    }
+
+    // `given do |user, session| context&.grants_right?(user, session,
+    // :manage_files_add) end can :read and can :create and can :download and
+    // can :read_as_admin` (`app/models/attachment.rb:1511-1513`).
+    if attachment_context_grants(db, user_id, file, "manage_files_add").await? {
+        return Ok(true);
+    }
+
+    // `given { public? } can :read and can :download`
+    // (`app/models/attachment.rb:1515-1516`, `Attachment#public?` at :1648).
+    if file.file_state.as_deref() == Some("public") {
+        return Ok(true);
+    }
+
+    // `given do |user, session| user_can_read_through_context?(user,
+    // session, through_assessment: false) end can :read`
+    // (`app/models/attachment.rb:1518-1520`), and the same read grant behind
+    // the download clause at :1529-1533.
+    if user_can_read_through_context(db, user_id, role, file).await? {
+        return Ok(true);
+    }
+
+    // `given do |user| attachment_associations.joins(:submission)
+    // .where(submissions: { user: }).exists? end can :read`
+    // (`app/models/attachment.rb:1540-1542`) — the caller's own submission.
+    submission_belongs_to_caller(db, user_id, file.id).await
+}
+
+/// Does the attachment's policy grant `user_id` the **download** right —
+/// what `files#show` asks before serving bytes
+/// (`app/controllers/files_controller.rb:745-747`, with
+/// `no_error_on_failure: true` → `attachment.grants_right?`)?
+///
+/// The grants that carry `:download` (`app/models/attachment.rb`):
+/// `manage_files_add` (:1511-1513), `public?` (:1515-1516), and
+/// `user_can_read_through_context? && !locked_for?` (:1529-1533) — plus the
+/// associated-submission check in `access_allowed` with `:download`
+/// (`attachment_helper.rb:170-172`; `Submission` grants `:download` to
+/// course `manage_grades` holders, `app/models/submission.rb`).
+pub(crate) async fn attachment_download_allowed(
+    db: &PgPool,
+    user_id: i64,
+    role: &str,
+    file: &AttachmentRow,
+) -> Result<bool, ApiError> {
+    if associated_submission_grants(db, user_id, file.id, "download").await? {
+        return Ok(true);
+    }
+    if attachment_context_grants(db, user_id, file, "manage_files_add").await? {
+        return Ok(true);
+    }
+    if file.file_state.as_deref() == Some("public") {
+        return Ok(true);
+    }
+    Ok(user_can_read_through_context(db, user_id, role, file).await? && !currently_locked(file))
+}
+
+/// Does the attachment's *context* grant `permission` (one of the registry's
+/// granular file permissions) to `user_id`?
+///
+/// The same resolution the delete policy uses
+/// ([`context_grants_manage_files_delete`]), generalised: the shared
+/// evaluator answers for the contexts that can carry the right; Canvas' User
+/// policy grants the granular file permissions to the user themself
+/// (`app/models/user.rb:1470-1492`); a Folder context never carries them
+/// (`app/models/folder.rb:596-635` — `read`, `read_contents`, `create`,
+/// `update`, `delete`, `manage_contents` only).
+async fn attachment_context_grants(
+    db: &PgPool,
+    user_id: i64,
+    file: &AttachmentRow,
+    permission: &str,
+) -> Result<bool, ApiError> {
+    match file.context_type.as_deref().unwrap_or("Course") {
+        "Course" => {
+            let course_id = file.context_id.unwrap_or(file.course_id);
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Course { course_id },
+                permission,
+            )
+            .await
+        }
+        "Account" => {
+            let Some(account_id) = file.context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Account { account_id },
+                permission,
+            )
+            .await
+        }
+        "Group" => {
+            let Some(group_id) = file.context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Group { group_id },
+                permission,
+            )
+            .await
+        }
+        "User" => Ok(file.context_id == Some(user_id)),
+        _ => Ok(false),
+    }
+}
+
+/// `Attachment#user_can_read_through_context?`
+/// (`app/models/attachment.rb:1481-1493`) — can the caller read the file by
+/// reading the context it lives in?
+///
+/// * a Course context answers `read_as_member` or the public/institution
+///   files visibility (`Course#CUSTOMIZABLE_PERMISSIONS`' `read_files` loop,
+///   `app/models/course.rb:485-493`). The port models the enrollment half
+///   (`user_enrolled_or_admin`, which also covers the account-membership
+///   read `account_membership_allows` grants); the course's own visibility
+///   levels (`is_public` / `is_public_to_auth_users` / `files_visibility`)
+///   are not carried yet, so an unenrolled reader of a public course is
+///   denied — the stricter side.
+/// * an Account context answers its `:read` — account membership
+///   (`app/models/account.rb:1758`).
+/// * a Group context answers its `:read` — members and the course's readers
+///   (`app/models/group.rb:714,761,845`), the port's
+///   [`user_can_read_group`].
+/// * a User context answers `:read` only to the user themself
+///   (`app/models/user.rb:1469-1470`).
+/// * a Folder context answers its own `:read`: `visible?` and the folder's
+///   context granting `read_files` (`app/models/folder.rb:598-599`) — the
+///   recorded folder-context file reaches its teacher exactly this way.
+///   `read_files` on a Course is the `read_as_member`/visibility loop again;
+///   on an Account it is account membership; on a User it is the user;
+///   on a Group it is the group's readers.
+/// * Assignment and Quiz contexts have their own paths
+///   (`can_read_through_assignment?`, the quiz owner/grader rule) and stay
+///   denied until those contexts are modelled.
+async fn user_can_read_through_context(
+    db: &PgPool,
+    user_id: i64,
+    role: &str,
+    file: &AttachmentRow,
+) -> Result<bool, ApiError> {
+    match file.context_type.as_deref().unwrap_or("Course") {
+        "Course" => {
+            let course_id = file.context_id.unwrap_or(file.course_id);
+            user_enrolled_or_admin(db, user_id, course_id, role).await
+        }
+        "Account" => {
+            let Some(account_id) = file.context_id else {
+                return Ok(false);
+            };
+            user_account_admin(db, user_id, account_id).await
+        }
+        "Group" => {
+            let Some(group_id) = file.context_id else {
+                return Ok(false);
+            };
+            user_can_read_group(db, user_id, group_id, role).await
+        }
+        "User" => Ok(file.context_id == Some(user_id)),
+        "Folder" => match file.context_id {
+            Some(folder_id) => folder_grants_read(db, user_id, role, folder_id).await,
+            None => Ok(false),
+        },
+        _ => Ok(false),
+    }
+}
+
+/// Canvas `Folder#grants_right?(user, session, :read)`
+/// (`app/models/folder.rb:598-599`): `visible?` — `workflow_state ==
+/// 'visible'` up the parent chain (`folder.rb:248-252`) — and the folder's
+/// own context granting `read_files`.
+async fn folder_grants_read(
+    db: &PgPool,
+    user_id: i64,
+    role: &str,
+    folder_id: i64,
+) -> Result<bool, ApiError> {
+    let folder: Option<(Option<String>, Option<i64>, String)> = sqlx::query_as(
+        "SELECT context_type, context_id, workflow_state FROM folders WHERE id = $1",
+    )
+    .bind(folder_id)
+    .fetch_optional(db)
+    .await?;
+    let Some((context_type, context_id, workflow_state)) = folder else {
+        return Ok(false);
+    };
+    if workflow_state != "visible" {
+        return Ok(false);
+    }
+    // The folder's context granting `read_files`:
+    // * Course — the CUSTOMIZABLE_PERMISSIONS loop
+    //   (`app/models/course.rb:485-493`) is `read_as_member` or the course's
+    //   public/institution files visibility; the port carries the enrollment
+    //   half.
+    // * Account — `can [:read, :read_files]` for account membership
+    //   (`app/models/account.rb:1758`).
+    // * Group — members and the course's readers (`app/models/group.rb`).
+    // * User — the user themself (`app/models/user.rb:1469`).
+    match (context_type.as_deref(), context_id) {
+        (Some("Course"), Some(course_id)) => {
+            user_enrolled_or_admin(db, user_id, course_id, role).await
+        }
+        (Some("Account"), Some(account_id)) => user_account_admin(db, user_id, account_id).await,
+        (Some("Group"), Some(group_id)) => user_can_read_group(db, user_id, group_id, role).await,
+        (Some("User"), Some(context_user_id)) => Ok(context_user_id == user_id),
+        _ => Ok(false),
+    }
+}
+
+/// Canvas `Attachment#associated_with_submission?`
+/// (`app/models/attachment.rb:1429-1431`): an `attachment_associations` row
+/// with a Submission context.
+async fn associated_with_submission(db: &PgPool, file_id: i64) -> Result<bool, ApiError> {
+    let (linked,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM attachment_associations \
+         WHERE attachment_id = $1 AND context_type = 'Submission')",
+    )
+    .bind(file_id)
+    .fetch_one(db)
+    .await?;
+    Ok(linked)
+}
+
+/// The `access_allowed` submission check
+/// (`app/helpers/attachment_helper.rb:170-172`): does a submission the file
+/// is attached to grant `permission` to the caller?
+///
+/// `Submission`'s policy (`app/models/submission.rb`) grants `:read` to the
+/// submitting student and — together with `:download` — to holders of
+/// `manage_grades` on the submission's course. Canvas further requires the
+/// assignment to be published for the student's own `:read`; the port's
+/// `assignments` table carries no published state, so that half is
+/// approximated (a submitter of a recorded association always reads).
+async fn associated_submission_grants(
+    db: &PgPool,
+    user_id: i64,
+    file_id: i64,
+    permission: &str,
+) -> Result<bool, ApiError> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT DISTINCT s.user_id, a.course_id \
+         FROM attachment_associations aa \
+         JOIN submissions s ON s.id = aa.context_id AND aa.context_type = 'Submission' \
+         JOIN assignments a ON a.id = s.assignment_id \
+         WHERE aa.attachment_id = $1",
+    )
+    .bind(file_id)
+    .fetch_all(db)
+    .await?;
+    for (submitter, course_id) in rows {
+        // `manage_grades` on the submission's course — the grader path both
+        // rights share (`app/models/submission.rb`).
+        if can_permission(
+            db,
+            user_id,
+            &PermissionContext::Course { course_id },
+            "manage_grades",
+        )
+        .await?
+        {
+            return Ok(true);
+        }
+        // The submitter's own `:read`.
+        if permission == "read" && submitter == user_id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The caller's own submission carries the file
+/// (`app/models/attachment.rb:1540-1542`).
+async fn submission_belongs_to_caller(
+    db: &PgPool,
+    user_id: i64,
+    file_id: i64,
+) -> Result<bool, ApiError> {
+    let (mine,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS( \
+            SELECT 1 FROM attachment_associations aa \
+            JOIN submissions s ON s.id = aa.context_id \
+                      AND aa.context_type = 'Submission' \
+            WHERE aa.attachment_id = $1 AND s.user_id = $2)",
+    )
+    .bind(file_id)
+    .bind(user_id)
+    .fetch_one(db)
+    .await?;
+    Ok(mine)
 }
 
 // ─── file update / public_url / context show handlers (Phase 5) ────────────
@@ -1694,7 +2544,8 @@ async fn get_course_file(
     }
 
     let sql = format!(
-        "{ATTACHMENT_SELECT} WHERE f.id = $1 AND f.course_id = $2 AND f.workflow_state <> 'deleted'"
+        "{ATTACHMENT_SELECT} WHERE f.id = $1 AND f.course_id = $2 AND f.workflow_state <> 'deleted' \
+         AND (f.context_type IS NULL OR f.context_type = 'Course')"
     );
     let file = sqlx::query_as::<_, AttachmentRow>(&sql)
         .bind(file_id)
@@ -1782,19 +2633,22 @@ async fn get_user_file(
 
 // ─── new handlers: file upload lifecycle, icon, and context-scoped files ─
 
-/// POST /files/{id} — Canvas files#api_create_success (POST variant).
-/// Commits a pending file record after S3 upload completes.
+/// POST /files/{id} — Canvas routes the POST form of the unscoped show to
+/// the same `api_show` action (`post "files/:id", action: :api_show`,
+/// `config/routes.rb:2263`), so the answer is the same attachment_json —
+/// the same lookup, the same read policy, the same body as [`get_file`].
 async fn post_file(
     State(state): State<AppState>,
     Path(file_id): Path<i64>,
-    _auth: AuthUser,
-) -> Result<impl IntoResponse, ApiError> {
-    let _: (i64,) = sqlx::query_as("SELECT id FROM files WHERE id = $1")
-        .bind(file_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    Ok(Json(serde_json::json!({ "message": "file upload acknowledged" })).into_response())
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> Result<Json<ApiShowFileResponse>, ApiError> {
+    let file = fetch_not_deleted_attachment(&state.db, file_id).await?;
+    if !attachment_read_allowed(&state.db, auth.id, &auth.role, &file).await? {
+        return Err(ApiError::Forbidden);
+    }
+    let can_manage = caller_can_view_hidden_files(&state.db, auth.id, &file).await?;
+    Ok(Json(api_show_file_json(&file, &headers, can_manage)))
 }
 
 /// GET /files/{id}/create_success — Canvas files#api_create_success (GET).
@@ -2740,7 +3594,9 @@ async fn list_course_folders_and_files(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     let can_manage = user_teacher_of_course(&state.db, auth.id, course_id, &auth.role).await?;
     let allowed =
@@ -2762,7 +3618,9 @@ async fn list_folder_all(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     let folder = fetch_folder(&state.db, folder_id)
         .await?
@@ -3440,7 +4298,9 @@ async fn list_user_folder_duplicates(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
 
     let folder = fetch_folder(&state.db, folder_id)
@@ -3572,15 +4432,11 @@ async fn copy_file_to_folder(
         }
     }
 
-    let row: AttachmentRow = sqlx::query_as::<_, AttachmentRow>(
-        "SELECT id, uuid, course_id, folder, folder_id, filename, display_name, \
-                content_type, size, locked, hidden, lock_at, unlock_at, \
-                created_at, updated_at, modified_at, uuid, category, visibility_level \
-         FROM files WHERE id = $1",
-    )
-    .bind(copied_id)
-    .fetch_one(&state.db)
-    .await?;
+    let sql = format!("{ATTACHMENT_SELECT} WHERE f.id = $1");
+    let row = sqlx::query_as::<_, AttachmentRow>(&sql)
+        .bind(copied_id)
+        .fetch_one(&state.db)
+        .await?;
     Ok(Json(AttachmentResponse::from_row(row, true)))
 }
 
@@ -3735,7 +4591,9 @@ async fn list_folder_duplicates(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     let folder = fetch_folder(&state.db, folder_id)
         .await?
@@ -3786,7 +4644,9 @@ async fn list_user_folders_and_files(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     // Canvas: only self or an admin may read another user's files.
     if auth.id != user_id && !is_admin(&auth) {
@@ -3815,7 +4675,9 @@ async fn list_group_folders_and_files(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     let mut can_manage = is_admin(&auth);
     if !can_manage {
@@ -4948,6 +5810,16 @@ impl From<FileRow> for FileResponse {
 struct AttachmentRow {
     id: i64,
     course_id: i64,
+    /// Canvas `attachments.context_type`. The port's own writes leave it
+    /// NULL, which reads as "Course" — the port's files are course files by
+    /// construction (`files.course_id` is NOT NULL); the Canvas-authored
+    /// rows (migration 0231) carry what Canvas carried.
+    context_type: Option<String>,
+    /// Canvas `attachments.context_id`.
+    context_id: Option<i64>,
+    /// Canvas `attachments.file_state` — 'public' is a read/download grant
+    /// in its own right (`app/models/attachment.rb:1519`).
+    file_state: Option<String>,
     folder_id: Option<i64>,
     folder: String,
     filename: String,
@@ -4964,14 +5836,19 @@ struct AttachmentRow {
     modified_at: DateTime<Utc>,
     category: Option<String>,
     visibility_level: Option<String>,
+    /// Where the store put the bytes (`attachment_fu`'s file key).
+    storage_key: Option<String>,
+    /// Canvas' inferred text encoding (`Attachment#encoding`).
+    encoding: Option<String>,
 }
 
 const ATTACHMENT_SELECT: &str = r#"
-SELECT f.id, f.course_id, f.folder_id, f.folder, f.filename, f.display_name,
+SELECT f.id, f.course_id, f.context_type, f.context_id, f.file_state,
+       f.folder_id, f.folder, f.filename, f.display_name,
        f.content_type, f.size, f.created_at, f.updated_at,
        f.uuid, f.hidden, f.locked, f.lock_at, f.unlock_at,
        COALESCE(f.modified_at, f.updated_at) AS modified_at,
-       f.category, f.visibility_level
+       f.category, f.visibility_level, f.storage_key, f.encoding
 FROM files f
 "#;
 
@@ -5270,6 +6147,9 @@ mod tests {
         let row = AttachmentRow {
             id: 5,
             course_id: 42,
+            context_type: Some("Course".to_string()),
+            context_id: Some(42),
+            file_state: Some("available".to_string()),
             folder_id: Some(9),
             folder: "course files/lectures".to_string(),
             filename: "lecture-1.pdf".to_string(),
@@ -5286,6 +6166,8 @@ mod tests {
             modified_at: now,
             category: Some("teaching_materials".to_string()),
             visibility_level: None,
+            storage_key: None,
+            encoding: None,
         };
 
         let json = serde_json::to_value(AttachmentResponse::from_row(row, false)).unwrap();

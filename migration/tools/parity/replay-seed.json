@@ -144,38 +144,116 @@
    "id",
    "name",
    "course_code",
-   "account_id"
+   "account_id",
+   "created_at",
+   "start_at",
+   "end_at",
+   "default_view",
+   "enrollment_term_id",
+   "is_public",
+   "root_account_id",
+   "uuid",
+   "public_syllabus",
+   "public_syllabus_to_auth",
+   "is_public_to_auth_users",
+   "time_zone",
+   "storage_quota"
   ],
   "rows": [
    {
     "account_id": 6,
     "course_code": "PARITY",
+    "created_at": "2026-11-26T20:10:16Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
     "id": 1,
-    "name": "Parity Course"
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Parity Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "vjyH5dTcmA5kYHx39sliWmwHoWQjDUPZxcwwNz8f"
    },
    {
     "account_id": 6,
     "course_code": "Unnamed",
+    "created_at": "2026-11-27T12:32:50Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
     "id": 2,
-    "name": "Unnamed Course"
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Unnamed Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "bjxRGTcr4B9Gakcf2bsbxbuQNA2a8J7pncDrBA5N"
    },
    {
     "account_id": 6,
     "course_code": "PARITY",
+    "created_at": "2026-11-27T12:32:51Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
     "id": 3,
-    "name": "Parity Course"
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Parity Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "siFkZ1IsT2YIiTYP4OfL1vsLOkXRCJkNyIJNDxSu"
    },
    {
     "account_id": 6,
     "course_code": "Unnamed",
+    "created_at": "2026-11-27T13:00:43Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
     "id": 4,
-    "name": "Unnamed Course"
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Unnamed Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "0OHrZs0HmlbB5F01p2eloKEUtFe4qTic2XI6sYmp"
    },
    {
     "account_id": 6,
     "course_code": "PARITY",
+    "created_at": "2026-11-27T13:00:45Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
     "id": 5,
-    "name": "Parity Course"
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Parity Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "grO4sZ8FJ9Bw82uN068khrtoXZtoL5yxZyjSqnSp"
    }
   ]
  },
@@ -270,7 +348,8 @@
    "workflow_state",
    "type",
    "course_section_id",
-   "root_account_id"
+   "root_account_id",
+   "role_id"
   ],
   "rows": [
    {
@@ -278,6 +357,7 @@
     "course_section_id": 3,
     "id": 9,
     "role": "teacher",
+    "role_id": 44,
     "root_account_id": 6,
     "type": "TeacherEnrollment",
     "user_id": 1,
@@ -288,6 +368,7 @@
     "course_section_id": 3,
     "id": 10,
     "role": "student",
+    "role_id": 43,
     "root_account_id": 6,
     "type": "StudentEnrollment",
     "user_id": 3,
@@ -298,6 +379,7 @@
     "course_section_id": 3,
     "id": 11,
     "role": "observer",
+    "role_id": null,
     "root_account_id": 6,
     "type": "StudentViewEnrollment",
     "user_id": 8,
@@ -308,6 +390,7 @@
     "course_section_id": 3,
     "id": 12,
     "role": "student",
+    "role_id": null,
     "root_account_id": 6,
     "type": "StudentEnrollment",
     "user_id": 9,
@@ -373,11 +456,16 @@
    "uuid",
    "workflow_state",
    "created_at",
-   "updated_at"
+   "updated_at",
+   "modified_at",
+   "context_type",
+   "context_id"
   ],
   "rows": [
    {
     "content_type": "text/plain",
+    "context_id": 1,
+    "context_type": "Folder",
     "course_id": 1,
     "created_at": "2026-11-27T12:26:02Z",
     "display_name": "parity-file.txt",
@@ -385,6 +473,7 @@
     "folder": "course files",
     "folder_id": null,
     "id": 7,
+    "modified_at": "2026-11-27T12:26:02Z",
     "size": 21,
     "updated_at": "2026-11-27T13:00:59Z",
     "uploader_id": 1,
@@ -845,7 +934,7 @@
     "id": 6,
     "locked": true,
     "permission": "manage_courses_reset",
-    "role_id": 2
+    "role_id": 44
    },
    {
     "context_id": 6,
@@ -854,7 +943,7 @@
     "id": 7,
     "locked": true,
     "permission": "manage_courses_delete",
-    "role_id": 2
+    "role_id": 44
    },
    {
     "context_id": 6,
@@ -863,7 +952,7 @@
     "id": 8,
     "locked": true,
     "permission": "manage_assignments_delete",
-    "role_id": 2
+    "role_id": 44
    },
    {
     "context_id": 6,
@@ -872,7 +961,7 @@
     "id": 9,
     "locked": true,
     "permission": "manage_groups_delete",
-    "role_id": 2
+    "role_id": 44
    },
    {
     "context_id": 6,
@@ -881,7 +970,7 @@
     "id": 10,
     "locked": true,
     "permission": "manage_lti_delete",
-    "role_id": 2
+    "role_id": 44
    }
   ]
  },

@@ -27,6 +27,16 @@ front door that changes the measured behaviour is a front door nobody can
 trust. Turn it on with one environment variable, so the rollback is one
 variable and not a redeploy.
 
+**The pilot inverts this posture — and its rollback is a different
+variable.** With `STAR_EDGE_MODE=rails-default` the same binary answers
+Rails-by-default: only explicitly enabled `METHOD /path` pairs
+(`STAR_EDGE_RUST_ROUTES`, empty to start) reach the port, decided by the
+outermost layer before request handling. In a pilot mode unsetting
+`STAR_CANVAS_ORIGIN` does **not** roll back — it disables forwarding, and
+every request decided for Rails fails 503. The rollback is
+`STAR_EDGE_MODE=rails-all` with the origin set. See
+[[decisions/pilot-rails-default-edge]].
+
 **Forwarding rules that are easy to get wrong.**
 - Do **not** follow redirects. Canvas' 302 and its `Location` header belong
   to the client; a proxy that follows them answers with the page behind the

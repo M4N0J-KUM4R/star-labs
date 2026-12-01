@@ -16,6 +16,7 @@ on:
     branches: [main]
     paths:
       - 'migration/**'
+      - 'scripts/**'
       - '.github/workflows/**'
   pull_request:
     paths:
@@ -24,6 +25,7 @@ on:
       - 'orchestration/**'
       - 'tools/ci/**'
       - 'browser-smoke/**'
+      - 'scripts/**'
       - '.github/workflows/**'
   merge_group:
   workflow_dispatch:
@@ -165,7 +167,19 @@ jobs:
   # ---------------------------------------------------------------------------
   # Production release builds. glibc and musl are separate parallel jobs (they
   # used to run back-to-back in one 45-minute job). Each boots its own binary
-  # and smoke-tests /health against a real PostgreSQL service.
+  # and proves its migrations against both extension layouts in disposable
+  # databases on this job's local PostgreSQL service.
+  #
+  # Runs on `main` pushes and on workflow_dispatch from ANY ref (the dispatch
+  # input `release`, default true) — the dispatch path is the release-lane
+  # rehearsal: PR-triggered runs used to come out as "Release build (…) →
+  # skipped" on every inspected PR because the gate only matched main, so the
+  # artifact matrix was never proven on a candidate SHA before merge. A
+  # dispatch on the candidate branch runs the real matrix (glibc + musl,
+  # binary boot + /health + artifact upload) exactly as main would.
+  # pull_request runs still skip it by design: PR validation is clippy + the
+  # sharded test suite; the artifact build is a release signal, not a merge
+  # gate, and running it per-PR would double every PR's cost.
   # ---------------------------------------------------------------------------
   release-build:
     name: Release build (${{ matrix.target }})
@@ -244,6 +258,10 @@ jobs:
             echo "::error::$bin did not answer /health"; exit 1
           fi
           echo "$bin answered /health"
+      - name: Prove release binary on both pg_trgm layouts
+        env:
+          BIN: migration/${{ matrix.binary }}
+        run: bash scripts/rr-binary-layout-proof.sh
       - name: Stage artifact
         run: |
           set -euo pipefail

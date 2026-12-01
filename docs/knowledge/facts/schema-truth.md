@@ -90,7 +90,7 @@ unread_count
 
 ## `courses`
 
-Rust columns: 56  ·  missing vs Canvas: **24**
+Rust columns: 57  ·  missing vs Canvas: **24**
 
 ```
 assessed

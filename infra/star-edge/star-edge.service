@@ -1,0 +1,31 @@
+[Unit]
+Description=star-edge front router (Canvas migration pilot edge)
+Documentation=https://github.com/M4N0J-KUM4R/star-labs/blob/main/docs/production-cutover.md
+# The edge must come up without star-http: it routes to Rails while
+# star-http is down, so it needs nothing but the network.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The nginx user the nginx package creates. The master runs unprivileged,
+# so no `user` directive in nginx.conf: the workers inherit this user,
+# and the check runs the same configuration as an unprivileged user too.
+User=nginx
+Group=nginx
+# The writable paths nginx.conf names: /run/star-edge (pid),
+# /var/lib/star-edge (proxy temp), /var/log/star-edge (logs).
+RuntimeDirectory=star-edge
+StateDirectory=star-edge
+LogsDirectory=star-edge
+ExecStart=/usr/sbin/nginx -c /etc/star-edge/nginx.conf -p /etc/star-edge -g 'daemon off;'
+ExecReload=/usr/sbin/nginx -c /etc/star-edge/nginx.conf -p /etc/star-edge -s reload
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

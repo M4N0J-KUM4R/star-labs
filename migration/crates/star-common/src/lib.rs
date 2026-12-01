@@ -26,6 +26,14 @@ pub enum ApiError {
     NotFound,
     #[error("unauthorized")]
     Unauthorized,
+    /// Canvas' `render_unauthorized_action`.
+    ///
+    /// That helper runs `set_no_cache_headers`
+    /// (`app/controllers/application_controller.rb:1944`) before
+    /// `render_json_unauthorized`, so the 403 carries `cache-control:
+    /// no-store` and `pragma: no-cache`. A controller that calls
+    /// `render_json_unauthorized` directly answers the same 403 without those
+    /// headers — use [`ApiError::json_unauthorized`] for that path.
     #[error("forbidden")]
     Forbidden,
     #[error("conflict: {0}")]
@@ -57,6 +65,15 @@ pub enum ApiError {
     #[error("canvas error: {body}")]
     Canvas { status: StatusCode, body: String },
 }
+
+/// Set on a response rendered by Canvas' `render_unauthorized_action`.
+///
+/// The response middleware reads it to run `set_no_cache_headers`: that
+/// helper is invoked by this one render path, not by a status code or a
+/// controller, so two answers with the same 403 can differ in their cache
+/// headers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoCacheHeaders;
 
 /// One entry of Canvas' parameter-validation error array.
 /// The `message` vocabulary comes from Canvas' own validators: `"blank"`,
@@ -145,6 +162,20 @@ impl ApiError {
     pub fn canvas_json<T: serde::Serialize>(status: StatusCode, body: T) -> Self {
         let body = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string());
         ApiError::Canvas { status, body }
+    }
+
+    /// Canvas' direct `render_json_unauthorized`: the 403 body of
+    /// [`ApiError::Forbidden`] without the `set_no_cache_headers` call.
+    ///
+    /// `lib/authentication_methods.rb:413-426` renders this from controllers
+    /// that answer without going through `render_unauthorized_action`, so the
+    /// response keeps Rails' default `cache-control: no-cache` and carries no
+    /// `pragma`.
+    pub fn json_unauthorized() -> Self {
+        ApiError::Canvas {
+            status: StatusCode::FORBIDDEN,
+            body: canvas_error_json(StatusCode::FORBIDDEN, ""),
+        }
     }
 
     /// Canvas' parameter-validation error: a bare array of
@@ -267,6 +298,7 @@ impl IntoResponse for ApiError {
     /// * everything else — `{"errors":[{"message":"<the message>"}]}`
     fn into_response(self) -> Response {
         let status = self.status();
+        let no_cache_headers = matches!(self, ApiError::Forbidden);
         let body = match &self {
             ApiError::Canvas { body, .. } => body.clone(),
             ApiError::ParameterValidation(errors) => param_validation_json(errors),
@@ -283,6 +315,9 @@ impl IntoResponse for ApiError {
                 axum::http::header::WWW_AUTHENTICATE,
                 axum::http::HeaderValue::from_static("Bearer realm=\"canvas-lms\""),
             );
+        }
+        if no_cache_headers {
+            response.extensions_mut().insert(NoCacheHeaders);
         }
         response
     }

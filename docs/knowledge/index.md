@@ -76,6 +76,7 @@ cause, fix.
 | [[traps/replay-fixture-rules]] | the replay database must hold the state the corpus was recorded in, or every case 401s |
 | [[traps/canvas-token-self-expiry]] | a route that ends sessions must not end the replay's own token |
 | [[traps/ci-never-assembled-the-router]] | `cargo test -p` never assembles the app router — that is why the boot bug was invisible |
+| [[traps/extension-layer-order]] | an `Extension` read by a middleware must be layered outside it — middleware added after it runs too early and every request 500s |
 | [[traps/star-http-is-the-only-binary]] | the binary is `star-http`; `PORT` is the fallback for `STAR_PORT` |
 | [[traps/front-door-delegation]] | the front door delegates on axum's fallback **and** its method-not-allowed fallback; Canvas answers 404, never 405 |
 | [[traps/front-door-original-path]] | `nest("/api/v1")` strips the prefix before the fallback runs — forward `OriginalUri`, not `parts.uri` |
@@ -83,7 +84,10 @@ cause, fix.
 | [[traps/role-model-vs-canvas-role-overrides]] | the port's role model is stricter than Canvas' role-override defaults (students, `read_roster`) |
 | [[traps/api-resources-draw-put-not-patch]] | Canvas' API `resources` draws PUT only — the port registers 9 API PATCH routes Canvas does not serve |
 | [[traps/account-gated-permissions]] | 45 permissions hang on an account feature flag the port never grants — always denied |
+| [[traps/uploader-is-not-authorization]] | Canvas grants file delete by the attachment's *context*, never by who uploaded it — a Folder context denies everyone |
 | [[traps/submission-shape-is-computed]] | `late`, `missing` and `seconds_late` are computed methods, not columns; `excused` is nullable |
+| [[traps/nginx-add-header-success-codes]] | nginx `add_header` stamps only 2xx/3xx — identification headers need `always`, or the 401/404/500 answers say nothing |
+| [[traps/nginx-compiled-temp-paths]] | nginx creates every temp directory it was compiled with at startup — name all five, or an unprivileged edge dies on `/var/lib/nginx/fastcgi` |
 
 ## Decisions — why things are the way they are
 
@@ -94,6 +98,8 @@ cause, fix.
 | [[decisions/chaining-not-deleting]] | chain same-path routes; never drop a Canvas method |
 | [[decisions/vault-is-a-cache-not-a-store]] | facts are generated and CI-diffed; only traps and decisions are hand-written |
 | [[decisions/cutover-front-door]] | cut over per route behind a front door, not in one big bang |
+| [[decisions/pilot-rails-default-edge]] | a pilot runs Rails-by-default: Rust answers only enabled pairs, decided before handling, one switch back |
+| [[decisions/performance-evidence-gating]] | separate diagnostic timing from release evidence with demonstrated equivalence |
 
 ## How this compares to the research
 

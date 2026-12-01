@@ -361,7 +361,7 @@ async fn list_group_folder_duplicates(
     // Canvas: the endpoint needs both a11y feature flags on the context's
     // root account (a group's root comes through its course's chain).
     if !duplicates_feature_enabled(&state.db, group_id).await? {
-        return Err(ApiError::Forbidden);
+        return Err(ApiError::json_unauthorized());
     }
 
     let Some(folder) = fetch_folder(&state.db, folder_id).await? else {

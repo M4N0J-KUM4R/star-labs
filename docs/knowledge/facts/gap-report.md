@@ -18,11 +18,11 @@ Canvas something.
 | API routes mounted | 1292 | 918 | **3** |
 | Permissions declared | 160 | 160 | **0** |
 | Models with a table | 351 | 32 | **319** |
-| Columns missing (models with a table) | — | — | **440** |
+| Columns missing (models with a table) | — | — | **439** |
 | GraphQL types | 621 | 251 | **428** |
 | GraphQL query fields | 28 | 32 | **0** |
 | GraphQL mutations | 100 | 103 | **0** |
-| Behavioural cases passing | 460 recorded | 176 pass / 284 fail | **284** |
+| Behavioural cases passing | 460 recorded | 184 pass / 276 fail | **276** |
 
 ## Routes Canvas mounts that the port does not
 
@@ -79,7 +79,7 @@ the port invented. Each needs a decision: keep as an alias, or delete.
 
 ## Columns the port's tables still owe
 
-31 models, 440 columns total.
+31 models, 439 columns total.
 
 ### `Announcement` — 47 missing
 
@@ -298,7 +298,7 @@ user_id
 workflow_state
 ```
 
-### `Course` — 28 missing
+### `Course` — 27 missing
 
 ```
 abstract_course_id
@@ -322,7 +322,6 @@ self_enrollment_code
 self_enrollment_limit
 show_announcements_on_home_page
 show_public_context_messages
-sis_batch_id
 stuck_sis_fields
 sync_enrollments_from_homeroom
 tab_configuration

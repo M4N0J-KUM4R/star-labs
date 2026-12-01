@@ -84,7 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .connect(&database_url)
         .await?;
 
-    star_db::MIGRATOR.run(&pool).await?;
+    star_db::run_migrations(&pool).await?;
 
     // -------------------------------------------------------------------------
     // App state
@@ -111,12 +111,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
 
     // -------------------------------------------------------------------------
+    // The pilot edge: Rails by default, Rust by explicit allowlist
+    // -------------------------------------------------------------------------
+    // `STAR_EDGE_MODE=rails-default` inverts the front door for the pilot:
+    // every request goes to the Canvas instance above unless its
+    // `METHOD /path` pair is explicitly enabled for Rust
+    // (`STAR_EDGE_RUST_ROUTES`, which starts empty), and `rails-all` is the
+    // one-switch rollback that sends every pair — enabled ones included —
+    // back to Canvas. The decision is made by the outermost layer, before
+    // request handling, and it is final: a request decided for Rust is
+    // never retried on Canvas, and one decided for Canvas never reaches
+    // Rust. The default (`rust-first`, or an unset `STAR_EDGE_MODE`) keeps
+    // the historical posture and installs nothing, so the corpus replay
+    // and CI keep measuring the port alone.
+    let edge_policy = match star_proxy::edge::EdgePolicy::from_env(origin.clone()) {
+        Ok(policy) => policy,
+        Err(error) => return Err(Box::new(error) as Box<dyn std::error::Error + Send + Sync>),
+    };
+    // In a pilot mode the inner front door must not delegate too: a
+    // request the edge hands to Rust is answered by Rust — a 404 included
+    // — or a mis-enabled pair would be answered by Canvas without anyone
+    // noticing.
+    let inner_origin = if edge_policy.is_active() {
+        None
+    } else {
+        origin.clone()
+    };
+    if edge_policy.is_active() {
+        info!(
+            mode = ?edge_policy.mode(),
+            rust_routes = edge_policy.rust_routes().len(),
+            "the pilot edge is on: Canvas answers by default, Rust answers the enabled pairs"
+        );
+    }
+
+    // -------------------------------------------------------------------------
     // Build API router under /api/v1
     // -------------------------------------------------------------------------
     // The API router's own fallback is the front door: a path under
     // /api/v1 that the port does not answer is Canvas' to answer, and the
     // nested router would otherwise answer 404 on its own.
-    let api_router = build_api_router(origin.clone()).fallback(star_proxy::fallback);
+    let api_router = build_api_router(inner_origin.clone()).fallback(star_proxy::fallback);
 
     // -------------------------------------------------------------------------
     // Full app router — /health at top level, everything else under /api/v1
@@ -178,13 +213,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // `_method` override), so the delegation is the shell's own fallback
         // — a fallback set here would replace the shell.
         .method_not_allowed_fallback(star_proxy::fallback)
-        .layer(Extension(origin.clone()))
+        .layer(Extension(inner_origin))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             star_canvas_response::canvas_response,
         ))
         .with_state(state)
         .layer(TraceLayer::new_for_http());
+
+    // The edge decides before request handling, so nothing that handles a
+    // request may sit outside it. The Extension that carries the policy is
+    // the one exception, and the order is load-bearing: the last layer
+    // added is the outermost, so the Extension goes after the middleware —
+    // added before it, the middleware would run outside the layer that
+    // inserts the policy and every request would 500 with `Missing
+    // request extension`. Nothing is installed in `rust-first`, so the
+    // replay and CI see byte-for-byte what they saw before the edge.
+    let app = if edge_policy.is_active() {
+        app.layer(axum::middleware::from_fn(star_proxy::edge::middleware))
+            .layer(Extension(std::sync::Arc::new(edge_policy)))
+    } else {
+        app
+    };
 
     // -------------------------------------------------------------------------
     // Bind + serve

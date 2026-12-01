@@ -27,10 +27,12 @@ on:
     paths:
       - 'migration/**'
       - '.github/workflows/canvas-replay.yml'
+      - 'infra/star-edge/**'
   pull_request:
     paths:
       - 'migration/**'
       - '.github/workflows/canvas-replay.yml'
+      - 'infra/star-edge/**'
   merge_group:
   workflow_dispatch:
 
@@ -72,6 +74,9 @@ jobs:
 
       - name: Test the replay gate
         run: python3 -m unittest discover -s tools/parity -p test_compare_replay.py
+
+      - name: Check replay fixture role references
+        run: python3 -m unittest discover -s tools/parity -p test_replay_seed_roles.py
 
       - name: Prove the replay gate can turn red
         # The gate compares a fresh replay report with the committed baseline.
@@ -144,6 +149,49 @@ jobs:
             --database-url "$DATABASE_URL" \
             --jwt-secret "$STAR_JWT_SECRET"
 
+      - name: Check the pilot edge (Rails by default)
+        # The pilot inversion of the front door: with
+        # STAR_EDGE_MODE=rails-default the upstream answers every request
+        # unless its METHOD /path pair is explicitly enabled for Rust
+        # (STAR_EDGE_RUST_ROUTES, which starts empty), the decision is made
+        # before request handling, STAR_EDGE_MODE=rails-all is the one-switch
+        # rollback that sends every pair back to the upstream, and unsetting
+        # STAR_CANVAS_ORIGIN disables forwarding rather than rolling back.
+        # This starts the release binary against the same mock upstream, run
+        # by run, and checks every half. The default (STAR_EDGE_MODE unset)
+        # is the historical posture, which is what the replay below measures
+        # — the two checks together prove both postures of one binary.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+        run: |
+          python3 tools/parity/rails_default_edge_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET"
+
+      - name: Check the staging front edge (the switch outside star-http)
+        # The pilot edge above routes while star-http is up; its switch
+        # lives inside the binary. This checks the front edge that moves
+        # the routing outside star-http entirely (infra/star-edge/):
+        # Rails answers by default, the one enabled pilot GET reaches
+        # star-http, a write on the same path never reaches Rust, and the
+        # shipped rollback script sends the same URL to Rails while
+        # star-http is still down — the state a binary that cannot start
+        # leaves the staging site in. The check renders the shipped
+        # nginx.conf with its own addresses, so the configuration it
+        # proves is the one staging runs.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx-light
+          python3 tools/parity/star_edge_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET"
+
       - name: Inject the replay token and wildcard the volatile meta fields
         env:
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
@@ -197,7 +245,7 @@ jobs:
         # now, so this starts the binary again on a fixed port. It runs
         # before the token is restored, because the port only answers an
         # authenticated request with the meta header.
-        if: always()
+        if: always() && steps.replay.outputs.exit_code != ''
         env:
           DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
@@ -229,12 +277,15 @@ jobs:
           python3 tools/parity/token_tool.py restore rust/app-cases/http
           python3 tools/parity/meta_tool.py restore rust/app-cases/http
 
-      - name: Upload the replay report
-        if: always()
+      - name: Upload the fresh replay report
+        # Never publish the checked-in baseline as run evidence if build,
+        # seed, or the edge check stopped the workflow before replay.
+        if: always() && steps.replay.outputs.exit_code != ''
         uses: actions/upload-artifact@v4
         with:
           name: replay-report
           path: migration/rust/app-cases/replay-report.md
+          if-no-files-found: error
 
       - name: Require the committed report to match this run
         # The report's detail depends on the database it ran against: the
