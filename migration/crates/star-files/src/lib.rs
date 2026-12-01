@@ -3594,7 +3594,9 @@ async fn list_course_folders_and_files(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     let can_manage = user_teacher_of_course(&state.db, auth.id, course_id, &auth.role).await?;
     let allowed =
@@ -3616,7 +3618,9 @@ async fn list_folder_all(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     let folder = fetch_folder(&state.db, folder_id)
         .await?
@@ -4294,7 +4298,9 @@ async fn list_user_folder_duplicates(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
 
     let folder = fetch_folder(&state.db, folder_id)
@@ -4585,7 +4591,9 @@ async fn list_folder_duplicates(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     let folder = fetch_folder(&state.db, folder_id)
         .await?
@@ -4636,7 +4644,9 @@ async fn list_user_folders_and_files(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     // Canvas: only self or an admin may read another user's files.
     if auth.id != user_id && !is_admin(&auth) {
@@ -4665,7 +4675,9 @@ async fn list_group_folders_and_files(
     // Canvas gates the endpoint on the site-admin a11y feature flag
     // (`app/controllers/folders_controller.rb`).
     if !files_a11y_rewrite_enabled(&state.db).await? {
-        return Err(ApiError::Forbidden);
+        // FoldersController renders this flag check directly, without
+        // `render_unauthorized_action`, so the 403 keeps Rails' `no-cache`.
+        return Err(ApiError::json_unauthorized());
     }
     let mut can_manage = is_admin(&auth);
     if !can_manage {

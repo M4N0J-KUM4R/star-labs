@@ -272,6 +272,10 @@ fn apply_canvas_headers(
     elapsed: std::time::Duration,
 ) {
     let status = response.status();
+    let no_cache_headers = response
+        .extensions()
+        .get::<star_common::NoCacheHeaders>()
+        .is_some();
     let headers = response.headers_mut();
 
     // Rails' default headers (ActionDispatch::Response). Canvas keeps all of
@@ -295,34 +299,25 @@ fn apply_canvas_headers(
     );
 
     // app/controllers/application_controller.rb:1944 (set_no_cache_headers)
-    // and the Rails default cache policy for successful answers.
+    // and the Rails default cache policy.
     // A handler that set its own cache policy keeps it: Canvas' asset
     // pipeline serves the stylesheets with
     // `public, max-age=31536000, immutable`, and Rails only adds the
-    // no-cache headers when the controller asks for them
-    // (`set_no_cache_headers`, application_controller.rb:1944). Overwriting
-    // them would make every immutable asset revalidate on every page view.
+    // no-cache headers when the controller asks for them. Overwriting them
+    // would make every immutable asset revalidate on every page view.
     if !headers.contains_key("cache-control") {
-        match status {
-            StatusCode::OK => set(
+        if no_cache_headers {
+            // `render_unauthorized_action` ran `set_no_cache_headers`.
+            set_no_cache_headers(headers);
+        } else if status == StatusCode::OK {
+            set(
                 headers,
                 "cache-control",
                 "max-age=0, private, must-revalidate",
-            ),
-            // Canvas' 403 — `render_json_unauthorized` /
-            // `render_unauthorized_action` — is the answer that goes through
-            // `set_no_cache_headers` (`application_controller.rb:1944`):
-            // `no-store` plus the legacy `pragma: no-cache`. Its 401s do not:
-            // the controllers' explicit `render ..., status: :unauthorized`
-            // (the differentiation-tags family, the accessibility summary)
-            // leaves Rails' default in place, which is a bare
-            // `cache-control: no-cache` with no pragma — what the recorded
-            // corpus carries for every 401.
-            StatusCode::FORBIDDEN => {
-                set(headers, "cache-control", "no-store");
-                set(headers, "pragma", "no-cache");
-            }
-            _ => set(headers, "cache-control", "no-cache"),
+            );
+        } else {
+            // Rails' default for an error the controller did not mark.
+            set(headers, "cache-control", "no-cache");
         }
     }
 
@@ -561,5 +556,80 @@ fn header_value(headers: &axum::http::HeaderMap, name: header::HeaderName) -> Op
 fn set(headers: &mut axum::http::HeaderMap, name: &'static str, value: &str) {
     if let Ok(value) = HeaderValue::from_str(value) {
         headers.insert(name, value);
+    }
+}
+
+/// Canvas' `set_no_cache_headers` (`app/controllers/application_controller.rb:1944`).
+///
+/// `render_unauthorized_action` calls it before rendering the 403, so that
+/// answer is not cacheable at all: `no-store` plus the legacy
+/// `pragma: no-cache`. Controllers that render their own error keep Rails'
+/// plain `no-cache`, which is why the middleware keys off the render path
+/// (the [`star_common::NoCacheHeaders`] marker) and not off the status code.
+pub fn set_no_cache_headers(headers: &mut axum::http::HeaderMap) {
+    headers.insert("cache-control", HeaderValue::from_static("no-store"));
+    headers.insert("pragma", HeaderValue::from_static("no-cache"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use star_common::ApiError;
+
+    fn facts() -> RequestFacts {
+        RequestFacts {
+            path: "/api/v1/courses".to_string(),
+            query: None,
+            host: "canvas.example".to_string(),
+            user_id: Some(1),
+            access_token_id: None,
+            developer_key_id: None,
+            route: None,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// Run an error response through the middleware the way axum does.
+    fn rendered(error: ApiError) -> axum::http::HeaderMap {
+        use axum::response::IntoResponse;
+        let mut response: Response = error.into_response();
+        let before = crate::procinfo::ProcSample::capture();
+        let after = crate::procinfo::ProcSample::capture();
+        apply_canvas_headers(
+            &mut response,
+            &facts(),
+            &before,
+            &after,
+            std::time::Duration::ZERO,
+        );
+        response.headers().clone()
+    }
+
+    /// Canvas runs `set_no_cache_headers` from `render_unauthorized_action`
+    /// (`app/controllers/application_controller.rb:1944`). A controller that
+    /// calls `render_json_unauthorized` directly answers the same 403
+    /// without it, so the cache headers must follow the render path, not the
+    /// status code. Two 403s, two different answers.
+    #[test]
+    fn same_status_different_cache_headers_by_render_path() {
+        let action = rendered(ApiError::Forbidden);
+        assert_eq!(action["cache-control"], "no-store");
+        assert_eq!(action["pragma"], "no-cache");
+
+        let plain = rendered(ApiError::json_unauthorized());
+        assert_eq!(plain["cache-control"], "no-cache");
+        assert!(
+            !plain.contains_key("pragma"),
+            "a direct render_json_unauthorized must not carry pragma"
+        );
+    }
+
+    /// The recorded corpus has no 401 with `no-store`: Rails' default
+    /// `no-cache` stands for an unauthenticated caller.
+    #[test]
+    fn a_401_keeps_the_rails_default() {
+        let headers = rendered(ApiError::Unauthorized);
+        assert_eq!(headers["cache-control"], "no-cache");
+        assert!(!headers.contains_key("pragma"));
     }
 }
