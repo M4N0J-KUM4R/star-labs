@@ -28,6 +28,12 @@
 //!   right (`app/controllers/accounts_controller.rb:806`), not the global
 //!   admin role: a caller with no membership in the account is refused, and
 //!   an account admin of the account is allowed.
+//! - GET /accounts/{id}/courses answers a bare JSON array, the way Canvas
+//!   renders the collection
+//!   (`app/controllers/accounts_controller.rb:1059-1067`); the pagination
+//!   travels in the `Link` header, not in an envelope. The rows carry this
+//!   route's narrow course fields — the recorded Canvas body carries the full
+//!   course serializer, and that field difference stays open.
 //! - GET /accounts/{id}/users reads account_users JOIN users only — course
 //!   enrollments are never consulted.
 //! - No handler filters on accounts.workflow_state: 'deleted' accounts are
@@ -812,6 +818,82 @@ async fn create_sub_account_as_non_admin_is_403() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
+    // Canvas renders the collection itself: `render json: @courses.map { |c|
+    // course_json(...) }` (`app/controllers/accounts_controller.rb:1059-1067`).
+    // So the body is a bare JSON array — there is no `data`/`page`/
+    // `per_page`/`total` envelope — and the pagination travels in the `Link`
+    // header.
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+    seed_account_user(
+        &pool,
+        account,
+        admin,
+        chrono::Utc::now() - chrono::Duration::seconds(60),
+    )
+    .await;
+
+    seed_course(&pool, &prefix, "Only", account, None).await;
+
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+
+    let body: Value = resp.json();
+    assert!(
+        body.is_array(),
+        "the body is the bare collection Canvas renders: {body}"
+    );
+    assert!(
+        body.get("data").is_none() && body.get("total").is_none(),
+        "there is no envelope around the collection: {body}"
+    );
+
+    let listed = body.as_array().expect("bare array");
+    assert_eq!(listed.len(), 1);
+    // The row carries this route's narrow course fields. The recorded Canvas
+    // answer carries the full course serializer (`account_id`, `uuid`,
+    // `workflow_state`, `sis_course_id` and more), so the field set still
+    // differs from Canvas' — that difference is open on purpose and is not
+    // closed by this envelope slice.
+    let mut keys: Vec<&str> = listed[0]
+        .as_object()
+        .expect("course object")
+        .keys()
+        .map(|key| key.as_str())
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec!["course_code", "created_at", "id", "name", "updated_at"],
+        "the narrow course fields: {body}"
+    );
+
+    // The pagination is in the header, not in the body. Canvas' default page
+    // size for an API list is ten (`PER_PAGE`, `lib/api.rb:23`).
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(link.contains("rel=\"current\""), "link: {link}");
+    assert!(link.contains("rel=\"first\""), "link: {link}");
+    assert!(link.contains("per_page=10"), "link: {link}");
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
 async fn list_account_courses_includes_subaccount_courses() {
     // The handler walks the sub-account tree with a depth-guarded BFS and
     // lists courses of the whole subtree (matching Canvas). Courses of
@@ -845,13 +927,12 @@ async fn list_account_courses_includes_subaccount_courses() {
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
-    assert_eq!(body["page"], 1);
-    // Canvas' default page size for an API list (`PER_PAGE`, `lib/api.rb:23`).
-    assert_eq!(body["per_page"], 10);
-    assert_eq!(body["total"], 3, "direct + sub-account courses: {body}");
-
-    let data = body["data"].as_array().expect("data array");
-    assert_eq!(data.len(), 3);
+    // Canvas renders the collection itself, so the body is the bare array
+    // (`app/controllers/accounts_controller.rb:1059-1067`).
+    let data = body
+        .as_array()
+        .unwrap_or_else(|| panic!("bare array body: {body}"));
+    assert_eq!(data.len(), 3, "direct + sub-account courses: {body}");
 
     // Ordering is created_at DESC, id DESC: the later insert comes first.
     assert_eq!(data[0]["id"], sub_course);
@@ -883,16 +964,19 @@ async fn list_account_courses_includes_subaccount_courses() {
         "sub-account courses must be listed (BFS over the account tree)"
     );
 
-    // Pagination over the account's own courses.
+    // Pagination over the account's own courses: the second page of a
+    // one-row page size is the second-newest course.
     let resp = server
         .get(&format!("/accounts/{account}/courses?per_page=1&page=2"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
-    assert_eq!(body["data"].as_array().map(|d| d.len()), Some(1));
-    assert_eq!(body["data"][0]["id"], newer);
-    assert_eq!(body["total"], 3);
+    let page_two = body
+        .as_array()
+        .unwrap_or_else(|| panic!("bare array body: {body}"));
+    assert_eq!(page_two.len(), 1);
+    assert_eq!(page_two[0]["id"], newer);
 
     cleanup(&pool, &prefix).await;
 }
@@ -933,6 +1017,12 @@ async fn list_account_courses_links_the_next_and_prev_pages() {
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    // The body is the bare collection; the header carries the pagination.
+    let body: Value = resp.json();
+    let first_page = body
+        .as_array()
+        .unwrap_or_else(|| panic!("bare array body: {body}"));
+    assert_eq!(first_page.len(), 1);
     let link = resp
         .headers()
         .get("link")
@@ -1049,8 +1139,13 @@ async fn list_account_courses_survives_an_absurd_page_number() {
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
-    assert_eq!(body["data"].as_array().map(|d| d.len()), Some(0));
-    assert_eq!(body["page"], i64::MAX);
+    let page = body
+        .as_array()
+        .unwrap_or_else(|| panic!("bare array body: {body}"));
+    assert!(
+        page.is_empty(),
+        "an absurd page answers an empty array: {body}"
+    );
 
     let link = resp
         .headers()
@@ -1086,8 +1181,10 @@ async fn list_account_courses_missing_account_returns_empty_200() {
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
-    assert_eq!(body["total"], 0);
-    assert_eq!(body["data"].as_array().map(|d| d.len()), Some(0));
+    let listed = body
+        .as_array()
+        .unwrap_or_else(|| panic!("bare array body: {body}"));
+    assert!(listed.is_empty(), "a missing account lists nothing: {body}");
 
     cleanup(&pool, &prefix).await;
 }
@@ -1101,16 +1198,42 @@ async fn list_account_courses_follows_the_account_permission_not_the_global_role
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+    // A second tenant: the caller is an admin of *that* account, but not of
+    // the one asked for below.
+    let own = seed_account(&pool, &format!("{prefix}-Own"), None, "active").await;
+    seed_account_user(
+        &pool,
+        own,
+        teacher,
+        chrono::Utc::now() - chrono::Duration::seconds(60),
+    )
+    .await;
+    seed_course(&pool, &prefix, "OwnCourse", own, None).await;
 
     // Canvas gates this route on the account's `:read_course_list` right
     // (`app/controllers/accounts_controller.rb:806`), not on the global admin
     // role on the user row. A caller with no membership in the account holds
-    // no account right, so the listing is refused.
+    // no account right there, so the listing is refused — a membership in
+    // another account does not carry over.
     let resp = server
         .get(&format!("/accounts/{account}/courses"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    // The caller's own tenant still answers, so the refusal above is about
+    // the account, not about the caller.
+    let resp = server
+        .get(&format!("/accounts/{own}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    let listed = body
+        .as_array()
+        .unwrap_or_else(|| panic!("bare array body: {body}"));
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], "OwnCourse");
 
     // The same caller, now an account admin of that account, holds
     // `read_course_list` (`true_for: AccountAdmin`), so the listing is
@@ -1130,6 +1253,11 @@ async fn list_account_courses_follows_the_account_permission_not_the_global_role
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    let listed = body
+        .as_array()
+        .unwrap_or_else(|| panic!("bare array body: {body}"));
+    assert!(listed.is_empty(), "the account has no courses: {body}");
 
     cleanup(&pool, &prefix).await;
 }

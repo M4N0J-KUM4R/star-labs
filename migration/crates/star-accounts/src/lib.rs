@@ -142,15 +142,6 @@ pub struct AccountCourse {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Paginated courses under an account.
-#[derive(Debug, Clone, Serialize)]
-pub struct PaginatedAccountCourses {
-    pub data: Vec<AccountCourse>,
-    pub page: i64,
-    pub per_page: i64,
-    pub total: i64,
-}
-
 /// Canvas' default page size for an API list (`PER_PAGE`, `lib/api.rb:23`).
 const CANVAS_PER_PAGE: i64 = 10;
 
@@ -2202,6 +2193,20 @@ async fn create_sub_account(
 /// only when a role override grants it, and a role override that disables it
 /// takes it away again
 /// (`star_permissions/src/registry.rs` — `read_course_list`).
+///
+/// The body is a bare JSON array, the way Canvas renders this collection:
+/// `render json: @courses.map { |c| course_json(...) }`
+/// (`canvas-src/app/controllers/accounts_controller.rb:1059-1067`). There is
+/// no envelope: the pagination travels in the `Link` header.
+///
+/// The rows carry this route's narrow course fields (`id`, `name`,
+/// `course_code`, `description`, `created_at`, `updated_at`). The recorded
+/// Canvas answer carries the full course serializer — `account_id`, `uuid`,
+/// `workflow_state`, `sis_course_id` and more
+/// (`migration/rust/app-cases/http/accounts-get-accounts-courses.body`) — so
+/// the field set still differs from Canvas'. That difference stays open on
+/// purpose: widening the fields (the SIS ones in particular) and modelling
+/// the course serializer are their own slices, not part of this envelope.
 async fn list_account_courses(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
@@ -2289,13 +2294,9 @@ async fn list_account_courses(
 
     let link = account_course_link_header(&original_uri, page, per_page, total);
 
-    let mut response = Json(PaginatedAccountCourses {
-        data: courses,
-        page,
-        per_page,
-        total,
-    })
-    .into_response();
+    // Canvas renders the collection itself, so the body is the bare array and
+    // the `Link` header carries the pagination.
+    let mut response = Json(courses).into_response();
     if let Ok(value) = HeaderValue::from_str(&link) {
         response.headers_mut().insert(header::LINK, value);
     }
