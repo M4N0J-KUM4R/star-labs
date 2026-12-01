@@ -237,6 +237,22 @@ jobs:
         run: exit 1
       - uses: actions/checkout@v4
         if: github.ref == 'refs/heads/main'
+      - name: Preflight the strict release inputs
+        # Offline, and first: the endpoint, the credential and the
+        # owner-approved host are checked before anything is built or asked
+        # for. The endpoint has to be HTTPS and has to name exactly the one
+        # non-production host the protected environment approves, and the
+        # candidate has to be the process this job builds. Nothing about
+        # them is printed.
+        if: github.ref == 'refs/heads/main'
+        env:
+          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
+          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
+          RAILS_STAGING_HOST: ${{ vars.RAILS_STAGING_HOST || secrets.RAILS_STAGING_HOST }}
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+        run: |
+          python3 tools/parity/equivalence_check.py --strict-preflight \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN"
       - uses: dtolnay/rust-toolchain@stable
         if: github.ref == 'refs/heads/main'
       - name: Build release binary
@@ -270,27 +286,19 @@ jobs:
           # under account 5 and the port then answers something else, which
           # would fail the strict comparison for the wrong reason.
           python3 tools/parity/seed_replay_db.py --profile root-account-sis
-      - name: Preflight the strict release inputs
-        # Offline: the endpoint and the credential have to be supplied, the
-        # endpoint must not be a known production host, and the candidate
-        # must be the process this job built. Nothing is printed about them.
-        if: github.ref == 'refs/heads/main'
-        env:
-          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
-          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
-          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
-        run: |
-          python3 tools/parity/equivalence_check.py --strict-preflight \
-            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN"
       - name: Require live equivalence from the exact candidate and pinned Rails actor
         # Both answers are live responses: the candidate this job built and
         # the Rails staging instance, against the pinned parity actor and
         # data. The recording is the contract they are compared against and
-        # is never used as an answer in its place.
+        # is never used as an answer in its place. Only the backend, the
+        # case, the status, the number of differences and a categorical
+        # result are printed or archived; a redirect is refused, never
+        # followed, so the bearer token cannot be replayed elsewhere.
         if: github.ref == 'refs/heads/main'
         env:
           RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
           RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
+          RAILS_STAGING_HOST: ${{ vars.RAILS_STAGING_HOST || secrets.RAILS_STAGING_HOST }}
           STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
         run: |
           python3 tools/parity/equivalence_check.py --cases rust/app-cases/http \

@@ -18,6 +18,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -102,9 +103,10 @@ class StrictReleaseTests(unittest.TestCase):
 class StrictReleaseInputs(unittest.TestCase):
     """The inputs the strict release gate refuses, before it asks anything."""
 
-    def _preflight(self, argv):
+    def _preflight(self, argv, approved="staging.example.test"):
         stderr = io.StringIO()
-        with mock.patch.dict(os.environ, {"RAILS_BASE_URL": "", "RAILS_TOKEN": ""}):
+        with mock.patch.dict(os.environ, {"RAILS_BASE_URL": "", "RAILS_TOKEN": "",
+                                          "RAILS_STAGING_HOST": approved}):
             with contextlib.redirect_stderr(stderr):
                 with self.assertRaises(SystemExit) as raised:
                     eq.main(argv + ["--strict-preflight"], request=self._no_request)
@@ -119,16 +121,46 @@ class StrictReleaseInputs(unittest.TestCase):
             return eq.main(argv + ["--strict-preflight"], request=self._no_request)
 
     def test_a_staging_endpoint_is_accepted(self):
-        code = self._preflight_ok(["--url", CANDIDATE_URL, "--token", "t",
-                                   "--rails-url", STAGING_URL, "--rails-token", "t"])
+        with mock.patch.dict(os.environ,
+                             {"RAILS_STAGING_HOST": "staging.example.test"}):
+            code = self._preflight_ok(["--url", CANDIDATE_URL, "--token", "t",
+                                       "--rails-url", STAGING_URL, "--rails-token", "t"])
         self.assertEqual(code, 0)
 
     def test_the_endpoint_may_come_from_the_environment(self):
         # the secret does not have to sit in the process table
         with mock.patch.dict(os.environ,
-                             {"RAILS_BASE_URL": STAGING_URL, "RAILS_TOKEN": "t"}):
+                             {"RAILS_BASE_URL": STAGING_URL, "RAILS_TOKEN": "t",
+                              "RAILS_STAGING_HOST": "staging.example.test"}):
             code = self._preflight_ok(["--url", CANDIDATE_URL, "--token", "t"])
         self.assertEqual(code, 0)
+
+    def test_a_missing_approved_host_is_refused(self):
+        code, _ = self._preflight(
+            ["--url", CANDIDATE_URL, "--token", "t", "--rails-url", STAGING_URL,
+             "--rails-token", "t"], approved="")
+        self.assertEqual(code, 2)
+
+    def test_an_alternate_host_is_refused(self):
+        # the endpoint has to name the host the owner approved
+        code, _ = self._preflight(
+            ["--url", CANDIDATE_URL, "--token", "t",
+             "--rails-url", "https://other.example.test", "--rails-token", "t"])
+        self.assertEqual(code, 2)
+
+    def test_a_plain_http_endpoint_is_refused(self):
+        code, _ = self._preflight(
+            ["--url", CANDIDATE_URL, "--token", "t",
+             "--rails-url", "http://staging.example.test", "--rails-token", "t"])
+        self.assertEqual(code, 2)
+
+    def test_an_approved_host_with_a_port_or_a_path_is_refused(self):
+        for approved in ("staging.example.test:8443", "https://staging.example.test",
+                         "*.example.test", "staging example.test"):
+            code, _ = self._preflight(
+                ["--url", CANDIDATE_URL, "--token", "t", "--rails-url", STAGING_URL,
+                 "--rails-token", "t"], approved=approved)
+            self.assertEqual(code, 2, approved)
 
     def test_a_missing_endpoint_is_refused(self):
         code, _ = self._preflight(["--url", CANDIDATE_URL, "--token", "t"])
@@ -169,7 +201,8 @@ class StrictReleaseInputs(unittest.TestCase):
 
     def test_the_preflight_sends_no_request(self):
         # it is offline: it reads the inputs and refuses on them
-        with mock.patch.dict(os.environ, {"RAILS_BASE_URL": "", "RAILS_TOKEN": ""}):
+        with mock.patch.dict(os.environ, {"RAILS_BASE_URL": "", "RAILS_TOKEN": "",
+                                          "RAILS_STAGING_HOST": "staging.example.test"}):
             code = self._preflight_ok(["--url", CANDIDATE_URL, "--token", "t",
                                        "--rails-url", STAGING_URL, "--rails-token", "t"])
         self.assertEqual(code, 0)
@@ -201,8 +234,10 @@ class StrictReleaseLiveEvidence(unittest.TestCase):
         argv.extend(extra)
         stdout = io.StringIO()
         stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = eq.main(argv, request=request)
+        with mock.patch.dict(os.environ,
+                             {"RAILS_STAGING_HOST": "staging.example.test"}):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = eq.main(argv, request=request)
         return code, stdout.getvalue() + stderr.getvalue()
 
     def _live(self, case=None, headers=None, body=None):
@@ -225,8 +260,8 @@ class StrictReleaseLiveEvidence(unittest.TestCase):
         self.assertEqual(calls, [CANDIDATE_URL, STAGING_URL])
         report = json.loads(self.out.read_text())
         self.assertEqual([v["backend"] for v in report["verdicts"]], ["Rust", "Rails"])
-        self.assertFalse(report["verdicts"][0]["equivalent"])
-        self.assertTrue(report["verdicts"][1]["equivalent"])
+        self.assertEqual(report["verdicts"][0]["result"], "mismatch")
+        self.assertEqual(report["verdicts"][1]["result"], "equivalent")
 
     def test_an_unreachable_rails_never_falls_back_to_the_recording(self):
         def request(case, url, token, timeout=10.0):
@@ -238,8 +273,8 @@ class StrictReleaseLiveEvidence(unittest.TestCase):
         self.assertEqual(code, 3)
         report = json.loads(self.out.read_text())
         rails = [v for v in report["verdicts"] if v["backend"] == "Rails"][0]
-        self.assertEqual(rails["evidence"], "unavailable")
-        self.assertFalse(rails["equivalent"])
+        self.assertEqual(rails["result"], "unavailable")
+        self.assertIsNone(rails["status"])
         self.assertFalse(report["recorded_body_used_as_answer"])
 
     def test_an_unreachable_backend_is_not_echoed(self):
@@ -251,15 +286,12 @@ class StrictReleaseLiveEvidence(unittest.TestCase):
         self.assertNotIn("the-secret-credential", text)
         self.assertNotIn(STAGING_URL, text)
 
-    def test_the_pinned_actor_is_recorded(self):
-        code, _ = self._run(lambda case, url, token, timeout=10.0: self._live())
+    def test_the_actor_id_is_not_emitted(self):
+        # the pinned actor is enforced inside the comparison, never printed
+        code, text = self._run(lambda case, url, token, timeout=10.0: self._live())
         self.assertEqual(code, 0)
-        report = json.loads(self.out.read_text())
-        self.assertEqual(report["pinned_actor"]["recorded_user_id"], "10000000000001")
-        self.assertEqual(report["pinned_actor"]["observed_user_id"]["Rails"],
-                         "10000000000001")
-        self.assertEqual(report["pinned_actor"]["observed_user_id"]["Rust"],
-                         "10000000000001")
+        self.assertNotIn("10000000000001", text)
+        self.assertNotIn("10000000000001", self.out.read_text())
 
     def test_a_different_actor_is_not_equivalent(self):
         headers = dict(self.case["response"]["headers"])
@@ -267,7 +299,7 @@ class StrictReleaseLiveEvidence(unittest.TestCase):
         code, _ = self._run(lambda case, url, token, timeout=10.0: self._live(headers=headers))
         self.assertEqual(code, 2)
         report = json.loads(self.out.read_text())
-        self.assertFalse(any(v["equivalent"] for v in report["verdicts"]))
+        self.assertTrue(any(v["result"] == "mismatch" for v in report["verdicts"]))
 
     def test_the_verdict_records_live_evidence_only(self):
         code, _ = self._run(lambda case, url, token, timeout=10.0: self._live())
@@ -276,7 +308,8 @@ class StrictReleaseLiveEvidence(unittest.TestCase):
         self.assertEqual(report["evidence"], "live_responses_only")
         self.assertFalse(report["recorded_body_used_as_answer"])
         for verdict in report["verdicts"]:
-            self.assertEqual(verdict["evidence"], "live_response")
+            self.assertEqual(set(verdict), {"backend", "case", "status",
+                                            "mismatches", "result"})
 
     def test_the_verdict_file_holds_no_endpoint_or_credential(self):
         code, _ = self._run(lambda case, url, token, timeout=10.0: self._live())
@@ -284,6 +317,73 @@ class StrictReleaseLiveEvidence(unittest.TestCase):
         text = self.out.read_text()
         self.assertNotIn("the-secret-credential", text)
         self.assertNotIn(STAGING_URL, text)
+
+    def test_a_mismatch_body_is_not_in_the_artifact(self):
+        # the difference is counted, never quoted
+        def request(case, url, token, timeout=10.0):
+            return self._live(body=[{"id": 1, "name": "Secret Course Name"}])
+
+        code, text = self._run(request)
+        self.assertEqual(code, 2)
+        self.assertNotIn("Secret Course Name", text)
+        self.assertNotIn("Secret Course Name", self.out.read_text())
+
+    def test_only_publishable_fields_are_emitted(self):
+        code, text = self._run(lambda case, url, token, timeout=10.0: self._live())
+        self.assertEqual(code, 0)
+        report = json.loads(self.out.read_text())
+        self.assertEqual(set(report), {"mode", "evidence",
+                                       "recorded_body_used_as_answer", "verdicts"})
+        for line in text.strip().splitlines():
+            self.assertRegex(line, r"^\S+ \S+ status=\S+ mismatches=\S+ result=\S+$")
+
+    def test_a_redirect_is_refused_and_not_followed(self):
+        opened = []
+
+        class FakeOpener:
+            def open(self, request, timeout=None):
+                opened.append(request.full_url)
+                raise urllib.error.HTTPError(request.full_url, 302, "Found",
+                                             {}, io.BytesIO(b"redirect body"))
+
+        with mock.patch.object(eq, "strict_opener", FakeOpener):
+            code, text = self._run(
+                lambda case, url, token, timeout=10.0: eq.strict_request_case(
+                    case, url, token, timeout))
+        self.assertEqual(code, 3)
+        # answered, not followed: one request per backend, no second hop
+        self.assertEqual(len(opened), 2)
+        report = json.loads(self.out.read_text())
+        rails = [v for v in report["verdicts"] if v["backend"] == "Rails"][0]
+        self.assertEqual(rails["result"], "redirect_refused")
+        self.assertNotIn("redirect body", text)
+
+    def test_the_strict_opener_carries_no_default_redirect_handler(self):
+        opener = eq.strict_opener()
+        self.assertFalse(any(type(handler) is urllib.request.HTTPRedirectHandler
+                             for handler in opener.handlers))
+        self.assertTrue(any(isinstance(handler, eq.RefuseRedirect)
+                            for handler in opener.handlers))
+
+
+class DiagnosticOutputIsUnchanged(unittest.TestCase):
+    """The synthetic diagnostic lane still reports its differences."""
+
+    def test_the_diagnostic_path_still_reports_the_difference(self):
+        if not CORPUS_CASE.exists():  # the corpus is a repo artifact; skip cleanly
+            self.skipTest("corpus not present")
+        case = eq.load_case(CORPUS_CASE)
+
+        def request(case_, url, token, timeout=10.0):
+            return (200, list(case_["response"]["headers"].items()),
+                    json.dumps([{"id": 1, "name": "Parity Course"}]))
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = eq.main(["--case", str(CORPUS_CASE), "--url", CANDIDATE_URL,
+                            "--token", "t"], request=request)
+        self.assertEqual(code, 2)
+        self.assertIn("DIFFERS", stdout.getvalue())
 
 
 class Wildcards(unittest.TestCase):

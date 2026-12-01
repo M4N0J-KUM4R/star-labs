@@ -72,10 +72,38 @@ INTERESTING_HEADERS = ("content-type", "link", "x-canvas-user-id")
 # artifact, so the known production hosts are refused outright.
 PRODUCTION_HOSTS = ("instructure.com", "canvaslms.com")
 
+# The owner approves exactly one non-production host for the Rails
+# comparison and names it in the protected environment. The endpoint has to
+# be that host, over HTTPS. One approved name is stronger than a denylist
+# of known production hosts: a staging host nobody named is not a host the
+# owner approved.
+RAILS_STAGING_HOST_ENV = "RAILS_STAGING_HOST"
+
+# A redirect is refused. A 30x would hand the bearer token to a host the
+# owner never approved.
+REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
 # The candidate is the binary this job built, served on loopback. A
 # candidate on any other host is not the thing this job built, so the gate
 # refuses it rather than reporting on something else.
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect handler that never follows a redirect.
+
+    `redirect_request` returning None makes urllib raise the redirect as an
+    HTTP error instead of replaying the request -- and the bearer token --
+    against the location the response named.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def strict_opener():
+    """The opener the strict gate uses: no redirect is ever followed."""
+    return urllib.request.build_opener(RefuseRedirect())
 
 
 def redact(text: str, *secrets: str) -> str:
@@ -107,16 +135,34 @@ def is_production_host(host: str) -> bool:
     return False
 
 
-def rails_input_refusal(url: str, token: str) -> str | None:
+def approved_host_refusal(approved_host: str) -> str | None:
+    """Why the owner-approved host is unusable; None means ok."""
+    if not approved_host or not approved_host.strip():
+        return ("no owner-approved Rails staging host was supplied "
+                "(%s)" % RAILS_STAGING_HOST_ENV)
+    host = approved_host.strip().lower().rstrip(".")
+    if not host:
+        return ("no owner-approved Rails staging host was supplied "
+                "(%s)" % RAILS_STAGING_HOST_ENV)
+    if any(bad in host for bad in ("://", "/", ":", "*", " ", "\t")):
+        return ("the owner-approved Rails staging host must be one bare "
+                "hostname")
+    return None
+
+
+def rails_input_refusal(url: str, token: str, approved_host: str) -> str | None:
     """Why the supplied Rails staging inputs must not be used; None means ok.
 
-    The check is deliberately offline and deliberately narrow. It can prove
-    that no endpoint was supplied, that the supplied endpoint is malformed,
-    that it carries credentials in the URL, and that it names a known
-    production host. It cannot prove that an unknown private host is a
-    non-production instance -- only the owner of the protected
-    `performance-staging` environment can attest that.
+    The check is offline and narrow. It proves that an endpoint and a
+    credential were supplied, that the endpoint is HTTPS, that it names
+    exactly the host the owner approved, and that it is not a known
+    production host. It cannot prove what the instance behind that host
+    runs -- that is the owner's attestation, and the live comparison is
+    what proves the actor and the data behind it are the pinned ones.
     """
+    refusal = approved_host_refusal(approved_host)
+    if refusal:
+        return refusal
     if not url or not url.strip():
         return "no Rails staging endpoint was supplied"
     if not token or not token.strip():
@@ -127,8 +173,8 @@ def rails_input_refusal(url: str, token: str) -> str | None:
         parts = urlsplit(url.strip())
     except ValueError:
         return "the Rails staging endpoint is not a URL"
-    if parts.scheme not in ("http", "https"):
-        return "the Rails staging endpoint must be an http or https URL"
+    if parts.scheme != "https":
+        return "the Rails staging endpoint must use HTTPS"
     if not parts.netloc:
         return "the Rails staging endpoint has no host"
     if parts.username or parts.password:
@@ -138,6 +184,9 @@ def rails_input_refusal(url: str, token: str) -> str | None:
     host = host_of(url)
     if not host:
         return "the Rails staging endpoint has no host"
+    if host != approved_host.strip().lower().rstrip("."):
+        return ("the Rails staging endpoint does not name the owner-approved "
+                "host")
     if is_production_host(host):
         return (
             "the Rails staging endpoint names a known production host; "
@@ -165,6 +214,32 @@ def candidate_input_refusal(url: str, token: str) -> str | None:
             "the supplied candidate endpoint is not loopback"
         )
     return None
+
+
+def strict_request_case(case: dict, url: str, token: str, timeout: float = 10.0):
+    """The recorded request once, through an opener that refuses redirects.
+
+    This is the strict gate's own request: it differs from the diagnostic
+    one only in the opener, so the bearer token can never be replayed
+    against a location the Rails instance named.
+    """
+    req_spec = case.get("request", {})
+    target = url.rstrip("/") + req_spec.get("path", "")
+    headers = {"Authorization": "Bearer %s" % token}
+    for key, value in (req_spec.get("headers") or {}).items():
+        if key.lower() == "authorization":
+            continue
+        headers[key] = value
+    request = urllib.request.Request(target, headers=headers,
+                                     method=req_spec.get("method", "GET"))
+    opener = strict_opener()
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return (response.status, response.headers.items(),
+                    response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as error:
+        return (error.code, error.headers.items(),
+                error.read().decode("utf-8", "replace"))
 
 
 def wildcard_match(recorded: str, actual: str) -> bool:
@@ -354,46 +429,49 @@ def is_listing_case(case: dict) -> bool:
 
 
 def strict_release_verdicts(case: dict, backends, timeout: float = 10.0,
-                             request=request_case) -> list[dict]:
+                             request=strict_request_case) -> list[dict]:
     """The live verdict of every backend, and every backend is requested.
 
     Both backends are contacted before any verdict is reported, so a run
     that fails on the candidate still carries the Rails evidence, and a
     backend that cannot be reached is reported as unavailable: the
     recording is never used as an answer in its place.
+
+    The comparison stays exact -- it sees the whole answer -- but the
+    verdict carries only what may be published: the backend, the case, the
+    status, the number of differences and a categorical result. No header,
+    body, actor id, endpoint or credential leaves this function.
     """
     verdicts = []
     for label, url, token in backends:
         entry = {
             "backend": label,
             "case": case["name"],
-            "evidence": "live_response",
             "status": None,
-            "actor_id": None,
-            "equivalent": False,
-            "differences": [],
+            "mismatches": None,
+            "result": "unavailable",
         }
         try:
             status, headers, body = request(case, url, token, timeout)
-        except Exception as error:  # noqa: BLE001 - no evidence is no evidence
-            entry["evidence"] = "unavailable"
-            entry["differences"] = [
-                "no live response: %s"
-                % redact(str(error) or type(error).__name__, url, token)
-            ]
+        except Exception:  # noqa: BLE001 - no evidence is no evidence
+            verdicts.append(entry)
+            continue
+        if status in REDIRECT_STATUSES:
+            # The answer is a redirect. The gate does not follow it, and it
+            # does not report where it pointed.
+            entry["status"] = status
+            entry["result"] = "redirect_refused"
             verdicts.append(entry)
             continue
         diffs = check_case(case, status, headers, body)
-        header_lut = {k.lower(): v for k, v in headers}
         entry["status"] = status
-        entry["actor_id"] = header_lut.get("x-canvas-user-id")
-        entry["equivalent"] = not diffs
-        entry["differences"] = diffs[:12]
+        entry["mismatches"] = len(diffs)
+        entry["result"] = "equivalent" if not diffs else "mismatch"
         verdicts.append(entry)
     return verdicts
 
 
-def main(argv=None, request=request_case) -> int:
+def main(argv=None, request=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # The corpus case is not needed by the offline preflight, so the group
     # is enforced below rather than by argparse.
@@ -419,10 +497,11 @@ def main(argv=None, request=request_case) -> int:
     # command line, so a secret does not have to sit in the process table.
     rails_url = args.rails_url or os.environ.get("RAILS_BASE_URL", "")
     rails_token = args.rails_token or os.environ.get("RAILS_TOKEN", "")
+    approved_host = os.environ.get(RAILS_STAGING_HOST_ENV, "")
 
     if args.strict_preflight:
         refusal = (candidate_input_refusal(args.url, args.token)
-                   or rails_input_refusal(rails_url, rails_token))
+                   or rails_input_refusal(rails_url, rails_token, approved_host))
         if refusal:
             parser.error("strict release preflight failed: %s" % refusal)
         print("strict release preflight: the candidate and the Rails staging "
@@ -434,7 +513,7 @@ def main(argv=None, request=request_case) -> int:
 
     if args.strict_release:
         refusal = (candidate_input_refusal(args.url, args.token)
-                   or rails_input_refusal(rails_url, rails_token))
+                   or rails_input_refusal(rails_url, rails_token, approved_host))
         if refusal:
             parser.error("strict release inputs rejected: %s" % refusal)
         if args.case:
@@ -451,40 +530,31 @@ def main(argv=None, request=request_case) -> int:
             case,
             (("Rust", args.url, args.token), ("Rails", rails_url, rails_token)),
             args.timeout,
-            request=request,
+            request=request or strict_request_case,
         )
+        # Only publishable facts leave this block: the backend, the case,
+        # the status, the number of differences and a categorical result.
+        # The comparison behind it was exact; its detail stays inside.
         for entry in release_verdicts:
-            print("%s %s" % (entry["backend"],
-                             "EQUIVALENT" if entry["equivalent"] else "DIFFERS"))
-            for diff in entry["differences"][:6]:
-                print("    " + diff)
-        recorded_headers = case.get("response", {}).get("headers", {}) or {}
+            print("%s %s status=%s mismatches=%s result=%s" % (
+                entry["backend"], entry["case"], entry["status"],
+                entry["mismatches"], entry["result"]))
         report = {
             "mode": "strict_release",
-            "case": case["name"],
-            "request": {
-                "method": case.get("request", {}).get("method", "GET"),
-                "path": case.get("request", {}).get("path"),
-            },
             # The answers below are live responses. The recording is the
             # contract they are compared against, never a stand-in answer.
             "evidence": "live_responses_only",
             "recorded_body_used_as_answer": False,
-            "pinned_actor": {
-                "recorded_user_id": recorded_headers.get("x-canvas-user-id"),
-                "observed_user_id": {
-                    entry["backend"]: entry["actor_id"]
-                    for entry in release_verdicts
-                },
-            },
             "verdicts": release_verdicts,
         }
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        if any(entry["evidence"] == "unavailable" for entry in release_verdicts):
+        if any(entry["result"] in ("unavailable", "redirect_refused")
+               for entry in release_verdicts):
             return 3
-        return 2 if any(not entry["equivalent"] for entry in release_verdicts) else 0
+        return 2 if any(entry["result"] == "mismatch"
+                        for entry in release_verdicts) else 0
 
     paths = []
     if args.case:
@@ -505,7 +575,7 @@ def main(argv=None, request=request_case) -> int:
         except (OSError, tomllib.TOMLDecodeError) as error:
             print("case %s unreadable: %s" % (path.name, error), file=sys.stderr)
             return 3
-        status, headers, body = request(case, args.url, args.token, args.timeout)
+        status, headers, body = (request or request_case)(case, args.url, args.token, args.timeout)
         diffs = check_case(case, status, headers, body)
         verdict = {
             "case": case["name"],
