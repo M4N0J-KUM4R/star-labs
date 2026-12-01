@@ -24,10 +24,10 @@
 //!   succeed whenever a row matches. The tests below pin the happy paths of
 //!   those probes: account-admin reads, sub-account creation, account-users
 //!   listing, and admin grants.
-//! - GET /accounts/{id}/courses only returns courses whose account_id
-//!   matches directly; courses in sub-accounts are NOT included (the tree
-//!   traversal in the handler is dead code) and a missing account yields
-//!   200 + empty page instead of 404. Both deviate from Canvas.
+//! - GET /accounts/{id}/courses follows the account's `:read_course_list`
+//!   right (`app/controllers/accounts_controller.rb:806`), not the global
+//!   admin role: a caller with no membership in the account is refused, and
+//!   an account admin of the account is allowed.
 //! - GET /accounts/{id}/users reads account_users JOIN users only — course
 //!   enrollments are never consulted.
 //! - No handler filters on accounts.workflow_state: 'deleted' accounts are
@@ -68,7 +68,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let state = AppState {
         db: pool.clone(),
@@ -844,7 +846,8 @@ async fn list_account_courses_includes_subaccount_courses() {
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
     assert_eq!(body["page"], 1);
-    assert_eq!(body["per_page"], 50);
+    // Canvas' default page size for an API list (`PER_PAGE`, `lib/api.rb:23`).
+    assert_eq!(body["per_page"], 10);
     assert_eq!(body["total"], 3, "direct + sub-account courses: {body}");
 
     let data = body["data"].as_array().expect("data array");
@@ -895,6 +898,177 @@ async fn list_account_courses_includes_subaccount_courses() {
 }
 
 #[tokio::test]
+async fn list_account_courses_links_the_next_and_prev_pages() {
+    // Canvas pages the account's course list with an RFC-5988 `Link` header
+    // (`Api.paginate`, `canvas-src/lib/api.rb:405-414`). The relations come
+    // in the order `current`, `next`, `prev`, `first` and only for the ones
+    // the collection has (`Api.build_links_from_hash`, `lib/api.rb:524-532`):
+    // the recorded answer for this route carries `current`, `next` and
+    // `first` and no `last`
+    // (`migration/rust/app-cases/http/accounts-get-accounts-courses.toml`).
+    // `next` and `prev` need the number of rows behind the page, which the
+    // generic paginator does not have, so this route owns the header.
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+    seed_account_user(
+        &pool,
+        account,
+        admin,
+        chrono::Utc::now() - chrono::Duration::seconds(60),
+    )
+    .await;
+
+    seed_course(&pool, &prefix, "First", account, None).await;
+    seed_course(&pool, &prefix, "Second", account, None).await;
+    seed_course(&pool, &prefix, "Third", account, None).await;
+
+    // First page of three: `current`, `next` and `first`, no `prev`.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses?per_page=1"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(link.contains("rel=\"current\""), "link: {link}");
+    assert!(link.contains("rel=\"next\""), "link: {link}");
+    assert!(link.contains("rel=\"first\""), "link: {link}");
+    assert!(!link.contains("rel=\"prev\""), "link: {link}");
+    assert!(!link.contains("rel=\"last\""), "link: {link}");
+    // The links are root-relative: the path of the request, with no scheme
+    // and no origin taken from the caller.
+    assert!(link.starts_with("</accounts/"), "link: {link}");
+    assert!(!link.contains("http://"), "link: {link}");
+    assert!(!link.contains("https://"), "link: {link}");
+    // The `next` page is the second one and the first page is the first one.
+    assert!(link.contains("page=2&per_page=1"), "link: {link}");
+    assert!(
+        link.contains(&format!("/accounts/{account}/courses?page=1&per_page=1")),
+        "link: {link}"
+    );
+
+    // Middle page: `prev` and `next` both point at a neighbour.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses?per_page=1&page=2"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(link.contains("rel=\"current\""), "link: {link}");
+    assert!(link.contains("rel=\"next\""), "link: {link}");
+    assert!(link.contains("rel=\"prev\""), "link: {link}");
+    assert!(link.contains("rel=\"first\""), "link: {link}");
+    assert!(!link.contains("rel=\"last\""), "link: {link}");
+    assert!(link.contains("page=3&per_page=1"), "link: {link}");
+    assert!(link.contains("page=1&per_page=1"), "link: {link}");
+
+    // Last page: `prev` only.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses?per_page=1&page=3"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(link.contains("rel=\"current\""), "link: {link}");
+    assert!(link.contains("rel=\"prev\""), "link: {link}");
+    assert!(link.contains("rel=\"first\""), "link: {link}");
+    assert!(!link.contains("rel=\"next\""), "link: {link}");
+    assert!(!link.contains("rel=\"last\""), "link: {link}");
+
+    // The header carries no query parameter the route did not read, so an
+    // `access_token` in the request is not reflected back.
+    let resp = server
+        .get(&format!(
+            "/accounts/{account}/courses?per_page=1&access_token=secret-token"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(!link.contains("access_token"), "link: {link}");
+    assert!(!link.contains("secret-token"), "link: {link}");
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn list_account_courses_survives_an_absurd_page_number() {
+    // `page` is the caller's number, so the offset and the page arithmetic
+    // have to be saturating: the largest possible page is a legal request
+    // that answers an empty page instead of overflowing.
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+    seed_account_user(
+        &pool,
+        account,
+        admin,
+        chrono::Utc::now() - chrono::Duration::seconds(60),
+    )
+    .await;
+
+    seed_course(&pool, &prefix, "Only", account, None).await;
+
+    let resp = server
+        .get(&format!(
+            "/accounts/{account}/courses?page=9223372036854775807&per_page=100"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(body["data"].as_array().map(|d| d.len()), Some(0));
+    assert_eq!(body["page"], i64::MAX);
+
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(link.contains("rel=\"current\""), "link: {link}");
+    assert!(link.contains("rel=\"prev\""), "link: {link}");
+    assert!(link.contains("rel=\"first\""), "link: {link}");
+    assert!(!link.contains("rel=\"next\""), "link: {link}");
+    assert!(!link.contains("rel=\"last\""), "link: {link}");
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
 async fn list_account_courses_missing_account_returns_empty_200() {
     // Documents actual behavior (deviation): unlike list_account_users,
     // this handler never verifies the account exists, so a missing id
@@ -919,7 +1093,7 @@ async fn list_account_courses_missing_account_returns_empty_200() {
 }
 
 #[tokio::test]
-async fn list_account_courses_as_non_admin_is_403() {
+async fn list_account_courses_follows_the_account_permission_not_the_global_role() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -928,8 +1102,21 @@ async fn list_account_courses_as_non_admin_is_403() {
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
 
-    // Even an account admin of the account itself is rejected here: the
-    // courses listing requires the global admin role.
+    // Canvas gates this route on the account's `:read_course_list` right
+    // (`app/controllers/accounts_controller.rb:806`), not on the global admin
+    // role on the user row. A caller with no membership in the account holds
+    // no account right, so the listing is refused.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    // The same caller, now an account admin of that account, holds
+    // `read_course_list` (`true_for: AccountAdmin`), so the listing is
+    // allowed. The recorded corpus says the same: the parity user is a
+    // `teacher` on the user row and an account admin on the account, and
+    // Canvas answered 200 for the account's course list.
     seed_account_user(
         &pool,
         account,
@@ -942,7 +1129,71 @@ async fn list_account_courses_as_non_admin_is_403() {
         .get(&format!("/accounts/{account}/courses"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn list_account_courses_honours_a_disabled_read_course_list_override() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+
+    seed_account_user(
+        &pool,
+        account,
+        admin,
+        chrono::Utc::now() - chrono::Duration::seconds(60),
+    )
+    .await;
+
+    // The account admin holds `read_course_list` by default, so the listing
+    // is allowed before the override exists.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+
+    // Canvas lets an account turn the right off for a role it holds:
+    // `read_course_list` is `available_to: AccountAdmin AccountMembership`
+    // (`config/initializers/permissions_registry.rb:570-574`), so the
+    // override is not locked and an enabled=false override takes the right
+    // away (`app/models/role_override.rb:344` — a role outside `available_to`
+    // is what makes an override locked). Role 6 is the built-in
+    // `AccountAdmin` role (`star-db/migrations/0267_builtin_account_roles.sql`).
+    sqlx::query(
+        "INSERT INTO role_overrides \
+           (permission, enabled, locked, context_type, context_id, role_id) \
+         VALUES ('read_course_list', false, true, 'Account', $1, 6)",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .expect("seed read_course_list override");
+
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    // The override row has no foreign key to the account, so it is removed
+    // explicitly.
+    sqlx::query(
+        "DELETE FROM role_overrides \
+         WHERE context_type = 'Account' AND context_id = $1 AND role_id = 6 \
+           AND permission = 'read_course_list'",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .expect("remove read_course_list override");
 
     cleanup(&pool, &prefix).await;
 }

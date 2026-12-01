@@ -1,0 +1,68 @@
+{
+  "schema": "reconcile/v1",
+  "name": "two-tenant-synthetic-source",
+  "note": "Synthetic ONLY. Rails-shaped rows for two tenants. No real account, no production data, no customer record. IDs are deliberately small and local to this fixture.",
+  "tenants": [
+    {"key": "tenant-a", "root_account_id": 100},
+    {"key": "tenant-b", "root_account_id": 200}
+  ],
+  "tables": {
+    "accounts": {
+      "rows": [
+        {"id": 100, "name": "Tenant A Root", "parent_account_id": null, "workflow_state": "active", "tenant": "tenant-a"},
+        {"id": 101, "name": "Tenant A Sub", "parent_account_id": 100, "workflow_state": "active", "tenant": "tenant-a"},
+        {"id": 200, "name": "Tenant B Root", "parent_account_id": null, "workflow_state": "active", "tenant": "tenant-b"},
+        {"id": 201, "name": "Tenant B Sub", "parent_account_id": 200, "workflow_state": "active", "tenant": "tenant-b"}
+      ]
+    },
+    "users": {
+      "rows": [
+        {"id": 11, "name": "A Teacher"},
+        {"id": 12, "name": "A Student One"},
+        {"id": 13, "name": "A Student Two"},
+        {"id": 21, "name": "B Teacher"},
+        {"id": 22, "name": "B Student"}
+      ]
+    },
+    "courses": {
+      "rows": [
+        {"id": 1001, "name": "A Course One", "course_code": "A-101", "account_id": 101, "workflow_state": "available", "tenant": "tenant-a"},
+        {"id": 1002, "name": "A Course Two", "course_code": "A-102", "account_id": 101, "workflow_state": "available", "tenant": "tenant-a"},
+        {"id": 2001, "name": "B Course One", "course_code": "B-101", "account_id": 201, "workflow_state": "available", "tenant": "tenant-b"},
+        {"id": 2002, "name": "B Course Two", "course_code": "B-102", "account_id": 201, "workflow_state": "available", "tenant": "tenant-b"},
+        {"id": 2003, "name": "B Course Rejected", "course_code": "B-103", "account_id": 201, "workflow_state": "available", "tenant": "tenant-b"}
+      ]
+    },
+    "enrollments": {
+      "rows": [
+        {"id": 3001, "user_id": 11, "course_id": 1001, "type": "TeacherEnrollment", "role": "teacher", "workflow_state": "active", "root_account_id": 100, "tenant": "tenant-a"},
+        {"id": 3002, "user_id": 12, "course_id": 1001, "type": "StudentEnrollment", "role": "student", "workflow_state": "active", "root_account_id": 100, "tenant": "tenant-a"},
+        {"id": 3003, "user_id": 13, "course_id": 1001, "type": "StudentEnrollment", "role": "student", "workflow_state": "active", "root_account_id": 100, "tenant": "tenant-a"},
+        {"id": 3004, "user_id": 12, "course_id": 1002, "type": "StudentEnrollment", "role": "student", "workflow_state": "active", "root_account_id": 100, "tenant": "tenant-a"},
+        {"id": 3005, "user_id": 21, "course_id": 2001, "type": "TeacherEnrollment", "role": "teacher", "workflow_state": "active", "root_account_id": 200, "tenant": "tenant-b"},
+        {"id": 3006, "user_id": 22, "course_id": 2001, "type": "StudentEnrollment", "role": "student", "workflow_state": "active", "root_account_id": 200, "tenant": "tenant-b"},
+        {"id": 3007, "user_id": 22, "course_id": 2002, "type": "StudentEnrollment", "role": "student", "workflow_state": "active", "root_account_id": 200, "tenant": "tenant-b"},
+        {"id": 3008, "user_id": 13, "course_id": 1002, "type": "StudentEnrollment", "role": "student", "workflow_state": "active", "root_account_id": 100, "tenant": "tenant-a"}
+      ]
+    },
+    "assignments": {
+      "rows": [
+        {"id": 5001, "course_id": 1001, "title": "A Essay One", "points_possible": 100, "tenant": "tenant-a"},
+        {"id": 5002, "course_id": 1002, "title": "A Essay Two", "points_possible": 50, "tenant": "tenant-a"},
+        {"id": 6001, "course_id": 2001, "title": "B Essay One", "points_possible": 100, "tenant": "tenant-b"}
+      ]
+    },
+    "submissions": {
+      "rows": [
+        {"id": 7001, "assignment_id": 5001, "user_id": 12, "grade": "88.5", "score": 88.5, "excused": null, "submitted_at": "2026-01-05T10:00:00Z", "posted_at": "2026-01-06T09:00:00Z", "workflow_state": "graded", "tenant": "tenant-a"},
+        {"id": 7002, "assignment_id": 5001, "user_id": 13, "grade": null, "score": null, "excused": true, "submitted_at": "2026-01-05T10:05:00Z", "posted_at": null, "workflow_state": "submitted", "tenant": "tenant-a"},
+        {"id": 7003, "assignment_id": 5002, "user_id": 12, "grade": "0", "score": 0, "excused": null, "submitted_at": "2026-01-07T10:00:00Z", "posted_at": "2026-01-07T11:00:00Z", "workflow_state": "graded", "tenant": "tenant-a"},
+        {"id": 7004, "assignment_id": 5002, "user_id": 13, "grade": null, "score": null, "excused": null, "submitted_at": "2026-01-08T10:00:00Z", "posted_at": null, "workflow_state": "submitted", "tenant": "tenant-a"},
+        {"id": 7005, "assignment_id": 6001, "user_id": 22, "grade": "92.25", "score": 92.25, "excused": null, "submitted_at": "2026-02-01T10:00:00Z", "posted_at": "2026-02-01T12:00:00Z", "workflow_state": "graded", "tenant": "tenant-b"}
+      ]
+    }
+  },
+  "rejections": [
+    {"table": "courses", "source_id": 2003, "reason": "quarantined: course references an account plan this import path does not map"}
+  ]
+}

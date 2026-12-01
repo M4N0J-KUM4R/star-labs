@@ -10,12 +10,17 @@
 //! - the bulk user routes answer a Canvas progress object and the restore
 //!   route only works on the root account;
 //! - the quiz IP filters come from `account.settings[:ip_filters]`;
-//! - the accessibility summary answers 401 — not 403 — for a caller that may
-//!   not see the accessibility tab;
 //! - the user scoped notification aliases are 404 for another user;
 //! - the career routes need a career affiliated root account;
 //! - the error report route is public and the honeypot field answers 400 with
 //!   an empty body.
+//!
+//! The accessibility-summary tests live apart in
+//! `accessibility_summary_integration.rs`: their feature flags target that
+//! file's dedicated accounts, and the test-isolation guard (issue #75)
+//! rejects a file that both writes `feature_flags` rows and looks up the
+//! globally-first root account — the lookups this file's environment,
+//! restore and career tests genuinely need (`@domain_root_account`).
 //!
 //! Fleet rule: dedicated users, accounts and courses per test, every seeded
 //! row is cleaned up. Skipped cleanly when DATABASE_URL is unset.
@@ -24,6 +29,13 @@ use axum_test::TestServer;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use star_common::AppState;
+
+/// The root account's settings are shared by every test in this file, and
+/// the career flag and the quiz IP filters are both root account settings.
+/// The tests that touch them take this lock so they do not run into each
+/// other.
+static ROOT_SETTINGS: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 fn run_prefix() -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -47,7 +59,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let state = AppState {
         db: pool.clone(),
@@ -125,20 +139,6 @@ async fn seed_enrollment(pool: &PgPool, user_id: i64, course_id: i64, role: &str
     .expect("seed enrollment");
 }
 
-/// A plain member of the account (no admin right).
-async fn seed_account_member(pool: &PgPool, account_id: i64, user_id: i64) {
-    sqlx::query(
-        "INSERT INTO account_users (account_id, user_id, role, workflow_state) \
-         VALUES ($1, $2, 'member', 'active') \
-         ON CONFLICT (account_id, user_id) DO NOTHING",
-    )
-    .bind(account_id)
-    .bind(user_id)
-    .execute(pool)
-    .await
-    .expect("seed account member");
-}
-
 async fn seed_account_admin(pool: &PgPool, account_id: i64, user_id: i64) {
     sqlx::query(
         "INSERT INTO account_users (account_id, user_id, role, workflow_state) \
@@ -204,13 +204,6 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     .execute(pool)
     .await;
     let _ = sqlx::query(
-        "DELETE FROM accessibility_course_statistics WHERE course_id IN \
-           (SELECT id FROM courses WHERE course_code LIKE $1)",
-    )
-    .bind(format!("{prefix}%"))
-    .execute(pool)
-    .await;
-    let _ = sqlx::query(
         "DELETE FROM enrollments WHERE course_id IN \
            (SELECT id FROM courses WHERE course_code LIKE $1)",
     )
@@ -240,6 +233,7 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
 
 #[tokio::test]
 async fn the_environment_route_answers_the_root_account_settings() {
+    let _settings = ROOT_SETTINGS.lock().await;
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -248,10 +242,11 @@ async fn the_environment_route_answers_the_root_account_settings() {
 
     // The root account carries the public settings. The route (like Canvas
     // `AccountsController#environment` -> `cached_js_env_root_account_settings`)
-    // reads ONE domain root account, so seed and restore that single account
-    // only — touching every `parent_account_id IS NULL` account would clobber
+    // reads ONE domain root account, so the test seeds and restores that
+    // single account only — writing every parent-less account would clobber
     // the settings of the accounts other tests in this binary create in
-    // parallel (they are parent-less too).
+    // parallel (they are parent-less too). The lock serializes this seed and
+    // the career test's own root settings swap.
     let (root_account_id, original): (i64, Value) = sqlx::query_as(
         "SELECT id, settings FROM accounts WHERE parent_account_id IS NULL ORDER BY id ASC LIMIT 1",
     )
@@ -347,7 +342,7 @@ async fn the_course_and_horizon_account_lists_answer_the_accounts_of_the_caller(
 }
 
 #[tokio::test]
-async fn the_bulk_user_routes_answer_a_progress_object() {
+async fn the_bulk_user_routes_ask_for_the_permission_canvas_asks_for() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -358,27 +353,30 @@ async fn the_bulk_user_routes_answer_a_progress_object() {
     seed_account_admin(&pool, account, admin).await;
     seed_account_admin(&pool, account, member).await;
 
-    // The bulk update suspends the membership.
+    // Both bulk routes ask for `manage_users_in_bulk`
+    // (`app/controllers/accounts_controller.rb:1885` and `:1920`), and that
+    // permission is gated on the root account's
+    // `horizon_bulk_api_permission` feature
+    // (`config/initializers/permissions_registry.rb`), which is off by
+    // default — so the request is refused, for an account admin too. The
+    // recorded corpus says the same: both routes answer 403.
     let resp = server
         .put(&format!("/accounts/{account}/users/bulk_update"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .json(&json!({ "user": { "event": "suspend" } }))
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let progress: Value = resp.json();
-    assert_eq!(progress["tag"], "update_multiple_users");
-    assert_eq!(progress["context_type"], "Account");
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    let denied: Value = resp.json();
+    assert_eq!(denied["status"], "unauthorized", "{denied}");
 
-    // The remove route answers a progress object too.
+    // The remove route refuses the same way.
     let resp = server
         .delete(&format!("/accounts/{account}/users?user_ids[]={member}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let progress: Value = resp.json();
-    assert_eq!(progress["tag"], "remove_users_from_account");
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
 
-    // The membership is gone.
+    // Nothing changed: the memberships are still there.
     let left: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM account_users WHERE account_id = $1 AND user_id = $2",
     )
@@ -387,9 +385,12 @@ async fn the_bulk_user_routes_answer_a_progress_object() {
     .fetch_one(&pool)
     .await
     .expect("count the memberships");
-    assert_eq!(left, 0);
+    assert_eq!(
+        left, 1,
+        "a refused bulk update must not touch the memberships"
+    );
 
-    // A caller without the right is a 403.
+    // A caller without the right is a 403 as well.
     let resp = server
         .put(&format!("/accounts/{account}/users/bulk_update"))
         .add_header(axum::http::header::AUTHORIZATION, auth(member, "student"))
@@ -451,6 +452,7 @@ async fn only_the_root_account_restores_a_user() {
 
 #[tokio::test]
 async fn the_quiz_ip_filters_come_from_the_account_settings() {
+    let _settings = ROOT_SETTINGS.lock().await;
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -479,55 +481,6 @@ async fn the_quiz_ip_filters_come_from_the_account_settings() {
     assert_eq!(filters[0]["name"], "Campus");
     assert_eq!(filters[0]["filter"], "10.0.0.0/8");
     assert_eq!(filters[0]["account"], format!("{prefix}-Account"));
-
-    cleanup(&pool, &prefix).await;
-}
-
-#[tokio::test]
-async fn the_accessibility_summary_counts_the_course_statistics() {
-    let Some((server, pool, prefix)) = setup().await else {
-        println!("SKIP: DATABASE_URL not set");
-        return;
-    };
-    let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
-    let student = seed_user(&pool, &prefix, "Student", "student").await;
-    let account = seed_account(&pool, &format!("{prefix}-Account"), None).await;
-    seed_account_admin(&pool, account, admin).await;
-    let course = seed_course(&pool, &prefix, "Course", account).await;
-    seed_enrollment(&pool, student, course, "student").await;
-    sqlx::query(
-        "INSERT INTO accessibility_course_statistics \
-         (course_id, active_issue_count, resolved_issue_count) VALUES ($1, 4, 2)",
-    )
-    .bind(course)
-    .execute(&pool)
-    .await
-    .expect("seed the course statistics");
-
-    let resp = server
-        .get(&format!("/accounts/{account}/accessibility_issue_summary"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
-        .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let body: Value = resp.json();
-    assert_eq!(body["active"], 4);
-    assert_eq!(body["resolved"], 2);
-
-    // A caller without the read right on the account is a 403.
-    let resp = server
-        .get(&format!("/accounts/{account}/accessibility_issue_summary"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
-        .await;
-    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
-
-    // Canvas answers 401 — not 403 — for a caller that may read the account
-    // but may not see the accessibility tab.
-    seed_account_member(&pool, account, student).await;
-    let resp = server
-        .get(&format!("/accounts/{account}/accessibility_issue_summary"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
-        .await;
-    assert_eq!(resp.status_code(), 401, "body: {}", resp.text());
 
     cleanup(&pool, &prefix).await;
 }
@@ -600,6 +553,7 @@ async fn the_user_scoped_notification_aliases_are_scoped_to_the_caller() {
 
 #[tokio::test]
 async fn the_career_routes_follow_the_root_account_flag() {
+    let _settings = ROOT_SETTINGS.lock().await;
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -612,6 +566,19 @@ async fn the_career_routes_follow_the_root_account_flag() {
     .fetch_one(&pool)
     .await
     .expect("read the root account settings");
+
+    // The career flag lives on the root account, so the test starts from a
+    // root account without it: a run that failed half way through would
+    // otherwise leave the flag on for the next one. The wipe targets the one
+    // root account the test restores at the end — writing every parent-less
+    // account would clobber the settings of the accounts other tests in this
+    // binary seed in parallel (they are parent-less too). The original
+    // settings are restored at the end of the test.
+    sqlx::query("UPDATE accounts SET settings = '{}'::jsonb WHERE id = $1")
+        .bind(root_account)
+        .execute(&pool)
+        .await
+        .expect("clear the root account settings");
 
     // Without a career affiliated root account the feature is off.
     let resp = server

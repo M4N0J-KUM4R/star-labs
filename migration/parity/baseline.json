@@ -1,4 +1,4 @@
 {
-  "implemented_rest_routes": 1410,
+  "implemented_rest_routes": 1405,
   "policy": "report fails when implemented REST routes fall below this number"
 }

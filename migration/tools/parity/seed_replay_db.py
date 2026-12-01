@@ -18,6 +18,19 @@ produced.
 Usage:
     seed_replay_db.py            # uses DATABASE_URL from the environment
 
+    seed_replay_db.py --profile root-account-sis   # the read-only variant
+
+Profiles:
+    default             the shared seed every replay uses
+    root-account-sis    the opt-in read-only listing variant: account 6 is
+                        seeded as its own root account, the way Canvas'
+                        boot seed created it, so the port resolves the
+                        same `:manage_sis` right the recording captured.
+                        It rewrites the account hierarchy, so it refuses
+                        to run against anything but this workflow's own
+                        dedicated replay database URL, and only with
+                        STAR_REPLAY_SEED_DISPOSABLE=1.
+
 Environment:
     DATABASE_URL      the replay database
     STAR_REPLAY_TOKEN the bearer token the replay injects
@@ -26,9 +39,12 @@ Environment:
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import hmac
+import json
 import os
+import pathlib
 import sys
 
 try:
@@ -127,6 +143,156 @@ ROWS = [
 ]
 
 
+# The seed profiles the replay database can be seeded with.
+#
+# `default` is the shared seed every replay uses. Account 6 (the Parity
+# Account the corpus was recorded against) hangs under account 5, so the
+# port's root-account-only routes cannot reach it and the destructive
+# corpus cases leave the parity rows intact.
+#
+# `root-account-sis` is the opt-in read-only listing variant: it seeds
+# account 6 the way Canvas' boot seed created it -- its own root account
+# -- so the port resolves the same `:manage_sis` right the recording
+# captured and the listing answers with Canvas' SIS fields. It rewrites
+# the account hierarchy, so it refuses to run anywhere but this
+# workflow's dedicated replay database.
+PROFILE_DEFAULT = "default"
+PROFILE_ROOT_ACCOUNT_SIS = "root-account-sis"
+SEED_PROFILES = (PROFILE_DEFAULT, PROFILE_ROOT_ACCOUNT_SIS)
+
+# The account the corpus was recorded against. Canvas' boot seed creates
+# it without a parent (`canvas-src/tmp/seed.rb:77-87`) and makes every
+# live account its own root (`root_account_id: 0`), so account 6 was its
+# own root account there.
+PARITY_ACCOUNT_ID = 6
+
+# The only database the read-only variant may touch: this workflow's own
+# synthetic job database, byte for byte. Another host, role, port or
+# database is refused outright, and so is any query or fragment -- a
+# libpq query parameter can override the authority the URL names. The
+# variant must never reach a database it did not get from this workflow.
+CI_REPLAY_DATABASE_URL = "postgres://canvas:canvas@localhost:5432/canvas_replay"
+
+# The operator must also say that this database is disposable.
+DISPOSABLE_ACK_ENV = "STAR_REPLAY_SEED_DISPOSABLE"
+
+
+def read_only_variant_refusal(
+    url: str, environ: dict[str, str] | None = None
+) -> str | None:
+    """Why the read-only seed variant must not run against this database.
+
+    `None` means it may run. The variant rewrites the account hierarchy,
+    so it only runs against this workflow's dedicated replay database, and
+    only when the operator acknowledges that database as disposable. The
+    URL is never echoed: it can carry credentials.
+    """
+    env = os.environ if environ is None else environ
+    if url != CI_REPLAY_DATABASE_URL:
+        return (
+            "DATABASE_URL is not this workflow's dedicated replay database "
+            "(see CI_REPLAY_DATABASE_URL)"
+        )
+    ack = env.get(DISPOSABLE_ACK_ENV, "").strip().lower()
+    if ack not in {"1", "true", "yes"}:
+        return f"{DISPOSABLE_ACK_ENV} is not set: the database must be acknowledged disposable"
+    return None
+
+
+def apply_profile(seed: dict, profile: str) -> dict:
+    """The seed as the profile needs it.
+
+    The default profile returns the seed unchanged. The read-only listing
+    variant overlays one column of one row: account 6 hangs under no
+    parent, the way Canvas' boot seed created it, so the port resolves
+    it as a root account and grants the `:manage_sis` right the recording
+    captured. Every other row is untouched.
+    """
+    if profile == PROFILE_DEFAULT:
+        return seed
+    if profile != PROFILE_ROOT_ACCOUNT_SIS:
+        raise ValueError(f"unknown seed profile {profile!r}")
+    accounts = seed.get("accounts")
+    if not accounts:
+        return seed
+    columns = accounts["columns"]
+    if "parent_account_id" not in columns:
+        raise ValueError("the accounts seed has no parent_account_id column")
+    rows = []
+    for row in accounts["rows"]:
+        row = dict(row)
+        if row.get("id") == PARITY_ACCOUNT_ID:
+            row["parent_account_id"] = None
+        rows.append(row)
+    overlay = dict(seed)
+    overlay["accounts"] = dict(accounts, rows=rows)
+    return overlay
+
+
+def oracle_rows(profile: str = PROFILE_DEFAULT) -> list[tuple[str, str, tuple]]:
+    """The rows the Canvas oracle had, as `tools/parity/replay-seed.json`.
+
+    The dump comes from the oracle itself (`dump_oracle_seed.py`), so the
+    replay seeds the same rows the recording was made against. Without them
+    the port answers 404 where Canvas answered 200 and the replay measures
+    the seed instead of the port.
+    """
+    path = pathlib.Path(__file__).resolve().parent / "replay-seed.json"
+    if not path.is_file():
+        return []
+    seed = json.loads(path.read_text())
+    seed = apply_profile(seed, profile)
+    rows = []
+    # The order the foreign keys need: the accounts and the users before the
+    # rows that point at them.
+    order = [
+        "accounts",
+        "users",
+        "courses",
+        "course_sections",
+        "group_categories",
+        "groups",
+        "group_memberships",
+        "folders",
+        "assignments",
+        "enrollments",
+        "account_users",
+        "role_overrides",
+        "discussion_topics",
+        "discussion_entries",
+        "discussion_topic_summaries",
+        "submissions",
+        "calendar_events",
+        "external_tools",
+        "files",
+        "learning_outcomes",
+        "outcome_groups",
+        "outcome_links",
+        "rubrics",
+        "rubric_associations",
+        "lti_registrations",
+        "pages",
+        "page_revisions",
+    ]
+    for table in order + [t for t in seed if t not in order]:
+        spec = seed.get(table)
+        if not spec:
+            continue
+        columns = spec["columns"]
+        placeholders = ", ".join(["%s"] * len(columns))
+        # The row is replaced, not skipped: a database seeded twice keeps the
+        # old row otherwise, and the old row can carry a setting the new one
+        # does not.
+        updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in columns if c != "id")
+        sql = (
+            f"INSERT INTO {table} ({', '.join(columns)}) "
+            f"VALUES ({placeholders}) ON CONFLICT (id) DO UPDATE SET {updates}"
+        )
+        for row in spec["rows"]:
+            rows.append((table, sql, tuple(row.get(c) for c in columns)))
+    return rows
+
+
 def access_token_rows() -> list[tuple[str, str, tuple]]:
     """The rows the replay's access token needs.
 
@@ -170,11 +336,27 @@ def access_token_rows() -> list[tuple[str, str, tuple]]:
     ]
 
 
-def seed() -> int:
-    url = os.environ.get("DATABASE_URL")
+def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
+    url = os.environ.get("DATABASE_URL") if url is None else url
     if not url:
         print("seed_replay_db: DATABASE_URL is not set", file=sys.stderr)
         return 2
+
+    if profile not in SEED_PROFILES:
+        print(f"seed_replay_db: unknown seed profile {profile!r}", file=sys.stderr)
+        return 2
+
+    if profile != PROFILE_DEFAULT:
+        # The variant rewrites the account hierarchy, so it only runs on a
+        # throwaway database on this machine. The guard runs before the
+        # script connects to anything.
+        refusal = read_only_variant_refusal(url)
+        if refusal:
+            print(
+                f"seed_replay_db: refusing the {profile} seed: {refusal}",
+                file=sys.stderr,
+            )
+            return 2
 
     if psycopg is None:
         print(
@@ -186,14 +368,48 @@ def seed() -> int:
         return 3
 
     ok, failed = 0, []
-    rows = ROWS + access_token_rows()
+    rows = oracle_rows(profile) + access_token_rows()
     with psycopg.connect(url) as conn:
         with conn.cursor() as cur:
-            for table, sql, params in rows:
+            for index, (table, sql, params) in enumerate(rows):
+                # A savepoint per row: one row the port's schema does not
+                # accept must not take the rest of the seed with it.
+                savepoint = f"seed_row_{index}"
                 try:
+                    cur.execute(f"SAVEPOINT {savepoint}")
+                    # The row this one replaces: a replay database seeded
+                    # twice keeps the old row otherwise, and the enrollment's
+                    # unique key is the pair, not the id.
+                    try:
+                        if table == "enrollments":
+                            cur.execute(
+                                "DELETE FROM enrollments "
+                                "WHERE user_id = %s AND course_id = %s AND role = %s",
+                                (params[1], params[2], params[3]),
+                            )
+                        elif table == "folders":
+                            # Only the row this one replaces. The root
+                            # folder of a context is unique, but that is a
+                            # property of the seed (the child folders carry
+                            # their parent), and deleting the whole context
+                            # would take the root folder with them.
+                            cur.execute(
+                                "DELETE FROM folders WHERE id = %s",
+                                (params[0],),
+                            )
+                        else:
+                            cur.execute(f"DELETE FROM {table} WHERE id = %s", (params[0],))
+                    except Exception:  # noqa: BLE001 - the row stays
+                        # Something else points at the row (an enrollment term
+                        # at the account, a course at the account). The insert
+                        # below then keeps what is already there.
+                        cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                        cur.execute(f"SAVEPOINT {savepoint}")
                     cur.execute(sql, params)
+                    cur.execute(f"RELEASE SAVEPOINT {savepoint}")
                     ok += 1
                 except Exception as exc:  # noqa: BLE001 - report and continue
+                    cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
                     failed.append(f"{table}: {exc}")
         conn.commit()
 
@@ -203,5 +419,17 @@ def seed() -> int:
     return 0 if not failed else 1
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Seed the replay database.")
+    parser.add_argument(
+        "--profile",
+        default=PROFILE_DEFAULT,
+        choices=list(SEED_PROFILES),
+        help="the seed profile (default: the shared seed every replay uses)",
+    )
+    args = parser.parse_args(argv)
+    return seed(args.profile)
+
+
 if __name__ == "__main__":
-    raise SystemExit(seed())
+    raise SystemExit(main())

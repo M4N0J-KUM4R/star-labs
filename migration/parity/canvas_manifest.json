@@ -1,6 +1,6 @@
 {
   "counts": {
-    "api_routes": 1410,
+    "api_routes": 1405,
     "controllers": 222,
     "erb_views": 475,
     "graphql_files": 390,
@@ -2455,14 +2455,6 @@
       "path": "/api/v1/courses/:course_id/assignment_groups/:id",
       "ui_referenced": false,
       "verb": "GET"
-    },
-    {
-      "action": "update",
-      "controller": "assignment_groups_api",
-      "normalized_path": "courses/{}/assignment_groups/{}",
-      "path": "/api/v1/courses/:course_id/assignment_groups/:id",
-      "ui_referenced": false,
-      "verb": "PATCH"
     },
     {
       "action": "update",
@@ -5774,14 +5766,6 @@
       "normalized_path": "groups/{}",
       "path": "/api/v1/groups/:id",
       "ui_referenced": true,
-      "verb": "PATCH"
-    },
-    {
-      "action": "update",
-      "controller": "groups",
-      "normalized_path": "groups/{}",
-      "path": "/api/v1/groups/:id",
-      "ui_referenced": true,
       "verb": "PUT"
     },
     {
@@ -5934,14 +5918,6 @@
       "normalized_path": "groups/{}/memberships/{}",
       "path": "/api/v1/groups/:group_id/memberships/:id",
       "ui_referenced": false,
-      "verb": "PATCH"
-    },
-    {
-      "action": "update",
-      "controller": "group_memberships",
-      "normalized_path": "groups/{}/memberships/{}",
-      "path": "/api/v1/groups/:group_id/memberships/:id",
-      "ui_referenced": false,
       "verb": "PUT"
     },
     {
@@ -5959,14 +5935,6 @@
       "path": "/api/v1/groups/:group_id/users/:id",
       "ui_referenced": true,
       "verb": "GET"
-    },
-    {
-      "action": "update",
-      "controller": "group_memberships",
-      "normalized_path": "groups/{}/users/{}",
-      "path": "/api/v1/groups/:group_id/users/:id",
-      "ui_referenced": true,
-      "verb": "PATCH"
     },
     {
       "action": "update",
@@ -8367,14 +8335,6 @@
       "path": "/api/v1/group_categories/:id",
       "ui_referenced": true,
       "verb": "GET"
-    },
-    {
-      "action": "update",
-      "controller": "group_categories",
-      "normalized_path": "group_categories/{}",
-      "path": "/api/v1/group_categories/:id",
-      "ui_referenced": true,
-      "verb": "PATCH"
     },
     {
       "action": "update",

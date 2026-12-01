@@ -3,8 +3,9 @@
 //! Exposes `pub fn router() -> axum::Router<AppState>`.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{OriginalUri, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    response::{IntoResponse, Response},
     routing::{delete, get, put},
     Json, Router,
 };
@@ -148,6 +149,61 @@ pub struct PaginatedAccountCourses {
     pub page: i64,
     pub per_page: i64,
     pub total: i64,
+}
+
+/// Canvas' default page size for an API list (`PER_PAGE`, `lib/api.rb:23`).
+const CANVAS_PER_PAGE: i64 = 10;
+
+/// Canvas' maximum page size (`MAX_PER_PAGE`, `lib/api.rb:23`).
+const CANVAS_MAX_PER_PAGE: i64 = 100;
+
+/// The `Link` header Canvas answers the account course list with.
+///
+/// Canvas builds it in `Api.build_links_hash` and `Api.build_links_from_hash`
+/// (`canvas-src/lib/api.rb:497-544`): the request's own URL, and the
+/// relations in the order `current`, `next`, `prev`, `first`, `last` — but
+/// only the ones the collection actually has.
+///
+/// The port answers with root-relative links (see below).
+///
+/// The recorded answer for this route carries `current`, `next` and `first`,
+/// and no `last` one
+/// (`migration/rust/app-cases/http/accounts-get-accounts-courses.toml`), so
+/// the port answers those three. `next` and `prev` come from the number of
+/// rows behind the page, which the generic paginator in `star-canvas-response`
+/// does not have, so this route owns its header.
+///
+/// The request's own query parameters are not carried over: the only ones
+/// this route understands are `page` and `per_page`, and echoing the rest
+/// would reflect credentials (`access_token`) into the header.
+fn account_course_link_header(original_uri: &Uri, page: i64, per_page: i64, total: i64) -> String {
+    // The links are root-relative: the path the request came in on, with the
+    // pagination parameters. An absolute URL would have to name a scheme and
+    // an origin, and the only origin available here is the one the caller
+    // sent in the `Host` header -- advertising that would let a caller point
+    // the links at an arbitrary origin and would downgrade an HTTPS request
+    // to `http`. The parity check reduces the header to the relations and the
+    // pagination parameters (`migration/tools/parity/equivalence_check.py:104-117`),
+    // so the origin is not part of the contract.
+    let path = original_uri.path();
+
+    let link = |relation: &str, page: i64| {
+        format!("<{path}?page={page}&per_page={per_page}>; rel=\"{relation}\"")
+    };
+
+    // The page arithmetic is saturating: `page` comes from the request, so
+    // an absurd value must not overflow the count or the neighbour links.
+    // `page` and `per_page` are positive and `total` is a row count, so the
+    // product cannot overflow.
+    let mut links = vec![link("current", page)];
+    if page.saturating_mul(per_page) < total {
+        links.push(link("next", page.saturating_add(1)));
+    }
+    if page > 1 {
+        links.push(link("prev", page.saturating_sub(1)));
+    }
+    links.push(link("first", 1));
+    links.join(",")
 }
 
 // --------------------------------------------------------------------------
@@ -1427,10 +1483,19 @@ async fn remove_account_users(
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
-    // Canvas: @account.grants_right?(@current_user, :manage_users_in_bulk)
-    if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
+    // Canvas: `@account.grants_right?(@current_user, :manage_users_in_bulk)`
+    // (`app/controllers/accounts_controller.rb:1885`). The permission is
+    // gated on the root account's `horizon_bulk_api_permission` feature
+    // (`config/initializers/permissions_registry.rb`), which is off by
+    // default — so the request is refused, and "is the caller an admin of
+    // this account" is not the question Canvas asks.
+    star_permissions::check::require(
+        &state.db,
+        auth.id,
+        &star_permissions::PermissionContext::Account { account_id },
+        "manage_users_in_bulk",
+    )
+    .await?;
 
     let user_ids = parse_user_id_list(&params);
     if user_ids.len() > MAX_USERS_PER_BULK_UPDATE {
@@ -1472,9 +1537,16 @@ async fn bulk_update_account_users(
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
-    if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
+    // Canvas: `@account.grants_right?(@current_user, :manage_users_in_bulk)`
+    // (`app/controllers/accounts_controller.rb:1920`) — the same permission
+    // as the sibling delete, and the same feature gate.
+    star_permissions::check::require(
+        &state.db,
+        auth.id,
+        &star_permissions::PermissionContext::Account { account_id },
+        "manage_users_in_bulk",
+    )
+    .await?;
 
     let user_ids = parse_user_id_list(&params);
     if user_ids.len() > MAX_USERS_PER_BULK_UPDATE {
@@ -1689,6 +1761,18 @@ async fn accessibility_issue_summary(
         return Err(ApiError::Forbidden);
     }
     if !is_admin(&auth) && !has_account_admin_right(&state.db, auth.id, account_id).await? {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Not authorized to view accessibility data" })),
+        ));
+    }
+    // Canvas refuses the summary — 401 with the error body, even for an
+    // account admin — unless `Account#a11y_checker_account_statistics?`
+    // holds (`app/models/account.rb`): the site-admin feature plus one of
+    // the account a11y features, all default-off. The port has no Site Admin
+    // account, so the account's own `a11y_checker` flag decides, and a
+    // default account answers 401 — the recorded corpus's answer.
+    if !star_features::account_feature_enabled(&state.db, account_id, "a11y_checker").await? {
         return Ok((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "Not authorized to view accessibility data" })),
@@ -2106,19 +2190,48 @@ async fn create_sub_account(
     Ok((StatusCode::CREATED, Json(account.into())))
 }
 
-/// GET /accounts/{id}/courses — list all courses under this account tree (admin only).
+/// GET /accounts/{id}/courses — list all courses under this account tree.
 /// Iterates all sub-accounts up to MAX_ACCOUNT_TREE_DEPTH.
+///
+/// Canvas gates this on the account's `:read_course_list` right
+/// (`authorized_action(@account, @current_user, :read_course_list)`,
+/// `canvas-src/app/controllers/accounts_controller.rb:806`), so the caller is
+/// authorized by the account permission, not by the global admin role on the
+/// user row. The shared permission layer resolves that right the way Canvas
+/// does: an account admin holds it by default, an account membership holds it
+/// only when a role override grants it, and a role override that disables it
+/// takes it away again
+/// (`star_permissions/src/registry.rs` — `read_course_list`).
 async fn list_account_courses(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
+    OriginalUri(original_uri): OriginalUri,
     auth: AuthUser,
     Query(pag): Query<Pagination>,
-) -> Result<Json<PaginatedAccountCourses>, ApiError> {
-    if !is_admin(&auth) {
-        return Err(ApiError::Forbidden);
-    }
+) -> Result<Response, ApiError> {
+    // Canvas: `@account.grants_right?(@current_user, :read_course_list)`
+    // (`app/controllers/accounts_controller.rb:806`). The permission is
+    // resolved by the shared layer so a configured role override is honoured.
+    star_permissions::check::require(
+        &state.db,
+        auth.id,
+        &star_permissions::PermissionContext::Account { account_id },
+        "read_course_list",
+    )
+    .await?;
 
-    let (page, per_page, offset) = pag.resolve();
+    // Canvas pages this collection at ten records by default (`PER_PAGE`,
+    // `lib/api.rb:23`), capped at a hundred (`MAX_PER_PAGE`, `lib/api.rb:23`).
+    // The route keeps its own page size; the shared `Pagination` default of
+    // fifty belongs to the other routes.
+    let page = pag.page.unwrap_or(1).max(1);
+    let per_page = pag
+        .per_page
+        .unwrap_or(CANVAS_PER_PAGE)
+        .clamp(1, CANVAS_MAX_PER_PAGE);
+    // `page` is the caller's number, so the offset is saturating: an absurd
+    // page must not overflow into a negative offset.
+    let offset = (page - 1).saturating_mul(per_page);
 
     // Collect all account IDs in this account tree (BFS, depth-guarded)
     let mut account_ids = vec![account_id];
@@ -2153,6 +2266,7 @@ async fn list_account_courses(
         .map(|id| id.to_string())
         .collect::<Vec<_>>()
         .join(", ");
+
     let (total,): (i64,) = sqlx::query_as(&format!(
         r#"SELECT COUNT(*) FROM courses WHERE account_id IN ({placeholders})"#
     ))
@@ -2173,12 +2287,19 @@ async fn list_account_courses(
     .await
     .map_err(ApiError::from)?;
 
-    Ok(Json(PaginatedAccountCourses {
+    let link = account_course_link_header(&original_uri, page, per_page, total);
+
+    let mut response = Json(PaginatedAccountCourses {
         data: courses,
         page,
         per_page,
         total,
-    }))
+    })
+    .into_response();
+    if let Ok(value) = HeaderValue::from_str(&link) {
+        response.headers_mut().insert(header::LINK, value);
+    }
+    Ok(response)
 }
 
 /// GET /accounts/{id}/users — list account admins (admin only).

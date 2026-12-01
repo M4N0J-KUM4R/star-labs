@@ -42,7 +42,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let state = AppState {
         db: pool.clone(),
@@ -144,6 +146,29 @@ async fn seed_submission(pool: &PgPool, assignment_id: i64, user_id: i64) -> i64
     .expect("seed submission")
 }
 
+/// A dedicated account for the ordinary account admin (issue #75: never the
+/// shared root account). The clear-unread gate checks `manage_students` on
+/// the site admin account, so a membership of *this* account must not pass.
+async fn seed_account(pool: &PgPool, name: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO accounts (name) VALUES ($1) RETURNING id")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("seed account")
+}
+
+/// Grant an ordinary account admin membership: an `account_users` row on
+/// the dedicated account, with `users.role` left a non-admin role — the
+/// port's site-admin marker.
+async fn grant_account_admin(pool: &PgPool, account_id: i64, user_id: i64) {
+    sqlx::query("INSERT INTO account_users (account_id, user_id, role) VALUES ($1, $2, 'admin')")
+        .bind(account_id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .expect("grant account admin");
+}
+
 fn auth(user_id: i64, role: &str) -> String {
     let token = star_auth::create_token(user_id, role, "test-jwt-secret").expect("mint token");
     format!("Bearer {token}")
@@ -201,6 +226,11 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
         .await;
     let _ = sqlx::query("DELETE FROM users WHERE email LIKE $1")
         .bind(format!("{prefix}%@test.local"))
+        .execute(pool)
+        .await;
+    // The dedicated account goes last: `account_users` rows cascade on it.
+    let _ = sqlx::query("DELETE FROM accounts WHERE name LIKE $1")
+        .bind(format!("{prefix}%"))
         .execute(pool)
         .await;
 }
@@ -516,6 +546,117 @@ async fn clearing_the_unread_state_is_site_admin_only() {
     cleanup(&pool, &prefix).await;
 }
 
+/// The section spelling resolves its context before the right — Canvas's
+/// `get_course_from_section` runs as a before_action
+/// (`application_controller.rb:3103-3108`), so an unknown section is a 404
+/// even for a caller who could never act — then gates on
+/// `authorized_action(Account.site_admin, @current_user, :manage_students)`
+/// (`submissions_api_controller.rb:1520`) through the shared evaluator, so
+/// an ordinary account admin is denied like a teacher, and `User.find`
+/// (`submissions_api_controller.rb:1523`) answers 404 for a missing target
+/// user after the right. Denials write nothing.
+#[tokio::test]
+async fn section_clear_unread_resolves_the_context_first_and_keeps_the_site_admin_gate() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
+    // The ordinary account admin: a real account_users membership of a
+    // dedicated account, `users.role` not the port's site-admin marker.
+    let account_admin = seed_user(&pool, &prefix, "AcctAdmin", "user").await;
+    let account = seed_account(&pool, &format!("{prefix}-GateAccount")).await;
+    grant_account_admin(&pool, account, account_admin).await;
+
+    let course = seed_course(&pool, &prefix, "Course").await;
+    let section = seed_section(&pool, course, "Section").await;
+    let assignment = seed_assignment(&pool, course, "Homework").await;
+    let submission = seed_submission(&pool, assignment, student).await;
+
+    // An unknown section is a 404 *before* the right, for the teacher and
+    // the account admin alike: the context resolution runs first.
+    let resp = server
+        .put(&format!(
+            "/sections/999999999/submissions/{student}/clear_unread"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+    let resp = server
+        .put(&format!(
+            "/sections/999999999/submissions/{student}/clear_unread"
+        ))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(account_admin, "user"),
+        )
+        .await;
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+
+    // An ordinary account admin does not hold manage_students on the site
+    // admin account: 403, and the denial leaves the unread state untouched.
+    let resp = server
+        .put(&format!(
+            "/sections/{section}/submissions/{student}/clear_unread"
+        ))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(account_admin, "user"),
+        )
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1")
+            .bind(submission)
+            .fetch_one(&pool)
+            .await
+            .expect("count read markers");
+    assert_eq!(count, 0, "the denial writes no marker");
+
+    // A missing target user is a 404 *after* the right
+    // (`User.find(user_id)`): nothing written.
+    let resp = server
+        .put(&format!(
+            "/sections/{section}/submissions/999999999/clear_unread"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
+        .await;
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM submission_reads WHERE submission_id = $1")
+            .bind(submission)
+            .fetch_one(&pool)
+            .await
+            .expect("count read markers");
+    assert_eq!(count, 0, "the missing-user answer writes no marker");
+
+    // The site admin's success marks the target student's submission read.
+    let resp = server
+        .put(&format!(
+            "/sections/{section}/submissions/{student}/clear_unread"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
+        .await;
+    assert_eq!(resp.status_code(), 204, "body: {}", resp.text());
+    let (read_state, source, marker_user): (String, String, i64) = sqlx::query_as(
+        "SELECT read_state, source, user_id FROM submission_reads WHERE submission_id = $1",
+    )
+    .bind(submission)
+    .fetch_one(&pool)
+    .await
+    .expect("read marker exists");
+    assert_eq!(read_state, "read");
+    assert_eq!(source, "clear_unread");
+    assert_eq!(
+        marker_user, student,
+        "the marker belongs to the target user"
+    );
+
+    cleanup(&pool, &prefix).await;
+}
+
 #[tokio::test]
 async fn the_section_student_views_are_scoped_to_the_section() {
     let Some((server, pool, prefix)) = setup().await else {
@@ -533,9 +674,27 @@ async fn the_section_student_views_are_scoped_to_the_section() {
     let assignment = seed_assignment(&pool, course, "Homework").await;
     seed_submission(&pool, assignment, student).await;
 
-    // The submissions of the section.
+    // Without `student_ids`, Canvas falls back to the caller's own id
+    // (`app/controllers/submissions_api_controller.rb:389`) and a caller who
+    // may view all grades is refused when that id is not one of the visible
+    // students (line 400). The recorded corpus answers exactly this:
+    // `GET /api/v1/sections/3/students/submissions` → 403
+    // `{"status":"unauthorized","errors":[{"message":"user not authorized to
+    // perform that action"}]}`.
     let resp = server
         .get(&format!("/sections/{section}/students/submissions"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    let denied: Value = resp.json();
+    assert_eq!(denied["status"], "unauthorized", "{denied}");
+
+    // With the student named, the teacher sees the submissions of that
+    // student, scoped to the section.
+    let resp = server
+        .get(&format!(
+            "/sections/{section}/students/submissions?student_ids[]={student}"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
@@ -545,6 +704,7 @@ async fn the_section_student_views_are_scoped_to_the_section() {
         list.iter().all(|item| item["user_id"] == student),
         "{list:?}"
     );
+    assert!(!list.is_empty(), "the seeded submission is listed");
 
     // The summary of the assignment.
     let resp = server

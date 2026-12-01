@@ -3,3 +3,7 @@ __pycache__/
 
 # Canvas LMS upstream reference clone
 canvas-lms/
+
+# macOS
+.DS_Store
+*.deb

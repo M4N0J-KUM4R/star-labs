@@ -58,14 +58,14 @@ use axum::{
     extract::{Path, Query, RawQuery, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use star_auth::AuthUser;
-use star_common::{ApiError, AppState};
+use star_common::{ApiError, ApiJson, AppState};
 
 use std::collections::HashMap;
 
@@ -167,7 +167,7 @@ pub struct UpdateTopic {
 }
 
 /// Request body for creating a discussion entry.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct CreateEntry {
     pub message: String,
     pub parent_id: Option<i64>,
@@ -180,7 +180,7 @@ pub struct UpdateEntry {
 }
 
 /// Request body for replying to a discussion entry.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct CreateReply {
     pub message: String,
 }
@@ -526,7 +526,7 @@ async fn create_entry(
     State(state): State<AppState>,
     Path((course_id, topic_id)): Path<(i64, i64)>,
     auth: AuthUser,
-    Json(payload): Json<CreateEntry>,
+    ApiJson(payload): ApiJson<CreateEntry>,
 ) -> Result<(StatusCode, Json<DiscussionEntry>), ApiError> {
     // Verify topic exists and user is enrolled.
     let topic: Option<(i64,)> = sqlx::query_as(
@@ -798,16 +798,14 @@ async fn add_reply(
     State(state): State<AppState>,
     Path((course_id, topic_id, entry_id)): Path<(i64, i64, i64)>,
     auth: AuthUser,
-    Json(payload): Json<CreateReply>,
+    ApiJson(payload): ApiJson<CreateReply>,
 ) -> Result<(StatusCode, Json<DiscussionEntry>), ApiError> {
     ensure_topic_in_course(&state.db, course_id, topic_id).await?;
 
-    if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
-
     // Canvas `all_entries(@topic).find(params[:entry_id])` -> 404 when the
-    // parent is missing, deleted, or belongs to another topic.
+    // parent is missing, deleted, or belongs to another topic. The lookup
+    // runs before the permission check
+    // (app/controllers/discussion_topics_api_controller.rb:792).
     let parent: Option<(i64,)> = sqlx::query_as(
         "SELECT topic_id FROM discussion_entries WHERE id = $1 AND workflow_state <> 'deleted'",
     )
@@ -817,6 +815,10 @@ async fn add_reply(
     let (parent_topic_id,) = parent.ok_or(ApiError::NotFound)?;
     if parent_topic_id != topic_id {
         return Err(ApiError::NotFound);
+    }
+
+    if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
+        return Err(ApiError::Forbidden);
     }
 
     if payload.message.trim().is_empty() {
@@ -1071,6 +1073,19 @@ async fn mark_entry_unread(
 /// Canvas coerces a missing `rating` via `params[:rating].to_i`, so an absent
 /// argument behaves like `rating=0`; anything outside 0/1 is a 400 with
 /// `{"message":"Invalid rating given"}`.
+///
+/// The topic must allow rating at all: Canvas' `:rate` right resolves
+/// through the topic's `allow_rating` toggle (default false), and the
+/// recorded corpus's topic answers 403 with Canvas' unauthorized body.
+async fn topic_allows_rating(pool: &PgPool, topic_id: i64) -> Result<bool, ApiError> {
+    let allow: Option<(bool,)> =
+        sqlx::query_as("SELECT allow_rating FROM discussion_topics WHERE id = $1")
+            .bind(topic_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(allow.is_some_and(|(allow,)| allow))
+}
+
 #[allow(clippy::result_large_err)]
 async fn rate_entry(
     State(state): State<AppState>,
@@ -1101,6 +1116,16 @@ async fn rate_entry(
             Json(serde_json::json!({ "message": "Invalid rating given" })),
         )
             .into_response());
+    }
+
+    // Canvas `authorized_action(@entry, user, :rate)`
+    // (`discussion_topics_api_controller.rb:1067`) — the topic's
+    // `allow_rating` toggle decides, and it defaults to false.
+    if !topic_allows_rating(&state.db, topic_id)
+        .await
+        .map_err(|e| e.into_response())?
+    {
+        return Err(ApiError::Forbidden.into_response());
     }
 
     sqlx::query(
@@ -2298,7 +2323,7 @@ async fn group_create_entry(
     State(state): State<AppState>,
     Path((group_id, topic_id)): Path<(i64, i64)>,
     auth: AuthUser,
-    Json(payload): Json<CreateEntry>,
+    ApiJson(payload): ApiJson<CreateEntry>,
 ) -> Result<(StatusCode, Json<DiscussionEntry>), ApiError> {
     let ctx = TopicContext::Group(group_id);
     ensure_ctx_topic(&state.db, ctx, topic_id).await?;
@@ -2486,13 +2511,12 @@ async fn group_add_reply(
     State(state): State<AppState>,
     Path((group_id, topic_id, entry_id)): Path<(i64, i64, i64)>,
     auth: AuthUser,
-    Json(payload): Json<CreateReply>,
+    ApiJson(payload): ApiJson<CreateReply>,
 ) -> Result<(StatusCode, Json<DiscussionEntry>), ApiError> {
     let ctx = TopicContext::Group(group_id);
     ensure_ctx_topic(&state.db, ctx, topic_id).await?;
-    if !check_ctx_read_access(&state.db, ctx, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
+    // The parent entry is looked up before the permission check, like Canvas
+    // (app/controllers/discussion_topics_api_controller.rb:792).
     let parent: Option<(i64,)> = sqlx::query_as(
         "SELECT topic_id FROM discussion_entries WHERE id = $1 AND workflow_state <> 'deleted'",
     )
@@ -2502,6 +2526,9 @@ async fn group_add_reply(
     let (parent_topic_id,) = parent.ok_or(ApiError::NotFound)?;
     if parent_topic_id != topic_id {
         return Err(ApiError::NotFound);
+    }
+    if !check_ctx_read_access(&state.db, ctx, &auth).await? {
+        return Err(ApiError::Forbidden);
     }
     if payload.message.trim().is_empty() {
         return Err(ApiError::Validation("message cannot be empty".into()));
@@ -2559,6 +2586,15 @@ async fn group_rate_entry(
             Json(serde_json::json!({ "message": "Invalid rating given" })),
         )
             .into_response());
+    }
+
+    // Same `:rate` right as the course route: the topic's `allow_rating`
+    // toggle decides, and it defaults to false.
+    if !topic_allows_rating(&state.db, topic_id)
+        .await
+        .map_err(|e| e.into_response())?
+    {
+        return Err(ApiError::Forbidden.into_response());
     }
 
     sqlx::query(
@@ -3097,10 +3133,19 @@ async fn course_disable_summary(
     Path((course_id, topic_id)): Path<(i64, i64)>,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
+    // Canvas `disable_summary` (`discussion_topics_api_controller.rb:258`)
+    // resolves the topic first (`get_topic`, 404), then asks
+    // `user_can_summarize?` — the course's `discussion_summary` feature AND
+    // an instructor. The feature is `root_opt_in` and off by default, so a
+    // course without it answers 403 for everyone, instructor included,
+    // which is the answer the recorded corpus carries.
+    ensure_course_topic(&state.db, course_id, topic_id).await?;
+    if !star_features::course_feature_enabled(&state.db, course_id, "discussion_summary").await? {
+        return Err(ApiError::Forbidden);
+    }
     if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    ensure_course_topic(&state.db, course_id, topic_id).await?;
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -3257,6 +3302,17 @@ async fn check_ctx_insight_access(
     auth: &AuthUser,
 ) -> Result<(), ApiError> {
     ensure_ctx_topic(&state.db, ctx, topic_id).await?;
+    // Canvas `user_can_access_insights?` (`app/models/discussion_topic.rb:1571`)
+    // asks the course's `discussion_insights` feature first: a course
+    // without the feature (the `hidden` default — the recorded corpus's
+    // course) answers 403 for everyone, instructor included.
+    if let TopicContext::Course(course_id) = ctx {
+        if !star_features::course_feature_enabled(&state.db, course_id, "discussion_insights")
+            .await?
+        {
+            return Err(ApiError::Forbidden);
+        }
+    }
     if !check_ctx_read_access(&state.db, ctx, auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -4061,24 +4117,17 @@ async fn group_messageable_users(
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/courses/{courseId}/discussion_topics", post(create_topic))
-        .route("/courses/{courseId}/discussion_topics", get(list_topics))
-        .route("/courses/{courseId}/discussion_topics/{id}", get(get_topic))
         .route(
-            "/courses/{courseId}/discussion_topics/{id}",
-            put(update_topic),
+            "/courses/{courseId}/discussion_topics",
+            post(create_topic).get(list_topics),
         )
         .route(
             "/courses/{courseId}/discussion_topics/{id}",
-            delete(delete_topic),
+            get(get_topic).put(update_topic).delete(delete_topic),
         )
         .route(
             "/courses/{courseId}/discussion_topics/{topicId}/entries",
-            post(create_entry),
-        )
-        .route(
-            "/courses/{courseId}/discussion_topics/{topicId}/entries",
-            get(list_entries),
+            post(create_entry).get(list_entries),
         )
         .route(
             "/courses/{courseId}/discussion_topics/{topicId}/entries/{entryId}",
@@ -4086,7 +4135,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/courses/{courseId}/discussion_topics/{topicId}/entries/{entryId}/replies",
-            post(add_reply),
+            post(add_reply).get(course_list_replies),
         )
         .route(
             "/courses/{courseId}/discussion_topics/{topicId}/read",
@@ -4106,19 +4155,11 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/courses/{courseId}/discussion_topics/{topicId}/summaries",
-            get(find_course_summary),
-        )
-        .route(
-            "/courses/{courseId}/discussion_topics/{topicId}/summaries",
-            post(find_or_create_course_summary),
+            get(find_course_summary).post(find_or_create_course_summary),
         )
         .route(
             "/groups/{groupId}/discussion_topics/{topicId}/summaries",
-            get(find_group_summary),
-        )
-        .route(
-            "/groups/{groupId}/discussion_topics/{topicId}/summaries",
-            post(find_or_create_group_summary),
+            get(find_group_summary).post(find_or_create_group_summary),
         )
         .route(
             "/courses/{courseId}/discussion_topics/update_discussion_types",
@@ -4129,9 +4170,12 @@ pub fn router() -> Router<AppState> {
             put(migrate_disallow),
         )
         // Group-context topics and entries (Canvas group discussion parity).
+        // Canvas `show` / `:update` / `:destroy` share one path.
         .route(
             "/groups/{groupId}/discussion_topics/{topicId}",
-            get(group_show_topic),
+            get(group_show_topic)
+                .put(group_update_topic)
+                .delete(group_delete_topic),
         )
         .route(
             "/groups/{groupId}/discussion_topics/{topicId}/entries",
@@ -4160,10 +4204,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/groups/{groupId}/discussion_topics/{topicId}/subscribed",
             put(group_subscribe_topic).delete(group_unsubscribe_topic),
-        )
-        .route(
-            "/courses/{courseId}/discussion_topics/{topicId}/entries/{entryId}/replies",
-            get(course_list_replies),
         )
         // read_all variants (context-level and topic-level).
         .route(
@@ -4271,10 +4311,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/groups/{groupId}/discussion_topics",
             get(group_list_topics).post(group_create_topic),
-        )
-        .route(
-            "/groups/{groupId}/discussion_topics/{topicId}",
-            put(group_update_topic).delete(group_delete_topic),
         )
         // Reorder pinned topics (Canvas discussion_topics#reorder).
         .route(

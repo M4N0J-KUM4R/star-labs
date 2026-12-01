@@ -42,7 +42,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let tables: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM information_schema.tables \
@@ -831,6 +833,7 @@ async fn a_scoring_range_the_request_does_not_mention_is_destroyed() {
     let rule: Value = resp.json();
     let rule_id = rule["id"].as_i64().expect("the rule id");
     let ranges = rule["scoring_ranges"].as_array().expect("the ranges");
+    assert_eq!(ranges.len(), 2, "body: {rule}");
     assert_eq!(ranges.len(), 2, "rule: {rule}");
     let second_range_id = ranges[1]["id"].as_i64().expect("the range id");
 

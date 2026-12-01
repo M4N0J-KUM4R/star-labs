@@ -119,7 +119,12 @@ def main() -> int:
                 p = p[len("/api/v1"):]
             for c in port.get(normalise(p), set()):
                 votes[c] += 1
-        crate = votes.most_common(1)[0][0] if votes else "?"
+        # The tie is broken by the crate name, not by the order the set
+        # happened to iterate in: a set of strings iterates in the process'
+        # hash order, so `most_common` alone wrote a different crate into the
+        # brief from one run to the next and the committed brief was
+        # arbitrary.
+        crate = min(votes.items(), key=lambda kv: (-kv[1], kv[0]))[0] if votes else "?"
         src = f"app/controllers/{family.replace('/', '/')}_controller.rb"
 
         L: list[str] = []

@@ -32,7 +32,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let state = AppState {
         db: pool.clone(),
@@ -349,6 +351,182 @@ async fn assignment_groups_connection_paginates() {
     assert_eq!(e2.len(), 1, "{page2}");
     assert_eq!(conn2["pageInfo"]["hasNextPage"], false, "{page2}");
     assert_eq!(e2[0]["node"]["id"], ids[2].to_string(), "{page2}");
+
+    cleanup(&pool, &prefix).await;
+}
+
+// ---------------------------------------------------------------------------
+// The checked-in Canvas frontend operation, verbatim
+// ---------------------------------------------------------------------------
+//
+// `GetAssignmentGroupsQuery` — the assignment-group picker of the module
+// builder (context_modules_v2):
+//   ui/features/context_modules_v2/react/hooks/queries/useAssignmentGroups.ts
+//     -> `ASSIGNMENT_GROUPS_QUERY`, sent by `getAssignmentGroups()`
+//
+// Canvas resolves the aliased node through
+// `Query.legacyNode` -> `GraphQLNodeLoader.load`
+// (app/graphql/types/query_type.rb#legacy_node ->
+// app/graphql/graphql_node_loader.rb:33-34), which applies
+// `make_permission_check(ctx, :read)`
+// (app/graphql/graphql_node_loader.rb:356-360):
+//
+//   o&.grants_any_right?(current_user, session, :read) ? o : nil
+//
+// So a caller without read permission on the course gets a **null** node —
+// not an error, not a partial answer. `Query.node` (the modern relay id)
+// shares that loader (app/graphql/canvas_schema.rb:55-58).
+//
+// The query text below is the frontend's, unmodified.
+
+const FRONTEND_ASSIGNMENT_GROUPS_QUERY: &str = r#"
+        query GetAssignmentGroupsQuery($courseId: ID!) {
+          course: legacyNode(_id: $courseId, type: Course) {
+            ... on Course {
+              assignmentGroupsConnection(first: 100) {
+                edges {
+                  cursor
+                  node {
+                    _id
+                    id
+                    name
+                    state
+                  }
+                }
+              }
+            }
+          }
+        }
+"#;
+
+/// The frontend operation, answered for an enrolled actor and refused for
+/// an unrelated one.
+///
+/// Allowed: a teacher enrolled in the course gets the course and its
+/// assignment groups (Canvas' `assignment_groups_connection` filters
+/// `workflow_state == "available"`, app/graphql/types/course_type.rb:164-172).
+///
+/// Denied: an actor enrolled only in a *different* course gets `null` for
+/// the aliased node — no error, no course, no groups of the other tenant.
+#[tokio::test]
+async fn frontend_assignment_groups_query_is_null_for_unrelated_actor() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let outsider = seed_user(&pool, &prefix, "Outsider", "student").await;
+    let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
+
+    // The course the operation is pointed at, and an unrelated one that the
+    // outsider *is* enrolled in — the tenant boundary the test probes.
+    let course = seed_course(&pool, &prefix, "FrontendCourse").await;
+    let other_course = seed_course(&pool, &prefix, "OtherCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    seed_enrollment(&pool, outsider, other_course, "student").await;
+
+    let group = seed_group(&pool, course, "Essays", 1, 40.0).await;
+    seed_group(&pool, other_course, "ForeignGroup", 1, 0.0).await;
+
+    // --- allowed: an enrolled teacher ---
+    let body = gql_post(
+        &server,
+        &auth(teacher, "teacher"),
+        FRONTEND_ASSIGNMENT_GROUPS_QUERY,
+        json!({ "courseId": course.to_string(), "cursor": null }),
+    )
+    .await;
+
+    assert!(
+        body.get("errors").is_none(),
+        "enrolled teacher must not get errors: {body}"
+    );
+    let edges = body["data"]["course"]["assignmentGroupsConnection"]["edges"]
+        .as_array()
+        .expect("edges array");
+    assert_eq!(edges.len(), 1, "one group in the course: {body}");
+    let node = &edges[0]["node"];
+    assert_eq!(node["_id"], group.to_string(), "{body}");
+    assert_eq!(node["id"], group.to_string(), "{body}");
+    assert_eq!(node["name"], "Essays", "{body}");
+    assert_eq!(node["state"], "available", "{body}");
+    assert!(
+        edges[0]["cursor"].as_str().is_some_and(|c| !c.is_empty()),
+        "edge cursor must be present: {body}"
+    );
+
+    // --- allowed: an enrolled student (course read permission) ---
+    let body = gql_post(
+        &server,
+        &auth(student, "student"),
+        FRONTEND_ASSIGNMENT_GROUPS_QUERY,
+        json!({ "courseId": course.to_string(), "cursor": null }),
+    )
+    .await;
+    assert!(body.get("errors").is_none(), "enrolled student: {body}");
+    assert_eq!(
+        body["data"]["course"]["assignmentGroupsConnection"]["edges"]
+            .as_array()
+            .expect("edges array")
+            .len(),
+        1,
+        "enrolled student sees the course's groups: {body}"
+    );
+
+    // --- allowed: an admin (no enrollment needed) ---
+    let body = gql_post(
+        &server,
+        &auth(admin, "admin"),
+        FRONTEND_ASSIGNMENT_GROUPS_QUERY,
+        json!({ "courseId": course.to_string(), "cursor": null }),
+    )
+    .await;
+    assert!(body.get("errors").is_none(), "admin: {body}");
+    assert_eq!(
+        body["data"]["course"]["assignmentGroupsConnection"]["edges"]
+            .as_array()
+            .expect("edges array")
+            .len(),
+        1,
+        "admin sees the course's groups: {body}"
+    );
+
+    // --- denied: enrolled only in an unrelated course ---
+    let body = gql_post(
+        &server,
+        &auth(outsider, "student"),
+        FRONTEND_ASSIGNMENT_GROUPS_QUERY,
+        json!({ "courseId": course.to_string(), "cursor": null }),
+    )
+    .await;
+
+    // Canvas' shape for a permission miss is a null node, not an error.
+    assert!(
+        body.get("errors").is_none(),
+        "permission miss must not be a graphql error: {body}"
+    );
+    assert!(
+        body["data"]["course"].is_null(),
+        "unrelated actor must not resolve the course: {body}"
+    );
+
+    // No data of either tenant leaks into the answer.
+    let raw = serde_json::to_string(&body).expect("serialize body");
+    assert!(
+        !raw.contains("Essays"),
+        "foreign-tenant group leaked into the answer: {raw}"
+    );
+    assert!(
+        !raw.contains("ForeignGroup"),
+        "other tenant's group leaked into the answer: {raw}"
+    );
+    assert!(
+        !raw.contains(&group.to_string()),
+        "foreign-tenant group id leaked into the answer: {raw}"
+    );
 
     cleanup(&pool, &prefix).await;
 }

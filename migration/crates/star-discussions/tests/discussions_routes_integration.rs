@@ -53,7 +53,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let state = AppState {
         db: pool.clone(),
@@ -566,6 +568,14 @@ async fn view_and_entry_list_shapes() {
     seed_enrollment(&pool, teacher, course, "teacher").await;
     seed_enrollment(&pool, student, course, "student").await;
     let topic = seed_topic(&pool, &prefix, course, "ViewTopic", "threaded").await;
+    // Canvas' `:rate` right needs `allow_rating` on the topic (nil → false in
+    // `default_values`, app/models/discussion_topic.rb): this test exercises
+    // the rating mechanics, so the topic is one that allows rating.
+    sqlx::query("UPDATE discussion_topics SET allow_rating = TRUE WHERE id = $1")
+        .bind(topic)
+        .execute(&pool)
+        .await
+        .expect("allow rating");
 
     let top = seed_entry(&pool, topic, teacher, "top level").await;
     let reply = seed_entry(&pool, topic, student, "a reply").await;

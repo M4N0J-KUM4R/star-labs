@@ -64,7 +64,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let state = AppState {
         db: pool.clone(),
@@ -593,7 +595,7 @@ async fn create_course_via_account_alias_as_student_is_403() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn list_as_admin_sees_all_non_deleted_courses() {
+async fn list_as_enrolled_teacher_sees_only_their_non_deleted_courses() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -602,27 +604,24 @@ async fn list_as_admin_sees_all_non_deleted_courses() {
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
 
-    // Six live courses for this run (created through the API as the teacher,
-    // which also auto-enrolls the creator), plus one soft-deleted course.
-    // Six guarantees page 2 (per_page=2) is full regardless of what other
-    // suites leave in the shared database.
-    let list_account = seed_account(&pool, &prefix, "ListAccount").await;
+    // Seed six live enrollments plus one deleted course with an enrollment.
+    // Course-creation authorization is independent of listing visibility.
     for name in ["ListA", "ListB", "ListC", "ListD", "ListE", "ListF"] {
-        let resp = server
-            .post(&format!("/accounts/{list_account}/courses"))
-            .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-            .json(&json!({ "name": name, "course_code": format!("{prefix}-{name}") }))
-            .await;
-        assert_eq!(resp.status_code(), 201, "seed course: {}", resp.text());
+        let course = seed_course(&pool, &prefix, name).await;
+        seed_course_teacher(&pool, teacher, course).await;
     }
     let deleted_course = seed_course(&pool, &prefix, "ListDeleted").await;
+    seed_course_teacher(&pool, teacher, deleted_course).await;
     sqlx::query("UPDATE courses SET workflow_state = 'deleted' WHERE id = $1")
         .bind(deleted_course)
         .execute(&pool)
         .await
         .unwrap();
 
-    let body = list_courses(&server, &auth(admin, "admin"), "").await;
+    let unrelated_admin = list_courses(&server, &auth(admin, "admin"), "").await;
+    assert!(our_courses(&unrelated_admin, &prefix).is_empty());
+
+    let body = list_courses(&server, &auth(teacher, "teacher"), "").await;
     let all = body.as_array().expect(
         "Canvas renders the courses index as a bare array, not a {data, page, total} envelope",
     );
@@ -634,6 +633,15 @@ async fn list_as_admin_sees_all_non_deleted_courses() {
         6,
         "6 live courses, soft-deleted excluded: {ours:?}"
     );
+    let list_a = ours
+        .iter()
+        .find(|course| course["course_code"] == format!("{prefix}-ListA"))
+        .expect("ListA is visible to its teacher enrollment");
+    assert_eq!(list_a["enrollments"][0]["type"], "teacher");
+    assert_eq!(list_a["enrollments"][0]["role"], "TeacherEnrollment");
+    assert!(list_a.get("sis_course_id").is_some());
+    assert!(list_a.get("integration_id").is_some());
+    assert!(list_a.get("sis_import_id").is_none());
     assert!(
         ours.iter().all(|c| c["workflow_state"] != "deleted"),
         "soft-deleted course must not be listed"
@@ -644,7 +652,7 @@ async fn list_as_admin_sees_all_non_deleted_courses() {
     );
 
     // `page`/`per_page` still limit the rows; Canvas pages the array itself.
-    let page2 = list_courses(&server, &auth(admin, "admin"), "page=2&per_page=2").await;
+    let page2 = list_courses(&server, &auth(teacher, "teacher"), "page=2&per_page=2").await;
     assert_eq!(page2.as_array().expect("array").len(), 2);
 
     cleanup(&pool, &prefix).await;
@@ -661,11 +669,22 @@ async fn list_as_non_admin_sees_only_enrolled_courses() {
     let student = seed_user(&pool, &prefix, "Student", "student").await;
     let enrolled = seed_course(&pool, &prefix, "EnrolledIn").await;
     let not_enrolled = seed_course(&pool, &prefix, "NotEnrolledIn").await;
-    let _ = not_enrolled;
+    let unpublished = seed_course(&pool, &prefix, "UnpublishedIn").await;
+    sqlx::query("UPDATE courses SET workflow_state = 'unpublished' WHERE id = $1")
+        .bind(unpublished)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     sqlx::query("INSERT INTO enrollments (user_id, course_id, role) VALUES ($1, $2, 'student')")
         .bind(student)
         .bind(enrolled)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO enrollments (user_id, course_id, role) VALUES ($1, $2, 'student')")
+        .bind(student)
+        .bind(unpublished)
         .execute(&pool)
         .await
         .unwrap();
@@ -677,8 +696,30 @@ async fn list_as_non_admin_sees_only_enrolled_courses() {
     assert_eq!(
         body.as_array().expect("array").len(),
         1,
-        "a student with one enrollment gets one element"
+        "a student sees only available courses by default"
     );
+    assert_eq!(ours[0]["enrollments"][0]["type"], "student");
+    assert_eq!(ours[0]["enrollments"][0]["role"], "StudentEnrollment");
+    assert_eq!(ours[0]["id"], enrolled);
+    assert_ne!(ours[0]["id"], unpublished);
+    assert_ne!(ours[0]["id"], not_enrolled);
+
+    // Observer defaults follow the same available-only visibility rule.
+    let observer = seed_user(&pool, &prefix, "Observer", "observer").await;
+    for course in [enrolled, unpublished] {
+        sqlx::query(
+            "INSERT INTO enrollments (user_id, course_id, role) VALUES ($1, $2, 'observer')",
+        )
+        .bind(observer)
+        .bind(course)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let observer_body = list_courses(&server, &auth(observer, "observer"), "").await;
+    let observer_ours = our_courses(&observer_body, &prefix);
+    assert_eq!(observer_ours.len(), 1);
+    assert_eq!(observer_ours[0]["id"], enrolled);
 
     // A teacher who is not enrolled anywhere sees nothing (scoping is by
     // enrollment, not by global role).
@@ -691,7 +732,66 @@ async fn list_as_non_admin_sees_only_enrolled_courses() {
         "un-enrolled teacher sees no courses: {ours:?}"
     );
 
-    let _ = admin;
+    let admin_body = list_courses(&server, &auth(admin, "admin"), "").await;
+    assert_eq!(
+        our_courses(&admin_body, &prefix).len(),
+        0,
+        "site-wide admin with no enrollments does not get a global course dump"
+    );
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn course_list_emits_sis_fields_only_for_canvas_sis_permissions() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let account_admin = seed_user(&pool, &prefix, "SisAccountAdmin", "teacher").await;
+    let student = seed_user(&pool, &prefix, "SisStudent", "student").await;
+    let account = seed_account(&pool, &prefix, "SisRoot").await;
+    let course = seed_course(&pool, &prefix, "SisFields").await;
+    sqlx::query("UPDATE courses SET account_id = $1, root_account_id = $1 WHERE id = $2")
+        .bind(account)
+        .bind(course)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO account_users (account_id, user_id, role) VALUES ($1, $2, 'admin')")
+        .bind(account)
+        .bind(account_admin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_course_teacher(&pool, account_admin, course).await;
+    seed_enrollment(&pool, student, course, "student").await;
+    sqlx::query(
+        "UPDATE courses SET sis_source_id = 'SIS-COURSE', sis_batch_id = 42, integration_id = 'INT-COURSE' WHERE id = $1",
+    )
+    .bind(course)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let admin_body = list_courses(&server, &auth(account_admin, "teacher"), "").await;
+    let admin_course = our_courses(&admin_body, &prefix)
+        .into_iter()
+        .next()
+        .expect("root-account admin's enrolled course");
+    assert_eq!(admin_course["sis_course_id"], "SIS-COURSE");
+    assert_eq!(admin_course["sis_import_id"], 42);
+    assert_eq!(admin_course["integration_id"], "INT-COURSE");
+
+    let student_body = list_courses(&server, &auth(student, "student"), "").await;
+    let student_course = our_courses(&student_body, &prefix)
+        .into_iter()
+        .next()
+        .expect("student's enrolled course");
+    assert!(student_course.get("sis_course_id").is_none());
+    assert!(student_course.get("sis_import_id").is_none());
+    assert!(student_course.get("integration_id").is_none());
+
     cleanup(&pool, &prefix).await;
 }
 
@@ -1099,8 +1199,8 @@ async fn delete_course_by_admin_is_soft_delete() {
         .unwrap();
     assert_eq!(count.0, 2, "teacher + student enrollment survive");
 
-    // Deleted course disappears from the admin list.
-    let page = list_courses(&server, &auth(admin, "admin"), "").await;
+    // Deleted course disappears from the teacher's enrollment-backed list.
+    let page = list_courses(&server, &auth(teacher, "teacher"), "").await;
     let ours = our_courses(&page, &prefix);
     assert!(
         ours.iter().all(|c| c["id"] != course),
@@ -1863,7 +1963,7 @@ async fn full_lifecycle_create_update_enroll_unenroll_delete() {
         .await;
     assert_eq!(resp.status_code(), 204, "body: {}", resp.text());
 
-    let page = list_courses(&server, &auth(admin, "admin"), "").await;
+    let page = list_courses(&server, &auth(teacher, "teacher"), "").await;
     let ours = our_courses(&page, &prefix);
     assert!(
         ours.iter().all(|c| c["id"] != course_id),

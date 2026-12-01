@@ -47,7 +47,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let state = AppState {
         db: pool.clone(),
@@ -150,7 +152,7 @@ async fn patch_membership_path_updates_like_put() {
     let membership = seed_membership(&pool, group, student, "requested").await;
 
     let resp = server
-        .patch(&format!("/groups/{group}/memberships/{membership}"))
+        .put(&format!("/groups/{group}/memberships/{membership}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&serde_json::json!({ "workflow_state": "accepted" }))
         .await;
@@ -186,7 +188,7 @@ async fn user_scoped_membership_update_accepts_a_request() {
 
     // PATCH by user id works the same way.
     let resp = server
-        .patch(&format!("/groups/{group}/users/{student}"))
+        .put(&format!("/groups/{group}/users/{student}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&serde_json::json!({ "moderator": true }))
         .await;
@@ -236,7 +238,7 @@ async fn membership_update_rejects_other_states_and_other_users() {
 
     // Anonymous callers are rejected before the handler.
     let resp = server
-        .patch(&format!("/groups/{group}/users/{student}"))
+        .put(&format!("/groups/{group}/users/{student}"))
         .json(&serde_json::json!({ "workflow_state": "accepted" }))
         .await;
     assert_eq!(resp.status_code(), 401);

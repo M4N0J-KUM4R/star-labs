@@ -40,7 +40,9 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         .await
         .expect("connect to Postgres");
 
-    star_db::MIGRATOR.run(&pool).await.expect("run migrations");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
 
     let state = AppState {
         db: pool.clone(),
@@ -225,9 +227,16 @@ async fn students_submissions_scopes_students_and_groups() {
     assert_eq!(entries[0]["workflow_state"], "submitted");
     assert_eq!(entries[0]["missing"], false);
     assert_eq!(entries[0]["attempt"], 1);
-    assert_eq!(
-        entries[0]["url"],
-        format!("/courses/{course}/assignments/{a1}/submissions/{alice}")
+    // Canvas sends `Submission#url` (the submission's own url — null for a
+    // text-entry submission) and an absolute `preview_url`
+    // (`lib/api/v1/submission.rb:292-300`), not the API path.
+    assert!(entries[0]["url"].is_null(), "url: {:?}", entries[0]);
+    let preview = entries[0]["preview_url"].as_str().unwrap_or("");
+    assert!(
+        preview.ends_with(&format!(
+            "/courses/{course}/assignments/{a1}/submissions/{alice}?preview=1&version=1"
+        )),
+        "preview_url: {preview}"
     );
     assert_eq!(entries[1]["user_id"], bob);
 
@@ -310,7 +319,10 @@ async fn single_submission_synthesizes_unsubmitted_and_canvas_grade_payload() {
     let unsubmitted = get_json(&server, &teacher_token, &path).await;
     assert!(unsubmitted["id"].is_null(), "{unsubmitted}");
     assert_eq!(unsubmitted["workflow_state"], "unsubmitted");
-    assert_eq!(unsubmitted["missing"], true);
+    // Canvas' `missing?` needs a past due assignment that expects a
+    // submission (`app/models/submission.rb:2825-2834`); this assignment has
+    // no due date, so the submission is not missing.
+    assert_eq!(unsubmitted["missing"], false);
     assert_eq!(unsubmitted["user_id"], student);
     assert_eq!(unsubmitted["assignment_id"], assignment);
 
@@ -332,16 +344,57 @@ async fn single_submission_synthesizes_unsubmitted_and_canvas_grade_payload() {
     assert!(fetched["graded_at"].is_string());
     assert_eq!(fetched["missing"], false);
 
-    // The legacy flat {score} payload still works on the nested route.
+    // A flat {score} payload is not a grade request: Canvas only reads
+    // `submission[posted_grade]` (`app/controllers/submissions_api_controller.rb:911`),
+    // so the request is a comment-only one and writes nothing.
     let legacy = server
         .put(&path)
         .add_header(axum::http::header::AUTHORIZATION, teacher_token.clone())
         .json(&json!({ "score": 6.0 }))
         .await;
     assert_eq!(legacy.status_code(), 200, "{}", legacy.text());
-    assert_eq!(legacy.json::<Value>()["score"].as_f64(), Some(6.0));
+    assert_eq!(legacy.json::<Value>()["score"].as_f64(), Some(8.5));
 
-    // A blank posted_grade clears the grade (Canvas posted_grade=).
+    // Canvas answers an empty update body with the submission: the request
+    // carries no `submission` parameter, so it only asks for the `:comment`
+    // right and writes nothing
+    // (`app/controllers/submissions_api_controller.rb:899-903`, `:947-950`).
+    let empty = server
+        .put(&path)
+        .add_header(axum::http::header::AUTHORIZATION, teacher_token.clone())
+        .await;
+    assert_eq!(empty.status_code(), 200, "{}", empty.text());
+    let empty: Value = empty.json();
+    assert_eq!(empty["score"].as_f64(), Some(8.5));
+    assert_eq!(empty["submission_comments"], json!([]));
+    assert_eq!(empty["all_submissions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(empty["all_submissions"][0]["score"].as_f64(), Some(8.5));
+    assert!(empty["all_submissions"][0]["submission_comments"].is_null());
+
+    // `submission[excuse]` excuses the submission: the score and the grade
+    // go, `excused` becomes true and the state becomes graded
+    // (`app/models/abstract_assignment.rb:2503-2585`).
+    let excused = server
+        .put(&path)
+        .add_header(axum::http::header::AUTHORIZATION, teacher_token.clone())
+        .json(&json!({ "submission": { "excuse": true } }))
+        .await;
+    assert_eq!(excused.status_code(), 200, "{}", excused.text());
+    let excused: Value = excused.json();
+    assert_eq!(excused["excused"], json!(true));
+    assert!(excused["score"].is_null(), "{excused}");
+    assert_eq!(excused["workflow_state"], "graded");
+
+    // Grade it again, then a blank posted_grade clears the grade.
+    let regraded = server
+        .put(&path)
+        .add_header(axum::http::header::AUTHORIZATION, teacher_token.clone())
+        .json(&json!({ "submission": { "posted_grade": "8.5" } }))
+        .await;
+    assert_eq!(regraded.status_code(), 200, "{}", regraded.text());
+    assert_eq!(regraded.json::<Value>()["score"].as_f64(), Some(8.5));
+    assert_eq!(regraded.json::<Value>()["excused"], json!(false));
+
     let cleared = server
         .put(&path)
         .add_header(axum::http::header::AUTHORIZATION, teacher_token)

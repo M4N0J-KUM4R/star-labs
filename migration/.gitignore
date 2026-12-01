@@ -2,3 +2,6 @@ target/
 *.log
 .env
 ._*
+# performance-evidence run artifacts (published as CI artifacts, not committed)
+migration/perf/
+perf/
