@@ -846,7 +846,8 @@ async fn list_account_courses_includes_subaccount_courses() {
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
     assert_eq!(body["page"], 1);
-    assert_eq!(body["per_page"], 50);
+    // Canvas' default page size for an API list (`PER_PAGE`, `lib/api.rb:23`).
+    assert_eq!(body["per_page"], 10);
     assert_eq!(body["total"], 3, "direct + sub-account courses: {body}");
 
     let data = body["data"].as_array().expect("data array");
@@ -892,6 +893,123 @@ async fn list_account_courses_includes_subaccount_courses() {
     assert_eq!(body["data"].as_array().map(|d| d.len()), Some(1));
     assert_eq!(body["data"][0]["id"], newer);
     assert_eq!(body["total"], 3);
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn list_account_courses_links_the_next_and_prev_pages() {
+    // Canvas pages the account's course list with an RFC-5988 `Link` header
+    // (`Api.paginate`, `canvas-src/lib/api.rb:405-414`). The relations come
+    // in the order `current`, `next`, `prev`, `first` and only for the ones
+    // the collection has (`Api.build_links_from_hash`, `lib/api.rb:524-532`):
+    // the recorded answer for this route carries `current`, `next` and
+    // `first` and no `last`
+    // (`migration/rust/app-cases/http/accounts-get-accounts-courses.toml`).
+    // `next` and `prev` need the number of rows behind the page, which the
+    // generic paginator does not have, so this route owns the header.
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+    seed_account_user(
+        &pool,
+        account,
+        admin,
+        chrono::Utc::now() - chrono::Duration::seconds(60),
+    )
+    .await;
+
+    seed_course(&pool, &prefix, "First", account, None).await;
+    seed_course(&pool, &prefix, "Second", account, None).await;
+    seed_course(&pool, &prefix, "Third", account, None).await;
+
+    // First page of three: `current`, `next` and `first`, no `prev`.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses?per_page=1"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(link.contains("rel=\"current\""), "link: {link}");
+    assert!(link.contains("rel=\"next\""), "link: {link}");
+    assert!(link.contains("rel=\"first\""), "link: {link}");
+    assert!(!link.contains("rel=\"prev\""), "link: {link}");
+    assert!(!link.contains("rel=\"last\""), "link: {link}");
+    // The `next` page is the second one and the first page is the first one.
+    assert!(link.contains("page=2&per_page=1"), "link: {link}");
+    assert!(
+        link.contains(&format!("/accounts/{account}/courses?page=1&per_page=1")),
+        "link: {link}"
+    );
+
+    // Middle page: `prev` and `next` both point at a neighbour.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses?per_page=1&page=2"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(link.contains("rel=\"current\""), "link: {link}");
+    assert!(link.contains("rel=\"next\""), "link: {link}");
+    assert!(link.contains("rel=\"prev\""), "link: {link}");
+    assert!(link.contains("rel=\"first\""), "link: {link}");
+    assert!(!link.contains("rel=\"last\""), "link: {link}");
+    assert!(link.contains("page=3&per_page=1"), "link: {link}");
+    assert!(link.contains("page=1&per_page=1"), "link: {link}");
+
+    // Last page: `prev` only.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses?per_page=1&page=3"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(link.contains("rel=\"current\""), "link: {link}");
+    assert!(link.contains("rel=\"prev\""), "link: {link}");
+    assert!(link.contains("rel=\"first\""), "link: {link}");
+    assert!(!link.contains("rel=\"next\""), "link: {link}");
+    assert!(!link.contains("rel=\"last\""), "link: {link}");
+
+    // The header carries no query parameter the route did not read, so an
+    // `access_token` in the request is not reflected back.
+    let resp = server
+        .get(&format!(
+            "/accounts/{account}/courses?per_page=1&access_token=secret-token"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(!link.contains("access_token"), "link: {link}");
+    assert!(!link.contains("secret-token"), "link: {link}");
 
     cleanup(&pool, &prefix).await;
 }
