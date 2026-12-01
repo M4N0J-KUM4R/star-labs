@@ -88,30 +88,87 @@ async fn migrator_runs_cleanly_and_is_idempotent() {
 // The advisory-lock wrapper the boot path and the integration harnesses use
 // ---------------------------------------------------------------------------
 
+/// Upper bound for a wrapper call that waits on the migration advisory lock.
+/// The wait is legitimate (another shard may hold the key), but it must be
+/// bounded so a wedged holder surfaces as a failure instead of a hung shard.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[tokio::test]
 async fn run_migrations_takes_and_releases_the_advisory_lock() {
-    let Some(pool) = db_pool().await else {
-        eprintln!("SKIP: DATABASE_URL not set");
-        return;
+    let db_url = match std::env::var("DATABASE_URL") {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("SKIP: DATABASE_URL not set");
+            return;
+        }
     };
+
+    // One connection, one session: the wrapper acquires its backend from
+    // this pool, so the advisory lock is taken and released on the exact
+    // session this test owns. A shared multi-connection pool cannot make
+    // that promise — and the server-wide "is anybody holding our key?"
+    // question is not this test's business: a parallel shard may hold the
+    // same key legitimately while we run (that is what the lock is for).
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(30))
+        .connect(&db_url)
+        .await
+        .expect("connect with max_connections(1)");
+
+    // The backend session this pool is pinned to.
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .expect("read backend pid");
 
     // The wrapper must succeed against the shared, already-migrated DB
     // (the idempotent no-op path) — the 42P07 shard race is invisible
     // here, but a failure to take or release the lock is not.
-    run_migrations(&pool)
+    //
+    // Bounded: pg_advisory_lock waits for whoever else holds this key
+    // (a parallel test may legitimately hold it), so the call must not be
+    // allowed to hang the shard.
+    tokio::time::timeout(LOCK_WAIT, run_migrations(&pool))
         .await
+        .expect("run_migrations must not hang waiting for the advisory lock")
         .expect("run_migrations must succeed on the shared DB");
+
+    // The pool has a single connection, so the wrapper ran on the backend
+    // we measured: the lock was taken AND released on this session.
+    let pid_after: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .expect("read backend pid after the wrapper call");
+    assert_eq!(
+        pid_after, pid,
+        "the wrapper must reuse this test's own backend session"
+    );
 
     // The session lock must be released: a second immediate run succeeds
     // (pg_advisory_lock would block forever if the unlock failed, and the
-    // test would time out, not error).
-    run_migrations(&pool)
+    // test would time out, not error). Bounded for the same reason.
+    tokio::time::timeout(LOCK_WAIT, run_migrations(&pool))
         .await
+        .expect("run_migrations must not hang on the repeat call")
         .expect("run_migrations must be repeatable (lock released)");
 
-    // No lock is left behind on the server for our key.
+    // The repeat ran on the same session too.
+    let pid_after_repeat: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .expect("read backend pid after the repeat call");
+    assert_eq!(
+        pid_after_repeat, pid,
+        "the repeat must run on the same backend session"
+    );
+
+    // No lock is left behind ON OUR SESSION for our key. Scoped to
+    // pg_backend_pid(): another shard's session may hold the same key
+    // while this test runs, and that is not a failure of this wrapper.
     let locked: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = $1)",
+        "SELECT EXISTS (SELECT 1 FROM pg_locks \
+         WHERE locktype = 'advisory' AND objid = $1 AND pid = pg_backend_pid())",
     )
     .bind(0x53544152i64)
     .fetch_one(&pool)
@@ -119,7 +176,7 @@ async fn run_migrations_takes_and_releases_the_advisory_lock() {
     .expect("check pg_locks");
     assert!(
         !locked,
-        "pg_advisory_unlock must have released the migration lock"
+        "pg_advisory_unlock must have released the migration lock on this session"
     );
 }
 
@@ -220,6 +277,12 @@ async fn concurrent_run_migrations_serialize_on_the_lock() {
 // ---------------------------------------------------------------------------
 // A failed run must not leave the advisory lock held on a pooled
 // connection — the next caller through the same pool would deadlock.
+//
+// The test owns every session it touches: the wrapper runs on a
+// max_connections(1) victim pool whose backend pid is recorded up front,
+// the observer SQL runs on the separate blocker connection, and only that
+// recorded victim is ever terminated. A parallel shard may legitimately
+// wait on the same key, and this test must never select or kill it.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -232,12 +295,29 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
         }
     };
 
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
+    // The victim pool holds exactly ONE connection, so the wrapper's
+    // backend is pinned to a session this test can name. The observer SQL
+    // never runs on this pool: its single connection is busy inside the
+    // wrapper's blocked lock request.
+    let victim_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
         .acquire_timeout(std::time::Duration::from_secs(30))
         .connect(&db_url)
         .await
-        .expect("connect pool");
+        .expect("connect victim pool");
+
+    // Record the backend pid of the victim's only connection, then hand it
+    // back to the pool: the wrapper acquires that same connection — and
+    // therefore that same session — when it runs.
+    let mut victim_conn = victim_pool
+        .acquire()
+        .await
+        .expect("acquire victim connection");
+    let victim_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *victim_conn)
+        .await
+        .expect("read victim backend pid");
+    drop(victim_conn);
 
     // Hold the migration lock from a separate session so the wrapper's
     // pg_advisory_lock blocks — its backend then sits in pg_locks as a
@@ -248,6 +328,10 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
         .await
         .expect("connect blocker pool");
     let mut blocker_conn = blocker.acquire().await.expect("acquire blocker");
+    let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker_conn)
+        .await
+        .expect("read blocker backend pid");
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(0x53544152i64)
         .execute(&mut *blocker_conn)
@@ -258,38 +342,44 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
     // tokio::spawn needs 'static and run_migrations borrows the pool, so
     // drive it as a local future on this task instead, polling pg_locks
     // between awaits through tokio::select!.
-    let mut wrapper = Box::pin(run_migrations(&pool));
-    let mut waiter_pid: Option<i32> = None;
+    let mut wrapper = Box::pin(run_migrations(&victim_pool));
+    let mut waiter_seen = false;
     for _ in 0..50 {
         // Poll the wrapper a little, then look for the waiter.
         let _ = tokio::time::timeout(std::time::Duration::from_millis(50), wrapper.as_mut()).await;
-        // The waiter's lock request shows as not-granted with our key.
+        // Only OUR victim's waiter counts. Filtering on the recorded pid is
+        // what keeps this test from selecting — and then terminating — a
+        // parallel shard's session that happens to wait on the same key.
         let pid: Option<i32> = sqlx::query_scalar(
             "SELECT pid FROM pg_locks WHERE locktype = 'advisory' \
-             AND objid = $1 AND NOT granted LIMIT 1",
+             AND objid = $1 AND NOT granted AND pid = $2",
         )
         .bind(0x53544152i64)
-        .fetch_optional(&pool)
+        .bind(victim_pid)
+        .fetch_optional(&mut *blocker_conn)
         .await
-        .expect("look for the waiter");
-        if let Some(p) = pid {
-            waiter_pid = Some(p);
+        .expect("look for the victim's waiter");
+        if pid.is_some() {
+            waiter_seen = true;
             break;
         }
     }
-    let Some(pid) = waiter_pid else {
-        panic!("wrapper's blocked backend never appeared in pg_locks");
-    };
+    assert!(
+        waiter_seen,
+        "the wrapper's blocked backend (pid {victim_pid}) never appeared in pg_locks \
+         as a not-granted waiter"
+    );
 
-    // Force the wrapper's session to die mid-acquire: the lock request
+    // Force the victim's session to die mid-acquire: the lock request
     // fails with a connection error, the unlock no-ops (dead session —
     // the server drops session locks automatically), and the wrapper
-    // returns Err instead of hanging.
+    // returns Err instead of hanging. Only the pid this test recorded for
+    // its own victim is terminated.
     let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
-        .bind(pid)
-        .fetch_one(&pool)
+        .bind(victim_pid)
+        .fetch_one(&mut *blocker_conn)
         .await
-        .expect("terminate the wrapper's backend");
+        .expect("terminate the victim's backend");
     assert!(killed, "pg_terminate_backend must report success");
 
     let outcome = wrapper.await;
@@ -299,27 +389,34 @@ async fn failed_run_migrations_leaks_no_lock_and_kills_no_pool() {
     );
 
     // Release our hold and prove nothing leaked: no advisory lock (granted
-    // or waiting) for our key anywhere on the instance.
+    // or waiting) for our key on the sessions this test owns. Another
+    // session holding the same key is not a leak of ours.
     sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(0x53544152i64)
         .execute(&mut *blocker_conn)
         .await
         .expect("release the migration lock");
-    drop(blocker_conn);
 
     let leaked: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = $1",
+        "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 \
+         AND (pid = $2 OR pid = $3)",
     )
     .bind(0x53544152i64)
-    .fetch_one(&pool)
+    .bind(victim_pid)
+    .bind(blocker_pid)
+    .fetch_one(&mut *blocker_conn)
     .await
-    .expect("count leftover advisory locks");
-    assert_eq!(leaked, 0, "no advisory lock may leak after a failed run");
+    .expect("count leftover advisory locks on our sessions");
+    assert_eq!(
+        leaked, 0,
+        "no advisory lock may leak on our own sessions after a failed run"
+    );
+    drop(blocker_conn);
 
     // The pool survived: its dead connection was discarded, and a fresh
     // acquire serves a query.
     let one: i32 = sqlx::query_scalar("SELECT 1")
-        .fetch_one(&pool)
+        .fetch_one(&victim_pool)
         .await
         .expect("pool must serve queries after a failed run");
     assert_eq!(one, 1);
