@@ -11,14 +11,29 @@ Run from migration/tools/parity:
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import sys
+import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import equivalence_check as eq  # noqa: E402
+
+
+CORPUS_CASE = (
+    Path(__file__).resolve().parent.parent.parent
+    / "rust/app-cases/http/courses-get-courses.toml"
+)
+
+STAGING_URL = "https://staging.example.test"
+CANDIDATE_URL = "http://127.0.0.1:8099"
 
 
 RECORDED_HEADERS = {
@@ -71,8 +86,11 @@ def live(body=None, status=200, headers=None) -> tuple[int, list, str]:
 
 class StrictReleaseTests(unittest.TestCase):
     def test_strict_release_requires_rails_evidence(self):
-        with self.assertRaises(SystemExit) as raised:
-            eq.main(["--cases", ".", "--url", "http://rust", "--token", "t", "--strict-release"])
+        with mock.patch.dict(os.environ, {"RAILS_BASE_URL": "", "RAILS_TOKEN": ""}):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    eq.main(["--cases", ".", "--url", CANDIDATE_URL, "--token", "t",
+                             "--strict-release"])
         self.assertEqual(raised.exception.code, 2)
 
     def test_listing_selector_is_exact_get_courses(self):
@@ -80,6 +98,292 @@ class StrictReleaseTests(unittest.TestCase):
         case = make_case()
         case["request"]["path"] = "/api/v1/accounts/6/courses"
         self.assertFalse(eq.is_strict_release_case(case))
+
+
+class StrictReleaseInputs(unittest.TestCase):
+    """The inputs the strict release gate refuses, before it asks anything."""
+
+    def _preflight(self, argv, approved="staging.example.test"):
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {"RAILS_BASE_URL": "", "RAILS_TOKEN": "",
+                                          "RAILS_STAGING_HOST": approved}):
+            with contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as raised:
+                    eq.main(argv + ["--strict-preflight"], request=self._no_request)
+        return raised.exception.code, stderr.getvalue()
+
+    @staticmethod
+    def _no_request(*args, **kwargs):  # pragma: no cover - must never run
+        raise AssertionError("the preflight must not send a request")
+
+    def _preflight_ok(self, argv):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return eq.main(argv + ["--strict-preflight"], request=self._no_request)
+
+    def test_a_staging_endpoint_is_accepted(self):
+        with mock.patch.dict(os.environ,
+                             {"RAILS_STAGING_HOST": "staging.example.test"}):
+            code = self._preflight_ok(["--url", CANDIDATE_URL, "--token", "t",
+                                       "--rails-url", STAGING_URL, "--rails-token", "t"])
+        self.assertEqual(code, 0)
+
+    def test_the_endpoint_may_come_from_the_environment(self):
+        # the secret does not have to sit in the process table
+        with mock.patch.dict(os.environ,
+                             {"RAILS_BASE_URL": STAGING_URL, "RAILS_TOKEN": "t",
+                              "RAILS_STAGING_HOST": "staging.example.test"}):
+            code = self._preflight_ok(["--url", CANDIDATE_URL, "--token", "t"])
+        self.assertEqual(code, 0)
+
+    def test_a_missing_approved_host_is_refused(self):
+        code, _ = self._preflight(
+            ["--url", CANDIDATE_URL, "--token", "t", "--rails-url", STAGING_URL,
+             "--rails-token", "t"], approved="")
+        self.assertEqual(code, 2)
+
+    def test_an_alternate_host_is_refused(self):
+        # the endpoint has to name the host the owner approved
+        code, _ = self._preflight(
+            ["--url", CANDIDATE_URL, "--token", "t",
+             "--rails-url", "https://other.example.test", "--rails-token", "t"])
+        self.assertEqual(code, 2)
+
+    def test_a_plain_http_endpoint_is_refused(self):
+        code, _ = self._preflight(
+            ["--url", CANDIDATE_URL, "--token", "t",
+             "--rails-url", "http://staging.example.test", "--rails-token", "t"])
+        self.assertEqual(code, 2)
+
+    def test_an_approved_host_with_a_port_or_a_path_is_refused(self):
+        for approved in ("staging.example.test:8443", "https://staging.example.test",
+                         "*.example.test", "staging example.test"):
+            code, _ = self._preflight(
+                ["--url", CANDIDATE_URL, "--token", "t", "--rails-url", STAGING_URL,
+                 "--rails-token", "t"], approved=approved)
+            self.assertEqual(code, 2, approved)
+
+    def test_a_missing_endpoint_is_refused(self):
+        code, _ = self._preflight(["--url", CANDIDATE_URL, "--token", "t"])
+        self.assertEqual(code, 2)
+
+    def test_a_missing_credential_is_refused(self):
+        code, _ = self._preflight(["--url", CANDIDATE_URL, "--token", "t",
+                                   "--rails-url", STAGING_URL])
+        self.assertEqual(code, 2)
+
+    def test_a_production_endpoint_is_refused(self):
+        for host in ("https://canvas.instructure.com",
+                     "https://acme.instructure.com",
+                     "https://canvaslms.com"):
+            code, _ = self._preflight(["--url", CANDIDATE_URL, "--token", "t",
+                                       "--rails-url", host, "--rails-token", "t"])
+            self.assertEqual(code, 2, host)
+
+    def test_a_non_http_endpoint_is_refused(self):
+        for url in ("ftp://staging.example.test", "staging.example.test",
+                    "https://user:pass@staging.example.test",
+                    "https://staging.example.test/?token=x"):
+            code, _ = self._preflight(["--url", CANDIDATE_URL, "--token", "t",
+                                       "--rails-url", url, "--rails-token", "t"])
+            self.assertEqual(code, 2, url)
+
+    def test_a_credential_with_whitespace_is_refused(self):
+        code, _ = self._preflight(["--url", CANDIDATE_URL, "--token", "t",
+                                   "--rails-url", STAGING_URL,
+                                   "--rails-token", "two tokens"])
+        self.assertEqual(code, 2)
+
+    def test_a_candidate_that_is_not_this_job_s_process_is_refused(self):
+        code, _ = self._preflight(["--url", "https://candidate.example.test",
+                                   "--token", "t", "--rails-url", STAGING_URL,
+                                   "--rails-token", "t"])
+        self.assertEqual(code, 2)
+
+    def test_the_preflight_sends_no_request(self):
+        # it is offline: it reads the inputs and refuses on them
+        with mock.patch.dict(os.environ, {"RAILS_BASE_URL": "", "RAILS_TOKEN": "",
+                                          "RAILS_STAGING_HOST": "staging.example.test"}):
+            code = self._preflight_ok(["--url", CANDIDATE_URL, "--token", "t",
+                                       "--rails-url", STAGING_URL, "--rails-token", "t"])
+        self.assertEqual(code, 0)
+
+    def test_a_refusal_never_echoes_the_endpoint_or_the_credential(self):
+        code, text = self._preflight(["--url", CANDIDATE_URL, "--token", "t",
+                                      "--rails-url", "https://canvas.instructure.com",
+                                      "--rails-token", "the-secret-credential"])
+        self.assertEqual(code, 2)
+        self.assertNotIn("the-secret-credential", text)
+        self.assertNotIn("instructure.com", text)
+
+
+class StrictReleaseLiveEvidence(unittest.TestCase):
+    """The strict gate answers from live responses, on both backends."""
+
+    def setUp(self):
+        if not CORPUS_CASE.exists():  # the corpus is a repo artifact; skip cleanly
+            self.skipTest("corpus not present")
+        self.case = eq.load_case(CORPUS_CASE)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / "verdict.json"
+
+    def _run(self, request, extra=()):
+        argv = ["--case", str(CORPUS_CASE), "--url", CANDIDATE_URL, "--token", "t",
+                "--rails-url", STAGING_URL, "--rails-token", "the-secret-credential",
+                "--strict-release", "--out", str(self.out)]
+        argv.extend(extra)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ,
+                             {"RAILS_STAGING_HOST": "staging.example.test"}):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = eq.main(argv, request=request)
+        return code, stdout.getvalue() + stderr.getvalue()
+
+    def _live(self, case=None, headers=None, body=None):
+        case = case or self.case
+        headers = headers if headers is not None else case["response"]["headers"]
+        body = body if body is not None else case["body"]
+        return (200, list(headers.items()), json.dumps(body))
+
+    def test_both_backends_are_requested_even_when_the_candidate_differs(self):
+        calls = []
+
+        def request(case, url, token, timeout=10.0):
+            calls.append(url)
+            if url == CANDIDATE_URL:
+                return self._live(body=[{"id": 999}])
+            return self._live()
+
+        code, _ = self._run(request)
+        self.assertEqual(code, 2)
+        self.assertEqual(calls, [CANDIDATE_URL, STAGING_URL])
+        report = json.loads(self.out.read_text())
+        self.assertEqual([v["backend"] for v in report["verdicts"]], ["Rust", "Rails"])
+        self.assertEqual(report["verdicts"][0]["result"], "mismatch")
+        self.assertEqual(report["verdicts"][1]["result"], "equivalent")
+
+    def test_an_unreachable_rails_never_falls_back_to_the_recording(self):
+        def request(case, url, token, timeout=10.0):
+            if url == CANDIDATE_URL:
+                return self._live()
+            raise OSError("connection refused")
+
+        code, _ = self._run(request)
+        self.assertEqual(code, 3)
+        report = json.loads(self.out.read_text())
+        rails = [v for v in report["verdicts"] if v["backend"] == "Rails"][0]
+        self.assertEqual(rails["result"], "unavailable")
+        self.assertIsNone(rails["status"])
+        self.assertFalse(report["recorded_body_used_as_answer"])
+
+    def test_an_unreachable_backend_is_not_echoed(self):
+        def request(case, url, token, timeout=10.0):
+            raise OSError("cannot reach %s with %s" % (url, token))
+
+        code, text = self._run(request)
+        self.assertEqual(code, 3)
+        self.assertNotIn("the-secret-credential", text)
+        self.assertNotIn(STAGING_URL, text)
+
+    def test_the_actor_id_is_not_emitted(self):
+        # the pinned actor is enforced inside the comparison, never printed
+        code, text = self._run(lambda case, url, token, timeout=10.0: self._live())
+        self.assertEqual(code, 0)
+        self.assertNotIn("10000000000001", text)
+        self.assertNotIn("10000000000001", self.out.read_text())
+
+    def test_a_different_actor_is_not_equivalent(self):
+        headers = dict(self.case["response"]["headers"])
+        headers["x-canvas-user-id"] = "999"
+        code, _ = self._run(lambda case, url, token, timeout=10.0: self._live(headers=headers))
+        self.assertEqual(code, 2)
+        report = json.loads(self.out.read_text())
+        self.assertTrue(any(v["result"] == "mismatch" for v in report["verdicts"]))
+
+    def test_the_verdict_records_live_evidence_only(self):
+        code, _ = self._run(lambda case, url, token, timeout=10.0: self._live())
+        self.assertEqual(code, 0)
+        report = json.loads(self.out.read_text())
+        self.assertEqual(report["evidence"], "live_responses_only")
+        self.assertFalse(report["recorded_body_used_as_answer"])
+        for verdict in report["verdicts"]:
+            self.assertEqual(set(verdict), {"backend", "case", "status",
+                                            "mismatches", "result"})
+
+    def test_the_verdict_file_holds_no_endpoint_or_credential(self):
+        code, _ = self._run(lambda case, url, token, timeout=10.0: self._live())
+        self.assertEqual(code, 0)
+        text = self.out.read_text()
+        self.assertNotIn("the-secret-credential", text)
+        self.assertNotIn(STAGING_URL, text)
+
+    def test_a_mismatch_body_is_not_in_the_artifact(self):
+        # the difference is counted, never quoted
+        def request(case, url, token, timeout=10.0):
+            return self._live(body=[{"id": 1, "name": "Secret Course Name"}])
+
+        code, text = self._run(request)
+        self.assertEqual(code, 2)
+        self.assertNotIn("Secret Course Name", text)
+        self.assertNotIn("Secret Course Name", self.out.read_text())
+
+    def test_only_publishable_fields_are_emitted(self):
+        code, text = self._run(lambda case, url, token, timeout=10.0: self._live())
+        self.assertEqual(code, 0)
+        report = json.loads(self.out.read_text())
+        self.assertEqual(set(report), {"mode", "evidence",
+                                       "recorded_body_used_as_answer", "verdicts"})
+        for line in text.strip().splitlines():
+            self.assertRegex(line, r"^\S+ \S+ status=\S+ mismatches=\S+ result=\S+$")
+
+    def test_a_redirect_is_refused_and_not_followed(self):
+        opened = []
+
+        class FakeOpener:
+            def open(self, request, timeout=None):
+                opened.append(request.full_url)
+                raise urllib.error.HTTPError(request.full_url, 302, "Found",
+                                             {}, io.BytesIO(b"redirect body"))
+
+        with mock.patch.object(eq, "strict_opener", FakeOpener):
+            code, text = self._run(
+                lambda case, url, token, timeout=10.0: eq.strict_request_case(
+                    case, url, token, timeout))
+        self.assertEqual(code, 3)
+        # answered, not followed: one request per backend, no second hop
+        self.assertEqual(len(opened), 2)
+        report = json.loads(self.out.read_text())
+        rails = [v for v in report["verdicts"] if v["backend"] == "Rails"][0]
+        self.assertEqual(rails["result"], "redirect_refused")
+        self.assertNotIn("redirect body", text)
+
+    def test_the_strict_opener_carries_no_default_redirect_handler(self):
+        opener = eq.strict_opener()
+        self.assertFalse(any(type(handler) is urllib.request.HTTPRedirectHandler
+                             for handler in opener.handlers))
+        self.assertTrue(any(isinstance(handler, eq.RefuseRedirect)
+                            for handler in opener.handlers))
+
+
+class DiagnosticOutputIsUnchanged(unittest.TestCase):
+    """The synthetic diagnostic lane still reports its differences."""
+
+    def test_the_diagnostic_path_still_reports_the_difference(self):
+        if not CORPUS_CASE.exists():  # the corpus is a repo artifact; skip cleanly
+            self.skipTest("corpus not present")
+        case = eq.load_case(CORPUS_CASE)
+
+        def request(case_, url, token, timeout=10.0):
+            return (200, list(case_["response"]["headers"].items()),
+                    json.dumps([{"id": 1, "name": "Parity Course"}]))
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = eq.main(["--case", str(CORPUS_CASE), "--url", CANDIDATE_URL,
+                            "--token", "t"], request=request)
+        self.assertEqual(code, 2)
+        self.assertIn("DIFFERS", stdout.getvalue())
 
 
 class Wildcards(unittest.TestCase):
