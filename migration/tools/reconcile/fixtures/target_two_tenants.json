@@ -1,0 +1,318 @@
+{
+  "id_map": {
+    "tenant-a": {
+      "base": 0
+    },
+    "tenant-b": {
+      "base": 900000
+    }
+  },
+  "name": "two-tenant-synthetic-source-target",
+  "schema": "reconcile/v1",
+  "tables": {
+    "accounts": {
+      "rows": [
+        {
+          "id": 100,
+          "name": "Tenant A Root",
+          "parent_account_id": null,
+          "source_id": 100,
+          "tenant": "tenant-a",
+          "workflow_state": "active"
+        },
+        {
+          "id": 101,
+          "name": "Tenant A Sub",
+          "parent_account_id": 100,
+          "source_id": 101,
+          "tenant": "tenant-a",
+          "workflow_state": "active"
+        },
+        {
+          "id": 900200,
+          "name": "Tenant B Root",
+          "parent_account_id": null,
+          "source_id": 200,
+          "tenant": "tenant-b",
+          "workflow_state": "active"
+        },
+        {
+          "id": 900201,
+          "name": "Tenant B Sub",
+          "parent_account_id": 900200,
+          "source_id": 201,
+          "tenant": "tenant-b",
+          "workflow_state": "active"
+        }
+      ]
+    },
+    "assignments": {
+      "rows": [
+        {
+          "course_id": 1001,
+          "id": 5001,
+          "points_possible": 100,
+          "source_id": 5001,
+          "tenant": "tenant-a",
+          "title": "A Essay One"
+        },
+        {
+          "course_id": 1002,
+          "id": 5002,
+          "points_possible": 50,
+          "source_id": 5002,
+          "tenant": "tenant-a",
+          "title": "A Essay Two"
+        },
+        {
+          "course_id": 902001,
+          "id": 906001,
+          "points_possible": 100,
+          "source_id": 6001,
+          "tenant": "tenant-b",
+          "title": "B Essay One"
+        }
+      ]
+    },
+    "courses": {
+      "rows": [
+        {
+          "account_id": 101,
+          "course_code": "A-101",
+          "id": 1001,
+          "name": "A Course One",
+          "source_id": 1001,
+          "tenant": "tenant-a",
+          "workflow_state": "available"
+        },
+        {
+          "account_id": 101,
+          "course_code": "A-102",
+          "id": 1002,
+          "name": "A Course Two",
+          "source_id": 1002,
+          "tenant": "tenant-a",
+          "workflow_state": "available"
+        },
+        {
+          "account_id": 900201,
+          "course_code": "B-101",
+          "id": 902001,
+          "name": "B Course One",
+          "source_id": 2001,
+          "tenant": "tenant-b",
+          "workflow_state": "available"
+        },
+        {
+          "account_id": 900201,
+          "course_code": "B-102",
+          "id": 902002,
+          "name": "B Course Two",
+          "source_id": 2002,
+          "tenant": "tenant-b",
+          "workflow_state": "available"
+        }
+      ]
+    },
+    "enrollments": {
+      "rows": [
+        {
+          "course_id": 1001,
+          "id": 3001,
+          "role": "teacher",
+          "root_account_id": 100,
+          "source_id": 3001,
+          "tenant": "tenant-a",
+          "type": "TeacherEnrollment",
+          "user_id": 11,
+          "workflow_state": "active"
+        },
+        {
+          "course_id": 1001,
+          "id": 3002,
+          "role": "student",
+          "root_account_id": 100,
+          "source_id": 3002,
+          "tenant": "tenant-a",
+          "type": "StudentEnrollment",
+          "user_id": 12,
+          "workflow_state": "active"
+        },
+        {
+          "course_id": 1001,
+          "id": 3003,
+          "role": "student",
+          "root_account_id": 100,
+          "source_id": 3003,
+          "tenant": "tenant-a",
+          "type": "StudentEnrollment",
+          "user_id": 13,
+          "workflow_state": "active"
+        },
+        {
+          "course_id": 1002,
+          "id": 3004,
+          "role": "student",
+          "root_account_id": 100,
+          "source_id": 3004,
+          "tenant": "tenant-a",
+          "type": "StudentEnrollment",
+          "user_id": 12,
+          "workflow_state": "active"
+        },
+        {
+          "course_id": 902001,
+          "id": 903005,
+          "role": "teacher",
+          "root_account_id": 900200,
+          "source_id": 3005,
+          "tenant": "tenant-b",
+          "type": "TeacherEnrollment",
+          "user_id": 21,
+          "workflow_state": "active"
+        },
+        {
+          "course_id": 902001,
+          "id": 903006,
+          "role": "student",
+          "root_account_id": 900200,
+          "source_id": 3006,
+          "tenant": "tenant-b",
+          "type": "StudentEnrollment",
+          "user_id": 22,
+          "workflow_state": "active"
+        },
+        {
+          "course_id": 902002,
+          "id": 903007,
+          "role": "student",
+          "root_account_id": 900200,
+          "source_id": 3007,
+          "tenant": "tenant-b",
+          "type": "StudentEnrollment",
+          "user_id": 22,
+          "workflow_state": "active"
+        },
+        {
+          "course_id": 1002,
+          "id": 3008,
+          "role": "student",
+          "root_account_id": 100,
+          "source_id": 3008,
+          "tenant": "tenant-a",
+          "type": "StudentEnrollment",
+          "user_id": 13,
+          "workflow_state": "active"
+        }
+      ]
+    },
+    "submissions": {
+      "rows": [
+        {
+          "assignment_id": 5001,
+          "excused": null,
+          "grade": "88.5",
+          "id": 7001,
+          "posted_at": "2026-01-06T09:00:00Z",
+          "score": 88.5,
+          "source_id": 7001,
+          "submitted_at": "2026-01-05T10:00:00Z",
+          "tenant": "tenant-a",
+          "user_id": 12,
+          "workflow_state": "graded"
+        },
+        {
+          "assignment_id": 5001,
+          "excused": true,
+          "grade": null,
+          "id": 7002,
+          "posted_at": null,
+          "score": null,
+          "source_id": 7002,
+          "submitted_at": "2026-01-05T10:05:00Z",
+          "tenant": "tenant-a",
+          "user_id": 13,
+          "workflow_state": "submitted"
+        },
+        {
+          "assignment_id": 5002,
+          "excused": null,
+          "grade": "0",
+          "id": 7003,
+          "posted_at": "2026-01-07T11:00:00Z",
+          "score": 0,
+          "source_id": 7003,
+          "submitted_at": "2026-01-07T10:00:00Z",
+          "tenant": "tenant-a",
+          "user_id": 12,
+          "workflow_state": "graded"
+        },
+        {
+          "assignment_id": 5002,
+          "excused": null,
+          "grade": null,
+          "id": 7004,
+          "posted_at": null,
+          "score": null,
+          "source_id": 7004,
+          "submitted_at": "2026-01-08T10:00:00Z",
+          "tenant": "tenant-a",
+          "user_id": 13,
+          "workflow_state": "submitted"
+        },
+        {
+          "assignment_id": 906001,
+          "excused": null,
+          "grade": "92.25",
+          "id": 907005,
+          "posted_at": "2026-02-01T12:00:00Z",
+          "score": 92.25,
+          "source_id": 7005,
+          "submitted_at": "2026-02-01T10:00:00Z",
+          "tenant": "tenant-b",
+          "user_id": 22,
+          "workflow_state": "graded"
+        }
+      ]
+    },
+    "users": {
+      "rows": [
+        {
+          "id": 11,
+          "name": "A Teacher",
+          "source_id": 11
+        },
+        {
+          "id": 12,
+          "name": "A Student One",
+          "source_id": 12
+        },
+        {
+          "id": 13,
+          "name": "A Student Two",
+          "source_id": 13
+        },
+        {
+          "id": 21,
+          "name": "B Teacher",
+          "source_id": 21
+        },
+        {
+          "id": 22,
+          "name": "B Student",
+          "source_id": 22
+        }
+      ]
+    }
+  },
+  "tenants": [
+    {
+      "key": "tenant-a",
+      "root_account_id": 100
+    },
+    {
+      "key": "tenant-b",
+      "root_account_id": 200
+    }
+  ]
+}
