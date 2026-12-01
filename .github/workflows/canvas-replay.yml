@@ -75,6 +75,9 @@ jobs:
       - name: Test the replay gate
         run: python3 -m unittest discover -s tools/parity -p test_compare_replay.py
 
+      - name: Check replay fixture role references
+        run: python3 -m unittest discover -s tools/parity -p test_replay_seed_roles.py
+
       - name: Prove the replay gate can turn red
         # The gate compares a fresh replay report with the committed baseline.
         # A gate that only ever says "the known failure set was reproduced" is

@@ -96,15 +96,16 @@ TABLES: dict[str, dict] = {
         # The oracle denied the destructive permissions to the account admin
         # role and to the teacher role, so that the corpus' own DELETE routes
         # could not take a seeded resource (and every read route that points
-        # at it) with it. The port's role ids are its own built-in ones.
+        # at it) with it. Enrollment role IDs are copied from Canvas, so
+        # keep those override IDs in the same ID space. Account membership
+        # carries only a role name; the permission layer uses built-in 6
+        # for AccountAdmin and therefore needs that one translation.
         "columns": ["id", "permission", "enabled", "locked", "context_type",
                     "context_id", "role_id"],
         "canvas": "id, permission, enabled, locked, context_type, context_id, "
                   "CASE role_id "
                   "WHEN (SELECT r.id FROM roles r WHERE r.name = 'AccountAdmin' "
                   "ORDER BY r.id LIMIT 1) THEN 6 "
-                  "WHEN (SELECT r.id FROM roles r WHERE r.name = 'TeacherEnrollment' "
-                  "ORDER BY r.id LIMIT 1) THEN 2 "
                   "ELSE role_id END AS role_id",
         "from": "role_overrides",
     },

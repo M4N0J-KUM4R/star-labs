@@ -934,7 +934,7 @@
     "id": 6,
     "locked": true,
     "permission": "manage_courses_reset",
-    "role_id": 2
+    "role_id": 44
    },
    {
     "context_id": 6,
@@ -943,7 +943,7 @@
     "id": 7,
     "locked": true,
     "permission": "manage_courses_delete",
-    "role_id": 2
+    "role_id": 44
    },
    {
     "context_id": 6,
@@ -952,7 +952,7 @@
     "id": 8,
     "locked": true,
     "permission": "manage_assignments_delete",
-    "role_id": 2
+    "role_id": 44
    },
    {
     "context_id": 6,
@@ -961,7 +961,7 @@
     "id": 9,
     "locked": true,
     "permission": "manage_groups_delete",
-    "role_id": 2
+    "role_id": 44
    },
    {
     "context_id": 6,
@@ -970,7 +970,7 @@
     "id": 10,
     "locked": true,
     "permission": "manage_lti_delete",
-    "role_id": 2
+    "role_id": 44
    }
   ]
  },
