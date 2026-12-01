@@ -35,6 +35,8 @@ on:
       - 'migration/tools/parity/equivalence_check.py'
       - 'migration/tools/parity/test_perf_bench.py'
       - 'migration/tools/parity/test_equivalence_check.py'
+      - 'migration/tools/parity/seed_replay_db.py'
+      - 'migration/tools/parity/test_seed_replay_db.py'
       - '.github/workflows/performance-evidence.yml'
   pull_request:
     paths:
@@ -42,6 +44,8 @@ on:
       - 'migration/tools/parity/equivalence_check.py'
       - 'migration/tools/parity/test_perf_bench.py'
       - 'migration/tools/parity/test_equivalence_check.py'
+      - 'migration/tools/parity/seed_replay_db.py'
+      - 'migration/tools/parity/test_seed_replay_db.py'
       - '.github/workflows/performance-evidence.yml'
   workflow_dispatch:
     inputs:
@@ -94,6 +98,11 @@ jobs:
         # every check the checker makes must be provable to fail
         run: python3 -m unittest discover -s tools/parity -p 'test_equivalence_check.py'
 
+      - name: Gate the replay seed fixture
+        # the shared seed is unchanged, and the read-only listing variant
+        # refuses to run outside a throwaway local database
+        run: python3 -m unittest discover -s tools/parity -p 'test_seed_replay_db.py'
+
       - name: Self-test the benchmark end to end
         # the stub-upstream proof: 23 checks, no port needed
         run: python3 tools/parity/perf_bench.py self-test
@@ -109,6 +118,9 @@ jobs:
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
           STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
           STAR_PORT: "8099"
+          # The service database is this job's throwaway instance; the
+          # read-only seed variant refuses to run without this.
+          STAR_REPLAY_SEED_DISPOSABLE: "1"
         run: |
           ./target/release/star-http &
           server_pid=$!
@@ -118,7 +130,14 @@ jobs:
             sleep 1
           done
           python3 -m pip install --quiet "psycopg[binary]"
-          python3 tools/parity/seed_replay_db.py
+          # The diagnostic listing lane seeds the read-only profile: it
+          # reproduces the account hierarchy the corpus was recorded
+          # against (the Parity Account was its own root account), so the
+          # port resolves the same `:manage_sis` right Canvas captured.
+          # The normal replay keeps the shared seed, because the
+          # destructive corpus cases need the Parity Account to stay out
+          # of the root accounts.
+          python3 tools/parity/seed_replay_db.py --profile root-account-sis
 
       - name: Stop the port
         if: always()
