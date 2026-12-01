@@ -132,7 +132,7 @@ its old description of an absent worker is not current.
 
 | Order | Deliverable | Acceptance evidence in disposable CI/staging |
 |---|---|---|
-| 1 | Package and run `star-worker` alongside the exact `star-http` SHA. Wire one real course export and store the archive through `star-storage`. | Request queues a job, worker produces an archive, authorized download opens and contains expected content, unrelated tenant cannot see it. Include the worker artifact: current release upload stages `star-http` only. |
+| 1 | Package and run `star-worker` alongside the exact `star-http` SHA. Wire one real course export and store the archive through `star-storage`. | Request queues a job, worker produces an archive, authorized download opens and contains expected content, unrelated tenant cannot see it. Include the worker artifact: the release upload now stages `star-http` and `star-worker` from one SHA (packaging only — the course export above is still open). |
 | 2 | Course copy/import and SIS ZIP/CSV import. | Import the same fixture twice and recover from interruption without duplicate effects; verify object bytes, enrollment/grade rows and Canvas-style success/failure counts. |
 | 3 | Account report generation, notification delivery and scheduling; then remaining job-backed families from the plan. | Download a reproducible report, receive a single intended notification at a test sink, and prove scheduled work, cancellation and failure states match Canvas. |
 

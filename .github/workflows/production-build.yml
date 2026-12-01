@@ -196,11 +196,13 @@ jobs:
             triple: x86_64-unknown-linux-gnu
             cargo_target_flag: ''
             binary: target/release/star-http
+            worker_binary: target/release/star-worker
             artifact: star-lms-release
           - target: musl
             triple: x86_64-unknown-linux-musl
             cargo_target_flag: '--target x86_64-unknown-linux-musl'
             binary: target/x86_64-unknown-linux-musl/release/star-http
+            worker_binary: target/x86_64-unknown-linux-musl/release/star-worker
             artifact: star-lms-release-musl
     services:
       postgres:
@@ -232,12 +234,17 @@ jobs:
       - name: Install musl toolchain
         if: matrix.target == 'musl'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
-      - name: Build release binary
-        run: cargo build --release --locked ${{ matrix.cargo_target_flag }} --manifest-path migration/Cargo.toml
+      - name: Build release binaries
+        # One invocation per matrix entry builds BOTH release binaries this
+        # artifact ships: star-http and star-worker. The explicit --bin list
+        # keeps the artifact contents a property of the build command rather
+        # than of the workspace's default member set.
+        run: cargo build --release --locked ${{ matrix.cargo_target_flag }} --manifest-path migration/Cargo.toml --bin star-http --bin star-worker
       - name: Record metadata
         run: |
-          printf 'branch=%s\ncommit=%s\ndate=%s\ntarget=%s\n' \
+          printf 'branch=%s\ncommit=%s\ndate=%s\ntarget=%s\nbinaries=%s\n' \
             "${GITHUB_REF_NAME}" "${GITHUB_SHA}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{ matrix.triple }}" \
+            "star-http,star-worker" \
             > "$(dirname migration/${{ matrix.binary }})/BUILD_INFO"
       - name: Smoke test release binary
         working-directory: migration
@@ -261,13 +268,36 @@ jobs:
       - name: Prove release binary on both pg_trgm layouts
         env:
           BIN: migration/${{ matrix.binary }}
+          WORKER_BIN: migration/${{ matrix.worker_binary }}
         run: bash scripts/rr-binary-layout-proof.sh
       - name: Stage artifact
         run: |
           set -euo pipefail
           mkdir -p artifact
           cp "migration/${{ matrix.binary }}" artifact/star-http
+          cp "migration/${{ matrix.worker_binary }}" artifact/star-worker
           cp "$(dirname migration/${{ matrix.binary }})/BUILD_INFO" artifact/BUILD_INFO
+          # upload-artifact does not keep the execute bit, so the staged
+          # copies carry it explicitly and the next step verifies it.
+          chmod +x artifact/star-http artifact/star-worker
+          ( cd artifact && sha256sum star-http star-worker BUILD_INFO > SHA256SUMS )
+      - name: Verify staged artifact
+        env:
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for bin in artifact/star-http artifact/star-worker; do
+            [ -f "$bin" ] || { echo "::error::artifact is missing $bin"; exit 1; }
+            [ -x "$bin" ] || { echo "::error::$bin is not executable"; exit 1; }
+            head -c 4 "$bin" | cmp -s - <(printf '\177ELF') || {
+              echo "::error::$bin is not an ELF executable"; exit 1; }
+          done
+          grep -Fxq "commit=$EXPECTED_COMMIT" artifact/BUILD_INFO || {
+            echo "::error::BUILD_INFO does not record commit=$EXPECTED_COMMIT"; exit 1; }
+          grep -Fxq "binaries=star-http,star-worker" artifact/BUILD_INFO || {
+            echo "::error::BUILD_INFO does not record both packaged binaries"; exit 1; }
+          ( cd artifact && sha256sum --check --strict SHA256SUMS )
+          echo "artifact carries star-http and star-worker from commit=$EXPECTED_COMMIT"
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:

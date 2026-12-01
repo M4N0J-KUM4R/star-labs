@@ -4,6 +4,11 @@
 # script rejects non-loopback hosts and creates only uniquely named test DBs.
 # It deliberately has no PRE_MOVE path: the binary must perform its own boot
 # migration preparation before the embedded SQLx migrations run.
+#
+# When WORKER_BIN is set, the packaged worker binary is proved to START
+# against the same disposable database: it re-checks the applied migrations
+# and polls an empty queue until the proof stops it. Packaging only — the
+# worker is not run against any shared or production data here.
 set -euo pipefail
 
 BIN=${BIN:-migration/target/release/star-http}
@@ -158,6 +163,39 @@ PY
     [ "$EXT_AFTER" = public ] || { echo "binary did not move pg_trgm to public: $EXT_AFTER" >&2; exit 1; }
     [ "$TRGM" = 3 ] || { echo "expected 3 valid public trigram indexes, found $TRGM" >&2; exit 1; }
     echo "pg_trgm moved to public; three valid trigram indexes present"
+
+    # ------------------------------------------------------------------
+    # Worker binary startup (packaging proof). Optional: only runs when
+    # WORKER_BIN is set. The worker starts against THIS disposable
+    # database — it re-checks the applied migrations and then polls an
+    # empty queue. It never reaches the job service database or any
+    # shared data, and the proof ends at "worker started".
+    # ------------------------------------------------------------------
+    if [ -n "${WORKER_BIN:-}" ]; then
+        echo "══════ worker binary startup ══════"
+        [ -x "$WORKER_BIN" ] || {
+            echo "worker artifact binary missing or not executable: $WORKER_BIN" >&2; exit 2; }
+        worker_log="/tmp/rr-worker-${layout}-${RUN_SUFFIX}.log"
+        DATABASE_URL="$TARGET_URL" STAR_JWT_SECRET="$STAR_JWT_SECRET" \
+            "$WORKER_BIN" >"$worker_log" 2>&1 &
+        worker_pid=$!
+        PIDS+=("$worker_pid")
+        started=
+        for _ in $(seq 1 30); do
+            if grep -q "worker started" "$worker_log" 2>/dev/null; then started=1; break; fi
+            if ! kill -0 "$worker_pid" 2>/dev/null; then break; fi
+            sleep 1
+        done
+        kill -TERM "$worker_pid" 2>/dev/null || true
+        wait "$worker_pid" 2>/dev/null || true
+        PIDS=()
+        [ -n "$started" ] || {
+            echo "worker binary did not start ($layout)" >&2
+            cat "$worker_log" >&2
+            exit 1; }
+        echo "worker binary started against the disposable database and stopped on SIGTERM"
+    fi
+
     echo "layout $layout: PASS"
 done
 
