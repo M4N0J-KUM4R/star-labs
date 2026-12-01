@@ -130,6 +130,18 @@ async fn seed_job(pool: &PgPool, queue: &str, tag: &str, context_id: i64) -> i64
     .expect("seed job row")
 }
 
+/// The queue row a failed job leaves behind.
+///
+/// A named row keeps the read out of `clippy::type_complexity`; the
+/// columns are the ones the worker's failure path writes.
+#[derive(Debug, sqlx::FromRow)]
+struct FailedJobRow {
+    attempts: i32,
+    last_error: Option<String>,
+    failed_at: Option<chrono::NaiveDateTime>,
+    workflow_state: Option<String>,
+}
+
 async fn cleanup(pool: &PgPool, queue: &str, report_ids: &[i64], user_id: i64, account_id: i64) {
     for report_id in report_ids {
         sqlx::query("DELETE FROM account_report_rows WHERE account_report_id = $1")
@@ -277,12 +289,7 @@ async fn a_handler_the_port_cannot_run_fails_permanently_and_deletes_nothing() {
         .await
         .expect("record the result");
 
-    let row: Option<(
-        i32,
-        Option<String>,
-        Option<chrono::NaiveDateTime>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let row: Option<FailedJobRow> = sqlx::query_as(
         "SELECT attempts, last_error, failed_at, workflow_state FROM delayed_jobs WHERE id = $1",
     )
     .bind(job_id)
@@ -290,7 +297,12 @@ async fn a_handler_the_port_cannot_run_fails_permanently_and_deletes_nothing() {
     .await
     .expect("read the queue row");
 
-    let (attempts, last_error, failed_at, workflow_state) = row
+    let FailedJobRow {
+        attempts,
+        last_error,
+        failed_at,
+        workflow_state,
+    } = row
         .expect("a permanent failure keeps the queue row, so the Jobs API can report it as failed");
     assert_eq!(attempts, 1, "the failed attempt is counted");
     assert!(failed_at.is_some(), "the row is marked as failed");
