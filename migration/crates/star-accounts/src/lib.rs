@@ -2134,17 +2134,34 @@ async fn create_sub_account(
     Ok((StatusCode::CREATED, Json(account.into())))
 }
 
-/// GET /accounts/{id}/courses — list all courses under this account tree (admin only).
+/// GET /accounts/{id}/courses — list all courses under this account tree.
 /// Iterates all sub-accounts up to MAX_ACCOUNT_TREE_DEPTH.
+///
+/// Canvas gates this on the account's `:read_course_list` right
+/// (`authorized_action(@account, @current_user, :read_course_list)`,
+/// `canvas-src/app/controllers/accounts_controller.rb:806`), so the caller is
+/// authorized by the account permission, not by the global admin role on the
+/// user row. The shared permission layer resolves that right the way Canvas
+/// does: an account admin holds it by default, an account membership holds it
+/// only when a role override grants it, and a role override that disables it
+/// takes it away again
+/// (`star_permissions/src/registry.rs` — `read_course_list`).
 async fn list_account_courses(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
     Query(pag): Query<Pagination>,
 ) -> Result<Json<PaginatedAccountCourses>, ApiError> {
-    if !is_admin(&auth) {
-        return Err(ApiError::Forbidden);
-    }
+    // Canvas: `@account.grants_right?(@current_user, :read_course_list)`
+    // (`app/controllers/accounts_controller.rb:806`). The permission is
+    // resolved by the shared layer so a configured role override is honoured.
+    star_permissions::check::require(
+        &state.db,
+        auth.id,
+        &star_permissions::PermissionContext::Account { account_id },
+        "read_course_list",
+    )
+    .await?;
 
     let (page, per_page, offset) = pag.resolve();
 

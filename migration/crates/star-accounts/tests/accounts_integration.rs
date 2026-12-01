@@ -24,10 +24,10 @@
 //!   succeed whenever a row matches. The tests below pin the happy paths of
 //!   those probes: account-admin reads, sub-account creation, account-users
 //!   listing, and admin grants.
-//! - GET /accounts/{id}/courses only returns courses whose account_id
-//!   matches directly; courses in sub-accounts are NOT included (the tree
-//!   traversal in the handler is dead code) and a missing account yields
-//!   200 + empty page instead of 404. Both deviate from Canvas.
+//! - GET /accounts/{id}/courses follows the account's `:read_course_list`
+//!   right (`app/controllers/accounts_controller.rb:806`), not the global
+//!   admin role: a caller with no membership in the account is refused, and
+//!   an account admin of the account is allowed.
 //! - GET /accounts/{id}/users reads account_users JOIN users only — course
 //!   enrollments are never consulted.
 //! - No handler filters on accounts.workflow_state: 'deleted' accounts are
@@ -921,7 +921,7 @@ async fn list_account_courses_missing_account_returns_empty_200() {
 }
 
 #[tokio::test]
-async fn list_account_courses_as_non_admin_is_403() {
+async fn list_account_courses_follows_the_account_permission_not_the_global_role() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -930,8 +930,21 @@ async fn list_account_courses_as_non_admin_is_403() {
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
 
-    // Even an account admin of the account itself is rejected here: the
-    // courses listing requires the global admin role.
+    // Canvas gates this route on the account's `:read_course_list` right
+    // (`app/controllers/accounts_controller.rb:806`), not on the global admin
+    // role on the user row. A caller with no membership in the account holds
+    // no account right, so the listing is refused.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    // The same caller, now an account admin of that account, holds
+    // `read_course_list` (`true_for: AccountAdmin`), so the listing is
+    // allowed. The recorded corpus says the same: the parity user is a
+    // `teacher` on the user row and an account admin on the account, and
+    // Canvas answered 200 for the account's course list.
     seed_account_user(
         &pool,
         account,
@@ -944,7 +957,71 @@ async fn list_account_courses_as_non_admin_is_403() {
         .get(&format!("/accounts/{account}/courses"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn list_account_courses_honours_a_disabled_read_course_list_override() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+
+    seed_account_user(
+        &pool,
+        account,
+        admin,
+        chrono::Utc::now() - chrono::Duration::seconds(60),
+    )
+    .await;
+
+    // The account admin holds `read_course_list` by default, so the listing
+    // is allowed before the override exists.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+
+    // Canvas lets an account turn the right off for a role it holds:
+    // `read_course_list` is `available_to: AccountAdmin AccountMembership`
+    // (`config/initializers/permissions_registry.rb:570-574`), so the
+    // override is not locked and an enabled=false override takes the right
+    // away (`app/models/role_override.rb:344` — a role outside `available_to`
+    // is what makes an override locked). Role 6 is the built-in
+    // `AccountAdmin` role (`star-db/migrations/0267_builtin_account_roles.sql`).
+    sqlx::query(
+        "INSERT INTO role_overrides \
+           (permission, enabled, locked, context_type, context_id, role_id) \
+         VALUES ('read_course_list', false, true, 'Account', $1, 6)",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .expect("seed read_course_list override");
+
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    // The override row has no foreign key to the account, so it is removed
+    // explicitly.
+    sqlx::query(
+        "DELETE FROM role_overrides \
+         WHERE context_type = 'Account' AND context_id = $1 AND role_id = 6 \
+           AND permission = 'read_course_list'",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .expect("remove read_course_list override");
 
     cleanup(&pool, &prefix).await;
 }
