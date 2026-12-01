@@ -13,6 +13,10 @@ Run:
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -20,11 +24,17 @@ HERE = Path(__file__).resolve().parent
 import sys
 sys.path.insert(0, str(HERE))
 
+import attachments  # noqa: E402
 import reconcile  # noqa: E402
 
 FIXTURES = HERE / "fixtures"
 SOURCE = FIXTURES / "source_two_tenants.json"
 TARGET = FIXTURES / "target_two_tenants.json"
+ATTACHMENTS = FIXTURES / "attachments"
+ATTACH_SOURCE = ATTACHMENTS / "source"
+# the imported side: `migration/.gitignore` ignores every `target/`
+# directory, so the imported fixture side cannot live in one.
+ATTACH_IMPORTED = ATTACHMENTS / "imported"
 
 
 def load() -> tuple[dict, dict]:
@@ -174,6 +184,126 @@ class NegativeControlTest(unittest.TestCase):
             if row.get("source_id") != 7005]
         report = reconcile.reconcile(source, target)
         self.assertIn("MISSING_TARGET_ROW", codes(report))
+
+
+class AttachmentByteTest(unittest.TestCase):
+    """The "Files" row of the gate: id, tenant and context must match, and so
+    must the bytes -- size and a SHA-256 computed over the file bytes, not
+    over a name or an object-store ETag."""
+
+    def sides(self) -> tuple[Path, Path]:
+        """A mutable copy of the committed attachment fixture sides."""
+        tmp = Path(tempfile.mkdtemp(prefix="reconcile-attachments-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        source = tmp / "source"
+        target = tmp / "target"
+        shutil.copytree(ATTACH_SOURCE, source)
+        shutil.copytree(ATTACH_IMPORTED, target)
+        return source, target
+
+    def manifest(self, side: Path) -> dict:
+        return json.loads((side / "manifest.json").read_text())
+
+    def write_manifest(self, side: Path, data: dict) -> None:
+        (side / "manifest.json").write_text(json.dumps(data, indent=2) + "\n")
+
+    def corrupt_one_byte(self, side: Path, relative: str) -> bytes:
+        """Change one byte of a file without changing its length."""
+        path = side / relative
+        data = bytearray(path.read_bytes())
+        data[len(data) // 2] ^= 0x01
+        path.write_bytes(bytes(data))
+        return bytes(data)
+
+    def test_committed_attachment_sides_match_byte_for_byte(self):
+        report = attachments.reconcile_attachments(ATTACH_SOURCE, ATTACH_IMPORTED)
+        self.assertTrue(report["ok"], report["findings"])
+        self.assertEqual(report["counts"]["attachments"]["tenant-a"],
+                         {"source": 2, "target": 2})
+        self.assertEqual(report["counts"]["attachments"]["tenant-b"],
+                         {"source": 1, "target": 1})
+
+    def test_size_and_digest_come_from_the_file_bytes(self):
+        path = ATTACH_SOURCE / "tenant-a" / "att-a-1.txt"
+        raw = path.read_bytes()
+        size, digest = attachments.sha256_and_size(path)
+        self.assertEqual(size, len(raw))
+        self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
+
+    def test_same_size_changed_content_is_detected(self):
+        source, target = self.sides()
+        changed = self.corrupt_one_byte(target, "tenant-a/att-a-1.txt")
+        original = (source / "tenant-a" / "att-a-1.txt").read_bytes()
+        self.assertEqual(len(changed), len(original),
+                         "the control must keep the size the same")
+        report = attachments.reconcile_attachments(source, target)
+        self.assertFalse(report["ok"])
+        self.assertIn("FILE_DIGEST_MISMATCH", codes(report))
+        self.assertNotIn("FILE_SIZE_MISMATCH", codes(report))
+
+    def test_attachment_filed_under_the_wrong_tenant_is_detected(self):
+        source, target = self.sides()
+        manifest = self.manifest(target)
+        manifest["attachments"][0]["tenant"] = "tenant-b"
+        self.write_manifest(target, manifest)
+        report = attachments.reconcile_attachments(source, target)
+        self.assertFalse(report["ok"])
+        self.assertIn("ATTACHMENT_TENANT_MISMATCH", codes(report))
+
+    def test_bytes_stored_under_the_other_tenants_directory_are_detected(self):
+        source, target = self.sides()
+        manifest = self.manifest(target)
+        # same bytes, but filed under the other tenant's directory
+        manifest["attachments"][0]["path"] = "tenant-b/att-a-1.txt"
+        self.write_manifest(target, manifest)
+        report = attachments.reconcile_attachments(source, target)
+        self.assertFalse(report["ok"])
+        self.assertIn("FILE_TENANT_PATH_MISMATCH", codes(report))
+
+    def test_path_outside_the_fixture_root_is_rejected(self):
+        source, target = self.sides()
+        manifest = self.manifest(target)
+        manifest["attachments"][0]["path"] = "../source/tenant-a/att-a-1.txt"
+        self.write_manifest(target, manifest)
+        report = attachments.reconcile_attachments(source, target)
+        self.assertFalse(report["ok"])
+        self.assertIn("PATH_ESCAPE", codes(report))
+        # the file was refused, not read from the other side
+        self.assertNotIn("FILE_DIGEST_MISMATCH", codes(report))
+
+    def test_absolute_path_is_rejected(self):
+        source, target = self.sides()
+        manifest = self.manifest(target)
+        manifest["attachments"][0]["path"] = str(source / "tenant-a" / "att-a-1.txt")
+        self.write_manifest(target, manifest)
+        report = attachments.reconcile_attachments(source, target)
+        self.assertFalse(report["ok"])
+        self.assertIn("PATH_ESCAPE", codes(report))
+
+    def test_missing_imported_bytes_are_detected(self):
+        source, target = self.sides()
+        (target / "tenant-a" / "att-a-2.txt").unlink()
+        report = attachments.reconcile_attachments(source, target)
+        self.assertFalse(report["ok"])
+        self.assertIn("FILE_MISSING", codes(report))
+
+    def test_dropped_imported_attachment_is_detected(self):
+        source, target = self.sides()
+        manifest = self.manifest(target)
+        manifest["attachments"] = [a for a in manifest["attachments"]
+                                   if a["id"] != "att-b-1"]
+        self.write_manifest(target, manifest)
+        report = attachments.reconcile_attachments(source, target)
+        self.assertFalse(report["ok"])
+        self.assertIn("ATTACHMENT_MISSING", codes(report))
+
+    def test_no_file_content_is_printed(self):
+        source, target = self.sides()
+        self.corrupt_one_byte(target, "tenant-a/att-a-1.txt")
+        report = attachments.reconcile_attachments(source, target)
+        content = "fixture bytes for attachment att-a-1"
+        self.assertNotIn(content, attachments.render(report))
+        self.assertNotIn(content, json.dumps(report))
 
 
 if __name__ == "__main__":

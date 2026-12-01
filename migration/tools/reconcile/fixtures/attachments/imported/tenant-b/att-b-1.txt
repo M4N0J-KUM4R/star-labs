@@ -1,0 +1,2 @@
+fixture bytes for attachment att-b-1 (tenant-b, submission:7005)
+synthetic non-PII content, no student data

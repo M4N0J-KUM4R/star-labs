@@ -1,0 +1,24 @@
+{
+  "schema": "attachments/v1",
+  "side": "source",
+  "attachments": [
+    {
+      "id": "att-a-1",
+      "tenant": "tenant-a",
+      "context": "submission:7001",
+      "path": "tenant-a/att-a-1.txt"
+    },
+    {
+      "id": "att-a-2",
+      "tenant": "tenant-a",
+      "context": "submission:7002",
+      "path": "tenant-a/att-a-2.txt"
+    },
+    {
+      "id": "att-b-1",
+      "tenant": "tenant-b",
+      "context": "submission:7005",
+      "path": "tenant-b/att-b-1.txt"
+    }
+  ]
+}
