@@ -20,15 +20,18 @@ foundation; this tool keeps them and adds what the rehearsal does not have:
 | orphan check only | relationship-ID validation: every foreign key must be the **mapped image** of the source key, and must resolve inside one tenant |
 | no tenant check | cross-tenant detection: an enrollment, submission or mapping that reaches into the other tenant is a finding |
 | one negative control (grade) | negative controls for grade content, null-vs-zero, excused-null-vs-false, posting dates, orphans, duplicate application, and a mapping that uses another tenant's base |
+| no file/attachment check | attachment **bytes**: source/target attachment id, tenant and context must match, and size plus a SHA-256 computed over the actual file bytes must agree |
 
 ## Files
 
 | path | what it is |
 |---|---|
 | `reconcile.py` | the checks and the CLI (stdlib-only Python 3) |
+| `attachments.py` | the attachment-byte check and its CLI: id, tenant, context, size and SHA-256 over the bytes (stdlib-only Python 3) |
 | `fixtures/source_two_tenants.json` | the synthetic Rails-shaped source: 2 tenants, 4 accounts, 5 users, 5 courses, 8 enrollments, 3 assignments, 5 submissions, 1 quarantined course |
 | `fixtures/target_two_tenants.json` | the synthetic imported target, with tenant A preserving its IDs (base `0`) and tenant B remapped deterministically (base `900000`) |
-| `test_reconcile.py` | the green path plus 11 negative controls |
+| `fixtures/attachments/source/`, `fixtures/attachments/imported/` | the two synthetic attachment sides: 2 tenants, 3 non-PII attachment files each, plus a `manifest.json` naming id, tenant, context and path. The imported side is called `imported/`, not `target/`, because `migration/.gitignore` ignores every `target/` directory |
+| `test_reconcile.py` | the green path plus 11 row negative controls and 10 attachment-byte controls |
 
 ## Run it
 
@@ -44,6 +47,10 @@ python3 reconcile.py --source fixtures/source_two_tenants.json \
 python3 reconcile.py --source fixtures/source_two_tenants.json \
                      --build-target fixtures/target_two_tenants.json \
                      --id-base tenant-a=0 --id-base tenant-b=900000
+
+# the attachment-byte report (size + SHA-256 over the actual bytes)
+python3 attachments.py --source fixtures/attachments/source \
+                       --target fixtures/attachments/imported
 ```
 
 Exit status is `0` when there are no findings and `1` when there are.
@@ -68,6 +75,18 @@ Exit status is `0` when there are no findings and `1` when there are.
    `null` and `0` are different facts, and a nullable `excused` is not
    `false`. A changed grade with the same row count is a finding
    (`GRADE_MISMATCH`).
+6. **Files** — `attachments.py` compares the source and imported attachment
+   sides: attachment id, tenant and context must match, and so must the
+   **size and a SHA-256 over the actual bytes**. An object-store ETag is not
+   a portable byte digest, so the digest is computed over the bytes here.
+   Each attachment must declare a non-empty tenant and a relative path
+   **under that tenant's own directory**; a path that names another tenant
+   is refused (`FILE_TENANT_PATH_MISMATCH`) **before its bytes are read**.
+   A manifest path that leaves the supplied root -- absolute, `..`, or
+   through a symlink -- is refused (`PATH_ESCAPE`), and a symlinked
+   manifest or any symlink in the path is refused outright
+   (`SYMLINK_REJECTED`): a link inside the root can point at another
+   tenant's bytes, and a static synthetic fixture has no reason to use one.
 
 ## What this run proves, and what it does not
 
@@ -82,6 +101,16 @@ Exit status is `0` when there are no findings and `1` when there are.
 - Counts, relationship IDs and tenant isolation hold for the two-tenant
   fixture, including one row that is quarantined with a reason instead of
   being silently dropped.
+- The attachment check detects a **same-size content change** (the SHA-256,
+  not the size, catches it), an attachment filed under the **wrong tenant**,
+  bytes stored under the other tenant's directory, a manifest path that
+  points **outside the fixture root**, an **absolute** path, missing bytes
+  and a dropped attachment.
+- An in-root **symlink** that points at another tenant's bytes is refused
+  **without reading them**: the hasher is never called on the link's target.
+- The committed attachment sides match **byte for byte**: 3 attachments
+  across 2 tenants, with each side's size and SHA-256 agreeing, and no file
+  content ever printed.
 
 **Not proved — still open**
 
@@ -90,9 +119,21 @@ Exit status is `0` when there are no findings and `1` when there are.
 - **No database is involved.** The fixtures are JSON, so the tool proves the
   checking logic, not a live import into star-db. Reading a real snapshot
   means exporting it in this row shape first.
-- **No file or attachment checks.** The reconciliation gate's file row
-  (SHA-256 over actual bytes) needs byte-level inputs that do not exist
-  here, so it is deliberately absent rather than faked.
+- **No real attachment export, and no real import.** The attachment
+  fixture is synthetic, hand-written bytes. Nothing here converts a real
+  Rails attachment set, and no import or delta against a live target was
+  run — the byte check compares two directories, not two systems.
+- **No object store is involved.** `star-storage` has local and
+  S3-compatible backends, but this check reads two local directories. How
+  real S3 object bytes hash, and how an ETag relates to that digest, is
+  **not verified here**.
+- **Authenticated download and denial are still open.** The handoff's file
+  row also asks for an authenticated download and a denial to be checked.
+  That needs a running target and credentials, so it is left open rather
+  than approximated.
+- **This assumes a static fixture tree.** The path, tenant and symlink
+  checks run against the tree as it is at check time; they are not a
+  defence against a filesystem being changed while the check runs.
 - **No recovery, resume or write-freeze rehearsal.** Those need the
   snapshot and the staging target described in the handoff.
 - **CI coverage.** The suite runs in the existing *Canvas parity replay*
@@ -101,7 +142,10 @@ Exit status is `0` when there are no findings and `1` when there are.
   `python3 -m unittest discover -s tools/reconcile -p test_reconcile.py`.
   That job already runs from the `migration` working directory, so the step
   adds no job, action, secret, permission or path trigger — the workflow's
-  existing `migration/**` path filter already covers this directory. It
+  existing `migration/**` path filter already covers this directory. The
+  attachment-byte controls are part of that same `test_reconcile.py` run, so
+  they are covered by the existing step — no parallel workflow, job or path
+  trigger was added. It
   proves the reconciliation logic can fail; it says nothing about a
   historical Rails conversion (see above).
 

@@ -86,6 +86,11 @@ jobs:
         # row count, a null grade turned into an explicit zero, an orphan
         # relationship and a duplicated import are all rejected.
         #
+        # The same step runs the attachment-byte controls: two synthetic
+        # non-PII attachment sides are compared on id, tenant, context and
+        # a SHA-256 over the actual bytes, so a same-size content change or
+        # an attachment filed under the wrong tenant is rejected too.
+        #
         # The fixtures are synthetic and local (tools/reconcile/fixtures):
         # no database, no network, no shared state. The test reads only the
         # committed fixtures, and every control mutates them in memory.
