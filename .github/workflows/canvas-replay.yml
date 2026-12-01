@@ -78,6 +78,19 @@ jobs:
       - name: Check replay fixture role references
         run: python3 -m unittest discover -s tools/parity -p test_replay_seed_roles.py
 
+      - name: Test the historical-data reconciliation checks
+        # The MIG-16 data rehearsal needs a reconciliation path that can
+        # fail. This runs the two-tenant reconciliation suite: the green
+        # path over the synthetic fixtures, plus the negative controls that
+        # prove a cross-tenant reference, a changed grade with an unchanged
+        # row count, a null grade turned into an explicit zero, an orphan
+        # relationship and a duplicated import are all rejected.
+        #
+        # The fixtures are synthetic and local (tools/reconcile/fixtures):
+        # no database, no network, no shared state. The test reads only the
+        # committed fixtures, and every control mutates them in memory.
+        run: python3 -m unittest discover -s tools/reconcile -p test_reconcile.py
+
       - name: Prove the replay gate can turn red
         # The gate compares a fresh replay report with the committed baseline.
         # A gate that only ever says "the known failure set was reproduced" is

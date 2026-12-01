@@ -95,10 +95,15 @@ Exit status is `0` when there are no findings and `1` when there are.
   here, so it is deliberately absent rather than faked.
 - **No recovery, resume or write-freeze rehearsal.** Those need the
   snapshot and the staging target described in the handoff.
-- **No CI wiring.** This tool is not referenced by any workflow, because
-  shared CI changes are out of scope for this slice. The coordinator may add
-  `python3 -m unittest discover -s tools/reconcile -p 'test_reconcile.py'`
-  to an existing job (the parity jobs already run that shape of command).
+- **CI coverage.** The suite runs in the existing *Canvas parity replay*
+  workflow (`.github/workflows/canvas-replay.yml`), in the `replay` job, as
+  the step **"Test the historical-data reconciliation checks"**:
+  `python3 -m unittest discover -s tools/reconcile -p test_reconcile.py`.
+  That job already runs from the `migration` working directory, so the step
+  adds no job, action, secret, permission or path trigger — the workflow's
+  existing `migration/**` path filter already covers this directory. It
+  proves the reconciliation logic can fail; it says nothing about a
+  historical Rails conversion (see above).
 
 ## Ground truth
 
