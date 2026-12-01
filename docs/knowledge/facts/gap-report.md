@@ -22,7 +22,7 @@ Canvas something.
 | GraphQL types | 621 | 251 | **428** |
 | GraphQL query fields | 28 | 32 | **0** |
 | GraphQL mutations | 100 | 103 | **0** |
-| Behavioural cases passing | 460 recorded | 177 pass / 283 fail | **283** |
+| Behavioural cases passing | 460 recorded | 184 pass / 276 fail | **276** |
 
 ## Routes Canvas mounts that the port does not
 
