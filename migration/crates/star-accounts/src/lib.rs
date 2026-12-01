@@ -193,10 +193,10 @@ fn account_course_link_header(original_uri: &Uri, page: i64, per_page: i64, tota
 
     // The page arithmetic is saturating: `page` comes from the request, so
     // an absurd value must not overflow the count or the neighbour links.
-    let last_page = total.div_ceil(per_page.max(1)).max(1);
-
+    // `page` and `per_page` are positive and `total` is a row count, so the
+    // product cannot overflow.
     let mut links = vec![link("current", page)];
-    if page < last_page {
+    if page.saturating_mul(per_page) < total {
         links.push(link("next", page.saturating_add(1)));
     }
     if page > 1 {
