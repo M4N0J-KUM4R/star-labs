@@ -487,7 +487,7 @@ impl Query {
     ) -> Result<Option<Node>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
         let id = parse_relay_or_legacy_id(&_id.0, r#type.type_name())?;
-        root_data::load_node(&gctx.pool, r#type, id).await
+        root_data::load_node(&gctx.pool, r#type, id, gctx.auth_user.id, gctx.is_admin()).await
     }
 
     /// Canvas `Query.node` — `node(id: ID!): Node`.
@@ -504,7 +504,14 @@ impl Query {
         let legacy_id = raw_id
             .parse::<i64>()
             .map_err(|_| async_graphql::Error::new("invalid id"))?;
-        root_data::load_node(&gctx.pool, node_type, legacy_id).await
+        root_data::load_node(
+            &gctx.pool,
+            node_type,
+            legacy_id,
+            gctx.auth_user.id,
+            gctx.is_admin(),
+        )
+        .await
     }
 
     // -----------------------------------------------------------------

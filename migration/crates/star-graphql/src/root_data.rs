@@ -1560,15 +1560,27 @@ pub(crate) async fn fetch_course_instructors(
 // Node dispatch
 // ---------------------------------------------------------------------------
 
-/// Resolve a Canvas node by its legacy id and type.
+/// Resolve a Canvas node by its legacy id and type, for the given caller.
 ///
 /// Canvas' `GraphQLNodeLoader.load` maps the type name to a loader and
-/// applies the read permission; the permission checks live in
-/// `query_root.rs`, this only loads the row.
+/// applies the read permission (`app/graphql/graphql_node_loader.rb`):
+/// `make_permission_check(ctx, :read)` returns the record only when
+/// `grants_any_right?(current_user, session, :read)` holds, and **nil**
+/// otherwise — a permission miss is a `null` node, never a GraphQL error.
+///
+/// `Course` is gated here through the same `fetch_course_authorized` the
+/// `course(id)` query uses (enrolled in the course, any role, or admin),
+/// so `legacyNode(_id:, type: Course)` and `node(id:)` cannot hand a
+/// course — and the data hanging off it — to an unrelated actor. Both
+/// Canvas entry points share that loader (`query_type.rb#legacy_node` and
+/// `canvas_schema.rb#object_from_id`), so the check belongs in this one
+/// shared place.
 pub(crate) async fn load_node(
     pool: &PgPool,
     node_type: crate::node::NodeType,
     id: i64,
+    user_id: i64,
+    is_admin: bool,
 ) -> Result<Option<crate::node::Node>, async_graphql::Error> {
     use crate::node::Node;
 
@@ -1592,7 +1604,11 @@ pub(crate) async fn load_node(
         crate::node::NodeType::Conversation => crate::conversations::fetch_conversation(pool, id)
             .await?
             .map(Node::Conversation),
-        crate::node::NodeType::Course => crate::fetch_course(pool, id).await?.map(Node::Course),
+        crate::node::NodeType::Course => {
+            crate::fetch_course_authorized(pool, user_id, is_admin, id)
+                .await?
+                .map(Node::Course)
+        }
         crate::node::NodeType::Discussion => {
             crate::discussion_topic::fetch_discussion_topic(pool, id)
                 .await?
