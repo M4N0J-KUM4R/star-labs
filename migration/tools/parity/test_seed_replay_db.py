@@ -9,8 +9,9 @@ rows intact.
 The opt-in read-only listing variant (`root-account-sis`) seeds account 6
 the way Canvas' boot seed created it -- its own root account, so the port
 resolves the same `:manage_sis` right the recording captured. It rewrites
-the account hierarchy, so it must refuse to run on anything but a
-throwaway database on this machine.
+the account hierarchy, so it may run only against this workflow's own
+dedicated replay database URL, and only when the operator acknowledges
+that database as disposable.
 
 These tests are the guard: the default fixture is unchanged, the variant
 changes one column of one row, and the variant fails closed.
@@ -18,10 +19,14 @@ changes one column of one row, and the variant fails closed.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -72,9 +77,7 @@ class RootAccountVariantTests(unittest.TestCase):
         default = seed_module.oracle_rows(seed_module.PROFILE_DEFAULT)
         variant = seed_module.oracle_rows(seed_module.PROFILE_ROOT_ACCOUNT_SIS)
         self.assertEqual(len(default), len(variant))
-        differences = [
-            (d, v) for d, v in zip(default, variant) if d != v
-        ]
+        differences = [(d, v) for d, v in zip(default, variant) if d != v]
         self.assertEqual(len(differences), 1, differences)
         (default_row, variant_row) = differences[0]
         self.assertEqual(default_row[0], "accounts")
@@ -94,60 +97,113 @@ class RootAccountVariantTests(unittest.TestCase):
 
 
 class ReadOnlyVariantGuardTests(unittest.TestCase):
-    """The variant fails closed outside a throwaway local database."""
+    """The variant only runs against this workflow's own database."""
 
     def refusal(self, url: str, **env: str) -> str | None:
         environ = {"STAR_REPLAY_SEED_DISPOSABLE": "1"}
         environ.update(env)
         return seed_module.read_only_variant_refusal(url, environ)
 
-    def test_accepts_a_loopback_disposable_database(self):
-        self.assertIsNone(
+    def test_accepts_this_workflows_dedicated_database(self):
+        self.assertIsNone(self.refusal(seed_module.CI_REPLAY_DATABASE_URL))
+
+    def test_refuses_another_host(self):
+        self.assertIsNotNone(
             self.refusal("postgres://canvas:canvas@127.0.0.1:5432/canvas_replay")
         )
 
-    def test_accepts_localhost_by_name(self):
-        self.assertIsNone(
-            self.refusal("postgres://canvas:canvas@localhost:5432/canvas_replay")
+    def test_refuses_a_non_localhost_name(self):
+        self.assertIsNotNone(
+            self.refusal("postgres://canvas:canvas@db.example.com:5432/canvas_replay")
         )
 
-    def test_refuses_a_non_loopback_database(self):
-        reason = self.refusal("postgres://canvas:canvas@db.example.com:5432/canvas_replay")
-        self.assertIsNotNone(reason)
-        self.assertIn("loopback", reason)
+    def test_refuses_a_host_override_query_parameter(self):
+        # libpq lets a query parameter override the authority host.
+        self.assertIsNotNone(
+            self.refusal(
+                "postgres://canvas:canvas@localhost:5432/canvas_replay"
+                "?host=db.example.com&port=5432"
+            )
+        )
 
-    def test_refuses_a_non_disposable_database_name(self):
-        reason = self.refusal("postgres://canvas:canvas@127.0.0.1:5432/star_lms_production")
-        self.assertIsNotNone(reason)
-        self.assertIn("disposable", reason)
+    def test_refuses_a_fragment(self):
+        self.assertIsNotNone(self.refusal(seed_module.CI_REPLAY_DATABASE_URL + "#x"))
+
+    def test_refuses_another_role(self):
+        self.assertIsNotNone(
+            self.refusal("postgres://root:canvas@localhost:5432/canvas_replay")
+        )
+
+    def test_refuses_another_port(self):
+        self.assertIsNotNone(
+            self.refusal("postgres://canvas:canvas@localhost:5433/canvas_replay")
+        )
+
+    def test_refuses_another_database(self):
+        self.assertIsNotNone(
+            self.refusal("postgres://canvas:canvas@localhost:5432/star_lms")
+        )
+
+    def test_refuses_a_database_name_that_merely_contains_the_marker(self):
+        self.assertIsNotNone(
+            self.refusal("postgres://canvas:canvas@localhost:5432/canvas_replay_backup")
+        )
 
     def test_refuses_without_the_disposable_acknowledgement(self):
         reason = seed_module.read_only_variant_refusal(
-            "postgres://canvas:canvas@127.0.0.1:5432/canvas_replay", {}
+            seed_module.CI_REPLAY_DATABASE_URL, {}
         )
         self.assertIsNotNone(reason)
         self.assertIn(seed_module.DISPOSABLE_ACK_ENV, reason)
 
-    def test_refuses_a_database_url_without_a_host(self):
-        self.assertIsNotNone(self.refusal("postgres:///canvas_replay"))
+    def test_refusal_never_echoes_the_url_or_its_credentials(self):
+        url = "postgres://canvas:hunter2@db.example.com:5432/star_lms"
+        reason = self.refusal(url)
+        self.assertIsNotNone(reason)
+        self.assertNotIn(url, reason)
+        self.assertNotIn("hunter2", reason)
+        self.assertNotIn("db.example.com", reason)
 
 
 class SeedEntryPointTests(unittest.TestCase):
     """The guard runs before the script touches a database."""
 
-    def test_seed_refuses_a_non_loopback_database(self):
-        status = seed_module.seed(
-            profile=seed_module.PROFILE_ROOT_ACCOUNT_SIS,
-            url="postgres://canvas:canvas@db.example.com:5432/canvas_replay",
+    def seed_status(self, url: str, **env: str) -> tuple[int, str]:
+        environ = {k: v for k, v in os.environ.items() if k != seed_module.DISPOSABLE_ACK_ENV}
+        environ.update(env)
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, environ, clear=True):
+            with contextlib.redirect_stderr(stderr):
+                status = seed_module.seed(
+                    profile=seed_module.PROFILE_ROOT_ACCOUNT_SIS, url=url
+                )
+        return status, stderr.getvalue()
+
+    def test_seed_refuses_another_database(self):
+        status, _stderr = self.seed_status(
+            "postgres://canvas:canvas@localhost:5432/star_lms",
+            STAR_REPLAY_SEED_DISPOSABLE="1",
         )
         self.assertEqual(status, 2)
 
-    def test_seed_refuses_a_non_disposable_database(self):
-        status = seed_module.seed(
-            profile=seed_module.PROFILE_ROOT_ACCOUNT_SIS,
-            url="postgres://canvas:canvas@127.0.0.1:5432/star_lms_production",
+    def test_seed_refuses_a_host_override(self):
+        status, _stderr = self.seed_status(
+            "postgres://canvas:canvas@localhost:5432/canvas_replay?host=db.example.com",
+            STAR_REPLAY_SEED_DISPOSABLE="1",
         )
         self.assertEqual(status, 2)
+
+    def test_seed_refuses_without_the_disposable_acknowledgement(self):
+        status, _stderr = self.seed_status(seed_module.CI_REPLAY_DATABASE_URL)
+        self.assertEqual(status, 2)
+
+    def test_seed_failure_does_not_print_the_url_or_its_credentials(self):
+        url = "postgres://canvas:hunter2@db.example.com:5432/star_lms"
+        status, stderr = self.seed_status(url, STAR_REPLAY_SEED_DISPOSABLE="1")
+        self.assertEqual(status, 2)
+        self.assertNotIn("hunter2", stderr)
+        self.assertNotIn("db.example.com", stderr)
+        self.assertNotIn(url, stderr)
 
     def test_seed_rejects_an_unknown_profile(self):
         status = seed_module.seed(

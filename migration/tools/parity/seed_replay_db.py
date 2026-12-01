@@ -27,8 +27,9 @@ Profiles:
                         boot seed created it, so the port resolves the
                         same `:manage_sis` right the recording captured.
                         It rewrites the account hierarchy, so it refuses
-                        to run on anything but a throwaway database on
-                        this machine (STAR_REPLAY_SEED_DISPOSABLE=1).
+                        to run against anything but this workflow's own
+                        dedicated replay database URL, and only with
+                        STAR_REPLAY_SEED_DISPOSABLE=1.
 
 Environment:
     DATABASE_URL      the replay database
@@ -41,12 +42,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
-import ipaddress
 import json
 import os
 import pathlib
 import sys
-import urllib.parse
 
 try:
     import psycopg
@@ -155,8 +154,8 @@ ROWS = [
 # account 6 the way Canvas' boot seed created it -- its own root account
 # -- so the port resolves the same `:manage_sis` right the recording
 # captured and the listing answers with Canvas' SIS fields. It rewrites
-# the account hierarchy, so it refuses to run anywhere but a throwaway
-# database on this machine.
+# the account hierarchy, so it refuses to run anywhere but this
+# workflow's dedicated replay database.
 PROFILE_DEFAULT = "default"
 PROFILE_ROOT_ACCOUNT_SIS = "root-account-sis"
 SEED_PROFILES = (PROFILE_DEFAULT, PROFILE_ROOT_ACCOUNT_SIS)
@@ -167,29 +166,15 @@ SEED_PROFILES = (PROFILE_DEFAULT, PROFILE_ROOT_ACCOUNT_SIS)
 # own root account there.
 PARITY_ACCOUNT_ID = 6
 
-# The only database the read-only variant may touch: a throwaway replay
-# database on this machine. The name must say so, and the operator must
-# say so too.
-DISPOSABLE_DB_NAME_MARKERS = (
-    "replay",
-    "test",
-    "tmp",
-    "temp",
-    "scratch",
-    "disposable",
-    "throwaway",
-)
+# The only database the read-only variant may touch: this workflow's own
+# synthetic job database, byte for byte. Another host, role, port or
+# database is refused outright, and so is any query or fragment -- a
+# libpq query parameter can override the authority the URL names. The
+# variant must never reach a database it did not get from this workflow.
+CI_REPLAY_DATABASE_URL = "postgres://canvas:canvas@localhost:5432/canvas_replay"
+
+# The operator must also say that this database is disposable.
 DISPOSABLE_ACK_ENV = "STAR_REPLAY_SEED_DISPOSABLE"
-
-
-def is_loopback_host(host: str) -> bool:
-    """True for a host that resolves to this machine only."""
-    if host.lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def read_only_variant_refusal(
@@ -198,20 +183,16 @@ def read_only_variant_refusal(
     """Why the read-only seed variant must not run against this database.
 
     `None` means it may run. The variant rewrites the account hierarchy,
-    so it only runs against a throwaway database on this machine.
+    so it only runs against this workflow's dedicated replay database, and
+    only when the operator acknowledges that database as disposable. The
+    URL is never echoed: it can carry credentials.
     """
     env = os.environ if environ is None else environ
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname or ""
-    if not host:
-        return "DATABASE_URL has no host"
-    if not is_loopback_host(host):
-        return f"DATABASE_URL host {host!r} is not loopback"
-    name = (parsed.path or "").lstrip("/")
-    if not name:
-        return "DATABASE_URL has no database name"
-    if not any(marker in name.lower() for marker in DISPOSABLE_DB_NAME_MARKERS):
-        return f"database {name!r} does not look disposable"
+    if url != CI_REPLAY_DATABASE_URL:
+        return (
+            "DATABASE_URL is not this workflow's dedicated replay database "
+            "(see CI_REPLAY_DATABASE_URL)"
+        )
     ack = env.get(DISPOSABLE_ACK_ENV, "").strip().lower()
     if ack not in {"1", "true", "yes"}:
         return f"{DISPOSABLE_ACK_ENV} is not set: the database must be acknowledged disposable"
