@@ -12,9 +12,11 @@ What it does, in order:
   1. creates a uniquely named disposable database on the CI PostgreSQL service
      (`mig16_import_<pid>_<millis>`), so a run never writes into a shared
      database, and drops it again when it is done;
-  2. applies the real star-db schema (`crates/star-db/migrations/*.sql`, in
-     file order, each file inside one transaction -- the way sqlx applies
-     them), so the rows land in the schema the port actually ships;
+  2. applies the star-db schema files (`crates/star-db/migrations/*.sql`, in
+     file order, each file inside one transaction) by feeding them to
+     PostgreSQL directly. This is a RAW SQL REHEARSAL of the schema, not a
+     sqlx boot: the production runner is `star_db::MIGRATOR`, and this does
+     not claim to reproduce it;
   3. imports the synthetic Rails-shaped accounts and courses with the same
      deterministic, tenant-tagged id mapping the reconciler uses
      (`tenant-a = 0`, `tenant-b = 900000`), so the ids the database holds are
@@ -33,12 +35,13 @@ The source rows are synthetic. There is no historical Rails snapshot here, so
 this proves the import path and the schema's constraints, not a historical
 conversion.
 
+This is a CI-only fixture. It refuses to run unless DATABASE_URL is exactly
+the workflow's own synthetic replay database, with no query or host options,
+and unless the disposable acknowledgement is set.
+
 Usage:
     DATABASE_URL=postgres://canvas:canvas@localhost:5432/canvas_replay \\
-        python3 import_two_tenants.py
-
-    # keep the disposable database for inspection
-    python3 import_two_tenants.py --keep
+    MIG16_IMPORT_DISPOSABLE=1 python3 import_two_tenants.py
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 
@@ -67,12 +71,22 @@ DEFAULT_SOURCE = TOOL_DIR.parent / "reconcile" / "fixtures" / "source_two_tenant
 # so the ids written here are the ids the JSON reconciliation checks expect.
 DEFAULT_ID_BASES = {"tenant-a": 0, "tenant-b": 900000}
 
-# Only a local server may be written to. This script never connects to a
-# provided external URL, an old Supabase, staging or production.
-LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1", "postgres", "postgresql"}
+# The only database this script may touch: the workflow's own synthetic
+# replay database, spelled exactly as the workflow spells it. No other URL,
+# no query options, no other host -- this is a CI-only fixture, so a loosely
+# accepted DSN (an empty host, a service name, an extra option) is refused
+# rather than parsed and half-accepted.
+CI_REPLAY_DATABASE_URL = "postgres://canvas:canvas@localhost:5432/canvas_replay"
 
-# The disposable database prefix. Nothing else may be written to.
+# The operator has to say that the database is disposable.
+DISPOSABLE_ACK_ENV = "MIG16_IMPORT_DISPOSABLE"
+DISPOSABLE_ACK_VALUES = {"1", "true", "yes"}
+
+# The disposable database prefix. Nothing else may be written to or dropped.
 DB_PREFIX = "mig16_import_"
+
+# The generated name shape: the prefix, a pid and a millisecond.
+DB_NAME_PATTERN = re.compile(rf"{re.escape(DB_PREFIX)}\d+_\d+")
 
 ACCOUNT_UPSERT = """
 INSERT INTO accounts (id, name, parent_account_id, workflow_state)
@@ -106,18 +120,32 @@ class InjectedFailure(RuntimeError):
 # the disposable database
 # ---------------------------------------------------------------------------
 
-def host_of(url: str) -> str:
-    params = conninfo_to_dict(url)
-    return (params.get("host") or "").strip()
+def refusal_reason(url: str | None,
+                   environ: dict[str, str] | None = None) -> str | None:
+    """Why this run must not touch the database, or None when it may.
+
+    The URL is compared as a string against the one fixed CI database, so a
+    DSN with another host, another database, extra query options or an empty
+    host is refused outright instead of being parsed and half-accepted.
+    """
+    if not url:
+        return "DATABASE_URL is not set"
+    if url.strip() != CI_REPLAY_DATABASE_URL:
+        return (f"DATABASE_URL is not the fixed synthetic CI database "
+                f"(expected exactly {CI_REPLAY_DATABASE_URL})")
+    env = os.environ if environ is None else environ
+    ack = (env.get(DISPOSABLE_ACK_ENV) or "").strip().lower()
+    if ack not in DISPOSABLE_ACK_VALUES:
+        return (f"{DISPOSABLE_ACK_ENV} is not set: the database must be "
+                f"acknowledged disposable")
+    return None
 
 
-def refuse_non_local(url: str) -> None:
-    """Refuse anything that is not a local server (staging, production, ...)."""
-    host = host_of(url)
-    if host.lower() not in LOCAL_HOSTS:
-        raise ImportFailure(
-            f"refusing to write to host {host!r}: this import only runs against a "
-            f"local disposable PostgreSQL (allowed: {sorted(LOCAL_HOSTS)})")
+def refuse_unless_ci_disposable(url: str | None,
+                                environ: dict[str, str] | None = None) -> None:
+    reason = refusal_reason(url, environ)
+    if reason is not None:
+        raise ImportFailure(reason)
 
 
 def maintenance_url(url: str) -> str:
@@ -134,14 +162,36 @@ def database_url_for(url: str, name: str) -> str:
 
 
 def create_database(url: str, name: str) -> None:
+    """Create the disposable database. The caller owns it only once this returns.
+
+    An existing database with that name is refused: a run never reuses a
+    database it did not create.
+    """
     with psycopg.connect(maintenance_url(url), autocommit=True) as conn:
-        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,))
+            if cur.fetchone():
+                raise ImportFailure(
+                    f"database {name!r} already exists: refusing to reuse it")
+            cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
 
 
-def drop_database(url: str, name: str) -> None:
+def drop_owned_database(url: str, name: str, created: bool) -> bool:
+    """Drop the disposable database -- but only one this run created.
+
+    `created` is only true after CREATE DATABASE succeeded, and the name is
+    re-checked against the generated pattern, so a caller-supplied or
+    borrowed database is never dropped.
+    """
+    if not created:
+        return False
+    if not DB_NAME_PATTERN.fullmatch(name):
+        raise ImportFailure(
+            f"refusing to drop {name!r}: it is not a database this run generated")
     with psycopg.connect(maintenance_url(url), autocommit=True) as conn:
         conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)")
                      .format(sql.Identifier(name)))
+    return True
 
 
 def disposable_database_name() -> str:
@@ -154,10 +204,12 @@ def disposable_database_name() -> str:
 # ---------------------------------------------------------------------------
 
 def apply_migrations(conn) -> list[str]:
-    """Apply the real star-db schema, file by file, each in one transaction.
+    """Apply the star-db schema files, file by file, each in one transaction.
 
-    sqlx applies each migration file inside a single transaction; this does
-    the same, so the schema the import lands in is the schema the port ships.
+    This is a RAW SQL REHEARSAL: the files are fed to PostgreSQL directly.
+    The production runner is `star_db::MIGRATOR` (sqlx), which this does not
+    reproduce -- it applies the same files in the same order, but it is not
+    the port's own boot path and it proves nothing about sqlx behaviour.
     """
     files = sorted(MIGRATION_DIR.glob("*.sql"))
     if not files:
@@ -335,11 +387,14 @@ def check_foreign_key(conn) -> str:
     return f"{name} {definition}"
 
 
-def check_edges(conn, accounts: list[dict], courses: list[dict],
+def check_edges(persisted: dict, accounts: list[dict], courses: list[dict],
                 source: dict, bases: dict[str, int]) -> list[str]:
-    """Check the persisted edges against the schema and the mapping."""
+    """Check the persisted edges against the schema and the mapping.
+
+    `persisted` is the snapshot the database returned, so the check can be
+    exercised offline as well as against a live database.
+    """
     problems: list[str] = []
-    persisted = snapshot(conn)
     persisted_accounts = {row[0]: row for row in persisted["accounts"]}
     persisted_courses = {row[0]: row for row in persisted["courses"]}
 
@@ -449,7 +504,7 @@ def check_control(conn, accounts: list[dict], courses: list[dict],
             with conn.cursor() as cur:
                 cur.execute("UPDATE courses SET account_id = %s WHERE id = %s",
                             (other["account_target_id"], victim["target_id"]))
-            problems = check_edges(conn, accounts, courses, source, bases)
+            problems = check_edges(snapshot(conn), accounts, courses, source, bases)
             if not problems:
                 raise ImportFailure(
                     f"the edge check did not notice course {victim['target_id']} "
@@ -509,7 +564,7 @@ def parse_id_base(values: list[str]) -> dict[str, int]:
 
 
 def run(args) -> int:
-    url = args.database_url or os.environ.get("DATABASE_URL")
+    url = os.environ.get("DATABASE_URL")
     if not url:
         print("import_two_tenants: DATABASE_URL is not set", file=sys.stderr)
         return 2
@@ -518,7 +573,7 @@ def run(args) -> int:
               "(pip install 'psycopg[binary]')", file=sys.stderr)
         return 2
 
-    refuse_non_local(url)
+    refuse_unless_ci_disposable(url)
 
     source = load_source(args.source)
     bases = parse_id_base(args.id_base)
@@ -536,7 +591,8 @@ def run(args) -> int:
 
         with psycopg.connect(database_url_for(url, name)) as conn:
             applied = apply_migrations(conn)
-            report.append(f"schema: {len(applied)} star-db migration files applied")
+            report.append(f"schema: {len(applied)} migration files applied as raw "
+                          f"SQL (a rehearsal, not the sqlx runner)")
 
             before = snapshot(conn)
             report.append(
@@ -594,7 +650,7 @@ def run(args) -> int:
             # 4. the edges the schema has to hold
             fk = check_foreign_key(conn)
             report.append(f"foreign key: {fk}")
-            problems = check_edges(conn, accounts, courses, source, bases)
+            problems = check_edges(snapshot(conn), accounts, courses, source, bases)
             if problems:
                 raise ImportFailure("; ".join(problems))
             report.append(
@@ -627,11 +683,11 @@ def run(args) -> int:
                     f"imported ids ({max_id})")
             report.append(f"sequences: courses_id_seq at {last_value} (max id {max_id})")
     finally:
-        if created and not args.keep:
-            drop_database(url, name)
+        # Only a database this run created is dropped, and only under the
+        # generated name. A create that did not succeed leaves nothing to
+        # drop.
+        if drop_owned_database(url, name, created):
             report.append(f"database: {name} dropped")
-        elif created:
-            report.append(f"database: {name} kept (--keep)")
 
     print("mig16 two-tenant import (synthetic source, disposable database)")
     for line in report:
@@ -643,18 +699,15 @@ def run(args) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Import the synthetic two-tenant accounts and courses into a "
-                    "disposable star-db PostgreSQL and verify the persisted edges.")
-    parser.add_argument("--database-url", default=None,
-                        help="the server to create the disposable database on "
-                             "(default: DATABASE_URL)")
+                    "disposable star-db PostgreSQL and verify the persisted edges. "
+                    "CI-only: DATABASE_URL must be the fixed synthetic CI database "
+                    "and the disposable acknowledgement must be set.")
     parser.add_argument("--source", type=pathlib.Path, default=DEFAULT_SOURCE,
                         help="the Rails-shaped synthetic source (default: %(default)s)")
     parser.add_argument("--id-base", action="append", default=[],
                         metavar="TENANT=BASE",
                         help="the tenant-tagged id base (default: tenant-a=0, "
                              "tenant-b=900000)")
-    parser.add_argument("--keep", action="store_true",
-                        help="keep the disposable database instead of dropping it")
     args = parser.parse_args(argv)
     try:
         return run(args)
