@@ -43,6 +43,7 @@ use star_common::AppState;
 
 use crate::{
     matcher::match_route, meta::MetaHeader, pagination::link_header, procinfo::ProcSample,
+    routes::Route,
 };
 
 /// The largest response body the middleware is willing to buffer so it can
@@ -157,7 +158,7 @@ pub async fn canvas_response(State(state): State<AppState>, req: Request, next: 
     // ------------------------------------------------------------------
     if response.status() == StatusCode::OK {
         if let Some(route) = request.route {
-            if route.paginated {
+            if route.paginated && !handler_owns_pagination(route) {
                 if let Some(link) = link_header(route, &request) {
                     if let Ok(value) = HeaderValue::from_str(&link) {
                         response.headers_mut().insert(header::LINK, value);
@@ -168,6 +169,20 @@ pub async fn canvas_response(State(state): State<AppState>, req: Request, next: 
     }
 
     response
+}
+
+/// Routes whose handler builds the `Link` header itself.
+///
+/// The generic paginator cannot express every collection Canvas answers with:
+/// it counts no rows behind the answer, so it can offer a `next` page only
+/// when the request asked for a later one and it always offers a `last` page
+/// that is the current one. `accounts#courses_api` is paginated over the
+/// account tree's courses and its recorded answer carries a `next` relation
+/// and no `last` one
+/// (`migration/rust/app-cases/http/accounts-get-accounts-courses.toml`), so
+/// its handler owns the header and the generic one is skipped.
+fn handler_owns_pagination(route: &Route) -> bool {
+    route.controller == "accounts" && route.action == "courses_api"
 }
 
 /// Everything the middleware needs to know about the request it is

@@ -3,8 +3,9 @@
 //! Exposes `pub fn router() -> axum::Router<AppState>`.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{OriginalUri, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    response::{IntoResponse, Response},
     routing::{delete, get, put},
     Json, Router,
 };
@@ -148,6 +149,61 @@ pub struct PaginatedAccountCourses {
     pub page: i64,
     pub per_page: i64,
     pub total: i64,
+}
+
+/// Canvas' default page size for an API list (`PER_PAGE`, `lib/api.rb:23`).
+const CANVAS_PER_PAGE: i64 = 10;
+
+/// Canvas' maximum page size (`MAX_PER_PAGE`, `lib/api.rb:23`).
+const CANVAS_MAX_PER_PAGE: i64 = 100;
+
+/// The `Link` header Canvas answers the account course list with.
+///
+/// Canvas builds it in `Api.build_links_hash` and `Api.build_links_from_hash`
+/// (`canvas-src/lib/api.rb:497-544`): the request's own URL, and the
+/// relations in the order `current`, `next`, `prev`, `first`, `last` — but
+/// only the ones the collection actually has.
+///
+/// The port answers with root-relative links (see below).
+///
+/// The recorded answer for this route carries `current`, `next` and `first`,
+/// and no `last` one
+/// (`migration/rust/app-cases/http/accounts-get-accounts-courses.toml`), so
+/// the port answers those three. `next` and `prev` come from the number of
+/// rows behind the page, which the generic paginator in `star-canvas-response`
+/// does not have, so this route owns its header.
+///
+/// The request's own query parameters are not carried over: the only ones
+/// this route understands are `page` and `per_page`, and echoing the rest
+/// would reflect credentials (`access_token`) into the header.
+fn account_course_link_header(original_uri: &Uri, page: i64, per_page: i64, total: i64) -> String {
+    // The links are root-relative: the path the request came in on, with the
+    // pagination parameters. An absolute URL would have to name a scheme and
+    // an origin, and the only origin available here is the one the caller
+    // sent in the `Host` header -- advertising that would let a caller point
+    // the links at an arbitrary origin and would downgrade an HTTPS request
+    // to `http`. The parity check reduces the header to the relations and the
+    // pagination parameters (`migration/tools/parity/equivalence_check.py:104-117`),
+    // so the origin is not part of the contract.
+    let path = original_uri.path();
+
+    let link = |relation: &str, page: i64| {
+        format!("<{path}?page={page}&per_page={per_page}>; rel=\"{relation}\"")
+    };
+
+    // The page arithmetic is saturating: `page` comes from the request, so
+    // an absurd value must not overflow the count or the neighbour links.
+    // `page` and `per_page` are positive and `total` is a row count, so the
+    // product cannot overflow.
+    let mut links = vec![link("current", page)];
+    if page.saturating_mul(per_page) < total {
+        links.push(link("next", page.saturating_add(1)));
+    }
+    if page > 1 {
+        links.push(link("prev", page.saturating_sub(1)));
+    }
+    links.push(link("first", 1));
+    links.join(",")
 }
 
 // --------------------------------------------------------------------------
@@ -2149,9 +2205,10 @@ async fn create_sub_account(
 async fn list_account_courses(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
+    OriginalUri(original_uri): OriginalUri,
     auth: AuthUser,
     Query(pag): Query<Pagination>,
-) -> Result<Json<PaginatedAccountCourses>, ApiError> {
+) -> Result<Response, ApiError> {
     // Canvas: `@account.grants_right?(@current_user, :read_course_list)`
     // (`app/controllers/accounts_controller.rb:806`). The permission is
     // resolved by the shared layer so a configured role override is honoured.
@@ -2163,7 +2220,18 @@ async fn list_account_courses(
     )
     .await?;
 
-    let (page, per_page, offset) = pag.resolve();
+    // Canvas pages this collection at ten records by default (`PER_PAGE`,
+    // `lib/api.rb:23`), capped at a hundred (`MAX_PER_PAGE`, `lib/api.rb:23`).
+    // The route keeps its own page size; the shared `Pagination` default of
+    // fifty belongs to the other routes.
+    let page = pag.page.unwrap_or(1).max(1);
+    let per_page = pag
+        .per_page
+        .unwrap_or(CANVAS_PER_PAGE)
+        .clamp(1, CANVAS_MAX_PER_PAGE);
+    // `page` is the caller's number, so the offset is saturating: an absurd
+    // page must not overflow into a negative offset.
+    let offset = (page - 1).saturating_mul(per_page);
 
     // Collect all account IDs in this account tree (BFS, depth-guarded)
     let mut account_ids = vec![account_id];
@@ -2198,6 +2266,7 @@ async fn list_account_courses(
         .map(|id| id.to_string())
         .collect::<Vec<_>>()
         .join(", ");
+
     let (total,): (i64,) = sqlx::query_as(&format!(
         r#"SELECT COUNT(*) FROM courses WHERE account_id IN ({placeholders})"#
     ))
@@ -2218,12 +2287,19 @@ async fn list_account_courses(
     .await
     .map_err(ApiError::from)?;
 
-    Ok(Json(PaginatedAccountCourses {
+    let link = account_course_link_header(&original_uri, page, per_page, total);
+
+    let mut response = Json(PaginatedAccountCourses {
         data: courses,
         page,
         per_page,
         total,
-    }))
+    })
+    .into_response();
+    if let Ok(value) = HeaderValue::from_str(&link) {
+        response.headers_mut().insert(header::LINK, value);
+    }
+    Ok(response)
 }
 
 /// GET /accounts/{id}/users — list account admins (admin only).
