@@ -9,6 +9,42 @@
 //! A handler that the port cannot run yet must still exist and must report
 //! the work as **not implemented** — a job that silently succeeds is a lie
 //! the Jobs API then shows as a completed export.
+//!
+//! # The next producer seam: the course content export
+//!
+//! `ContentExport#export_content` is the first handler a course export
+//! needs, and it is still unimplemented on purpose. The three pieces it
+//! depends on are separated on purpose as well, so the next slice can be
+//! one small, reviewable step:
+//!
+//! 1. **Producer (star-content).** `POST /courses/{courseId}/content_exports`
+//!    writes a `content_exports` row with `workflow_state = 'created'`
+//!    (`crates/star-content/src/content_exports.rs:525`) and enqueues
+//!    nothing. Canvas runs the export through delayed job
+//!    (`canvas-src/app/models/content_export.rb:172`:
+//!    `handle_asynchronously :export, priority: Delayed::LOW_PRIORITY,
+//!    max_attempts: 1, on_permanent_failure: :fail_with_error!`), so the
+//!    port has to enqueue a `delayed_jobs` row whose tag names the export.
+//!    Note that Canvas' tag is `ContentExport#export` (the method
+//!    `:export`), while the registry below lists `ContentExport#export_content`;
+//!    the producer and the handler have to agree on one string.
+//! 2. **Archive writer.** Canvas' `export_zip` calls
+//!    `Exporters::ZipExporter.create_zip_export` and its `export_course`
+//!    calls `CC::CCExporter`
+//!    (`canvas-src/app/models/content_export.rb:258` and `:212`). The port
+//!    has neither, and the workspace has no zip writer at all, so the bytes
+//!    of a real Canvas archive cannot be produced yet.
+//! 3. **Artifact target.** Canvas stores the archive as an attachment
+//!    (`self.attachment = attachment`, `:263`). The port's byte store
+//!    already exists — `star_storage::ObjectStore` with the local adapter
+//!    and the `files.storage_key` column (`crates/star-db/migrations/
+//!    0268_file_storage_bytes.sql`) — but `content_exports` has no
+//!    `attachment_id` column, so linking the archive back to the export
+//!    needs either that column or a `files` row in the course context.
+//!
+//! Until the archive writer and the artifact link exist, the honest
+//! behaviour is the one below: the job fails permanently with a message
+//! that names what is missing.
 
 use serde_json::Value;
 use sqlx::PgPool;
