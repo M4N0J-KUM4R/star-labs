@@ -15,10 +15,12 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 import sys
@@ -279,6 +281,31 @@ class AttachmentByteTest(unittest.TestCase):
         report = attachments.reconcile_attachments(source, target)
         self.assertFalse(report["ok"])
         self.assertIn("PATH_ESCAPE", codes(report))
+
+    def test_in_root_cross_tenant_symlink_is_rejected_without_reading(self):
+        source, target = self.sides()
+        link = target / "tenant-a" / "att-a-1.txt"
+        link.unlink()
+        # a link that stays inside the root but points at another tenant
+        link.symlink_to(Path("..") / "tenant-b" / "att-b-1.txt")
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(os.path.realpath(link).startswith(os.path.realpath(target)),
+                        "the link stays inside the root: only a symlink check "
+                        "can refuse it")
+        read_paths: list[Path] = []
+        real_hasher = attachments.sha256_and_size
+
+        def recording_hasher(path):
+            read_paths.append(Path(path))
+            return real_hasher(path)
+
+        with mock.patch.object(attachments, "sha256_and_size", recording_hasher):
+            report = attachments.reconcile_attachments(source, target)
+        self.assertFalse(report["ok"])
+        self.assertIn("SYMLINK_REJECTED", codes(report))
+        self.assertNotIn(link, read_paths,
+                         "the other tenant's bytes must not be read")
+        self.assertNotIn("FILE_DIGEST_MISMATCH", codes(report))
 
     def test_missing_imported_bytes_are_detected(self):
         source, target = self.sides()

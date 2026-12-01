@@ -79,9 +79,14 @@ Exit status is `0` when there are no findings and `1` when there are.
    sides: attachment id, tenant and context must match, and so must the
    **size and a SHA-256 over the actual bytes**. An object-store ETag is not
    a portable byte digest, so the digest is computed over the bytes here.
-   Each attachment's bytes must live under its own tenant's directory, and a
-   manifest path that leaves the supplied root -- absolute, `..`, or through
-   a symlink -- is refused (`PATH_ESCAPE`), not read.
+   Each attachment must declare a non-empty tenant and a relative path
+   **under that tenant's own directory**; a path that names another tenant
+   is refused (`FILE_TENANT_PATH_MISMATCH`) **before its bytes are read**.
+   A manifest path that leaves the supplied root -- absolute, `..`, or
+   through a symlink -- is refused (`PATH_ESCAPE`), and a symlinked
+   manifest or any symlink in the path is refused outright
+   (`SYMLINK_REJECTED`): a link inside the root can point at another
+   tenant's bytes, and a static synthetic fixture has no reason to use one.
 
 ## What this run proves, and what it does not
 
@@ -101,6 +106,8 @@ Exit status is `0` when there are no findings and `1` when there are.
   bytes stored under the other tenant's directory, a manifest path that
   points **outside the fixture root**, an **absolute** path, missing bytes
   and a dropped attachment.
+- An in-root **symlink** that points at another tenant's bytes is refused
+  **without reading them**: the hasher is never called on the link's target.
 - The committed attachment sides match **byte for byte**: 3 attachments
   across 2 tenants, with each side's size and SHA-256 agreeing, and no file
   content ever printed.
@@ -124,6 +131,9 @@ Exit status is `0` when there are no findings and `1` when there are.
   row also asks for an authenticated download and a denial to be checked.
   That needs a running target and credentials, so it is left open rather
   than approximated.
+- **This assumes a static fixture tree.** The path, tenant and symlink
+  checks run against the tree as it is at check time; they are not a
+  defence against a filesystem being changed while the check runs.
 - **No recovery, resume or write-freeze rehearsal.** Those need the
   snapshot and the staging target described in the handoff.
 - **CI coverage.** The suite runs in the existing *Canvas parity replay*
