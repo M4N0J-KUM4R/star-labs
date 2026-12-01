@@ -164,6 +164,8 @@ const CANVAS_MAX_PER_PAGE: i64 = 100;
 /// relations in the order `current`, `next`, `prev`, `first`, `last` — but
 /// only the ones the collection actually has.
 ///
+/// The port answers with root-relative links (see below).
+///
 /// The recorded answer for this route carries `current`, `next` and `first`,
 /// and no `last` one
 /// (`migration/rust/app-cases/http/accounts-get-accounts-courses.toml`), so
@@ -174,40 +176,31 @@ const CANVAS_MAX_PER_PAGE: i64 = 100;
 /// The request's own query parameters are not carried over: the only ones
 /// this route understands are `page` and `per_page`, and echoing the rest
 /// would reflect credentials (`access_token`) into the header.
-fn account_course_link_header(
-    original_uri: &Uri,
-    headers: &HeaderMap,
-    page: i64,
-    per_page: i64,
-    total: i64,
-) -> String {
-    // The host of the request, the way the shared paginator builds its links
-    // (`star-canvas-response/src/pagination.rs:53`). No forwarding header is
-    // trusted here.
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "localhost".to_string());
-    let base = format!("http://{host}{}", original_uri.path());
+fn account_course_link_header(original_uri: &Uri, page: i64, per_page: i64, total: i64) -> String {
+    // The links are root-relative: the path the request came in on, with the
+    // pagination parameters. An absolute URL would have to name a scheme and
+    // an origin, and the only origin available here is the one the caller
+    // sent in the `Host` header -- advertising that would let a caller point
+    // the links at an arbitrary origin and would downgrade an HTTPS request
+    // to `http`. The parity check reduces the header to the relations and the
+    // pagination parameters (`migration/tools/parity/equivalence_check.py:104-117`),
+    // so the origin is not part of the contract.
+    let path = original_uri.path();
 
     let link = |relation: &str, page: i64| {
-        format!("<{base}?page={page}&per_page={per_page}>; rel=\"{relation}\"")
+        format!("<{path}?page={page}&per_page={per_page}>; rel=\"{relation}\"")
     };
 
-    let last_page = if per_page > 0 {
-        (total + per_page - 1) / per_page
-    } else {
-        1
-    }
-    .max(1);
+    // The page arithmetic is saturating: `page` comes from the request, so
+    // an absurd value must not overflow the count or the neighbour links.
+    let last_page = total.div_ceil(per_page.max(1)).max(1);
 
     let mut links = vec![link("current", page)];
     if page < last_page {
-        links.push(link("next", page + 1));
+        links.push(link("next", page.saturating_add(1)));
     }
     if page > 1 {
-        links.push(link("prev", page - 1));
+        links.push(link("prev", page.saturating_sub(1)));
     }
     links.push(link("first", 1));
     links.join(",")
@@ -2213,7 +2206,6 @@ async fn list_account_courses(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     OriginalUri(original_uri): OriginalUri,
-    headers: HeaderMap,
     auth: AuthUser,
     Query(pag): Query<Pagination>,
 ) -> Result<Response, ApiError> {
@@ -2237,7 +2229,9 @@ async fn list_account_courses(
         .per_page
         .unwrap_or(CANVAS_PER_PAGE)
         .clamp(1, CANVAS_MAX_PER_PAGE);
-    let offset = (page - 1) * per_page;
+    // `page` is the caller's number, so the offset is saturating: an absurd
+    // page must not overflow into a negative offset.
+    let offset = (page - 1).saturating_mul(per_page);
 
     // Collect all account IDs in this account tree (BFS, depth-guarded)
     let mut account_ids = vec![account_id];
@@ -2293,7 +2287,7 @@ async fn list_account_courses(
     .await
     .map_err(ApiError::from)?;
 
-    let link = account_course_link_header(&original_uri, &headers, page, per_page, total);
+    let link = account_course_link_header(&original_uri, page, per_page, total);
 
     let mut response = Json(PaginatedAccountCourses {
         data: courses,

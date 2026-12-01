@@ -945,6 +945,11 @@ async fn list_account_courses_links_the_next_and_prev_pages() {
     assert!(link.contains("rel=\"first\""), "link: {link}");
     assert!(!link.contains("rel=\"prev\""), "link: {link}");
     assert!(!link.contains("rel=\"last\""), "link: {link}");
+    // The links are root-relative: the path of the request, with no scheme
+    // and no origin taken from the caller.
+    assert!(link.starts_with("</accounts/"), "link: {link}");
+    assert!(!link.contains("http://"), "link: {link}");
+    assert!(!link.contains("https://"), "link: {link}");
     // The `next` page is the second one and the first page is the first one.
     assert!(link.contains("page=2&per_page=1"), "link: {link}");
     assert!(
@@ -1010,6 +1015,55 @@ async fn list_account_courses_links_the_next_and_prev_pages() {
         .to_string();
     assert!(!link.contains("access_token"), "link: {link}");
     assert!(!link.contains("secret-token"), "link: {link}");
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn list_account_courses_survives_an_absurd_page_number() {
+    // `page` is the caller's number, so the offset and the page arithmetic
+    // have to be saturating: the largest possible page is a legal request
+    // that answers an empty page instead of overflowing.
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+    seed_account_user(
+        &pool,
+        account,
+        admin,
+        chrono::Utc::now() - chrono::Duration::seconds(60),
+    )
+    .await;
+
+    seed_course(&pool, &prefix, "Only", account, None).await;
+
+    let resp = server
+        .get(&format!(
+            "/accounts/{account}/courses?page=9223372036854775807&per_page=100"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(body["data"].as_array().map(|d| d.len()), Some(0));
+    assert_eq!(body["page"], i64::MAX);
+
+    let link = resp
+        .headers()
+        .get("link")
+        .expect("link header")
+        .to_str()
+        .expect("link header text")
+        .to_string();
+    assert!(link.contains("rel=\"current\""), "link: {link}");
+    assert!(link.contains("rel=\"prev\""), "link: {link}");
+    assert!(link.contains("rel=\"first\""), "link: {link}");
+    assert!(!link.contains("rel=\"next\""), "link: {link}");
+    assert!(!link.contains("rel=\"last\""), "link: {link}");
 
     cleanup(&pool, &prefix).await;
 }
