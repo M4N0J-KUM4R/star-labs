@@ -1,5 +1,8 @@
 # Production cutover
 
+For the verified candidate state and the data, worker, GraphQL, and UI
+backlog, see the [migration completion handoff](migration-completion-handoff.md).
+
 The port replaces Canvas' API one route at a time. The service is deployed
 next to the running Canvas instance, answers the routes it owns, and sends
 the rest to Canvas through the front door
