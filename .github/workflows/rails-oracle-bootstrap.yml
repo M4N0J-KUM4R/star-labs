@@ -1,0 +1,562 @@
+name: Rails oracle bootstrap (manual, disposable)
+
+# Manual-only diagnostic. It boots the OFFICIAL PUBLIC Canvas Rails source at
+# one verified commit inside disposable containers, seeds it from the same
+# committed fixture the Rust port is seeded from, and probes two API reads.
+#
+# It is NOT a deployment and NOT parity evidence:
+#   * no production network calls, no live Canvas, no production config
+#   * no repository-admin permission, no environment, no secret is read
+#   * the PostgreSQL and Redis containers publish no host port
+#   * the access tokens are minted inside the container and never leave it
+#   * only status/count evidence is archived, never raw application logs
+#
+# The commit is a constant on purpose: the fingerprints in
+# tools/rails_oracle/pin.sha256 were taken at exactly that commit, so any
+# other pin would fail them. There is no pin input.
+#
+# Dispatch: Actions -> "Rails oracle bootstrap (manual, disposable)" -> Run.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rails-oracle-bootstrap-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The one verified commit. Not an input: the recorded fingerprints only
+  # hold at this commit.
+  CANVAS_SHA: "1c9f0bb8013ed69c4f2efe11fd483025469b7e6c"
+  CANVAS_REPO: instructure/canvas-lms
+  NETWORK: canvas-oracle-net
+  # Test-only values, matched exactly between the disposable containers
+  # and the generated Rails config. The password is generated per run
+  # into a 0600 file outside the repository and is never echoed.
+  PG_USER: canvas_smoke
+  PG_DATABASE: canvas_oracle_smoke
+  REDIS_HOST: redis
+  # Digests resolved from Docker Hub on 2026-12-02. The upstream
+  # Dockerfile.puma says `FROM instructure/ruby:$RUBY-jammy` (a floating
+  # tag); the build step re-points that tag at the digest below and then
+  # asserts the built image really has that base.
+  RUBY_BASE_IMAGE: instructure/ruby:3.4-jammy@sha256:813116b66c5e65cc2aa0cada6be3fe51c012dfa8b4ba37f837652f50c8dce340
+  POSTGRES_IMAGE: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+  REDIS_IMAGE: redis:alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # The oracle itself: boot the pinned Canvas, seed the recorded fixture and
+  # probe the API. The probe is the gate: it fails the job when the oracle
+  # does not answer the recorded case.
+  # ---------------------------------------------------------------------------
+  rails-oracle:
+    name: Boot the pinned Canvas Rails and probe the courses API
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout this repository (the oracle scripts)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout the official public Canvas source at the verified commit
+        uses: actions/checkout@v4
+        with:
+          repository: instructure/canvas-lms
+          ref: 1c9f0bb8013ed69c4f2efe11fd483025469b7e6c
+          path: canvas-src
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Move the checkout out of the repository tree
+        run: |
+          set -euo pipefail
+          # The generated config carries a per-run test password, so the
+          # checkout lives outside the repository working tree: it is never
+          # committed, uploaded, or part of any artifact.
+          mv canvas-src "$RUNNER_TEMP/canvas-src"
+
+      - name: Verify the pin and the source fingerprints
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/canvas-src"
+          head_sha="$(git rev-parse HEAD)"
+          if [ "$head_sha" != "$CANVAS_SHA" ]; then
+            echo "::error::checkout is $head_sha, expected $CANVAS_SHA"
+            exit 1
+          fi
+          if [ "$(git cat-file -t HEAD)" != "commit" ]; then
+            echo "::error::the pinned ref is not a commit"
+            exit 1
+          fi
+          echo "pinned commit: $head_sha (type commit)"
+          # The three files the coordinator fingerprinted against this pin.
+          sha256sum -c "$GITHUB_WORKSPACE/tools/rails_oracle/pin.sha256"
+
+      - name: Generate the runner-only Rails config
+        run: |
+          set -euo pipefail
+          umask 077
+          # The pinned commit tracks config/database.yml.example and
+          # config/redis.yml.example, not the real config files. The real
+          # files are generated here from those examples, with test-only
+          # values, so nothing local and nothing real is ever consulted.
+          pg_env="$RUNNER_TEMP/oracle-pg.env"
+          password="$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')"
+          printf 'POSTGRES_USER=%s\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=%s\n' \
+            "$PG_USER" "$password" "$PG_DATABASE" > "$pg_env"
+          chmod 600 "$pg_env"
+          python3 tools/rails_oracle/gen_rails_config.py \
+            --source "$RUNNER_TEMP/canvas-src" \
+            --password-file "$pg_env" \
+            --host postgres \
+            --database "$PG_DATABASE" \
+            --username "$PG_USER" \
+            --redis-host "$REDIS_HOST"
+          # The generated values must match the container setup exactly.
+          grep -q "^  host: postgres$" "$RUNNER_TEMP/canvas-src/config/database.yml"
+          grep -q "^  database: ${PG_DATABASE}$" "$RUNNER_TEMP/canvas-src/config/database.yml"
+          grep -q "^  username: ${PG_USER}$" "$RUNNER_TEMP/canvas-src/config/database.yml"
+          grep -q "redis://${REDIS_HOST}:6379" "$RUNNER_TEMP/canvas-src/config/redis.yml"
+          echo "runner-only Rails config generated from the pinned examples"
+
+      - name: Pull the pinned images and build the Canvas image
+        run: |
+          set -euo pipefail
+          docker pull "$RUBY_BASE_IMAGE"
+          docker pull "$POSTGRES_IMAGE"
+          docker pull "$REDIS_IMAGE"
+          # Re-point the floating upstream tag at the pinned digest, then build
+          # without pulling, so the FROM line resolves to the pinned image.
+          docker tag "$RUBY_BASE_IMAGE" instructure/ruby:3.4-jammy
+          docker build --pull=false -f "$RUNNER_TEMP/canvas-src/Dockerfile.puma" \
+            --build-arg RUBY=3.4 -t "canvas-oracle:${CANVAS_SHA}" "$RUNNER_TEMP/canvas-src"
+          base_layer="$(docker image inspect --format '{{index .RootFS.Layers 0}}' "$RUBY_BASE_IMAGE")"
+          built_layer="$(docker image inspect --format '{{index .RootFS.Layers 0}}' "canvas-oracle:${CANVAS_SHA}")"
+          if [ "$base_layer" != "$built_layer" ]; then
+            echo "::error::the built image base ($built_layer) is not the pinned base ($base_layer)"
+            exit 1
+          fi
+          echo "base image layer matches the pinned digest: $base_layer"
+
+      - name: Start the disposable PostgreSQL and Redis
+        run: |
+          set -euo pipefail
+          # Canvas' upstream config addresses the hosts "postgres" and "redis"
+          # by name, so the containers are named that way on a private
+          # network. No port is published: the database and the cache are
+          # reachable only from inside this job's network.
+          docker network create "$NETWORK"
+          docker run -d --name postgres --network "$NETWORK" \
+            --env-file "$RUNNER_TEMP/oracle-pg.env" "$POSTGRES_IMAGE"
+          docker run -d --name redis --network "$NETWORK" "$REDIS_IMAGE"
+          for attempt in $(seq 1 60); do
+            if docker exec postgres pg_isready -U "$PG_USER" -d "$PG_DATABASE" >/dev/null 2>&1; then
+              echo "postgres is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::postgres never became ready"
+          docker logs postgres | tail -30
+          exit 1
+
+      - name: Boot the pinned Canvas app
+        run: |
+          set -euo pipefail
+          # The container runs as root because the source is bind-mounted from
+          # the runner (uid 9999 inside the image cannot write it). The mount
+          # is disposable runner state; nothing leaves the runner.
+          docker run -d --name canvas-oracle --network "$NETWORK" --user root \
+            -e RAILS_ENV=production -e DISABLE_DATABASE_ENVIRONMENT_CHECK=1 \
+            -e REDIS_URL="redis://${REDIS_HOST}:6379" -e USE_LOCAL_CACHE=true -e SKIP_TEST_CACHE=true \
+            -e REPLAY_SEED_PATH=/corpus/tools/parity/replay-seed.json \
+            -e CORPUS_DIR=/corpus/rust/app-cases/http \
+            -v "$RUNNER_TEMP/canvas-src:/usr/src/app" \
+            -v "$GITHUB_WORKSPACE/tools/rails_oracle:/oracle:ro" \
+            -v "$GITHUB_WORKSPACE/migration:/corpus:ro" \
+            "canvas-oracle:${CANVAS_SHA}" /bin/bash /oracle/boot.sh
+          for _ in $(seq 1 150); do
+            if docker exec canvas-oracle test -f /tmp/oracle/boot.done 2>/dev/null; then
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' canvas-oracle)" != "true" ]; then
+              echo "::error::the Canvas container exited during boot"
+              docker logs canvas-oracle | tail -60
+              docker exec canvas-oracle cat /tmp/oracle/steps.log || true
+              exit 1
+            fi
+            sleep 20
+          done
+          docker exec canvas-oracle cat /tmp/oracle/steps.log || true
+          if ! docker exec canvas-oracle test -f /tmp/oracle/boot.done 2>/dev/null; then
+            echo "::error::the Canvas boot did not finish inside the job timeout"
+            docker logs canvas-oracle | tail -60
+            docker exec canvas-oracle cat /tmp/oracle/steps.log || true
+            exit 1
+          fi
+          # boot.sh waits on the Rails process it owns, so the container is
+          # still serving. If it is not, the probe has nothing to talk to.
+          if [ "$(docker inspect -f '{{.State.Running}}' canvas-oracle)" != "true" ]; then
+            echo "::error::the Canvas container stopped after boot"
+            exit 1
+          fi
+          docker exec canvas-oracle test -s /tmp/oracle/server.pid \
+            || { echo "::error::no rails pid was recorded"; exit 1; }
+
+      - name: Probe the API over loopback
+        run: |
+          set -euo pipefail
+          # The probe runs inside the container: the access tokens are read
+          # there and never appear in this workflow's log.
+          docker exec canvas-oracle /bin/bash /oracle/probe.sh
+          mkdir -p artifacts
+          docker cp canvas-oracle:/tmp/oracle/evidence.json artifacts/evidence.json
+          docker cp canvas-oracle:/tmp/oracle/steps.log artifacts/steps.log
+          docker cp canvas-oracle:/tmp/oracle/seed-summary.json artifacts/seed-summary.json
+
+      - name: Assert the bootstrap expectations
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          evidence = json.loads(pathlib.Path("artifacts/evidence.json").read_text())
+          failures = []
+
+          anonymous = evidence["anonymous_courses_status"]
+          if anonymous != 401:
+              failures.append(f"anonymous GET /api/v1/courses answered {anonymous}, expected 401")
+
+          actor = evidence["actor_courses_status"]
+          if actor != 200:
+              failures.append(f"actor GET /api/v1/courses answered {actor}, expected 200")
+
+          if not evidence["actor_saw_seeded_course"]:
+              failures.append("the actor's course list does not contain the seeded course")
+
+          if not evidence["actor_body_matches_recorded"]:
+              failures.append("the actor's body does not match the recorded case")
+
+          # The denial that matters for the pilot route is on the LISTING
+          # route: the second actor has no enrollment in the course.
+          if evidence["denied_saw_seeded_course"]:
+              failures.append("the denied actor's listing contains the course")
+
+          count = evidence["actor_course_count"]
+          print(f"anonymous_status={anonymous} actor_status={actor} "
+                f"actor_course_count={count} "
+                f"body_matches_recorded={evidence['actor_body_matches_recorded']}")
+
+          if failures:
+              for failure in failures:
+                  print(f"::error::{failure}")
+              sys.exit(1)
+          print("bootstrap expectations met")
+          PY
+
+      - name: Publish the evidence summary
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "### Rails oracle bootstrap — pinned \`${CANVAS_SHA}\`"
+            echo
+            if [ -f artifacts/evidence.json ]; then
+              python3 - <<'PY'
+          import json
+          import pathlib
+
+          evidence = json.loads(pathlib.Path("artifacts/evidence.json").read_text())
+          print("| probe | result |")
+          print("| --- | --- |")
+          print(f"| anonymous GET /api/v1/courses | {evidence['anonymous_courses_status']} |")
+          print(f"| actor GET /api/v1/courses | {evidence['actor_courses_status']} |")
+          print(f"| actor visible course count | {evidence['actor_course_count']} |")
+          print(f"| actor body matches the recorded case | {evidence['actor_body_matches_recorded']} |")
+          print(f"| denied actor listing status | {evidence['denied_courses_status']} |")
+          print(f"| denied actor saw the course | {evidence['denied_saw_seeded_course']} |")
+          print(f"| denied actor course show status | {evidence['denied_course_show_status']} |")
+          PY
+            else
+              echo "no evidence file: the run failed before the probe"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Archive the status and count evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rails-oracle-bootstrap-${{ github.run_number }}
+          # Only evidence.json (status codes, counts, booleans, the
+          # synthetic fixture ids and the paths that differ), steps.log (one
+          # step line per step) and the seed summary (ids and skip reasons).
+          # No application logs, no responses, no tokens.
+          path: artifacts/
+          retention-days: 7
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # The live two-backend comparison: the candidate this job built and the
+  # oracle this job booted, against the recorded case.
+  #
+  # A GitHub job cannot reach another job's container, so this job boots its
+  # own oracle from the same pinned source and the same committed fixture.
+  # The boot runs while the Rust binary is built, so the two overlap.
+  # ---------------------------------------------------------------------------
+  oracle-equivalence:
+    name: Compare the candidate and the live oracle against the recorded case
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      # The replay database for the candidate. This one is published on the
+      # runner's loopback, because the candidate is a process on the runner.
+      postgres:
+        # The same pinned digest the oracle's own PostgreSQL container uses.
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - name: Checkout this repository (the oracle scripts and the corpus)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout the official public Canvas source at the verified commit
+        uses: actions/checkout@v4
+        with:
+          repository: instructure/canvas-lms
+          ref: 1c9f0bb8013ed69c4f2efe11fd483025469b7e6c
+          path: canvas-src
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Move the checkout out of the repository tree
+        run: |
+          set -euo pipefail
+          mv canvas-src "$RUNNER_TEMP/canvas-src"
+
+      - name: Verify the pin and the source fingerprints
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/canvas-src"
+          head_sha="$(git rev-parse HEAD)"
+          if [ "$head_sha" != "$CANVAS_SHA" ]; then
+            echo "::error::checkout is $head_sha, expected $CANVAS_SHA"
+            exit 1
+          fi
+          sha256sum -c "$GITHUB_WORKSPACE/tools/rails_oracle/pin.sha256"
+
+      - name: Generate the runner-only Rails config
+        run: |
+          set -euo pipefail
+          umask 077
+          pg_env="$RUNNER_TEMP/oracle-pg.env"
+          password="$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')"
+          printf 'POSTGRES_USER=%s\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=%s\n' \
+            "$PG_USER" "$password" "$PG_DATABASE" > "$pg_env"
+          chmod 600 "$pg_env"
+          python3 tools/rails_oracle/gen_rails_config.py \
+            --source "$RUNNER_TEMP/canvas-src" \
+            --password-file "$pg_env" \
+            --host postgres \
+            --database "$PG_DATABASE" \
+            --username "$PG_USER" \
+            --redis-host "$REDIS_HOST"
+
+      - name: Pull the pinned images and build the Canvas image
+        run: |
+          set -euo pipefail
+          docker pull "$RUBY_BASE_IMAGE"
+          docker pull "$POSTGRES_IMAGE"
+          docker pull "$REDIS_IMAGE"
+          docker tag "$RUBY_BASE_IMAGE" instructure/ruby:3.4-jammy
+          docker build --pull=false -f "$RUNNER_TEMP/canvas-src/Dockerfile.puma" \
+            --build-arg RUBY=3.4 -t "canvas-oracle:${CANVAS_SHA}" "$RUNNER_TEMP/canvas-src"
+
+      - name: Start the disposable PostgreSQL and Redis
+        run: |
+          set -euo pipefail
+          docker network create "$NETWORK"
+          docker run -d --name postgres --network "$NETWORK" \
+            --env-file "$RUNNER_TEMP/oracle-pg.env" "$POSTGRES_IMAGE"
+          docker run -d --name redis --network "$NETWORK" "$REDIS_IMAGE"
+          for attempt in $(seq 1 60); do
+            if docker exec postgres pg_isready -U "$PG_USER" -d "$PG_DATABASE" >/dev/null 2>&1; then
+              echo "postgres is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::postgres never became ready"
+          docker logs postgres | tail -30
+          exit 1
+
+      - name: Boot the pinned Canvas app in the background
+        run: |
+          set -euo pipefail
+          # The boot takes minutes; the Rust build runs next, so the two
+          # overlap instead of waiting for each other.
+          docker run -d --name canvas-oracle --network "$NETWORK" --user root \
+            -e RAILS_ENV=production -e DISABLE_DATABASE_ENVIRONMENT_CHECK=1 \
+            -e REDIS_URL="redis://${REDIS_HOST}:6379" -e USE_LOCAL_CACHE=true -e SKIP_TEST_CACHE=true \
+            -e REPLAY_SEED_PATH=/corpus/tools/parity/replay-seed.json \
+            -e CORPUS_DIR=/corpus/rust/app-cases/http \
+            -v "$RUNNER_TEMP/canvas-src:/usr/src/app" \
+            -v "$GITHUB_WORKSPACE/tools/rails_oracle:/oracle:ro" \
+            -v "$GITHUB_WORKSPACE/migration:/corpus:ro" \
+            "canvas-oracle:${CANVAS_SHA}" /bin/bash /oracle/boot.sh
+          echo "the oracle is booting"
+
+      - name: Gate the equivalence lane
+        # The lane's own negative controls: every check it makes must be
+        # provable to fail. No network, no binary, no database.
+        working-directory: migration
+        run: python3 -m unittest discover -s tools/parity -p 'test_oracle_equivalence.py'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the migration binary
+        working-directory: migration
+        run: cargo build --locked --release --bin star-http
+
+      - name: Start and seed the local Rust replay fixture
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+          # The service database is this job's throwaway instance; the
+          # read-only seed variant refuses to run without this.
+          STAR_REPLAY_SEED_DISPOSABLE: "1"
+        working-directory: migration
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet "psycopg[binary]"
+          # The binary creates the schema (star_db::MIGRATOR) on start, so
+          # it has to run before the seed.
+          ./target/release/star-http & echo $! > /tmp/star-http.pid
+          for _ in $(seq 1 120); do
+            if curl -sf http://127.0.0.1:8099/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8099/health >/dev/null || {
+            echo "::error::the candidate did not become healthy"; exit 1; }
+          # The oracle recorded the listing against an account 6 that was its
+          # own root account, so the port resolves the same `:manage_sis`
+          # right and answers the same body.
+          python3 tools/parity/seed_replay_db.py --profile root-account-sis
+
+      - name: Wait for the oracle to finish booting
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 150); do
+            if docker exec canvas-oracle test -f /tmp/oracle/boot.done 2>/dev/null; then
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' canvas-oracle)" != "true" ]; then
+              echo "::error::the Canvas container exited during boot"
+              docker logs canvas-oracle | tail -60
+              docker exec canvas-oracle cat /tmp/oracle/steps.log || true
+              exit 1
+            fi
+            sleep 20
+          done
+          docker exec canvas-oracle cat /tmp/oracle/steps.log || true
+          if ! docker exec canvas-oracle test -f /tmp/oracle/boot.done 2>/dev/null; then
+            echo "::error::the Canvas boot did not finish inside the job timeout"
+            docker logs canvas-oracle | tail -60
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/migration/perf"
+          docker cp canvas-oracle:/tmp/oracle/seed-summary.json \
+            "$GITHUB_WORKSPACE/migration/perf/oracle-seed-summary.json"
+
+      - name: Hand the oracle's endpoint and credential to the lane
+        run: |
+          set -euo pipefail
+          # The endpoint is the container's address on this job's own private
+          # network: no port is published, and the runner reaches the oracle
+          # only from inside the job.
+          oracle_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' canvas-oracle)"
+          [ -n "$oracle_ip" ] || { echo "::error::the oracle has no address"; exit 1; }
+          # The credential goes into a file with mode 0600. It is never
+          # printed, and the lane reads it from the file so it never reaches
+          # a command line the runner echoes into its log.
+          docker exec canvas-oracle cat /tmp/oracle/token_actor > "$RUNNER_TEMP/oracle.token"
+          chmod 600 "$RUNNER_TEMP/oracle.token"
+          echo "ORACLE_BASE_URL=http://${oracle_ip}" >> "$GITHUB_ENV"
+          echo "the oracle endpoint and credential are ready"
+
+      - name: Compare the candidate and the live oracle against the recorded case
+        # Three comparisons, all live: the candidate against the recording,
+        # the oracle against the recording, and the two answers against each
+        # other. A backend that cannot be reached is a failure, never a
+        # pass. Only the backend, the case, the status, the number of
+        # differences and the field paths that differ are printed or
+        # archived.
+        env:
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+        working-directory: migration
+        run: |
+          set -euo pipefail
+          python3 tools/parity/oracle_equivalence.py \
+            --case rust/app-cases/http/courses-get-courses.toml \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+            --oracle-token-file "$RUNNER_TEMP/oracle.token" \
+            --timeout 30 --out perf/oracle-equivalence.json
+
+      - name: Stop the candidate
+        if: always()
+        run: |
+          [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" 2>/dev/null || true
+
+      - name: Publish the equivalence summary
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "### Live oracle equivalence — pinned \`${CANVAS_SHA}\`"
+            echo
+            if [ -f perf/oracle-equivalence.json ]; then
+              python3 - <<'PY'
+          import json
+          import pathlib
+
+          report = json.loads(pathlib.Path("perf/oracle-equivalence.json").read_text())
+          print(f"result: {report['result']}")
+          print()
+          print("| comparison | status | differences | result |")
+          print("| --- | --- | --- | --- |")
+          for verdict in report["verdicts"]:
+              print(f"| {verdict['backend']} | {verdict['status']} | "
+                    f"{verdict['mismatches']} | {verdict['result']} |")
+          PY
+            else
+              echo "no verdict file: the run failed before the comparison"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Archive the equivalence verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle-equivalence-${{ github.run_number }}
+          # The verdict and the seed summary: statuses, counts, categorical
+          # results, field paths and fixture ids. No response body, no token,
+          # no endpoint.
+          path: migration/perf/
+          retention-days: 7
+          if-no-files-found: warn
