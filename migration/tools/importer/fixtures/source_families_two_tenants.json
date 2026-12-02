@@ -1,0 +1,74 @@
+{
+  "schema": "importer-families/v1",
+  "name": "two-tenant-synthetic-families",
+  "note": "Synthetic ONLY. The families the JSON reconciler does not model -- pseudonyms, terms, course sections, roles and attachments -- plus the rows that let the cascade quarantine be exercised across families. No real account, no production data, no customer record. The tenant list and the id bases are the reconciler's: tenant-a = 0, tenant-b = 900000. The object keys named by the attachment rows are the keys the reconciler's attachment fixture holds on its source side.",
+  "tenants": [
+    {"key": "tenant-a", "root_account_id": 100},
+    {"key": "tenant-b", "root_account_id": 200}
+  ],
+  "tables": {
+    "users": {
+      "rows": [
+        {"id": 23, "name": "A Student Three"}
+      ]
+    },
+    "pseudonyms": {
+      "rows": [
+        {"id": 6101, "user_id": 11, "account_id": 100, "unique_id": "teacher-a@mig16.invalid", "workflow_state": "active", "tenant": "tenant-a"},
+        {"id": 6102, "user_id": 12, "account_id": 101, "unique_id": "student-one-a@mig16.invalid", "workflow_state": "active", "tenant": "tenant-a"},
+        {"id": 6103, "user_id": 13, "account_id": 101, "unique_id": "student-two-a@mig16.invalid", "workflow_state": "active", "tenant": "tenant-a"},
+        {"id": 6104, "user_id": 23, "account_id": 101, "unique_id": "student-three-a@mig16.invalid", "workflow_state": "active", "tenant": "tenant-a"},
+        {"id": 6201, "user_id": 21, "account_id": 200, "unique_id": "teacher-b@mig16.invalid", "workflow_state": "active", "tenant": "tenant-b"},
+        {"id": 6202, "user_id": 22, "account_id": 201, "unique_id": "student-b@mig16.invalid", "workflow_state": "active", "tenant": "tenant-b"}
+      ]
+    },
+    "terms": {
+      "rows": [
+        {"id": 6301, "account_id": 101, "name": "A Term Spring", "start_at": "2026-01-01T00:00:00Z", "end_at": "2026-06-30T23:59:59Z", "workflow_state": "active", "tenant": "tenant-a"},
+        {"id": 6302, "account_id": 201, "name": "B Term Spring", "start_at": "2026-01-01T00:00:00Z", "end_at": "2026-06-30T23:59:59Z", "workflow_state": "active", "tenant": "tenant-b"},
+        {"id": 6303, "account_id": 201, "name": "B Term Withdrawn", "start_at": "2026-01-01T00:00:00Z", "end_at": "2026-06-30T23:59:59Z", "workflow_state": "deleted", "tenant": "tenant-b"}
+      ]
+    },
+    "course_sections": {
+      "rows": [
+        {"id": 6401, "course_id": 1001, "name": "A Section One", "start_at": null, "end_at": null, "workflow_state": "active", "tenant": "tenant-a"},
+        {"id": 6402, "course_id": 2001, "name": "B Section One", "start_at": "2026-02-01T00:00:00Z", "end_at": null, "workflow_state": "active", "tenant": "tenant-b"},
+        {"id": 6403, "course_id": 2003, "name": "B Section On The Quarantined Course", "start_at": null, "end_at": null, "workflow_state": "active", "tenant": "tenant-b"},
+        {"id": 6404, "course_id": 1002, "name": "A Section Two", "start_at": null, "end_at": null, "workflow_state": "active", "tenant": "tenant-a"}
+      ]
+    },
+    "enrollments": {
+      "rows": [
+        {"id": 6802, "user_id": 23, "course_id": 1002, "type": "StudentEnrollment", "role": "student", "workflow_state": "active", "root_account_id": 100, "course_section_id": 6404, "tenant": "tenant-a"},
+        {"id": 6803, "user_id": 11, "course_id": 1002, "type": "GraderEnrollment", "role": "teacher", "workflow_state": "active", "root_account_id": 100, "tenant": "tenant-a"}
+      ]
+    },
+    "roles": {
+      "rows": [
+        {"id": 6501, "account_id": 101, "name": "GraderEnrollment", "label": "Grader", "base_role_type": "GraderEnrollment", "workflow_state": "active", "tenant": "tenant-a"}
+      ]
+    },
+    "assignments": {
+      "rows": [
+        {"id": 6701, "course_id": 2003, "title": "B Essay On The Quarantined Course", "points_possible": 25, "tenant": "tenant-b"}
+      ]
+    },
+    "submissions": {
+      "rows": [
+        {"id": 6801, "assignment_id": 6701, "user_id": 22, "grade": "10", "score": 10, "excused": null, "submitted_at": "2026-03-01T10:00:00Z", "posted_at": null, "workflow_state": "graded", "tenant": "tenant-b"}
+      ]
+    },
+    "attachments": {
+      "rows": [
+        {"id": 8101, "context_type": "Submission", "context_id": 7001, "association_id": 8201, "filename": "att-a-1.txt", "content_type": "text/plain", "object_key": "att-a-1", "uploader_id": 12, "workflow_state": "processed", "tenant": "tenant-a"},
+        {"id": 8102, "context_type": "Submission", "context_id": 7002, "association_id": 8202, "filename": "att-a-2.txt", "content_type": "text/plain", "object_key": "att-a-2", "uploader_id": 13, "workflow_state": "processed", "tenant": "tenant-a"},
+        {"id": 8103, "context_type": "Submission", "context_id": 7005, "association_id": 8203, "filename": "att-b-1.txt", "content_type": "text/plain", "object_key": "att-b-1", "uploader_id": 22, "workflow_state": "processed", "tenant": "tenant-b"},
+        {"id": 8104, "context_type": "Submission", "context_id": 6801, "association_id": 8204, "filename": "att-b-2.txt", "content_type": "text/plain", "object_key": "att-b-2", "uploader_id": 22, "workflow_state": "processed", "tenant": "tenant-b"},
+        {"id": 8105, "context_type": "Submission", "context_id": 7003, "association_id": 8205, "filename": "att-a-missing.txt", "content_type": "text/plain", "object_key": "att-a-missing", "uploader_id": 12, "workflow_state": "processed", "tenant": "tenant-a"}
+      ]
+    }
+  },
+  "rejections": [
+    {"table": "terms", "source_id": 6303, "reason": "quarantined: the term is withdrawn and this import path carries active terms only"}
+  ]
+}
