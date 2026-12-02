@@ -538,6 +538,43 @@ def mint_token(user:, key_id:, token_id:, account:, email:, purpose:)
   [token.full_token, key.id]
 end
 
+# The recorded headers pin the developer key and the access token ids, so
+# the oracle has to mint them at exactly those ids: `x-canvas-meta`
+# carries `dk=10000000000001` and `at=10000000000007`.
+#
+# Canvas' own `db:load_environment` creates developer keys of its own --
+# the site admin's -- and those rows can hold the ids the recording
+# pins. Nothing in a disposable oracle references them, so the rows that
+# hold a pinned id are removed first, the way the built-in roles are
+# rewritten above. A deviation is recorded when a row is removed.
+def free_the_pinned_ids(key_ids, token_ids)
+  key_ids.each do |key_id|
+    key = DeveloperKey.find_by(id: key_id)
+    next if key.nil?
+
+    AccessToken.where(developer_key_id: key.id).delete_all
+    DeveloperKeyAccountBinding.where(developer_key_id: key.id).delete_all
+    key.destroy
+    note_deviation("developer key #{key_id}",
+                   "Canvas' own key held the id the recording pins; it was " \
+                   "removed so the oracle can mint its own at that id")
+  end
+
+  token_ids.each do |token_id|
+    token = AccessToken.find_by(id: token_id)
+    next if token.nil?
+
+    token.destroy
+    note_deviation("access token #{token_id}",
+                   "a token already held the id the recording pins; it was removed")
+  end
+end
+
+free_the_pinned_ids(
+  [PINNED["developer_key_id"], OUTSIDER_DEVELOPER_KEY_ID],
+  [PINNED["access_token_id"], OUTSIDER_ACCESS_TOKEN_ID]
+)
+
 actor = users[PINNED["user_id"]]
 outsider = users[OUTSIDER_USER_ID]
 raise "the replay seed has no denied actor (user #{OUTSIDER_USER_ID})" unless outsider
