@@ -368,7 +368,11 @@ def ensure_course(id:, attributes:, account:, term:)
   course.root_account_id = account.root_account_id.zero? ? account.id : account.root_account_id
   course.default_view = attributes["default_view"] if attributes.key?("default_view")
   course.start_at = attributes["start_at"] if attributes.key?("start_at")
-  course.end_at = attributes["end_at"] if attributes.key?("end_at")
+  # Canvas' course table has no `end_at`: the column is `conclude_at`
+  # (`db/migrate/20101210192618_init_canvas_db.rb`, the `courses` table).
+  # The API serializer calls it `end_at`, which is why the fixture carries
+  # that name.
+  course.conclude_at = attributes["end_at"] if attributes.key?("end_at")
   course.is_public = attributes["is_public"] if attributes.key?("is_public")
   course.public_syllabus = attributes["public_syllabus"] if attributes.key?("public_syllabus")
   course.public_syllabus_to_auth = attributes["public_syllabus_to_auth"] if attributes.key?("public_syllabus_to_auth")
