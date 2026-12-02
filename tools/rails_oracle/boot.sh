@@ -32,9 +32,22 @@ chmod 700 "$ORACLE_DIR"
 log() { echo "[oracle] $*"; }
 
 step_ok() { echo "step=$1 status=ok" >> "$STEPS"; }
+
+# A failing step has to say WHY in the container's own stdout. The step logs
+# live inside the container, and the container exits with this script, so a
+# log that is only referenced by path is lost exactly when it is needed.
+# The third argument, when given, is the log file to tail.
 step_fail() {
   echo "step=$1 status=failed reason=$2" >> "$STEPS"
   log "FATAL $1: $2"
+  if [ -n "${3:-}" ] && [ -f "$3" ]; then
+    log "----- tail of $3 -----"
+    tail -n 40 "$3" 2>&1 | sed 's/^/[oracle] /'
+    log "----- end of $3 -----"
+  fi
+  log "----- steps so far -----"
+  sed 's/^/[oracle] /' "$STEPS" 2>/dev/null || true
+  log "----- end of steps -----"
   exit 1
 }
 
@@ -70,12 +83,12 @@ step_ok "prepare"
 # 2. bundler-multilock
 bundle plugin list 2>/dev/null | grep -q bundler-multilock \
   || bundle plugin install bundler-multilock >"$ORACLE_DIR/plugin.log" 2>&1 \
-  || step_fail "bundler-multilock" "plugin install failed; see /tmp/oracle/plugin.log"
+  || step_fail "bundler-multilock" "plugin install failed" "$ORACLE_DIR/plugin.log"
 step_ok "bundler-multilock"
 
 # 3. dependencies
 bundle install --jobs 4 --retry 3 >"$ORACLE_DIR/bundle.log" 2>&1 \
-  || step_fail "bundle-install" "bundle install failed; see /tmp/oracle/bundle.log"
+  || step_fail "bundle-install" "bundle install failed" "$ORACLE_DIR/bundle.log"
 step_ok "bundle-install"
 
 # 4. database. The names come from the config the workflow generated from the
@@ -103,14 +116,14 @@ done
 postgres_ready || step_fail "postgres-ready" "postgres never became ready"
 
 bundle exec rails db:migrate >"$ORACLE_DIR/migrate.log" 2>&1 \
-  || step_fail "db-migrate" "db:migrate failed; see /tmp/oracle/migrate.log"
+  || step_fail "db-migrate" "db:migrate failed" "$ORACLE_DIR/migrate.log"
 bundle exec rails db:abort_if_pending_migrations >"$ORACLE_DIR/pending.log" 2>&1 \
-  || step_fail "db-pending" "pending migrations remain after db:migrate"
+  || step_fail "db-pending" "pending migrations remain after db:migrate" "$ORACLE_DIR/pending.log"
 step_ok "db-migrate"
 
 # 5. environment
 bundle exec rake db:load_environment >"$ORACLE_DIR/load_environment.log" 2>&1 \
-  || step_fail "db-load-environment" "db:load_environment failed; see /tmp/oracle/load_environment.log"
+  || step_fail "db-load-environment" "db:load_environment failed" "$ORACLE_DIR/load_environment.log"
 step_ok "db-load-environment"
 
 # 6. the recorded fixture. The seed is the one that replays
@@ -121,7 +134,7 @@ REPLAY_SEED_PATH="${REPLAY_SEED_PATH:-/corpus/tools/parity/replay-seed.json}"
   || step_fail "seed" "the replay seed $REPLAY_SEED_PATH is not mounted"
 REPLAY_SEED_PATH="$REPLAY_SEED_PATH" ORACLE_DIR="$ORACLE_DIR" \
   bundle exec rails runner /oracle/seed_from_replay_seed.rb >"$ORACLE_DIR/seed.log" 2>&1 \
-  || step_fail "seed" "the seed script failed; see /tmp/oracle/seed.log"
+  || step_fail "seed" "the seed script failed" "$ORACLE_DIR/seed.log"
 [ -s "$ORACLE_DIR/token_actor" ] || step_fail "seed" "the actor token was not minted"
 [ -s "$ORACLE_DIR/token_outsider" ] || step_fail "seed" "the denied actor token was not minted"
 [ -s "$ORACLE_DIR/fixture.json" ] || step_fail "seed" "the seed did not write the fixture ids"
