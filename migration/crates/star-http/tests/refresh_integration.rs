@@ -41,13 +41,15 @@ CREATE TABLE accounts (
 );
 CREATE TABLE users (
     id              bigint PRIMARY KEY,
-    last_logged_out timestamptz
+    last_logged_out timestamptz,
+    workflow_state  text
 );
 CREATE TABLE account_users (
-    id         bigint PRIMARY KEY,
-    account_id bigint,
-    user_id    bigint,
-    role       text
+    id            bigint PRIMARY KEY,
+    account_id    bigint,
+    user_id       bigint,
+    role          text,
+    workflow_state text
 );
 CREATE TABLE courses (
     id              bigint PRIMARY KEY,
@@ -141,7 +143,13 @@ impl Fixture {
             key_id: base + 8,
             account_user_id: base + 8,
             scope: format!("{SCOPE}-{test}"),
-            schema: format!("refresh_source_{}_{test}", std::process::id()),
+            // A schema name is an identifier: a test name with a dash in
+            // it would not be one.
+            schema: format!(
+                "refresh_source_{}_{}",
+                std::process::id(),
+                test.replace('-', "_")
+            ),
         }
     }
 }
@@ -254,15 +262,16 @@ async fn seed_source(pool: &PgPool, fixture: &Fixture) {
     .await
     .expect("seed the source account");
     sqlx::query(&format!(
-        "INSERT INTO {schema}.users (id, last_logged_out) VALUES ($1, now())"
+        "INSERT INTO {schema}.users (id, last_logged_out, workflow_state) \
+         VALUES ($1, now(), 'registered')"
     ))
     .bind(fixture.user_id)
     .execute(pool)
     .await
     .expect("seed the source user");
     sqlx::query(&format!(
-        "INSERT INTO {schema}.account_users (id, account_id, user_id, role) \
-         VALUES ($1, $2, $3, 'AccountAdmin')"
+        "INSERT INTO {schema}.account_users (id, account_id, user_id, role, workflow_state) \
+         VALUES ($1, $2, $3, 'AccountAdmin', 'active')"
     ))
     .bind(fixture.account_user_id)
     .bind(fixture.account_id)
@@ -638,6 +647,305 @@ async fn a_revoked_grant_is_removed_by_a_successful_refresh() {
         .expect("the generation row must exist");
     assert_eq!(generation, 2, "the generation advanced once more");
     assert_eq!(state, "ok");
+
+    clean_port(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn a_soft_revoked_membership_is_removed_from_the_port() {
+    // Canvas revokes an account membership SOFTLY: the row stays and its
+    // state says it is not live (`AccountUser#destroy`,
+    // app/models/account_user.rb:72-76). The port's own permission layer
+    // reads `account_users` without a state column
+    // (star-permissions/src/check.rs:133-141), so a membership the port
+    // still holds is a membership the port still honours. The refresh
+    // therefore mirrors the source's LIVE memberships and removes the
+    // revoked one from the port's copy.
+    let Some(pool) = port_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    star_db::run_migrations(&pool)
+        .await
+        .expect("migrate the port");
+
+    let fixture = Fixture::new("membership");
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
+
+    let first = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        first.success,
+        "the first refresh must succeed, stdout: {}, stderr: {}",
+        first.stdout, first.stderr
+    );
+    let mirrored: Option<(String,)> =
+        sqlx::query_as("SELECT role FROM account_users WHERE id = $1")
+            .bind(fixture.account_user_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("read the port's membership");
+    assert!(
+        mirrored.is_some(),
+        "the live membership must be mirrored into the port"
+    );
+
+    // The membership is revoked AT THE SOURCE, the way Canvas revokes one.
+    sqlx::query(&format!(
+        "UPDATE {schema}.account_users SET workflow_state = 'deleted' WHERE id = $1",
+        schema = fixture.schema
+    ))
+    .bind(fixture.account_user_id)
+    .execute(&pool)
+    .await
+    .expect("revoke the membership at the source");
+
+    let second = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        second.success,
+        "the second refresh must succeed, stdout: {}, stderr: {}",
+        second.stdout, second.stderr
+    );
+    assert!(
+        second.stdout.contains("removed=1"),
+        "the refresh must report the removal: {}",
+        second.stdout
+    );
+
+    // The port no longer holds the revoked membership, so it can no longer
+    // grant what the source took away.
+    let still_there: Option<(String,)> =
+        sqlx::query_as("SELECT role FROM account_users WHERE id = $1")
+            .bind(fixture.account_user_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("read the port's membership");
+    assert!(
+        still_there.is_none(),
+        "the revoked membership must be gone from the port: {:?}",
+        still_there
+    );
+
+    // The copy is still fresh: the refresh completed, so the generation
+    // advanced and the ledger says the scope is covered.
+    let (generation, state, _) = generation(&pool, &fixture.scope)
+        .await
+        .expect("the generation row must exist");
+    assert_eq!(generation, 2, "the generation advanced once more");
+    assert_eq!(state, "ok");
+
+    clean_port(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn a_soft_revoked_enrollment_is_marked_in_the_port() {
+    // Canvas revokes an enrollment SOFTLY too (`Enrollment#destroy`,
+    // app/models/enrollment.rb:957-959), and here the port CAN see the
+    // marker: its permission layer reads `enrollments.workflow_state`
+    // (star-permissions/src/check.rs:189) and a marked enrollment is
+    // inactive, which grants nothing (star-permissions/src/rules.rs:311).
+    // So the row stays and is marked -- and the grant is gone.
+    let Some(pool) = port_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    star_db::run_migrations(&pool)
+        .await
+        .expect("migrate the port");
+
+    let fixture = Fixture::new("enrollment");
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
+
+    let first = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        first.success,
+        "the first refresh must succeed, stdout: {}, stderr: {}",
+        first.stdout, first.stderr
+    );
+
+    // The enrollment is revoked AT THE SOURCE.
+    sqlx::query(&format!(
+        "UPDATE {schema}.enrollments SET workflow_state = 'deleted' WHERE id = $1",
+        schema = fixture.schema
+    ))
+    .bind(fixture.enrollment_id)
+    .execute(&pool)
+    .await
+    .expect("revoke the enrollment at the source");
+
+    let second = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        second.success,
+        "the second refresh must succeed, stdout: {}, stderr: {}",
+        second.stdout, second.stderr
+    );
+
+    // The port's row is marked revoked: the port's own permission layer
+    // reads the marker and grants nothing.
+    let marked: Option<(String,)> =
+        sqlx::query_as("SELECT workflow_state FROM enrollments WHERE id = $1")
+            .bind(fixture.enrollment_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("read the port's enrollment");
+    assert_eq!(
+        marked,
+        Some(("deleted".to_string(),)),
+        "the revoked enrollment must be marked in the port: {:?}",
+        marked
+    );
+
+    let (generation, state, _) = generation(&pool, &fixture.scope)
+        .await
+        .expect("the generation row must exist");
+    assert_eq!(generation, 2, "the generation advanced once more");
+    assert_eq!(state, "ok");
+
+    clean_port(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn a_user_deleted_at_the_source_revokes_the_ports_tokens() {
+    // The user's revocation marker is `last_logged_out`: Canvas stamps it
+    // when it revokes the user's sessions (`User#stamp_logout_time!`,
+    // app/models/user.rb:3856-3858) and refuses every session issued
+    // before it. The port enforces the same column
+    // (star-auth/src/lib.rs:272-284).
+    //
+    // A user the source DELETED has no sessions left either: Canvas
+    // soft-deletes the row (`User#destroy`, app/models/user.rb:1248-1254).
+    // The port's users are the port's own, so the row stays -- but the
+    // marker moves, and every token the port issued before that instant
+    // stops working.
+    let Some(pool) = port_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    star_db::run_migrations(&pool)
+        .await
+        .expect("migrate the port");
+
+    let fixture = Fixture::new("deleted-user");
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
+
+    let first = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        first.success,
+        "the first refresh must succeed, stdout: {}, stderr: {}",
+        first.stdout, first.stderr
+    );
+    let stamped: (Option<String>,) =
+        sqlx::query_as("SELECT last_logged_out::text FROM users WHERE id = $1")
+            .bind(fixture.user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the user must exist");
+    let before = stamped.0.expect("the marker must be set");
+
+    // The user is deleted AT THE SOURCE.
+    sqlx::query(&format!(
+        "UPDATE {schema}.users SET workflow_state = 'deleted' WHERE id = $1",
+        schema = fixture.schema
+    ))
+    .bind(fixture.user_id)
+    .execute(&pool)
+    .await
+    .expect("delete the user at the source");
+
+    let second = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        second.success,
+        "the second refresh must succeed, stdout: {}, stderr: {}",
+        second.stdout, second.stderr
+    );
+
+    let after: (Option<String>,) =
+        sqlx::query_as("SELECT last_logged_out::text FROM users WHERE id = $1")
+            .bind(fixture.user_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the user must exist");
+    let after = after.0.expect("the marker must be set");
+    // The marker is a timestamp rendered in the session's timezone, so the
+    // two renderings compare the way the timestamps do.
+    let moved: (bool,) =
+        sqlx::query_as("SELECT last_logged_out::text > $2 FROM users WHERE id = $1")
+            .bind(fixture.user_id)
+            .bind(&before)
+            .fetch_one(&pool)
+            .await
+            .expect("the user must exist");
+    assert!(
+        moved.0,
+        "the revocation marker must move forward: {before} -> {after}"
+    );
+
+    clean_port(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn the_refresh_keeps_the_ports_own_credentials() {
+    // The port's access token and developer key are the PORT's own: the
+    // port mints its token and owns its keys, and the source's rows are
+    // Canvas' own. A refresh that removed a credential the source does
+    // not have would take the port's own credential with it, so the
+    // refresh copies the STATE and never removes the row.
+    let Some(pool) = port_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    star_db::run_migrations(&pool)
+        .await
+        .expect("migrate the port");
+
+    let fixture = Fixture::new("credentials");
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
+
+    // A token the source has never heard of: the port's own.
+    let own_token = fixture.token_id + 1;
+    sqlx::query(
+        "INSERT INTO access_tokens (id, user_id, token, workflow_state) \
+         VALUES ($1, $2, $3, 'active') ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(own_token)
+    .bind(fixture.user_id)
+    .bind(format!("refresh-fixture-own-token-{own_token}"))
+    .execute(&pool)
+    .await
+    .expect("seed the port's own token");
+
+    let run = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        run.success,
+        "the refresh must succeed, stdout: {}, stderr: {}",
+        run.stdout, run.stderr
+    );
+
+    let token: Option<(String,)> =
+        sqlx::query_as("SELECT workflow_state FROM access_tokens WHERE id = $1")
+            .bind(own_token)
+            .fetch_optional(&pool)
+            .await
+            .expect("read the port's own token");
+    assert_eq!(
+        token,
+        Some(("active".to_string(),)),
+        "the port's own token must survive the refresh: {:?}",
+        token
+    );
+
+    sqlx::query("DELETE FROM access_tokens WHERE id = $1")
+        .bind(own_token)
+        .execute(&pool)
+        .await
+        .expect("clean the port's own token");
 
     clean_port(&pool, &fixture).await;
 }

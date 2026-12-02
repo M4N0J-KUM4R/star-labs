@@ -56,17 +56,45 @@
 //!   (`email`, `password_hash`), which the source has no column for. Only
 //!   the revocation marker `last_logged_out` is copied, and a revocation
 //!   the port already applied is kept: the marker never moves backwards.
+//!   The source's `workflow_state` is read as well, but only to decide
+//!   the marker: a user the source DELETED has no sessions left, so the
+//!   marker moves to now and every token the port issued before that
+//!   instant stops working.
 //! * `access_tokens` — Canvas stores `crypted_token`, while the port's
 //!   `token` column holds the port's own credential and is `NOT NULL`.
 //!   Only the revocation state (and the expiry) is copied, and a token the
 //!   port revoked stays revoked. The developer key is not copied either:
 //!   the port's token belongs to the port's own key.
 //!
+//! # Remove, or mark revoked
+//!
+//! Canvas deletes most of these rows SOFTLY: a row that is gone from the
+//! source's live scope is still there with a state that says it is not
+//! live. The port's copy has to end up in the same state, and the way it
+//! does that depends on what the port's own authorization reads:
+//!
+//! | table | Canvas deletes it | the port's copy |
+//! |---|---|---|
+//! | `enrollments` | softly (`Enrollment#destroy`, app/models/enrollment.rb:957-959) | the row stays and is marked: the port's permission layer reads `enrollments.workflow_state` (star-permissions/src/check.rs:189) and a marked enrollment grants nothing (star-permissions/src/rules.rs:311) |
+//! | `account_users` | softly (`AccountUser#destroy`, app/models/account_user.rb:72-76) | the row is REMOVED: the port's permission layer reads `account_users` without a state column (star-permissions/src/check.rs:133-141), so a row the port keeps is a row the port still honours |
+//! | `role_overrides` | HARDLY (no `destroy` override in app/models/role_override.rb, and the table has no `workflow_state` column at all: db/migrate/20101210192618_init_canvas_db.rb:4537-4549) | the row is REMOVED: there is no state to mark |
+//! | `users` | softly (`User#destroy`, app/models/user.rb:1248-1254) | the row stays — the port's users are the port's own — and the revocation marker `last_logged_out` moves (Canvas stamps it in `User#stamp_logout_time!`, app/models/user.rb:3856-3858) |
+//! | `access_tokens` | softly (`AccessToken#destroy`, app/models/access_token.rb:144-149) | the row stays and is marked: the row is the PORT's own credential, and the port's auth reads the token's state (star-auth/src/access_token.rs:148) |
+//! | `developer_keys` | softly (`DeveloperKey#destroy`, app/models/developer_key.rb:141-147) | the row stays and is marked: the key is the port's own, and the port's auth reads its state (star-auth/src/access_token.rs:158) |
+//!
+//! The rule behind the table: a row the port's authorization can see a
+//! marker on is MARKED, and a row it cannot is REMOVED. Removing is never
+//! the wrong choice for a grant — a row the port does not hold grants
+//! nothing — and marking is never the wrong choice for a row the port's
+//! authorization reads the marker of.
+//!
 //! A row the port cannot hold is skipped rather than half-written: the
 //! foreign keys the port declares (`enrollments.user_id`, `courses.
 //! account_id`, …) are checked before the row is written, and a row the
 //! port does not have is a row the port cannot honour — so skipping it
-//! cannot over-grant.
+//! cannot over-grant. The refresh counts the rows it skipped and prints
+//! the count, so an operator can see how much of the source the port
+//! holds.
 //!
 //! Where the port's column is NOT NULL and the source's is nullable, the
 //! port's own default stands for the missing value (`workflow_state`,
@@ -126,12 +154,20 @@ struct Mirror {
     /// port forever -- and the port would keep honouring a permission the
     /// source of truth took away.
     ///
-    /// It is on for the tables that carry ACCESS and the tables that
-    /// carry the STATE OF A CREDENTIAL: an enrollment, an account
-    /// membership, a role override, an access token, a developer key. It
-    /// is off for the tables whose rows are the spine -- accounts, users,
-    /// courses, sections -- because removing one of those cascades, and a
-    /// revocation is expressed by the access rows, not by the spine.
+    /// It is on for the tables that carry ACCESS: an enrollment, an
+    /// account membership, a role override. It is off for the tables
+    /// whose rows are the spine -- accounts, users, courses, sections --
+    /// because removing one of those cascades, and a revocation is
+    /// expressed by the access rows, not by the spine.
+    ///
+    /// It is also off for the tables that carry the STATE OF A CREDENTIAL
+    /// -- access tokens and developer keys -- because those rows are the
+    /// PORT's own credential, not the source's: the port mints its own
+    /// tokens and owns its own keys, and a refresh that removed them
+    /// would take the port's own credential with it. Their revocation is
+    /// expressed by the state the mirror copies, which is the same thing
+    /// Canvas does (Canvas soft-deletes a token and a key: see
+    /// `app/models/access_token.rb` and `app/models/developer_key.rb`).
     reconcile: bool,
 }
 
@@ -163,12 +199,39 @@ const MIRRORED: &[Mirror] = &[
         columns: &["id", "last_logged_out"],
         expressions: &[(
             "last_logged_out",
-            "GREATEST({target}.last_logged_out, {source}.last_logged_out)",
+            // The user's revocation marker. Canvas stamps it when it
+            // revokes the user's sessions (`User#stamp_logout_time!`,
+            // app/models/user.rb:3856-3858) and refuses every session
+            // issued before it (`lib/authentication_methods.rb:209`); the
+            // port does the same with the same column
+            // (star-auth/src/lib.rs:272-284).
+            //
+            // A user Canvas DELETED is a second way to revoke: Canvas
+            // soft-deletes the row (`User#destroy`, app/models/user.rb:
+            // 1248-1254, `workflow_state = 'deleted'`), and the sessions
+            // of a deleted user are gone with it. The port's users are
+            // the port's own (they carry the port's credentials), so the
+            // row stays -- but the marker moves to now, and every token
+            // the port issued before that instant stops working.
+            //
+            // The marker never moves backwards: a revocation the port
+            // already applied is kept.
+            "CASE WHEN {source}.workflow_state = 'deleted' \
+             THEN GREATEST({target}.last_logged_out, now()) \
+             ELSE GREATEST({target}.last_logged_out, {source}.last_logged_out) END",
         )],
         requires: None,
         insert: false,
         reconcile: false,
     },
+    // The account membership. Canvas soft-deletes a membership
+    // (`AccountUser#destroy`, app/models/account_user.rb:72-76) and its
+    // live scope is the memberships that are not deleted
+    // (`AccountUser.active`, app/models/account_user.rb:51) -- so the
+    // source's live memberships are what the port mirrors, and a
+    // membership the source revoked is removed from the port's copy by
+    // the reconciliation. See `source_filter` for why the membership is
+    // removed rather than marked.
     Mirror {
         table: "account_users",
         columns: &["id", "account_id", "user_id", "role"],
@@ -272,7 +335,10 @@ const MIRRORED: &[Mirror] = &[
         )],
         requires: None,
         insert: false,
-        reconcile: true,
+        // The port's own token is never removed by a refresh: it is the
+        // port's credential, not the source's row. Its revocation is the
+        // state the mirror copies.
+        reconcile: false,
     },
     // The developer key's STATE, and not its credential: the port mints its
     // own api_key, and a key the source revoked has to stop working here
@@ -288,7 +354,9 @@ const MIRRORED: &[Mirror] = &[
         )],
         requires: Some("EXISTS (SELECT 1 FROM developer_keys k WHERE k.id = s.id)"),
         insert: false,
-        reconcile: true,
+        // The port's own key is never removed by a refresh, for the same
+        // reason its token is not: the port owns its keys.
+        reconcile: false,
     },
 ];
 
@@ -429,6 +497,14 @@ pub struct RefreshOutcome {
     /// to see that a revocation reached the port: a refresh that removed
     /// nothing removed nothing because nothing was revoked.
     pub removed: i64,
+    /// How many rows the source has that the PORT could not hold.
+    ///
+    /// A row the port has no entity for is a row the port does not have,
+    /// so it carries no grant and skipping it cannot over-grant. The count
+    /// is published so an operator can see how much of the source the port
+    /// holds, and a refresh that skipped rows has still covered its scope:
+    /// every row the port CAN hold was written.
+    pub skipped: i64,
     /// The provenance of the source.
     pub source_id: String,
 }
@@ -437,12 +513,13 @@ impl RefreshOutcome {
     /// The one line the refresh prints.
     ///
     /// It carries the scope, the generation, the row count, how many rows
-    /// the reconciliation removed, and the source's identity — never a
-    /// password, a token or a connection string.
+    /// the reconciliation removed, how many rows the port could not hold,
+    /// and the source's identity — never a password, a token or a
+    /// connection string.
     pub fn summary(&self) -> String {
         format!(
-            "scope={} generation={} rows={} removed={} source_id={}",
-            self.scope, self.generation, self.rows, self.removed, self.source_id
+            "scope={} generation={} rows={} removed={} skipped={} source_id={}",
+            self.scope, self.generation, self.rows, self.removed, self.skipped, self.source_id
         )
     }
 }
@@ -525,9 +602,10 @@ pub async fn mirror(
 
     let mut rows = 0;
     let mut removed_rows = 0i64;
+    let mut skipped_rows = 0i64;
     let mut cluster = SeenIds::default();
     for mirror in MIRRORED {
-        let (mirrored, seen) = mirror_table(
+        let (mirrored, seen, skipped) = mirror_table(
             &mut source,
             &mut transaction,
             mirror,
@@ -535,6 +613,7 @@ pub async fn mirror(
         )
         .await?;
         rows += mirrored;
+        skipped_rows += skipped;
         cluster.record(mirror.table, &seen);
 
         if mirror.reconcile {
@@ -567,6 +646,7 @@ pub async fn mirror(
         generation,
         rows,
         removed: removed_rows,
+        skipped: skipped_rows,
         source_id: args.source_id.clone(),
     })
 }
@@ -578,16 +658,22 @@ async fn mirror_table(
     transaction: &mut Transaction<'_, Postgres>,
     mirror: &Mirror,
     source_database_url: &str,
-) -> Result<(i64, Vec<i64>), RefreshError> {
+) -> Result<(i64, Vec<i64>, i64), RefreshError> {
+    let mut selected: Vec<&str> = mirror.columns.to_vec();
+    selected.extend_from_slice(source_columns(mirror.table));
     let read_sql = format!(
-        "SELECT t.id, to_jsonb(t) FROM (SELECT {} FROM {} WHERE id > $1 ORDER BY id LIMIT $2) t",
-        mirror.columns.join(", "),
-        mirror.table
+        "SELECT t.id, to_jsonb(t) FROM (SELECT {columns} FROM {table} WHERE id > $1{filter} ORDER BY id LIMIT $2) t",
+        columns = selected.join(", "),
+        table = mirror.table,
+        filter = source_filter(mirror.table)
+            .map(|filter| format!(" AND {filter}"))
+            .unwrap_or_default(),
     );
     let write_sql = write_sql(mirror);
 
     let mut last_id: i64 = 0;
     let mut mirrored: i64 = 0;
+    let mut skipped: i64 = 0;
     let mut seen: Vec<i64> = Vec::new();
     loop {
         let rows: Vec<PgRow> = sqlx::query(&read_sql)
@@ -617,7 +703,7 @@ async fn mirror_table(
             })?;
             payload.push(json);
         }
-        sqlx::query(&write_sql)
+        let written = sqlx::query(&write_sql)
             .bind(serde_json::Value::Array(payload))
             .execute(&mut **transaction)
             .await
@@ -628,9 +714,14 @@ async fn mirror_table(
                     redact(&error.to_string(), source_database_url)
                 ))
             })?;
+        // The rows the port could not hold. A row the port has no entity
+        // for is a row the port does not have, so it carries no grant:
+        // skipping it cannot over-grant. The count is published, so an
+        // operator can see how much of the source the port holds.
+        skipped += rows.len() as i64 - written.rows_affected() as i64;
         mirrored += rows.len() as i64;
     }
-    Ok((mirrored, seen))
+    Ok((mirrored, seen, skipped))
 }
 
 /// The ids the source holds, per table.
@@ -650,6 +741,53 @@ impl SeenIds {
             "courses" => self.courses.extend_from_slice(ids),
             _ => {}
         }
+    }
+}
+
+/// The condition a source row must meet to be part of the port's LIVE set.
+///
+/// A row the source still holds but has revoked is not a row the port may
+/// keep honouring, and the two ways of saying so are not the same for every
+/// table:
+///
+/// * where the port's own authorization reads a revocation marker, the row
+///   stays in the port's copy and the marker is copied with it -- an
+///   enrollment the source soft-deleted keeps its row with
+///   `workflow_state = 'deleted'`, and the port's permission layer reads
+///   that column (star-permissions/src/check.rs:189 and
+///   star-permissions/src/rules.rs:154-160), so the revoked grant grants
+///   nothing;
+/// * where the port's authorization does NOT read a marker, the row has to
+///   GO, because a row the port still holds is a row the port still
+///   honours. An account membership is that case: the port's permission
+///   layer reads `account_users` without a state column
+///   (star-permissions/src/check.rs:133-141), so a membership the source
+///   revoked is removed from the port's copy instead of marked.
+///
+/// Canvas' own live scope is the rule this follows: a membership the
+/// source revoked is not one of its active memberships
+/// (`AccountUser.active`, app/models/account_user.rb:51), and the port's
+/// copy holds the source's live memberships.
+fn source_filter(table: &str) -> Option<&'static str> {
+    match table {
+        // Canvas' own live scope for a membership:
+        // `scope :active, -> { where.not(workflow_state: "deleted") }`
+        // (app/models/account_user.rb:51).
+        "account_users" => Some("workflow_state <> 'deleted'"),
+        _ => None,
+    }
+}
+
+/// The columns read from the source that are NOT written to the port.
+///
+/// A column can be needed to decide what is written without being a
+/// column the port has: the source's `users.workflow_state` says the
+/// source deleted the user, and the port writes that fact into the
+/// revocation marker it enforces.
+fn source_columns(table: &str) -> &'static [&'static str] {
+    match table {
+        "users" => &["workflow_state"],
+        _ => &[],
     }
 }
 
@@ -675,7 +813,10 @@ fn reconcile_scope(table: &str) -> Option<&'static str> {
              OR (context_type = 'Course' AND context_id = ANY($4)) \
              OR (context_type = 'User' AND context_id = ANY($3)))",
         ),
-        "access_tokens" => Some("(user_id = ANY($3))"),
+        // The access tokens and the developer keys are not reconciled: the
+        // rows are the PORT's own credential, and a refresh that removed
+        // them would take the port's own credential with it. Their
+        // revocation is the state the mirror copies.
         _ => None,
     }
 }
@@ -926,11 +1067,13 @@ mod tests {
             generation: 7,
             rows: 42,
             removed: 3,
+            skipped: 0,
             source_id: "canvas.example.edu:5432/canvas".to_string(),
         };
         assert_eq!(
             outcome.summary(),
-            "scope=default generation=7 rows=42 removed=3 source_id=canvas.example.edu:5432/canvas"
+            "scope=default generation=7 rows=42 removed=3 skipped=0 \
+             source_id=canvas.example.edu:5432/canvas"
         );
     }
 
