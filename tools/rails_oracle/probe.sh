@@ -37,6 +37,15 @@ log() { echo "[oracle] $*"; }
 fail() {
   echo "step=probe status=failed reason=$1" >> "$STEPS"
   log "FATAL probe: $1"
+  # The probe's own output lives in a file inside the container, and the
+  # container exits with this script. A failure that says only "the
+  # evidence could not be written" is a failure that says nothing, so the
+  # output is printed with it.
+  if [ -f "$ORACLE_DIR/evidence.log" ]; then
+    log "----- probe output -----"
+    tail -n 25 "$ORACLE_DIR/evidence.log" 2>&1 | sed 's/^/[oracle] /'
+    log "----- end of probe output -----"
+  fi
   exit 1
 }
 
