@@ -173,7 +173,7 @@ jobs:
           docker run -d --name canvas-oracle --network "$NETWORK" --user root \
             -e RAILS_ENV=production -e DISABLE_DATABASE_ENVIRONMENT_CHECK=1 \
             -e REDIS_URL="redis://${REDIS_HOST}:6379" -e USE_LOCAL_CACHE=true -e SKIP_TEST_CACHE=true \
-            -e REPLAY_SEED_PATH=/corpus/tools/parity/replay-seed.json \
+            -e ORACLE_PORT=8080 -e REPLAY_SEED_PATH=/corpus/tools/parity/replay-seed.json \
             -e CORPUS_DIR=/corpus/rust/app-cases/http \
             -v "$RUNNER_TEMP/canvas-src:/usr/src/app" \
             -v "$GITHUB_WORKSPACE/tools/rails_oracle:/oracle:ro" \
@@ -412,7 +412,7 @@ jobs:
           docker run -d --name canvas-oracle --network "$NETWORK" --user root \
             -e RAILS_ENV=production -e DISABLE_DATABASE_ENVIRONMENT_CHECK=1 \
             -e REDIS_URL="redis://${REDIS_HOST}:6379" -e USE_LOCAL_CACHE=true -e SKIP_TEST_CACHE=true \
-            -e REPLAY_SEED_PATH=/corpus/tools/parity/replay-seed.json \
+            -e ORACLE_PORT=8080 -e REPLAY_SEED_PATH=/corpus/tools/parity/replay-seed.json \
             -e CORPUS_DIR=/corpus/rust/app-cases/http \
             -v "$RUNNER_TEMP/canvas-src:/usr/src/app" \
             -v "$GITHUB_WORKSPACE/tools/rails_oracle:/oracle:ro" \
@@ -491,13 +491,20 @@ jobs:
           # network: no port is published, and the runner reaches the oracle
           # only from inside the job.
           oracle_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' canvas-oracle)"
+          # The port the app listens on INSIDE the container. It is not the
+          # default one on purpose: Canvas builds its absolute URLs from
+          # the request's host and port, and Rails leaves the port out when
+          # it is the default for the scheme. The recording was made
+          # against a server on a non-default port, so its absolute URLs
+          # carry one. The runner reaches the oracle on the same port.
+          echo "ORACLE_PORT=8080" >> "$GITHUB_ENV"
           [ -n "$oracle_ip" ] || { echo "::error::the oracle has no address"; exit 1; }
           # The credential goes into a file with mode 0600. It is never
           # printed, and the lane reads it from the file so it never reaches
           # a command line the runner echoes into its log.
           docker exec canvas-oracle cat /tmp/oracle/token_actor > "$RUNNER_TEMP/oracle.token"
           chmod 600 "$RUNNER_TEMP/oracle.token"
-          echo "ORACLE_BASE_URL=http://${oracle_ip}" >> "$GITHUB_ENV"
+          echo "ORACLE_BASE_URL=http://${oracle_ip}:8080" >> "$GITHUB_ENV"
           echo "the oracle endpoint and credential are ready"
 
       - name: Compare the candidate and the live oracle against the recorded case

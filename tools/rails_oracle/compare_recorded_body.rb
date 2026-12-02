@@ -58,8 +58,30 @@ rescue JSON::ParserError
   live_body = nil
 end
 
+# The path and query of an absolute URL, or nil when it is not one.
+#
+# A server reports its OWN address in the absolute URLs it returns. Two
+# servers on different hosts -- a container and a runner -- report
+# different addresses for the same resource, and that is not a behavioural
+# difference. The corpus wildcards the port in the one absolute URL it
+# carries, for the same reason.
+def url_path(value)
+  return nil unless value.is_a?(String) && value.match?(%r{\Ahttps?://})
+
+  without_scheme = value.sub(%r{\Ahttps?://}, "")
+  slash = without_scheme.index("/")
+  return "" if slash.nil?
+
+  without_scheme[slash..]
+end
+
 # True when `actual` satisfies `recorded`, honouring the corpus' wildcard.
 def wildcard_match?(recorded, actual)
+  left = url_path(recorded)
+  right = url_path(actual)
+  # Two absolute URLs are compared by their path and query.
+  return wildcard_match?(left, right) if left && right
+
   return recorded == actual unless recorded.is_a?(String) && recorded.include?(WILDCARD)
 
   parts = recorded.split(WILDCARD)

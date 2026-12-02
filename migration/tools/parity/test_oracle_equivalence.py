@@ -138,6 +138,41 @@ class MatchingPairTests(unittest.TestCase):
         self.assertIn("result=equivalent", stdout)
 
 
+class AbsoluteUrlTests(unittest.TestCase):
+    """A server reports its own address; that address is not a behaviour."""
+
+    def test_the_same_path_on_a_different_host_matches(self):
+        left = (
+            json.dumps([{"calendar": {"ics":
+                "http://127.0.0.1:8099/feeds/calendars/course_X.ics"}}])
+        )
+        right = (
+            json.dumps([{"calendar": {"ics":
+                "http://172.19.0.4:8080/feeds/calendars/course_X.ics"}}])
+        )
+        self.assertEqual(oe.compare_answers((200, [], left), (200, [], right)), [])
+
+    def test_a_different_path_is_still_a_difference(self):
+        left = (
+            json.dumps([{"calendar": {"ics":
+                "http://127.0.0.1:8099/feeds/calendars/course_X.ics"}}])
+        )
+        right = (
+            json.dumps([{"calendar": {"ics":
+                "http://172.19.0.4:8080/feeds/calendars/course_Y.ics"}}])
+        )
+        self.assertNotEqual(oe.compare_answers((200, [], left), (200, [], right)), [])
+
+    def test_the_normalisation_keeps_the_path_and_the_query(self):
+        self.assertEqual(
+            oe.normalise_absolute_urls("http://host:8080/a/b?c=d"),
+            "/a/b?c=d",
+        )
+
+    def test_a_plain_value_is_untouched(self):
+        self.assertEqual(oe.normalise_absolute_urls("Parity Course"), "Parity Course")
+
+
 class DifferenceTests(unittest.TestCase):
     def test_differing_body_fails(self):
         case = eq.load_case(CORPUS_CASE)

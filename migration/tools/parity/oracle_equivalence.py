@@ -205,6 +205,29 @@ def parse_body(body_text: str):
         return body_text
 
 
+def normalise_absolute_urls(value):
+    """Replace every absolute URL in a body with its path and query.
+
+    A server reports its OWN address in the absolute URLs it returns. Two
+    servers on different hosts -- the disposable oracle in a container and
+    the candidate on the runner -- report different addresses for the same
+    resource, and that is not a behavioural difference. The corpus
+    wildcards the port in the one absolute URL it carries, for the same
+    reason.
+    """
+    if isinstance(value, str):
+        if value.startswith("http://") or value.startswith("https://"):
+            without_scheme = value.split("://", 1)[1]
+            slash = without_scheme.find("/")
+            return without_scheme[slash:] if slash >= 0 else ""
+        return value
+    if isinstance(value, list):
+        return [normalise_absolute_urls(item) for item in value]
+    if isinstance(value, dict):
+        return {key: normalise_absolute_urls(item) for key, item in value.items()}
+    return value
+
+
 def compare_answers(left, right) -> list[str]:
     """Compare two live answers with the corpus' own comparison semantics.
 
@@ -224,9 +247,14 @@ def compare_answers(left, right) -> list[str]:
     pseudo = {
         "request": {"method": "GET", "path": "/api/v1/courses"},
         "response": {"status": left_status, "headers": headers},
-        "body": parse_body(left_body),
+        "body": normalise_absolute_urls(parse_body(left_body)),
     }
-    return eq.check_case(pseudo, right_status, right_headers, right_body)
+    return eq.check_case(
+        pseudo,
+        right_status,
+        right_headers,
+        json.dumps(normalise_absolute_urls(parse_body(right_body))),
+    )
 
 
 def backend_verdicts(case: dict, backends, timeout: float = 30.0,
