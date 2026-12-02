@@ -34,14 +34,14 @@
 //!
 //! | table | columns |
 //! |---|---|
-//! | `accounts` | `id`, `parent_account_id`, `workflow_state`, `settings` |
+//! | `accounts` | `id`, `name`, `parent_account_id`, `workflow_state`, `settings` |
 //! | `users` | `id`, `last_logged_out` |
 //! | `account_users` | `id`, `account_id`, `user_id`, `role` |
 //! | `courses` | `id`, `account_id`, `workflow_state`, `name`, `course_code`, `sis_source_id`, `integration_id`, `sis_batch_id` |
 //! | `course_sections` | `id`, `course_id`, `name`, `workflow_state` |
 //! | `enrollments` | `id`, `user_id`, `course_id`, `type`, `workflow_state`, `limit_privileges_to_course_section` |
 //! | `role_overrides` | `id`, `permission`, `enabled`, `locked`, `context_type`, `context_id`, `role_id` |
-//! | `access_tokens` | `id`, `user_id`, `developer_key_id`, `workflow_state`, `expires_at`, `permanent_expires_at`, `last_used_at` |
+//! | `access_tokens` | `id`, `user_id`, `workflow_state`, `expires_at`, `permanent_expires_at`, `last_used_at` |
 //!
 //! Every column above exists in Canvas' own schema (`db/migrate/
 //! 20101210192618_init_canvas_db.rb`), so the source can be read for it.
@@ -59,13 +59,21 @@
 //! * `access_tokens` — Canvas stores `crypted_token`, while the port's
 //!   `token` column holds the port's own credential and is `NOT NULL`.
 //!   Only the revocation state (and the expiry) is copied, and a token the
-//!   port revoked stays revoked.
+//!   port revoked stays revoked. The developer key is not copied either:
+//!   the port's token belongs to the port's own key.
 //!
 //! A row the port cannot hold is skipped rather than half-written: the
 //! foreign keys the port declares (`enrollments.user_id`, `courses.
 //! account_id`, …) are checked before the row is written, and a row the
 //! port does not have is a row the port cannot honour — so skipping it
 //! cannot over-grant.
+//!
+//! Where the port's column is NOT NULL and the source's is nullable, the
+//! port's own default stands for the missing value (`workflow_state`,
+//! `enabled`, `locked`, `settings`,
+//! `limit_privileges_to_course_section`), so a row the source left empty
+//! does not fail the refresh over a column the authorization does not
+//! depend on.
 //!
 //! The refresh is idempotent: the rows are written by their primary key,
 //! so running it twice does not duplicate anything.
@@ -93,12 +101,17 @@ struct Mirror {
     table: &'static str,
     /// The columns copied, in order.
     columns: &'static [&'static str],
-    /// The update expression of a column that is not the plain copy.
+    /// The expression a column's value is read with, when the plain column
+    /// is not enough.
     ///
-    /// `{target}` is the row being written and `{source}` the row being
-    /// copied; a revocation is sticky in the port, so the port never hands
-    /// back a permission it took away.
-    sticky: &'static [(&'static str, &'static str)],
+    /// `{source}` is the row being copied and `{target}` the row being
+    /// written. Two things need an expression:
+    ///
+    /// * the port's column is NOT NULL and the source's is nullable, so
+    ///   the port's own default stands for the missing value;
+    /// * a revocation is sticky in the port, so the port never hands back
+    ///   a permission it took away.
+    expressions: &'static [(&'static str, &'static str)],
     /// The condition a row must meet in the port to be written at all.
     ///
     /// The port's rows carry columns the source has no counterpart for, so
@@ -113,15 +126,27 @@ struct Mirror {
 const MIRRORED: &[Mirror] = &[
     Mirror {
         table: "accounts",
-        columns: &["id", "parent_account_id", "workflow_state", "settings"],
-        sticky: &[],
+        columns: &[
+            "id",
+            "name",
+            "parent_account_id",
+            "workflow_state",
+            "settings",
+        ],
+        expressions: &[
+            (
+                "workflow_state",
+                "COALESCE({source}.workflow_state, 'active')",
+            ),
+            ("settings", "COALESCE({source}.settings, '{}'::jsonb)"),
+        ],
         requires: None,
         insert: true,
     },
     Mirror {
         table: "users",
         columns: &["id", "last_logged_out"],
-        sticky: &[(
+        expressions: &[(
             "last_logged_out",
             "GREATEST({target}.last_logged_out, {source}.last_logged_out)",
         )],
@@ -131,7 +156,7 @@ const MIRRORED: &[Mirror] = &[
     Mirror {
         table: "account_users",
         columns: &["id", "account_id", "user_id", "role"],
-        sticky: &[],
+        expressions: &[("role", "COALESCE({source}.role, 'admin')")],
         requires: Some("EXISTS (SELECT 1 FROM users u WHERE u.id = s.user_id)"),
         insert: true,
     },
@@ -147,14 +172,20 @@ const MIRRORED: &[Mirror] = &[
             "integration_id",
             "sis_batch_id",
         ],
-        sticky: &[],
+        expressions: &[(
+            "workflow_state",
+            "COALESCE({source}.workflow_state, 'available')",
+        )],
         requires: Some("EXISTS (SELECT 1 FROM accounts a WHERE a.id = s.account_id)"),
         insert: true,
     },
     Mirror {
         table: "course_sections",
         columns: &["id", "course_id", "name", "workflow_state"],
-        sticky: &[],
+        expressions: &[(
+            "workflow_state",
+            "COALESCE({source}.workflow_state, 'active')",
+        )],
         requires: Some("EXISTS (SELECT 1 FROM courses c WHERE c.id = s.course_id)"),
         insert: true,
     },
@@ -168,7 +199,16 @@ const MIRRORED: &[Mirror] = &[
             "workflow_state",
             "limit_privileges_to_course_section",
         ],
-        sticky: &[],
+        expressions: &[
+            (
+                "workflow_state",
+                "COALESCE({source}.workflow_state, 'active')",
+            ),
+            (
+                "limit_privileges_to_course_section",
+                "COALESCE({source}.limit_privileges_to_course_section, false)",
+            ),
+        ],
         requires: Some(
             "EXISTS (SELECT 1 FROM users u WHERE u.id = s.user_id) \
              AND EXISTS (SELECT 1 FROM courses c WHERE c.id = s.course_id)",
@@ -186,7 +226,11 @@ const MIRRORED: &[Mirror] = &[
             "context_id",
             "role_id",
         ],
-        sticky: &[],
+        expressions: &[
+            ("context_type", "COALESCE({source}.context_type, 'Account')"),
+            ("enabled", "COALESCE({source}.enabled, true)"),
+            ("locked", "COALESCE({source}.locked, false)"),
+        ],
         requires: None,
         insert: true,
     },
@@ -195,16 +239,15 @@ const MIRRORED: &[Mirror] = &[
         columns: &[
             "id",
             "user_id",
-            "developer_key_id",
             "workflow_state",
             "expires_at",
             "permanent_expires_at",
             "last_used_at",
         ],
-        sticky: &[(
+        expressions: &[(
             "workflow_state",
             "CASE WHEN {target}.workflow_state = 'deleted' THEN 'deleted' \
-             ELSE {source}.workflow_state END",
+             ELSE COALESCE({source}.workflow_state, 'active') END",
         )],
         requires: None,
         insert: false,
@@ -505,37 +548,30 @@ async fn mirror_table(
 /// The statement that writes one table's rows into the port.
 fn write_sql(mirror: &Mirror) -> String {
     let columns = mirror.columns.join(", ");
+    // The values that are read: a plain column, or the expression the table
+    // needs for it.
     let copied = mirror
         .columns
         .iter()
-        .map(|column| format!("s.{column}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let set_list = mirror
-        .columns
-        .iter()
-        .filter(|column| **column != "id")
-        .map(|column| {
-            let source = if mirror.insert { "EXCLUDED" } else { "s" };
-            match mirror
-                .sticky
-                .iter()
-                .find(|(name, _)| name == column)
-                .map(|(_, expression)| *expression)
-            {
-                Some(expression) => format!(
-                    "{column} = {}",
-                    expression
-                        .replace("{target}", if mirror.insert { "EXCLUDED" } else { "t" })
-                        .replace("{source}", "s")
-                ),
-                None => format!("{column} = {source}.{column}"),
-            }
+        .map(|column| match expression_for(mirror, column) {
+            Some(expression) => expression
+                .replace("{source}", "s")
+                .replace("{target}", if mirror.insert { "EXCLUDED" } else { "t" }),
+            None => format!("s.{column}"),
         })
         .collect::<Vec<_>>()
         .join(", ");
 
     if mirror.insert {
+        // The inserted row carries the values the SELECT produced, so the
+        // update on conflict takes them from EXCLUDED.
+        let set_list = mirror
+            .columns
+            .iter()
+            .filter(|column| **column != "id")
+            .map(|column| format!("{column} = EXCLUDED.{column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let requires = mirror.requires.unwrap_or("TRUE");
         format!(
             "INSERT INTO {table} ({columns}) SELECT {copied} \
@@ -545,12 +581,34 @@ fn write_sql(mirror: &Mirror) -> String {
             table = mirror.table
         )
     } else {
+        let set_list = mirror
+            .columns
+            .iter()
+            .filter(|column| **column != "id")
+            .map(|column| match expression_for(mirror, column) {
+                Some(expression) => format!(
+                    "{column} = {}",
+                    expression.replace("{source}", "s").replace("{target}", "t")
+                ),
+                None => format!("{column} = s.{column}"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         format!(
             "UPDATE {table} t SET {set_list} \
              FROM jsonb_populate_recordset(NULL::{table}, $1) s WHERE t.id = s.id",
             table = mirror.table
         )
     }
+}
+
+/// The expression a column's value is read with, when it has one.
+fn expression_for(mirror: &Mirror, column: &str) -> Option<&'static str> {
+    mirror
+        .expressions
+        .iter()
+        .find(|(name, _)| *name == column)
+        .map(|(_, expression)| *expression)
 }
 
 /// Advance the generation row, in the transaction that carries the mirrored
@@ -819,5 +877,6 @@ mod tests {
             .unwrap();
         let sql = write_sql(tokens);
         assert!(sql.contains("CASE WHEN t.workflow_state = 'deleted' THEN 'deleted'"));
+        assert!(sql.contains("COALESCE(s.workflow_state, 'active')"));
     }
 }

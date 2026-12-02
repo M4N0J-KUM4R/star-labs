@@ -45,13 +45,29 @@ async fn shutdown_signal() {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // -------------------------------------------------------------------------
+    // The arguments, and the mode they name
+    // -------------------------------------------------------------------------
+    let arguments: Vec<String> = env::args().collect();
+    let refresh_mode = arguments.get(1).map(String::as_str) == Some("refresh");
+
+    // -------------------------------------------------------------------------
     // Tracing init — RUST_LOG defaults to "info"
     // -------------------------------------------------------------------------
     let rust_log = env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::EnvFilter::new(rust_log))
-        .with(tracing_subscriber::fmt::layer())
-        .init();
+    if refresh_mode {
+        // The one-shot mode prints its summary line on stdout and nothing
+        // else: the logs go to stderr, so the summary can be read without
+        // stripping anything from it.
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new(rust_log))
+            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+            .init();
+    } else {
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new(rust_log))
+            .with(tracing_subscriber::fmt::layer())
+            .init();
+    }
 
     // -------------------------------------------------------------------------
     // The one-shot mode: `star-http refresh ...`
@@ -63,7 +79,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // is no `--refresh` flag, and the server mode refuses an argument it
     // does not recognise, so the two can never be confused. The refresh
     // short-circuits here, before the server binds a port.
-    let arguments: Vec<String> = env::args().collect();
     match arguments.get(1).map(String::as_str) {
         Some("refresh") => {
             let refresh_arguments = refresh::RefreshArgs::parse(&arguments[2..])?;

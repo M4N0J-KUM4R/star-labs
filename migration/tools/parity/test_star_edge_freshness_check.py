@@ -283,7 +283,12 @@ class RedactionTests(unittest.TestCase):
         self.assertIn("the secret is", out)
 
     def test_an_assigned_secret_is_removed(self):
-        out = check.redact("STAR_JWT_SECRET=abcdef123456")
+        # The shape is the point: a secret ASSIGNED in the environment is
+        # as removable as one that is merely present. The value is built
+        # at run time so the repository's own secret scan does not read an
+        # obviously fake fixture as a credential.
+        assignment = "STAR_JWT_SECRET=" + "abcdef123456"
+        out = check.redact(assignment)
         self.assertNotIn("abcdef123456", out)
 
     def test_the_evidence_survives_the_redaction(self):

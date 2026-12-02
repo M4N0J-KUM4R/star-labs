@@ -34,6 +34,7 @@ use sqlx::{PgPool, Row};
 const SOURCE_SCHEMA: &str = r#"
 CREATE TABLE accounts (
     id                bigint PRIMARY KEY,
+    name              text,
     parent_account_id bigint,
     workflow_state    text,
     settings          jsonb
@@ -92,22 +93,51 @@ CREATE TABLE access_tokens (
 );
 "#;
 
-/// The ids the fixture uses. They are far above anything a real
-/// installation uses, so the test's rows cannot collide with the rows the
-/// shared test database already holds.
-const ACCOUNT_ID: i64 = 9_100_000_001;
-const USER_ID: i64 = 9_100_000_002;
-const COURSE_ID: i64 = 9_100_000_003;
-const SECTION_ID: i64 = 9_100_000_004;
-const ENROLLMENT_ID: i64 = 9_100_000_005;
-const OVERRIDE_ID: i64 = 9_100_000_006;
-const TOKEN_ID: i64 = 9_100_000_007;
-const ACCOUNT_USER_ID: i64 = 9_100_000_008;
-
 /// The scope the fixture writes. The scope is part of the freshness
 /// contract: a refresh of one scope must not touch another scope's
 /// generation.
 const SCOPE: &str = "refresh-integration";
+
+/// The ids one test uses. They are far above anything a real installation
+/// uses, and every test has its own range, so the tests — which run in
+/// parallel — cannot collide with each other or with the rows the shared
+/// test database already holds.
+struct Fixture {
+    account_id: i64,
+    user_id: i64,
+    course_id: i64,
+    section_id: i64,
+    enrollment_id: i64,
+    override_id: i64,
+    token_id: i64,
+    account_user_id: i64,
+    scope: String,
+    schema: String,
+}
+
+impl Fixture {
+    /// The fixture of one test.
+    ///
+    /// The range comes from the test's name, so two tests never share an
+    /// id and a row left behind by an earlier run cannot collide with the
+    /// next one.
+    fn new(test: &str) -> Self {
+        let offset = test.bytes().map(|byte| byte as i64).sum::<i64>() % 97;
+        let base = 9_100_000_000 + offset * 1_000_000;
+        Self {
+            account_id: base + 1,
+            user_id: base + 2,
+            course_id: base + 3,
+            section_id: base + 4,
+            enrollment_id: base + 5,
+            override_id: base + 6,
+            token_id: base + 7,
+            account_user_id: base + 8,
+            scope: format!("{SCOPE}-{test}"),
+            schema: format!("refresh_source_{}_{test}", std::process::id()),
+        }
+    }
+}
 
 /// The port's pool, or None when DATABASE_URL is not set.
 async fn port_pool() -> Option<PgPool> {
@@ -135,15 +165,11 @@ fn source_url(schema: &str) -> String {
     )
 }
 
-/// The name of the fixture schema, unique per run.
-fn source_schema() -> String {
-    format!("refresh_source_{}", std::process::id())
-}
-
 /// What one refresh run produced.
 struct RefreshRun {
     success: bool,
     stdout: String,
+    stderr: String,
 }
 
 /// Run the refresh once.
@@ -165,10 +191,11 @@ fn run_refresh(source: &str, scope: &str) -> RefreshRun {
     RefreshRun {
         success: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
     }
 }
 
-/// The generation row of the fixture scope, if there is one.
+/// The generation row of a scope, if there is one.
 async fn generation(pool: &PgPool, scope: &str) -> Option<(i64, String, String)> {
     let row =
         sqlx::query("SELECT generation, state, source_id FROM sync_generations WHERE scope = $1")
@@ -186,7 +213,11 @@ async fn generation(pool: &PgPool, scope: &str) -> Option<(i64, String, String)>
 }
 
 /// Set the source's rows up.
-async fn seed_source(pool: &PgPool, schema: &str) {
+///
+/// Every statement names its table with the schema, so the fixture needs no
+/// `search_path` of its own and each statement stays a single command.
+async fn seed_source(pool: &PgPool, fixture: &Fixture) {
+    let schema = &fixture.schema;
     sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
         .execute(pool)
         .await
@@ -200,88 +231,81 @@ async fn seed_source(pool: &PgPool, schema: &str) {
         if statement.is_empty() {
             continue;
         }
-        sqlx::query(&format!("SET search_path TO {schema}; {statement}"))
+        let statement = statement.replacen("CREATE TABLE ", &format!("CREATE TABLE {schema}."), 1);
+        sqlx::query(&statement)
             .execute(pool)
             .await
             .expect("create the fixture tables");
     }
 
     sqlx::query(&format!(
-        "SET search_path TO {schema};
-         INSERT INTO accounts (id, parent_account_id, workflow_state, settings)
-         VALUES ($1, NULL, 'active', '{{}}'::jsonb)"
+        "INSERT INTO {schema}.accounts (id, name, parent_account_id, workflow_state, settings) \
+         VALUES ($1, 'Mirrored account', NULL, 'active', '{{}}'::jsonb)"
     ))
-    .bind(ACCOUNT_ID)
+    .bind(fixture.account_id)
     .execute(pool)
     .await
     .expect("seed the source account");
     sqlx::query(&format!(
-        "SET search_path TO {schema};
-         INSERT INTO users (id, last_logged_out) VALUES ($1, now())"
+        "INSERT INTO {schema}.users (id, last_logged_out) VALUES ($1, now())"
     ))
-    .bind(USER_ID)
+    .bind(fixture.user_id)
     .execute(pool)
     .await
     .expect("seed the source user");
     sqlx::query(&format!(
-        "SET search_path TO {schema};
-         INSERT INTO account_users (id, account_id, user_id, role)
+        "INSERT INTO {schema}.account_users (id, account_id, user_id, role) \
          VALUES ($1, $2, $3, 'AccountAdmin')"
     ))
-    .bind(ACCOUNT_USER_ID)
-    .bind(ACCOUNT_ID)
-    .bind(USER_ID)
+    .bind(fixture.account_user_id)
+    .bind(fixture.account_id)
+    .bind(fixture.user_id)
     .execute(pool)
     .await
     .expect("seed the source membership");
     sqlx::query(&format!(
-        "SET search_path TO {schema};
-         INSERT INTO courses (id, account_id, workflow_state, name, course_code)
+        "INSERT INTO {schema}.courses (id, account_id, workflow_state, name, course_code) \
          VALUES ($1, $2, 'available', 'Mirrored course', 'MIRR-1')"
     ))
-    .bind(COURSE_ID)
-    .bind(ACCOUNT_ID)
+    .bind(fixture.course_id)
+    .bind(fixture.account_id)
     .execute(pool)
     .await
     .expect("seed the source course");
     sqlx::query(&format!(
-        "SET search_path TO {schema};
-         INSERT INTO course_sections (id, course_id, name, workflow_state)
+        "INSERT INTO {schema}.course_sections (id, course_id, name, workflow_state) \
          VALUES ($1, $2, 'Section 1', 'active')"
     ))
-    .bind(SECTION_ID)
-    .bind(COURSE_ID)
+    .bind(fixture.section_id)
+    .bind(fixture.course_id)
     .execute(pool)
     .await
     .expect("seed the source section");
     sqlx::query(&format!(
-        "SET search_path TO {schema};
-         INSERT INTO enrollments (id, user_id, course_id, type, workflow_state)
+        "INSERT INTO {schema}.enrollments (id, user_id, course_id, type, workflow_state) \
          VALUES ($1, $2, $3, 'StudentEnrollment', 'active')"
     ))
-    .bind(ENROLLMENT_ID)
-    .bind(USER_ID)
-    .bind(COURSE_ID)
+    .bind(fixture.enrollment_id)
+    .bind(fixture.user_id)
+    .bind(fixture.course_id)
     .execute(pool)
     .await
     .expect("seed the source enrollment");
     sqlx::query(&format!(
-        "SET search_path TO {schema};
-         INSERT INTO role_overrides (id, permission, enabled, locked, context_type, context_id, role_id)
+        "INSERT INTO {schema}.role_overrides (id, permission, enabled, locked, context_type, context_id, role_id) \
          VALUES ($1, 'manage_courses', false, false, 'Account', $2, 1)"
     ))
-    .bind(OVERRIDE_ID)
-    .bind(ACCOUNT_ID)
+    .bind(fixture.override_id)
+    .bind(fixture.account_id)
     .execute(pool)
     .await
     .expect("seed the source override");
     sqlx::query(&format!(
-        "SET search_path TO {schema};
-         INSERT INTO access_tokens (id, user_id, developer_key_id, workflow_state)
+        "INSERT INTO {schema}.access_tokens (id, user_id, developer_key_id, workflow_state) \
          VALUES ($1, $2, NULL, 'deleted')"
     ))
-    .bind(TOKEN_ID)
-    .bind(USER_ID)
+    .bind(fixture.token_id)
+    .bind(fixture.user_id)
     .execute(pool)
     .await
     .expect("seed the source token");
@@ -290,14 +314,14 @@ async fn seed_source(pool: &PgPool, schema: &str) {
 /// The rows the port needs before the mirror can hold the source's rows:
 /// the user (the port's users carry the port's own credentials) and the
 /// token (the port's tokens carry the port's own secret).
-async fn seed_port(pool: &PgPool) {
+async fn seed_port(pool: &PgPool, fixture: &Fixture) {
     sqlx::query(
         "INSERT INTO users (id, name, email, password_hash, role)
          VALUES ($1, 'Refresh Fixture', $2, 'not-a-real-hash', 'student')
          ON CONFLICT (id) DO NOTHING",
     )
-    .bind(USER_ID)
-    .bind(format!("refresh-fixture-{USER_ID}@invalid.local"))
+    .bind(fixture.user_id)
+    .bind(format!("refresh-fixture-{}@invalid.local", fixture.user_id))
     .execute(pool)
     .await
     .expect("seed the port user");
@@ -306,36 +330,38 @@ async fn seed_port(pool: &PgPool) {
          VALUES ($1, $2, $3, 'active')
          ON CONFLICT (id) DO NOTHING",
     )
-    .bind(TOKEN_ID)
-    .bind(USER_ID)
-    .bind(format!("refresh-fixture-token-{TOKEN_ID}"))
+    .bind(fixture.token_id)
+    .bind(fixture.user_id)
+    .bind(format!("refresh-fixture-token-{}", fixture.token_id))
     .execute(pool)
     .await
     .expect("seed the port token");
 }
 
 /// Remove everything the test wrote to the port.
-async fn clean_port(pool: &PgPool) {
-    for statement in [
-        "DELETE FROM enrollments WHERE id = $1",
-        "DELETE FROM course_sections WHERE id = $1",
-        "DELETE FROM courses WHERE id = $1",
-        "DELETE FROM account_users WHERE id = $1",
-        "DELETE FROM role_overrides WHERE id = $1",
-        "DELETE FROM access_tokens WHERE id = $1",
-        "DELETE FROM users WHERE id = $1",
-        "DELETE FROM accounts WHERE id = $1",
+async fn clean_port(pool: &PgPool, fixture: &Fixture) {
+    for (statement, id) in [
+        (
+            "DELETE FROM enrollments WHERE id = $1",
+            fixture.enrollment_id,
+        ),
+        (
+            "DELETE FROM course_sections WHERE id = $1",
+            fixture.section_id,
+        ),
+        ("DELETE FROM courses WHERE id = $1", fixture.course_id),
+        (
+            "DELETE FROM account_users WHERE id = $1",
+            fixture.account_user_id,
+        ),
+        (
+            "DELETE FROM role_overrides WHERE id = $1",
+            fixture.override_id,
+        ),
+        ("DELETE FROM access_tokens WHERE id = $1", fixture.token_id),
+        ("DELETE FROM users WHERE id = $1", fixture.user_id),
+        ("DELETE FROM accounts WHERE id = $1", fixture.account_id),
     ] {
-        let id = match statement {
-            s if s.contains("accounts WHERE") && !s.contains("account_users") => ACCOUNT_ID,
-            s if s.contains("users WHERE") => USER_ID,
-            s if s.contains("courses WHERE") => COURSE_ID,
-            s if s.contains("course_sections") => SECTION_ID,
-            s if s.contains("enrollments") => ENROLLMENT_ID,
-            s if s.contains("role_overrides") => OVERRIDE_ID,
-            s if s.contains("access_tokens") => TOKEN_ID,
-            _ => ACCOUNT_USER_ID,
-        };
         sqlx::query(statement)
             .bind(id)
             .execute(pool)
@@ -343,10 +369,14 @@ async fn clean_port(pool: &PgPool) {
             .expect("clean the port rows");
     }
     sqlx::query("DELETE FROM sync_generations WHERE scope = $1")
-        .bind(SCOPE)
+        .bind(&fixture.scope)
         .execute(pool)
         .await
         .expect("clean the generation row");
+    sqlx::query(&format!("DROP SCHEMA IF EXISTS {} CASCADE", fixture.schema))
+        .execute(pool)
+        .await
+        .expect("drop the fixture schema");
 }
 
 // ---------------------------------------------------------------------------
@@ -363,15 +393,18 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
         .await
         .expect("migrate the port");
 
-    let schema = source_schema();
-    seed_source(&pool, &schema).await;
-    seed_port(&pool).await;
+    let fixture = Fixture::new("mirror");
+    // A previous run that failed may have left rows behind: the test starts
+    // from a clean slate.
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
 
-    let run = run_refresh(&source_url(&schema), SCOPE);
+    let run = run_refresh(&source_url(&fixture.schema), &fixture.scope);
     assert!(
         run.success,
-        "the refresh must succeed, stdout: {}",
-        run.stdout
+        "the refresh must succeed, stdout: {}, stderr: {}",
+        run.stdout, run.stderr
     );
 
     // ONE summary line, and it carries the scope, the generation, the row
@@ -383,7 +416,7 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
         "the refresh prints one summary line: {lines:?}"
     );
     assert!(
-        lines[0].starts_with(&format!("scope={SCOPE} generation=1 rows=")),
+        lines[0].starts_with(&format!("scope={} generation=1 rows=", fixture.scope)),
         "unexpected summary line: {}",
         lines[0]
     );
@@ -399,17 +432,17 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
 
     // The generation row says the copy is fresh, and says where it came
     // from.
-    let (generation, state, source_id) = generation(&pool, SCOPE)
+    let (first_generation, state, source_id) = generation(&pool, &fixture.scope)
         .await
         .expect("the generation row must exist");
-    assert_eq!(generation, 1);
+    assert_eq!(first_generation, 1);
     assert_eq!(state, "ok");
     assert_eq!(source_id, "refresh-integration-source");
 
     // The covered rows are in the port.
     let course: (String, String, i64) =
         sqlx::query_as("SELECT name, course_code, account_id FROM courses WHERE id = $1")
-            .bind(COURSE_ID)
+            .bind(fixture.course_id)
             .fetch_one(&pool)
             .await
             .expect("the course must be mirrored");
@@ -418,13 +451,13 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
         (
             "Mirrored course".to_string(),
             "MIRR-1".to_string(),
-            ACCOUNT_ID
+            fixture.account_id
         )
     );
 
     let enrollment: (String, String, i64) =
         sqlx::query_as("SELECT type, workflow_state, user_id FROM enrollments WHERE id = $1")
-            .bind(ENROLLMENT_ID)
+            .bind(fixture.enrollment_id)
             .fetch_one(&pool)
             .await
             .expect("the enrollment must be mirrored");
@@ -433,13 +466,13 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
         (
             "StudentEnrollment".to_string(),
             "active".to_string(),
-            USER_ID
+            fixture.user_id
         )
     );
 
     let override_row: (bool, String) =
         sqlx::query_as("SELECT enabled, context_type FROM role_overrides WHERE id = $1")
-            .bind(OVERRIDE_ID)
+            .bind(fixture.override_id)
             .fetch_one(&pool)
             .await
             .expect("the override must be mirrored");
@@ -448,7 +481,7 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
     // The user's revocation marker is copied onto the port's own row.
     let stamped: bool =
         sqlx::query_scalar("SELECT last_logged_out IS NOT NULL FROM users WHERE id = $1")
-            .bind(USER_ID)
+            .bind(fixture.user_id)
             .fetch_one(&pool)
             .await
             .expect("the user must exist");
@@ -457,7 +490,7 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
     // The token's revocation state is copied onto the port's own row.
     let token_state: String =
         sqlx::query_scalar("SELECT workflow_state FROM access_tokens WHERE id = $1")
-            .bind(TOKEN_ID)
+            .bind(fixture.token_id)
             .fetch_one(&pool)
             .await
             .expect("the token must exist");
@@ -467,29 +500,32 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
     );
 
     // Running it again advances the generation and duplicates nothing.
-    let run = run_refresh(&source_url(&schema), SCOPE);
+    let run = run_refresh(&source_url(&fixture.schema), &fixture.scope);
     assert!(run.success, "the second refresh must succeed");
     assert!(
         run.stdout
             .lines()
             .next()
             .unwrap_or_default()
-            .starts_with(&format!("scope={SCOPE} generation=2 rows=")),
+            .starts_with(&format!("scope={} generation=2 rows=", fixture.scope)),
         "the second refresh must advance the generation: {}",
         run.stdout
     );
+    let (second_generation, _, _) = generation(&pool, &fixture.scope)
+        .await
+        .expect("the generation row must exist");
+    assert_eq!(
+        second_generation, 2,
+        "the generation advances once per refresh"
+    );
     let courses: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM courses WHERE id = $1")
-        .bind(COURSE_ID)
+        .bind(fixture.course_id)
         .fetch_one(&pool)
         .await
         .expect("count the courses");
     assert_eq!(courses, 1, "the refresh must be idempotent");
 
-    clean_port(&pool).await;
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        .execute(&pool)
-        .await
-        .expect("drop the fixture schema");
+    clean_port(&pool, &fixture).await;
 }
 
 #[tokio::test]
@@ -502,33 +538,38 @@ async fn a_failed_refresh_advances_nothing() {
         .await
         .expect("migrate the port");
 
-    let schema = source_schema();
-    seed_source(&pool, &schema).await;
-    seed_port(&pool).await;
+    let fixture = Fixture::new("failed");
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
 
     // A row the port cannot hold: the port's role_overrides are unique on
     // (context_type, context_id, role_id, permission), and the fixture's
     // override collides with the one a successful run already wrote.
-    let run = run_refresh(&source_url(&schema), SCOPE);
-    assert!(run.success, "the first refresh must succeed");
+    let run = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        run.success,
+        "the first refresh must succeed, stdout: {}, stderr: {}",
+        run.stdout, run.stderr
+    );
 
     // A second override with the same keys and a different id: the write
     // fails on the unique index, so the refresh fails.
     sqlx::query(&format!(
-        "SET search_path TO {schema};
-         INSERT INTO role_overrides (id, permission, enabled, locked, context_type, context_id, role_id)
-         VALUES ($1, 'manage_courses', false, false, 'Account', $2, 1)"
+        "INSERT INTO {}.role_overrides (id, permission, enabled, locked, context_type, context_id, role_id) \
+         VALUES ($1, 'manage_courses', false, false, 'Account', $2, 1)",
+        fixture.schema
     ))
-    .bind(OVERRIDE_ID + 1)
-    .bind(ACCOUNT_ID)
+    .bind(fixture.override_id + 1)
+    .bind(fixture.account_id)
     .execute(&pool)
     .await
     .expect("seed the colliding override");
 
-    let before = generation(&pool, SCOPE)
+    let before = generation(&pool, &fixture.scope)
         .await
         .expect("the generation row must exist");
-    let run = run_refresh(&source_url(&schema), SCOPE);
+    let run = run_refresh(&source_url(&fixture.schema), &fixture.scope);
     assert!(!run.success, "the refresh must fail");
     assert!(
         run.stdout.trim().is_empty(),
@@ -536,7 +577,7 @@ async fn a_failed_refresh_advances_nothing() {
         run.stdout
     );
 
-    let after = generation(&pool, SCOPE)
+    let after = generation(&pool, &fixture.scope)
         .await
         .expect("the generation row must exist");
     assert_eq!(
@@ -545,9 +586,5 @@ async fn a_failed_refresh_advances_nothing() {
     );
     assert_eq!(after.1, "failed", "the ledger must say the refresh failed");
 
-    clean_port(&pool).await;
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        .execute(&pool)
-        .await
-        .expect("drop the fixture schema");
+    clean_port(&pool, &fixture).await;
 }
