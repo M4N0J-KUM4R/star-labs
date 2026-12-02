@@ -1183,20 +1183,35 @@ def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Pro
         )
     prefix = Path(tempfile.mkdtemp(prefix="star-edge-one-topology."))
     edge = None
+    pilot = None
     try:
+        # A pilot of its own, on a scope the port's database has never
+        # heard of: there is no generation row for it, so the pilot's
+        # probe answers "missing" and the pilot decides the pair for
+        # Rails before it touches its own read model. The shared pilot
+        # carries the check's own scope, which may hold a live row, and a
+        # proof that depends on another proof's bookkeeping is a proof
+        # that proves the bookkeeping.
+        pilot_scope = f"{ctx.scope}-one-topology"
+        pilot = PilotRun(
+            ctx.binary,
+            ctx.port_database.url,
+            ctx.jwt_secret,
+            f"http://127.0.0.1:{ctx.upstream_port}",
+            pilot_scope,
+            ctx.bound_seconds,
+            ctx.listing_path,
+        ).start()
+
         edge_port = front.free_port()
         conf = render_front_edge(
-            prefix, edge_port, ctx.upstream_port, ctx.pilot_port
+            prefix, edge_port, ctx.upstream_port, int(pilot.port)
         )
         allowlist = prefix / "enabled.map"
         allowlist.write_text(f'"~^GET {ctx.listing_path}$" star_edge_rust;\n')
         edge = front.Edge(ctx.nginx, prefix, conf, edge_port)
 
-        # The copy cannot be vouched for: there is no generation row, so
-        # the pilot's probe answers "missing" and the pilot decides the
-        # pair for Rails before it touches its own read model.
-        ctx.port_database.delete_generation(ctx.scope)
-        answer = ask(f"{edge.url}{ctx.listing_path}")
+        answer = ask(f"{edge.url}{ctx.listing_path}", ctx.request_headers())
         reasons = answered_by_rails(answer)
         if reasons:
             return Proof(
@@ -1210,15 +1225,14 @@ def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Pro
         # With the port down, the edge's own 502 proves the pair really was
         # enabled -- a silent answer from Rails would mean the rollback had
         # already happened.
-        if ctx.pilot is not None:
-            ctx.pilot.stop()
-        if front.port_is_open(ctx.pilot_port):
+        pilot.stop()
+        if front.port_is_open(int(pilot.port)):
             return Proof(
                 name,
                 BLOCKED,
                 "star-http did not stop: the proof needs it to be down",
             )
-        dead = ask(f"{edge.url}{ctx.listing_path}")
+        dead = ask(f"{edge.url}{ctx.listing_path}", ctx.request_headers())
         if dead.status != 502 or dead.backend() != "rust":
             return Proof(
                 name,
@@ -1228,10 +1242,10 @@ def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Pro
             )
 
         edge.run_the_shipped_switch()
-        answer = ask(f"{edge.url}{ctx.listing_path}")
+        answer = ask(f"{edge.url}{ctx.listing_path}", ctx.request_headers())
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            answer = ask(f"{edge.url}{ctx.listing_path}")
+            answer = ask(f"{edge.url}{ctx.listing_path}", ctx.request_headers())
             if answer.upstream_answered():
                 break
             time.sleep(0.25)
@@ -1338,7 +1352,7 @@ def prove_rollback_with_rust_stopped(ctx: Context) -> Proof:
         # its own 502. That is the evidence the pair was really enabled:
         # a silent answer from Rails here would mean the rollback had
         # already happened.
-        dead = ask(f"{edge.url}{ctx.listing_path}")
+        dead = ask(f"{edge.url}{ctx.listing_path}", ctx.request_headers())
         if dead.status != 502 or dead.backend() != "rust":
             return Proof(
                 name,
@@ -1352,10 +1366,10 @@ def prove_rollback_with_rust_stopped(ctx: Context) -> Proof:
         # A reload is asynchronous: wait until the pair's answer changes
         # before judging the switch, so the assertion is about the switch
         # and not about worker timing.
-        answer = ask(f"{edge.url}{ctx.listing_path}")
+        answer = ask(f"{edge.url}{ctx.listing_path}", ctx.request_headers())
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            answer = ask(f"{edge.url}{ctx.listing_path}")
+            answer = ask(f"{edge.url}{ctx.listing_path}", ctx.request_headers())
             if answer.upstream_answered():
                 break
             time.sleep(0.25)
