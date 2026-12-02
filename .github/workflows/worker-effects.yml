@@ -87,12 +87,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # The build cache is an optimisation, not a requirement. It is left
+      # out on purpose: the runner could not resolve the action for this
+      # workflow, and a job that cannot start proves nothing. The same
+      # suites, the same build and the same binary run without it.
         with:
           components: clippy, rustfmt
-      - uses: Swatinen/rust-cache@v2
-        with:
-          workspaces: migration -> target
-          shared-key: worker-effects
 
       - name: Formatting
         run: cargo fmt --all -- --check
