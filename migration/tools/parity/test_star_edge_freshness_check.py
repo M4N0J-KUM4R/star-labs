@@ -414,12 +414,13 @@ class RefreshSummaryTests(unittest.TestCase):
 
     def test_the_summary_line_is_parsed(self):
         summary = check.parse_refresh_summary(
-            "scope=default generation=7 rows=42 removed=3 source_id=ci-source\n"
+            "scope=default generation=7 rows=42 removed=3 skipped=0 source_id=ci-source\n"
         )
         self.assertIsNotNone(summary)
         self.assertEqual(summary["scope"], "default")
         self.assertEqual(summary["generation"], "7")
         self.assertEqual(summary["rows"], "42")
+        self.assertEqual(summary["skipped"], "0")
         self.assertEqual(summary["source_id"], "ci-source")
 
     def test_a_summary_line_with_other_fields_is_not_parsed(self):
@@ -439,7 +440,7 @@ class MeasuredDelayTests(unittest.TestCase):
 
     def test_the_summary_carries_the_removal_count(self):
         summary = check.parse_refresh_summary(
-            "scope=default generation=7 rows=42 removed=3 source_id=ci-source\n"
+            "scope=default generation=7 rows=42 removed=3 skipped=0 source_id=ci-source\n"
         )
         self.assertIsNotNone(summary)
         self.assertEqual(summary["removed"], "3")
@@ -604,6 +605,15 @@ class StateFileTests(unittest.TestCase):
                     enrollments=[(1, 1, "deleted")],
                 ),
                 "enrollment_pairs": [(1, 1)],
+                "refresh_seconds": 0.235,
+                "refresh_summary": {
+                    "scope": "default",
+                    "generation": "7",
+                    "rows": "42",
+                    "removed": "3",
+                    "skipped": "0",
+                    "source_id": "ci-source",
+                },
             },
         )()
         check.write_state_file(str(path), ctx)

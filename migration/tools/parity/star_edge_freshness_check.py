@@ -135,9 +135,12 @@ DISPOSABLE_NAME_MARKERS = (
 )
 
 # The summary line the refresh prints: one line, counts and names only.
+# `skipped` is how many rows of the source the port could not hold; it
+# carries no grant, so it is reported rather than treated as a failure.
 REFRESH_SUMMARY = re.compile(
     r"^scope=(?P<scope>\S+)\s+generation=(?P<generation>\d+)\s+"
     r"rows=(?P<rows>\d+)\s+removed=(?P<removed>\d+)\s+"
+    r"skipped=(?P<skipped>\d+)\s+"
     r"source_id=(?P<source_id>\S+)$"
 )
 
@@ -786,13 +789,18 @@ def run_refresh(
     scope: str,
     jwt_secret: str,
     source_id: str | None = None,
-) -> tuple[int, str, str]:
+) -> tuple[int, str, str, float]:
     """Run the producer: `star-http refresh --source-database-url ...`.
 
     The refresh is a one-shot mode of the binary: it mirrors the covered
     rows from the source into the port database and advances the
     generation row in the same transaction as the final commit. The
     check reads its summary line and never its rows.
+
+    The fourth value is how long the refresh itself took, measured with
+    a clock. It is the number the exposure window is built on, and it is
+    NOT the delay from a revocation: the delay also carries the wait for
+    the next refresh, which is the operator's interval.
     """
     argv = [
         binary,
@@ -808,10 +816,12 @@ def run_refresh(
     env["DATABASE_URL"] = port_database_url
     env["STAR_JWT_SECRET"] = jwt_secret
     env[SCOPE_ENV] = scope
+    started = time.monotonic()
     completed = subprocess.run(
         argv, env=env, capture_output=True, text=True, timeout=300
     )
-    return completed.returncode, completed.stdout, completed.stderr
+    elapsed = time.monotonic() - started
+    return completed.returncode, completed.stdout, completed.stderr, elapsed
 
 
 @contextlib.contextmanager
@@ -873,6 +883,7 @@ class Context:
     enrollment_pairs: list[tuple[int, int]] = dataclasses.field(default_factory=list)
     refresh_state: str = "not run"
     refresh_summary: dict | None = None
+    refresh_seconds: float | None = None
     revoked_states: dict = dataclasses.field(default_factory=dict)
     revoked_at: float | None = None
     pilot_port: int | None = None
@@ -912,6 +923,16 @@ class Context:
         if self.revoked_states:
             problems.extend(
                 self.source_database.restore_enrollments(
+                    self.enrollment_pairs, self.revoked_states
+                )
+            )
+            # The refresh reconciled the revocation in the PORT's copy as
+            # well: the port's enrollment is marked revoked there too. The
+            # port's copy is what the next run of the check reads, and a
+            # copy that still holds a revoked enrollment would fail the
+            # next run for the wrong reason.
+            problems.extend(
+                self.port_database.restore_enrollments(
                     self.enrollment_pairs, self.revoked_states
                 )
             )
@@ -965,7 +986,7 @@ def prove_fresh_generation_goes_to_rust(ctx: Context) -> Proof:
     """
     name = "fresh-generation-goes-to-rust"
     before = ctx.port_database.generation(ctx.scope)
-    status, stdout, stderr = run_refresh(
+    status, stdout, stderr, refresh_seconds = run_refresh(
         ctx.binary,
         ctx.port_database.url,
         ctx.source_database.url,
@@ -976,6 +997,7 @@ def prove_fresh_generation_goes_to_rust(ctx: Context) -> Proof:
     summary = parse_refresh_summary(stdout)
     ctx.refresh_state = "ran"
     ctx.refresh_summary = summary
+    ctx.refresh_seconds = refresh_seconds
     if status != 0:
         ctx.refresh_state = "failed"
         return Proof(
@@ -1146,7 +1168,7 @@ def prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(
             "the revocation",
         )
 
-    code, stdout, stderr = run_refresh(
+    code, stdout, stderr, refresh_seconds = run_refresh(
         ctx.binary,
         ctx.port_database.url,
         ctx.source_database.url,
@@ -1175,9 +1197,13 @@ def prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(
 
     summary = parse_refresh_summary(stdout) or {}
     removed = summary.get("removed")
+    skipped = summary.get("skipped")
     detail = (
-        f"the refresh removed the revoked grant from the port's copy in "
-        f"{elapsed:.1f}s (the removal count is {removed!r})"
+        f"the refresh reconciled the revoked grant in {elapsed:.1f}s: the "
+        f"port's copy holds no active enrollment for it any more (the "
+        f"refresh itself took {refresh_seconds:.3f}s; the rest was the "
+        f"check waiting for the bound to lapse. The removal count is "
+        f"{removed!r} and the skipped count is {skipped!r})"
     )
     return Proof(name, PASS, detail)
 
@@ -1607,6 +1633,10 @@ def write_state_file(path: str, ctx: Context) -> None:
         "check": "star_edge_freshness",
         "port": database_state(ctx.port_database, ctx.enrollment_pairs),
         "source": database_state(ctx.source_database, ctx.enrollment_pairs),
+        # The measured numbers: how long the refresh itself took, and what
+        # it removed. The exposure window is built on the first one.
+        "refresh_seconds": ctx.refresh_seconds,
+        "refresh_summary": ctx.refresh_summary,
     }
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
