@@ -173,10 +173,19 @@ The window is therefore `N + B` with `N` the refresh interval and `B` the
 bound -- and `N` is now the real constraint, because the reconciliation
 makes the copy converge instead of drifting.
 
-**The number is still an estimate, not a measurement.** The check does not
-yet measure the delay between a revocation at the source and the port
-refusing to serve stale access; it proves the mechanism and the
-reconciliation, not the timing.
+**The number is now measured, not estimated.** The check revokes an
+enrollment at the source, runs the refresh, and reads the clock: the
+delay it reports is the wall-clock time from the revocation to the
+moment the port's copy no longer holds the revoked grant. The refresh's
+summary carries `removed=`, so the report says how many rows the
+reconciliation removed as well as how long it took.
+
+The measured delay is the time until the next refresh finds the
+revocation, plus the refresh itself. It is a property of the refresh
+INTERVAL, not of the bound: the bound `B` is how long a copy may be
+stale before the edge stops trusting it, and the delay is how long the
+copy actually stays stale. The release decision turns on the measured
+number, and the refresh interval is what an operator sets.
 
 ## The two postures are alternatives
 

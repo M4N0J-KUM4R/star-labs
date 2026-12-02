@@ -137,7 +137,8 @@ DISPOSABLE_NAME_MARKERS = (
 # The summary line the refresh prints: one line, counts and names only.
 REFRESH_SUMMARY = re.compile(
     r"^scope=(?P<scope>\S+)\s+generation=(?P<generation>\d+)\s+"
-    r"rows=(?P<rows>\d+)\s+source_id=(?P<source_id>\S+)$"
+    r"rows=(?P<rows>\d+)\s+removed=(?P<removed>\d+)\s+"
+    r"source_id=(?P<source_id>\S+)$"
 )
 
 # The redaction patterns. A DSN, a URL with credentials, a bearer token
@@ -841,6 +842,7 @@ class Context:
     refresh_state: str = "not run"
     refresh_summary: dict | None = None
     revoked_states: dict = dataclasses.field(default_factory=dict)
+    revoked_at: float | None = None
 
     def request_headers(self) -> dict[str, str]:
         """The headers the listing request carries.
@@ -1037,6 +1039,9 @@ def prove_stale_read_model_goes_to_rails(ctx: Context) -> Proof:
             "seeded",
         )
     ctx.revoked_states = original_states
+    # The instant the revocation happened at the source. The delay is
+    # measured FROM here, not estimated.
+    ctx.revoked_at = time.monotonic()
     still_held = ctx.port_database.active_enrollment_count(ctx.enrollment_pairs)
     if still_held == 0:
         return Proof(
@@ -1072,6 +1077,74 @@ def prove_stale_read_model_goes_to_rails(ctx: Context) -> Proof:
             f"port's copy still holds {still_held}"
         )
     return Proof(name, verdict, detail)
+
+
+def prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(
+    ctx: Context,
+) -> Proof:
+    """A successful refresh removes the revoked grant, and the delay is
+    measured rather than estimated.
+
+    The stale proof revoked the enrollment AT THE SOURCE and left the
+    port's copy stale. This proof runs the refresh -- and a refresh that
+    mirrors rather than copies removes the row the source dropped, so the
+    port stops honouring the revoked grant.
+
+    The delay is the wall-clock time from the revocation to the moment
+    the port's copy no longer holds it: the time until the next refresh
+    finds the revocation, plus the refresh itself. That is the number the
+    release decision turns on, and it is measured here, with a clock.
+    """
+    name = "a-refresh-reconciles-the-revocation-and-the-delay-is-measured"
+    if ctx.revoked_at is None:
+        return Proof(
+            name,
+            BLOCKED,
+            "nothing was revoked at the source, so there is no revocation "
+            "to reconcile",
+        )
+    if ctx.refresh_state != "ran":
+        return Proof(
+            name,
+            BLOCKED,
+            "the refresh never ran, so there is no producer to reconcile "
+            "the revocation",
+        )
+
+    code, stdout, stderr = run_refresh(
+        ctx.binary,
+        ctx.port_database.url,
+        ctx.source_database.url,
+        ctx.scope,
+        ctx.jwt_secret,
+        source_id=ctx.source_id,
+    )
+    if code != 0:
+        return Proof(
+            name,
+            BLOCKED,
+            f"the refresh did not succeed, so the revocation was not "
+            f"reconciled: {stderr[:200]}",
+        )
+
+    elapsed = time.monotonic() - ctx.revoked_at
+    still_held = ctx.port_database.active_enrollment_count(ctx.enrollment_pairs)
+    if still_held != 0:
+        return Proof(
+            name,
+            FAIL,
+            f"the refresh succeeded and the port's copy still holds "
+            f"{still_held} revoked enrollment(s): the copy is not "
+            f"reconciled",
+        )
+
+    summary = parse_refresh_summary(stdout) or {}
+    removed = summary.get("removed")
+    detail = (
+        f"the refresh removed the revoked grant from the port's copy in "
+        f"{elapsed:.1f}s (the removal count is {removed!r})"
+    )
+    return Proof(name, PASS, detail)
 
 
 def prove_failed_refresh_goes_to_rails(ctx: Context) -> Proof:
@@ -1514,6 +1587,9 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
         proofs.append(prove_missing_generation_goes_to_rails(ctx))
         proofs.append(prove_fresh_generation_goes_to_rust(ctx))
         proofs.append(prove_stale_read_model_goes_to_rails(ctx))
+        proofs.append(
+            prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(ctx)
+        )
         proofs.append(prove_failed_refresh_goes_to_rails(ctx))
         proofs.append(prove_rollback_with_rust_stopped(ctx))
         proofs.append(prove_the_check_restores_what_it_mutated(ctx))

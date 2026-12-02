@@ -413,7 +413,7 @@ class RefreshSummaryTests(unittest.TestCase):
 
     def test_the_summary_line_is_parsed(self):
         summary = check.parse_refresh_summary(
-            "scope=default generation=7 rows=42 source_id=ci-source\n"
+            "scope=default generation=7 rows=42 removed=3 source_id=ci-source\n"
         )
         self.assertIsNotNone(summary)
         self.assertEqual(summary["scope"], "default")
@@ -431,6 +431,48 @@ class RefreshSummaryTests(unittest.TestCase):
 
     def test_empty_output_is_not_parsed(self):
         self.assertIsNone(check.parse_refresh_summary(""))
+
+
+class MeasuredDelayTests(unittest.TestCase):
+    """The measured revocation delay, and what it is measured from."""
+
+    def test_the_summary_carries_the_removal_count(self):
+        summary = check.parse_refresh_summary(
+            "scope=default generation=7 rows=42 removed=3 source_id=ci-source\n"
+        )
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["removed"], "3")
+
+    def test_a_refresh_with_nothing_revoked_is_blocked_not_passed(self):
+        # The proof measures the delay from a revocation. Without one there
+        # is nothing to measure, and a blocked proof is never a pass.
+        ctx = check.Context(
+            binary="/nonexistent/star-http",
+            port_database=None,
+            source_database=None,
+            port_url="http://127.0.0.1:1",
+            token=None,
+            scope="default",
+            bound_seconds=30,
+            refresh_state="ran",
+        )
+        proof = check.prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(ctx)
+        self.assertEqual(proof.verdict, check.BLOCKED)
+
+    def test_a_proof_with_no_refresh_is_blocked(self):
+        ctx = check.Context(
+            binary="/nonexistent/star-http",
+            port_database=None,
+            source_database=None,
+            port_url="http://127.0.0.1:1",
+            token=None,
+            scope="default",
+            bound_seconds=30,
+            refresh_state="not run",
+            revoked_at=1.0,
+        )
+        proof = check.prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(ctx)
+        self.assertEqual(proof.verdict, check.BLOCKED)
 
 
 class FakeCursor:
