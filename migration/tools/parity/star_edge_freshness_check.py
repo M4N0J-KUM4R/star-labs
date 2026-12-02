@@ -313,6 +313,38 @@ def answered_by_rails(answer: Answer) -> list[str]:
     return reasons
 
 
+def answered_by_rails_through_the_edge(answer: Answer) -> list[str]:
+    """Why the answer is not an answer the stand-in Rails gave.
+
+    In the FRONT-EDGE topology the backend header names NGINX's routing,
+    not the port's decision: the shipped configuration stamps the upstream
+    it sent the request to, and it sent the enabled pair to the port ON
+    PURPOSE. So the header reads `rust` even when the port then handed
+    the request to Rails.
+
+    What shows the port handed it on is its own FRESHNESS VERDICT -- the
+    gate decided the pair for Rails -- together with the stand-in Rails
+    having answered, exactly once, with the stand-in's body.
+    """
+    reasons: list[str] = []
+    verdict = answer.header(FRESHNESS_HEADER)
+    if verdict in (None, "fresh"):
+        reasons.append(
+            f"the port's freshness verdict was {verdict!r}, not a reason to "
+            "send the request to Rails"
+        )
+    if not answer.upstream_answered():
+        reasons.append("the stand-in Rails did not answer")
+    if answer.upstream_hits_after != answer.upstream_hits_before + 1:
+        reasons.append(
+            "the stand-in Rails was not consulted exactly once "
+            f"({answer.upstream_hits_after - answer.upstream_hits_before:+d})"
+        )
+    if answer.body_shape() != "object":
+        reasons.append(f"the body is a {answer.body_shape()}, not the stand-in's object")
+    return reasons
+
+
 def answered_by_rust(answer: Answer) -> list[str]:
     """Why the answer is not an answer the port's read model gave.
 
@@ -1212,14 +1244,14 @@ def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Pro
         edge = front.Edge(ctx.nginx, prefix, conf, edge_port)
 
         answer = ask(f"{edge.url}{ctx.listing_path}", ctx.request_headers())
-        reasons = answered_by_rails(answer)
+        reasons = answered_by_rails_through_the_edge(answer)
         if reasons:
             return Proof(
                 name,
                 FAIL,
                 "through the edge, a request whose copy cannot be vouched "
                 f"for did not reach Rails: {'; '.join(reasons)}; the answer's "
-                f"freshness verdict was {answer.header('x-star-edge-freshness')!r} "
+                f"freshness verdict was {answer.header(FRESHNESS_HEADER)!r} "
                 f"and the generation row was "
                 f"{ctx.port_database.generation(pilot_scope)!r}",
             )

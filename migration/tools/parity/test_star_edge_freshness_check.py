@@ -24,6 +24,7 @@ from pathlib import Path
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import star_edge_check as front  # noqa: E402
 import star_edge_freshness_check as check  # noqa: E402
 
 
@@ -473,6 +474,38 @@ class MeasuredDelayTests(unittest.TestCase):
         )
         proof = check.prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(ctx)
         self.assertEqual(proof.verdict, check.BLOCKED)
+
+
+class FrontEdgeAttributionTests(unittest.TestCase):
+    """In the front-edge topology the backend header names NGINX's routing."""
+
+    def _answer(self, backend, verdict, hits_before, hits_after, body):
+        return check.Answer(
+            status=200,
+            headers={
+                "x-star-edge-backend": backend,
+                "x-star-edge-freshness": verdict,
+                front.MARKER_HEADER.lower(): front.MARKER_VALUE,
+            },
+            body=body,
+            upstream_hits_before=hits_before,
+            upstream_hits_after=hits_after,
+        )
+
+    def test_a_rails_answer_behind_the_edge_is_accepted(self):
+        # nginx stamps the upstream it sent the pair to -- the port, on
+        # purpose -- so the header reads 'rust' even though the port handed
+        # the request to Rails. The freshness verdict is what shows it.
+        answer = self._answer("rust", "missing", 0, 1, "{}")
+        self.assertEqual(check.answered_by_rails_through_the_edge(answer), [])
+
+    def test_a_fresh_verdict_behind_the_edge_is_not_accepted(self):
+        answer = self._answer("rust", "fresh", 0, 0, "[]")
+        self.assertNotEqual(check.answered_by_rails_through_the_edge(answer), [])
+
+    def test_an_answer_the_stand_in_never_gave_is_not_accepted(self):
+        answer = self._answer("rust", "missing", 0, 0, "[]")
+        self.assertNotEqual(check.answered_by_rails_through_the_edge(answer), [])
 
 
 class OneTopologyTests(unittest.TestCase):
