@@ -69,7 +69,13 @@ jobs:
   export-effects:
     name: Course export effects
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The release build of the two binaries is the long pole: the workspace
+    # links with `lto = "thin"` and this job has no cache step, so a cold
+    # release build on a hosted runner is minutes, not seconds. The job also
+    # runs the whole slice: fmt, clippy, the two suites, the release build
+    # and the effect proof. The timeout is the ceiling for all of that on a
+    # slow runner, not a target.
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:16
