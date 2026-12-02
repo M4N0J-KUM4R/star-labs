@@ -144,10 +144,39 @@ answer from a copy that does not have the revocation yet. Shortening the
 bound shortens the window; it cannot shorten it to nothing, because the
 mirror itself takes time.
 
-The window closes only if the refresh mirrors the revoked rows. That is
-the part the check does not prove, and it is the part that matters: a
-refresh that advances the generation without mirroring the revoked row
-keeps the port's trust alive, and the bound stops being a backstop.
+The window closes only if the refresh RECONCILES the revoked rows, and it
+now does.
+
+A copy is not a mirror. The refresh used to upsert the rows it saw, so a
+row deleted at the source stayed in the port's copy forever -- and the
+refresh still published the generation as fresh. A revoked enrollment
+stayed an enrollment in the port, and the port kept honouring it.
+
+So the refresh now removes what the source no longer has:
+
+* the source is read inside ONE transaction at REPEATABLE READ, so the
+  whole refresh sees a single snapshot of it;
+* the rows the source no longer has are REMOVED from the port, in the
+  same transaction as the mirrored rows and before the generation is
+  advanced;
+* the removal is SCOPED: a port row is only considered when it belongs to
+  the source's own cluster -- its accounts, its users, its courses. A row
+  that cannot be attributed to the source is somebody else's row and is
+  never touched;
+* the developer's KEY STATE is mirrored too, and a key the source revoked
+  stops working here;
+* a refresh that cannot complete does NOT advance the generation, so the
+  port keeps answering from Rails rather than from a copy it cannot
+  vouch for.
+
+The window is therefore `N + B` with `N` the refresh interval and `B` the
+bound -- and `N` is now the real constraint, because the reconciliation
+makes the copy converge instead of drifting.
+
+**The number is still an estimate, not a measurement.** The check does not
+yet measure the delay between a revocation at the source and the port
+refusing to serve stale access; it proves the mechanism and the
+reconciliation, not the timing.
 
 ## The two postures are alternatives
 

@@ -119,6 +119,20 @@ struct Mirror {
     requires: Option<&'static str>,
     /// Whether a row the port does not have is created.
     insert: bool,
+    /// Whether a row the SOURCE no longer has is removed from the port.
+    ///
+    /// This is the difference between a copy and a mirror. A copy only
+    /// writes what it sees, so a row deleted at the source stays in the
+    /// port forever -- and the port would keep honouring a permission the
+    /// source of truth took away.
+    ///
+    /// It is on for the tables that carry ACCESS and the tables that
+    /// carry the STATE OF A CREDENTIAL: an enrollment, an account
+    /// membership, a role override, an access token, a developer key. It
+    /// is off for the tables whose rows are the spine -- accounts, users,
+    /// courses, sections -- because removing one of those cascades, and a
+    /// revocation is expressed by the access rows, not by the spine.
+    reconcile: bool,
 }
 
 /// The mirrored set: the tables the pilot listing's authorization depends
@@ -142,6 +156,7 @@ const MIRRORED: &[Mirror] = &[
         ],
         requires: None,
         insert: true,
+        reconcile: false,
     },
     Mirror {
         table: "users",
@@ -152,6 +167,7 @@ const MIRRORED: &[Mirror] = &[
         )],
         requires: None,
         insert: false,
+        reconcile: false,
     },
     Mirror {
         table: "account_users",
@@ -159,6 +175,7 @@ const MIRRORED: &[Mirror] = &[
         expressions: &[("role", "COALESCE({source}.role, 'admin')")],
         requires: Some("EXISTS (SELECT 1 FROM users u WHERE u.id = s.user_id)"),
         insert: true,
+        reconcile: true,
     },
     Mirror {
         table: "courses",
@@ -178,6 +195,7 @@ const MIRRORED: &[Mirror] = &[
         )],
         requires: Some("EXISTS (SELECT 1 FROM accounts a WHERE a.id = s.account_id)"),
         insert: true,
+        reconcile: false,
     },
     Mirror {
         table: "course_sections",
@@ -188,6 +206,7 @@ const MIRRORED: &[Mirror] = &[
         )],
         requires: Some("EXISTS (SELECT 1 FROM courses c WHERE c.id = s.course_id)"),
         insert: true,
+        reconcile: false,
     },
     Mirror {
         table: "enrollments",
@@ -214,6 +233,7 @@ const MIRRORED: &[Mirror] = &[
              AND EXISTS (SELECT 1 FROM courses c WHERE c.id = s.course_id)",
         ),
         insert: true,
+        reconcile: true,
     },
     Mirror {
         table: "role_overrides",
@@ -233,6 +253,7 @@ const MIRRORED: &[Mirror] = &[
         ],
         requires: None,
         insert: true,
+        reconcile: true,
     },
     Mirror {
         table: "access_tokens",
@@ -251,6 +272,23 @@ const MIRRORED: &[Mirror] = &[
         )],
         requires: None,
         insert: false,
+        reconcile: true,
+    },
+    // The developer key's STATE, and not its credential: the port mints its
+    // own api_key, and a key the source revoked has to stop working here
+    // too. The key is not created -- the port owns its keys -- so the row
+    // is only updated, and only where the port already has it.
+    Mirror {
+        table: "developer_keys",
+        columns: &["id", "workflow_state", "visible"],
+        expressions: &[(
+            "workflow_state",
+            "CASE WHEN {target}.workflow_state = 'deleted' THEN 'deleted' \
+             ELSE COALESCE({source}.workflow_state, 'active') END",
+        )],
+        requires: Some("EXISTS (SELECT 1 FROM developer_keys k WHERE k.id = s.id)"),
+        insert: false,
+        reconcile: true,
     },
 ];
 
@@ -385,6 +423,12 @@ pub struct RefreshOutcome {
     pub generation: i64,
     /// How many rows were mirrored.
     pub rows: i64,
+    /// How many rows were REMOVED because the source no longer has them.
+    ///
+    /// This is the reconciliation, and it is the number an operator reads
+    /// to see that a revocation reached the port: a refresh that removed
+    /// nothing removed nothing because nothing was revoked.
+    pub removed: i64,
     /// The provenance of the source.
     pub source_id: String,
 }
@@ -392,12 +436,13 @@ pub struct RefreshOutcome {
 impl RefreshOutcome {
     /// The one line the refresh prints.
     ///
-    /// It carries the scope, the generation, the row count and the source's
-    /// identity — never a password, a token or a connection string.
+    /// It carries the scope, the generation, the row count, how many rows
+    /// the reconciliation removed, and the source's identity — never a
+    /// password, a token or a connection string.
     pub fn summary(&self) -> String {
         format!(
-            "scope={} generation={} rows={} source_id={}",
-            self.scope, self.generation, self.rows, self.source_id
+            "scope={} generation={} rows={} removed={} source_id={}",
+            self.scope, self.generation, self.rows, self.removed, self.source_id
         )
     }
 }
@@ -457,16 +502,56 @@ pub async fn mirror(
         .await
         .map_err(|error| RefreshError::Failed(format!("the scope could not be locked: {error}")))?;
 
+    // The source is read inside ONE transaction, at REPEATABLE READ, so
+    // the whole refresh sees a single snapshot of it. Without that, a row
+    // deleted between two pages could be copied on one page and deleted
+    // by the reconciliation on the next -- the mirror would flap instead
+    // of converging.
+    let mut source = source_pool.begin().await.map_err(|error| {
+        RefreshError::Failed(format!(
+            "the source could not be read: {}",
+            redact(&error.to_string(), &args.source_database_url)
+        ))
+    })?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *source)
+        .await
+        .map_err(|error| {
+            RefreshError::Failed(format!(
+                "the source could not be read consistently: {}",
+                redact(&error.to_string(), &args.source_database_url)
+            ))
+        })?;
+
     let mut rows = 0;
+    let mut removed_rows = 0i64;
+    let mut cluster = SeenIds::default();
     for mirror in MIRRORED {
-        rows += mirror_table(
-            source_pool,
+        let (mirrored, seen) = mirror_table(
+            &mut source,
             &mut transaction,
             mirror,
             &args.source_database_url,
         )
         .await?;
+        rows += mirrored;
+        cluster.record(mirror.table, &seen);
+
+        if mirror.reconcile {
+            // The rows the source no longer has are REMOVED from the port.
+            // Without this a revoked enrollment stays in the port's copy
+            // and the port keeps honouring it, and the refresh still
+            // publishes the generation as fresh.
+            let removed = reconcile_table(&mut transaction, mirror, &seen, &cluster).await?;
+            if removed > 0 {
+                removed_rows += removed;
+            }
+        }
     }
+
+    // The source transaction only ever read. Rolling it back ends the
+    // snapshot the reconciliation was decided against.
+    source.rollback().await.ok();
 
     let generation = advance_generation(&mut transaction, &args.scope, &args.source_id).await?;
 
@@ -481,6 +566,7 @@ pub async fn mirror(
         scope: args.scope.clone(),
         generation,
         rows,
+        removed: removed_rows,
         source_id: args.source_id.clone(),
     })
 }
@@ -488,11 +574,11 @@ pub async fn mirror(
 /// Mirror one table: read the source's rows in keyset pages and write them
 /// into the port.
 async fn mirror_table(
-    source_pool: &PgPool,
+    source: &mut Transaction<'_, Postgres>,
     transaction: &mut Transaction<'_, Postgres>,
     mirror: &Mirror,
     source_database_url: &str,
-) -> Result<i64, RefreshError> {
+) -> Result<(i64, Vec<i64>), RefreshError> {
     let read_sql = format!(
         "SELECT t.id, to_jsonb(t) FROM (SELECT {} FROM {} WHERE id > $1 ORDER BY id LIMIT $2) t",
         mirror.columns.join(", "),
@@ -502,11 +588,12 @@ async fn mirror_table(
 
     let mut last_id: i64 = 0;
     let mut mirrored: i64 = 0;
+    let mut seen: Vec<i64> = Vec::new();
     loop {
         let rows: Vec<PgRow> = sqlx::query(&read_sql)
             .bind(last_id)
             .bind(BATCH)
-            .fetch_all(source_pool)
+            .fetch_all(&mut **source)
             .await
             .map_err(|error| {
                 RefreshError::Failed(format!(
@@ -524,6 +611,7 @@ async fn mirror_table(
                 RefreshError::Failed(format!("{} was read with no id: {error}", mirror.table))
             })?;
             last_id = id;
+            seen.push(id);
             let json: serde_json::Value = row.try_get("to_jsonb").map_err(|error| {
                 RefreshError::Failed(format!("{} was read with no row: {error}", mirror.table))
             })?;
@@ -542,7 +630,92 @@ async fn mirror_table(
             })?;
         mirrored += rows.len() as i64;
     }
-    Ok(mirrored)
+    Ok((mirrored, seen))
+}
+
+/// The ids the source holds, per table.
+#[derive(Debug, Default)]
+struct SeenIds {
+    accounts: Vec<i64>,
+    users: Vec<i64>,
+    courses: Vec<i64>,
+}
+
+impl SeenIds {
+    /// Record the ids a table's rows have.
+    fn record(&mut self, table: &str, ids: &[i64]) {
+        match table {
+            "accounts" => self.accounts.extend_from_slice(ids),
+            "users" => self.users.extend_from_slice(ids),
+            "courses" => self.courses.extend_from_slice(ids),
+            _ => {}
+        }
+    }
+}
+
+/// The condition a port row must meet for the reconciliation to consider
+/// it at all.
+///
+/// The reconciliation removes the rows the SOURCE no longer has. Without a
+/// condition it would remove every row in the port's table that the
+/// source does not have -- including the rows that belong to another
+/// cluster, another tenant or another scope. The condition ties a row to
+/// the source's OWN cluster: the accounts, users and courses the source
+/// holds. A row outside that cluster is never touched.
+fn reconcile_scope(table: &str) -> Option<&'static str> {
+    // $2 is the source's accounts, $3 its users, $4 its courses.
+    match table {
+        "enrollments" => Some("(course_id = ANY($4) OR user_id = ANY($3))"),
+        "account_users" => Some("(user_id = ANY($3) OR account_id = ANY($2))"),
+        // A role override hangs on a CONTEXT, not on a user: the port's
+        // table has (context_type, context_id, role_id, permission) and no
+        // user_id or course_id at all.
+        "role_overrides" => Some(
+            "((context_type = 'Account' AND context_id = ANY($2)) \
+             OR (context_type = 'Course' AND context_id = ANY($4)) \
+             OR (context_type = 'User' AND context_id = ANY($3)))",
+        ),
+        "access_tokens" => Some("(user_id = ANY($3))"),
+        _ => None,
+    }
+}
+
+/// Remove the port's rows of this table that the source no longer has.
+///
+/// The ids are the ones the consistent source snapshot held. A row in the
+/// port that is not among them was deleted at the source, and it is
+/// removed -- because a row the source of truth took away is a row the
+/// port must stop honouring.
+async fn reconcile_table(
+    transaction: &mut Transaction<'_, Postgres>,
+    mirror: &Mirror,
+    seen: &[i64],
+    cluster: &SeenIds,
+) -> Result<i64, RefreshError> {
+    let scope = match reconcile_scope(mirror.table) {
+        Some(scope) => scope,
+        // A table with no scope of its own is not reconciled: removing a
+        // row that cannot be attributed to the source's cluster would
+        // remove somebody else's row.
+        None => return Ok(0),
+    };
+    let result = sqlx::query(&format!(
+        "DELETE FROM {table} WHERE NOT (id = ANY($1)) AND {scope}",
+        table = mirror.table
+    ))
+    .bind(seen)
+    .bind(&cluster.accounts)
+    .bind(&cluster.users)
+    .bind(&cluster.courses)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|error| {
+        RefreshError::Failed(format!(
+            "{} could not be reconciled in the port: {error}",
+            mirror.table
+        ))
+    })?;
+    Ok(result.rows_affected() as i64)
 }
 
 /// The statement that writes one table's rows into the port.
@@ -752,11 +925,12 @@ mod tests {
             scope: "default".to_string(),
             generation: 7,
             rows: 42,
+            removed: 3,
             source_id: "canvas.example.edu:5432/canvas".to_string(),
         };
         assert_eq!(
             outcome.summary(),
-            "scope=default generation=7 rows=42 source_id=canvas.example.edu:5432/canvas"
+            "scope=default generation=7 rows=42 removed=3 source_id=canvas.example.edu:5432/canvas"
         );
     }
 

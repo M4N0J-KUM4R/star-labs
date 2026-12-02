@@ -91,6 +91,11 @@ CREATE TABLE access_tokens (
     permanent_expires_at timestamptz,
     last_used_at         timestamptz
 );
+CREATE TABLE developer_keys (
+    id             bigint PRIMARY KEY,
+    workflow_state text,
+    visible        boolean
+);
 "#;
 
 /// The scope the fixture writes. The scope is part of the freshness
@@ -110,6 +115,7 @@ struct Fixture {
     enrollment_id: i64,
     override_id: i64,
     token_id: i64,
+    key_id: i64,
     account_user_id: i64,
     scope: String,
     schema: String,
@@ -132,6 +138,7 @@ impl Fixture {
             enrollment_id: base + 5,
             override_id: base + 6,
             token_id: base + 7,
+            key_id: base + 8,
             account_user_id: base + 8,
             scope: format!("{SCOPE}-{test}"),
             schema: format!("refresh_source_{}_{test}", std::process::id()),
@@ -282,6 +289,15 @@ async fn seed_source(pool: &PgPool, fixture: &Fixture) {
     .await
     .expect("seed the source section");
     sqlx::query(&format!(
+        "INSERT INTO {schema}.developer_keys (id, workflow_state, visible) \
+         VALUES ($1, 'active', true)",
+        schema = fixture.schema
+    ))
+    .bind(fixture.key_id)
+    .execute(pool)
+    .await
+    .expect("seed the source developer key");
+    sqlx::query(&format!(
         "INSERT INTO {schema}.enrollments (id, user_id, course_id, type, workflow_state) \
          VALUES ($1, $2, $3, 'StudentEnrollment', 'active')"
     ))
@@ -326,6 +342,16 @@ async fn seed_port(pool: &PgPool, fixture: &Fixture) {
     .await
     .expect("seed the port user");
     sqlx::query(
+        "INSERT INTO developer_keys (id, name, api_key, workflow_state, visible)
+         VALUES ($1, 'Refresh Fixture Key', $2, 'active', true)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(fixture.key_id)
+    .bind(format!("refresh-fixture-key-{}", fixture.key_id))
+    .execute(pool)
+    .await
+    .expect("seed the port developer key");
+    sqlx::query(
         "INSERT INTO access_tokens (id, user_id, token, workflow_state)
          VALUES ($1, $2, $3, 'active')
          ON CONFLICT (id) DO NOTHING",
@@ -359,6 +385,7 @@ async fn clean_port(pool: &PgPool, fixture: &Fixture) {
             fixture.override_id,
         ),
         ("DELETE FROM access_tokens WHERE id = $1", fixture.token_id),
+        ("DELETE FROM developer_keys WHERE id = $1", fixture.key_id),
         ("DELETE FROM users WHERE id = $1", fixture.user_id),
         ("DELETE FROM accounts WHERE id = $1", fixture.account_id),
     ] {
@@ -418,6 +445,11 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
     assert!(
         lines[0].starts_with(&format!("scope={} generation=1 rows=", fixture.scope)),
         "unexpected summary line: {}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains("removed=0"),
+        "a first refresh removes nothing: {}",
         lines[0]
     );
     assert!(
@@ -524,6 +556,182 @@ async fn the_refresh_mirrors_the_covered_rows_and_advances_the_generation() {
         .await
         .expect("count the courses");
     assert_eq!(courses, 1, "the refresh must be idempotent");
+
+    clean_port(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn a_revoked_grant_is_removed_by_a_successful_refresh() {
+    // The owner's gap: the refresh upserted the rows it saw, so a row
+    // DELETED at the source stayed in the port's copy -- and the refresh
+    // still published the generation as fresh. A revoked enrollment is
+    // still an enrollment in the port, and the port keeps honouring it.
+    let Some(pool) = port_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    star_db::run_migrations(&pool)
+        .await
+        .expect("migrate the port");
+
+    let fixture = Fixture::new("revoked");
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
+
+    // The first refresh brings the copy up to date.
+    let first = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        first.success,
+        "the first refresh must succeed, stdout: {}, stderr: {}",
+        first.stdout, first.stderr
+    );
+    let mirrored: (String, String, i64) =
+        sqlx::query_as("SELECT type, workflow_state, user_id FROM enrollments WHERE id = $1")
+            .bind(fixture.enrollment_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the enrollment must be mirrored");
+    assert_eq!(mirrored.0, "StudentEnrollment");
+
+    // The grant is revoked AT THE SOURCE.
+    sqlx::query(&format!(
+        "DELETE FROM {schema}.enrollments WHERE id = $1",
+        schema = fixture.schema
+    ))
+    .bind(fixture.enrollment_id)
+    .execute(&pool)
+    .await
+    .expect("revoke the grant at the source");
+
+    // A refresh that SUCCEEDS must reconcile the copy.
+    let second = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        second.success,
+        "the second refresh must succeed, stdout: {}, stderr: {}",
+        second.stdout, second.stderr
+    );
+    assert!(
+        second.stdout.contains("removed=1"),
+        "the refresh must report the removal: {}",
+        second.stdout
+    );
+
+    // The port no longer honours the revoked grant.
+    let still_there: Option<(String,)> =
+        sqlx::query_as("SELECT type FROM enrollments WHERE id = $1")
+            .bind(fixture.enrollment_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("read the port's enrollment");
+    assert!(
+        still_there.is_none(),
+        "the revoked enrollment must be gone from the port: {:?}",
+        still_there
+    );
+
+    // And the copy is still fresh: the refresh completed, so the
+    // generation advanced. A refresh that could not reconcile would not
+    // have advanced it.
+    let (generation, state, _) = generation(&pool, &fixture.scope)
+        .await
+        .expect("the generation row must exist");
+    assert_eq!(generation, 2, "the generation advanced once more");
+    assert_eq!(state, "ok");
+
+    clean_port(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn a_row_outside_the_source_cluster_survives_the_reconciliation() {
+    // The reconciliation removes the rows the SOURCE no longer has. It
+    // must not remove a row that belongs to another cluster, another
+    // tenant or another scope: a row that cannot be attributed to the
+    // source is somebody else's row.
+    let Some(pool) = port_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    star_db::run_migrations(&pool)
+        .await
+        .expect("migrate the port");
+
+    let fixture = Fixture::new("cluster");
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
+
+    // A row in the port that belongs to NOBODY the source knows: another
+    // user, another course, another account.
+    let outsider_user = fixture.user_id + 100_000;
+    let outsider_course = fixture.course_id + 100_000;
+    let outsider_account = fixture.account_id + 100_000;
+    sqlx::query("INSERT INTO users (id, name, email, password_hash, role)                  VALUES ($1, 'Outsider', 'outsider@invalid.local', 'not-a-real-hash', 'student')                  ON CONFLICT (id) DO NOTHING")
+        .bind(outsider_user)
+        .execute(&pool)
+        .await
+        .expect("seed the outsider user");
+    sqlx::query(
+        "INSERT INTO accounts (id, name, parent_account_id, workflow_state) \
+                 VALUES ($1, 'Outsider account', NULL, 'active') \
+                 ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(outsider_account)
+    .execute(&pool)
+    .await
+    .expect("seed the outsider account");
+    sqlx::query("INSERT INTO courses (id, account_id, workflow_state, name, course_code)                  VALUES ($1, $2, 'available', 'Outsider course', 'OUT-1')                  ON CONFLICT (id) DO NOTHING")
+        .bind(outsider_course)
+        .bind(outsider_account)
+        .execute(&pool)
+        .await
+        .expect("seed the outsider course");
+    sqlx::query("INSERT INTO enrollments (id, user_id, course_id, type, workflow_state)                  VALUES ($1, $2, $3, 'StudentEnrollment', 'active')                  ON CONFLICT (id) DO NOTHING")
+        .bind(fixture.enrollment_id + 100_000)
+        .bind(outsider_user)
+        .bind(outsider_course)
+        .execute(&pool)
+        .await
+        .expect("seed the outsider enrollment");
+
+    let run = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        run.success,
+        "the refresh must succeed, stdout: {}, stderr: {}",
+        run.stdout, run.stderr
+    );
+
+    let outsider: Option<(String,)> = sqlx::query_as("SELECT type FROM enrollments WHERE id = $1")
+        .bind(fixture.enrollment_id + 100_000)
+        .fetch_optional(&pool)
+        .await
+        .expect("read the outsider's enrollment");
+    assert!(
+        outsider.is_some(),
+        "a row outside the source's cluster must survive the reconciliation"
+    );
+
+    // clean up the outsider rows
+    sqlx::query("DELETE FROM enrollments WHERE id = $1")
+        .bind(fixture.enrollment_id + 100_000)
+        .execute(&pool)
+        .await
+        .expect("clean the outsider enrollment");
+    sqlx::query("DELETE FROM courses WHERE id = $1")
+        .bind(outsider_course)
+        .execute(&pool)
+        .await
+        .expect("clean the outsider course");
+    sqlx::query("DELETE FROM accounts WHERE id = $1")
+        .bind(outsider_account)
+        .execute(&pool)
+        .await
+        .expect("clean the outsider account");
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(outsider_user)
+        .execute(&pool)
+        .await
+        .expect("clean the outsider user");
 
     clean_port(&pool, &fixture).await;
 }
