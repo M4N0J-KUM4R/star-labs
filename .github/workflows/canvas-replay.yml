@@ -96,6 +96,33 @@ jobs:
         # committed fixtures, and every control mutates them in memory.
         run: python3 -m unittest discover -s tools/reconcile -p test_reconcile.py
 
+      - name: Import the synthetic two-tenant courses into a disposable database
+        # The step above compares JSON. This one does the import those
+        # fixtures describe, against a real star-db PostgreSQL: it creates a
+        # uniquely named disposable database on the service this job already
+        # runs, applies the migration files, imports the synthetic accounts
+        # and courses with the same tenant-tagged id mapping the reconciler
+        # uses, and then reads the persisted rows back to check the
+        # account/course edges -- including one invalid relationship that
+        # PostgreSQL itself has to refuse (SQLSTATE 23503).
+        #
+        # Nothing outside that disposable database is written to, and it is
+        # dropped again when the run ends. The source rows are synthetic: no
+        # historical snapshot and no real conversion is claimed.
+        #
+        # The importer is CI-only: it refuses any database that is not
+        # exactly the synthetic URL below, and it refuses to run at all
+        # unless this step acknowledges that the database is disposable.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          MIG16_IMPORT_DISPOSABLE: "1"
+        run: |
+          # The guards are checked offline first: they must refuse every
+          # other database, and the edge check must be able to fail.
+          python3 -m unittest discover -s tools/importer -p 'test_importer_guards.py'
+          python3 -m pip install --quiet "psycopg[binary]"
+          python3 tools/importer/import_two_tenants.py
+
       - name: Prove the replay gate can turn red
         # The gate compares a fresh replay report with the committed baseline.
         # A gate that only ever says "the known failure set was reproduced" is
