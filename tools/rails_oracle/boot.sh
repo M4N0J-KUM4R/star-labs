@@ -180,13 +180,18 @@ trap shutdown TERM INT
 ready=""
 for _ in $(seq 1 150); do
   if ! kill -0 "$RAILS_PID" 2>/dev/null; then
-    step_fail "rails-server" "the rails process exited during boot"
+    step_fail "rails-server" "the rails process exited during boot" "$ORACLE_DIR/server.log"
   fi
-  ready="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1/api/v1/courses 2>/dev/null || echo 000)"
+  # The status code alone. `curl ... || echo 000` APPENDS a second 000 to
+  # the one curl already printed, so a failed request produced "000000" --
+  # which is not "000", so the readiness check passed on a server that was
+  # never up. An empty answer is the failure.
+  ready="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1/api/v1/courses 2>/dev/null)"
+  [ -z "$ready" ] && ready=000
   [ "$ready" != "000" ] && break
   sleep 4
 done
-[ -n "$ready" ] && [ "$ready" != "000" ] || step_fail "rails-ready" "no HTTP answer from loopback"
+[ -n "$ready" ] && [ "$ready" != "000" ] || step_fail "rails-ready" "no HTTP answer from loopback" "$ORACLE_DIR/server.log"
 echo "step=rails-ready status=ok http=$ready" >> "$STEPS"
 touch "$ORACLE_DIR/boot.done"
 log "boot finished (http=$ready); rails pid $RAILS_PID stays alive"
