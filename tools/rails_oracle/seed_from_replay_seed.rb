@@ -552,19 +552,22 @@ def free_the_pinned_ids(key_ids, token_ids)
     key = DeveloperKey.find_by(id: key_id)
     next if key.nil?
 
+    # Canvas' `destroy` is a SOFT delete for both of these models
+    # (`app/models/developer_key.rb` and `app/models/access_token.rb` set
+    # `workflow_state = "deleted"` and keep the row), so the row has to
+    # go for the id to be free again.
     AccessToken.where(developer_key_id: key.id).delete_all
     DeveloperKeyAccountBinding.where(developer_key_id: key.id).delete_all
-    key.destroy
+    DeveloperKey.where(id: key.id).delete_all
     note_deviation("developer key #{key_id}",
                    "Canvas' own key held the id the recording pins; it was " \
                    "removed so the oracle can mint its own at that id")
   end
 
   token_ids.each do |token_id|
-    token = AccessToken.find_by(id: token_id)
-    next if token.nil?
+    next if AccessToken.find_by(id: token_id).nil?
 
-    token.destroy
+    AccessToken.where(id: token_id).delete_all
     note_deviation("access token #{token_id}",
                    "a token already held the id the recording pins; it was removed")
   end
