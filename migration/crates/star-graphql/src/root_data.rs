@@ -242,8 +242,12 @@ struct InstitutionalTagRow {
     description: String,
     category_id: i64,
     workflow_state: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    /// The `institutional_tags` table stores its timestamps without a time
+    /// zone (`timestamp`, migration 0225), so they are read as a naive
+    /// date-time and taken as UTC. Reading them as `timestamptz` fails to
+    /// decode.
+    created_at: chrono::NaiveDateTime,
+    updated_at: chrono::NaiveDateTime,
 }
 
 /// Canvas `Query.institutionalTag`.
@@ -270,8 +274,8 @@ pub(crate) async fn fetch_institutional_tag(
         description: row.description,
         category_id: row.category_id,
         workflow_state: row.workflow_state,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
+        created_at: DateTime::<Utc>::from_naive_utc_and_offset(row.created_at, Utc),
+        updated_at: DateTime::<Utc>::from_naive_utc_and_offset(row.updated_at, Utc),
     }))
 }
 
@@ -281,8 +285,9 @@ struct InstitutionalTagCategoryRow {
     name: String,
     description: Option<String>,
     workflow_state: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    /// `timestamp` without a time zone, like `institutional_tags`.
+    created_at: chrono::NaiveDateTime,
+    updated_at: chrono::NaiveDateTime,
 }
 
 /// Canvas `Query.institutionalTagCategory`.
@@ -307,8 +312,8 @@ pub(crate) async fn fetch_institutional_tag_category(
         name: row.name,
         description: row.description,
         workflow_state: row.workflow_state,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
+        created_at: DateTime::<Utc>::from_naive_utc_and_offset(row.created_at, Utc),
+        updated_at: DateTime::<Utc>::from_naive_utc_and_offset(row.updated_at, Utc),
     }))
 }
 
@@ -352,8 +357,8 @@ pub(crate) async fn fetch_institutional_tag_connection(
                 description: row.description,
                 category_id: row.category_id,
                 workflow_state: row.workflow_state,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
+                created_at: DateTime::<Utc>::from_naive_utc_and_offset(row.created_at, Utc),
+                updated_at: DateTime::<Utc>::from_naive_utc_and_offset(row.updated_at, Utc),
             },
         })
         .collect();
@@ -493,8 +498,11 @@ pub(crate) struct InternalSettingRow {
     pub(crate) name: String,
     pub(crate) value: Option<String>,
     pub(crate) secret: bool,
-    pub(crate) created_at: DateTime<Utc>,
-    pub(crate) updated_at: DateTime<Utc>,
+    /// The `settings` table stores its timestamps without a time zone
+    /// (`timestamp`, migration 0225), so they are read as a naive date-time
+    /// and taken as UTC. Reading them as `timestamptz` fails to decode.
+    pub(crate) created_at: chrono::NaiveDateTime,
+    pub(crate) updated_at: chrono::NaiveDateTime,
 }
 
 pub(crate) fn internal_setting_from_row(row: InternalSettingRow) -> InternalSetting {
@@ -503,8 +511,8 @@ pub(crate) fn internal_setting_from_row(row: InternalSettingRow) -> InternalSett
         name: row.name,
         value: row.value,
         secret: row.secret,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
+        created_at: DateTime::<Utc>::from_naive_utc_and_offset(row.created_at, Utc),
+        updated_at: DateTime::<Utc>::from_naive_utc_and_offset(row.updated_at, Utc),
     }
 }
 
@@ -954,7 +962,9 @@ struct OutcomeCalculationMethodRow {
     id: i64,
     context_id: i64,
     context_type: String,
-    calculation_int: Option<i32>,
+    /// The column is a `smallint` in the port's schema (migration 0225), so
+    /// it is read as `i16` and widened; reading it as `i32` fails to decode.
+    calculation_int: Option<i16>,
     calculation_method: String,
 }
 
@@ -979,7 +989,7 @@ pub(crate) async fn fetch_outcome_calculation_method(
         id: row.id,
         context_id: row.context_id,
         context_type: row.context_type,
-        calculation_int: row.calculation_int,
+        calculation_int: row.calculation_int.map(i32::from),
         calculation_method: row.calculation_method,
         locked: false,
     }))
@@ -1575,6 +1585,14 @@ pub(crate) async fn fetch_course_instructors(
 /// Canvas entry points share that loader (`query_type.rb#legacy_node` and
 /// `canvas_schema.rb#object_from_id`), so the check belongs in this one
 /// shared place.
+///
+/// Every other node type is gated the same way, through
+/// [`crate::node_authz::NodeAuthz`], which carries Canvas'
+/// `GraphQLNodeLoader` arm for arm: a node type Canvas checks with
+/// `make_permission_check(ctx, :read)` needs the record's read permission,
+/// and a node type Canvas checks with a rule of its own (a course context,
+/// a conversation participant, a submission's owner) needs that rule. A
+/// permission miss is a **null node**, never a GraphQL error.
 pub(crate) async fn load_node(
     pool: &PgPool,
     node_type: crate::node::NodeType,
@@ -1583,6 +1601,13 @@ pub(crate) async fn load_node(
     is_admin: bool,
 ) -> Result<Option<crate::node::Node>, async_graphql::Error> {
     use crate::node::Node;
+
+    // The gate runs before the row is loaded, so an unauthorized actor never
+    // receives the record — and never learns that it exists.
+    let authz = crate::node_authz::NodeAuthz::new(pool, user_id, is_admin);
+    if !authz.can_read(node_type, id).await? {
+        return Ok(None);
+    }
 
     Ok(match node_type {
         crate::node::NodeType::Account => crate::course_user_fields::fetch_account(pool, id)

@@ -1,0 +1,249 @@
+{
+  "manifest_version": 1,
+  "generated_at": "2026-12-02",
+  "workstream": "MIG-05 — GraphQL operation parity",
+  "description": "Pinned Canvas frontend GraphQL operations, the journey each belongs to, and the verdict of running the operation against the port's MOUNTED schema at /api/graphql. A verdict is only ever PASS when the operation was actually run against the mounted schema and answered the way Canvas answers it.",
+  "canvas_reference": {
+    "repository": "instructure/canvas-lms",
+    "commit": "1c9f0bb",
+    "commit_source": "the pin given by the MIG-05 brief; the local canvas-src checkout carries no git metadata, so the SHA could not be re-verified here",
+    "graphql_root": "app/graphql",
+    "frontend_root": "ui",
+    "node_loader": "app/graphql/graphql_node_loader.rb"
+  },
+  "port_reference": {
+    "crate": "star-graphql",
+    "mount_path": "/api/graphql",
+    "schema": "async-graphql Schema built by star_graphql::router()"
+  },
+  "verdict_legend": {
+    "PASS": "The pinned frontend operation was run against the mounted schema and the port answered it the way Canvas answers it.",
+    "FAIL": "The pinned frontend operation was run against the mounted schema and the port could not answer it. The reason names the missing schema.",
+    "UNVERIFIED": "The operation has NOT been run against the mounted schema. No claim is made about the port's answer."
+  },
+  "summary": {
+    "total": 24,
+    "PASS": 3,
+    "FAIL": 19,
+    "UNVERIFIED": 2,
+    "note": "The FAIL entries share three schema gaps: the port's connections expose `edges { cursor node }` but not `nodes`; its PageInfo exposes neither `hasPreviousPage` nor `startCursor`; and the port's Course and Assignment types carry no `_id` field, which the Canvas frontend selects on nearly every object. Closing those three would move most of the FAIL entries to PASS. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
+  },
+  "operations": [
+    {
+      "operation": "GetAssignmentGroupsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useAssignmentGroups.ts",
+      "journey": "module-builder/assignment-groups",
+      "backend": "star-graphql",
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema. The port answers it verbatim: the aliased legacyNode(_id:, type: Course) resolves for an enrolled actor and returns a null node (no errors) for an actor enrolled only in another course, which is Canvas' shape for a missing read permission (GraphQLNodeLoader.load, app/graphql/graphql_node_loader.rb:33-34 and :356-360). Covered by tests/assignment_groups_integration.rs::frontend_assignment_groups_query_is_null_for_unrelated_actor and tests/operations_manifest_integration.rs::get_assignment_groups_query_is_answered."
+    },
+    {
+      "operation": "GetCourseName",
+      "kind": "query",
+      "frontend_file": "ui/features/discussion_topics_index/react/components/ManageThreadedReplies/ManageThreadedReplies.tsx",
+      "journey": "discussion/threaded-replies",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The frontend operation resolves the course through legacyNode(_id:, type: Course) and selects `_id` on it; the port's Course type has no `_id` field."
+    },
+    {
+      "operation": "GetGroupQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/discussion_topic_edit_v2/graphql/Queries.js",
+      "journey": "discussion/topic-edit-group",
+      "backend": "star-graphql",
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema with the verbatim EditV2Group fragment (ui/features/discussion_topic_edit_v2/graphql/Group.js). The port answers it verbatim: legacyNode(_id:, type: Group) resolves a group for an actor who may read it and returns a null node (no errors) for one who may not, matching Canvas' null-node rule for a missing read permission."
+    },
+    {
+      "operation": "GetInternalSettings",
+      "kind": "query",
+      "frontend_file": "ui/features/account_settings/react/internal_settings/graphql/Queries.ts",
+      "journey": "account-settings/internal-settings",
+      "backend": "star-graphql",
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema. The port answers it verbatim and matches Canvas: Canvas returns [] unless the caller may manage internal settings (app/graphql/types/query_type.rb:360-364), and the port returns [] for a non-administrator."
+    },
+    {
+      "operation": "GetAssignments",
+      "kind": "query",
+      "frontend_file": "ui/features/grade_summary/graphql/Assignments.ts",
+      "journey": "grade-summary/assignments",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. Course.assignmentsConnection takes no `filter` argument, AssignmentConnection exposes `edges` but not `nodes`, and PageInfo exposes neither hasPreviousPage nor startCursor."
+    },
+    {
+      "operation": "GetAssignmentsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts",
+      "journey": "module-builder/assignment-picker",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. Same three gaps as GetAssignments: no `filter` argument on Course.assignmentsConnection, no `nodes` on AssignmentConnection, and no hasPreviousPage/startCursor on PageInfo."
+    },
+    {
+      "operation": "GetQuizzesQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts",
+      "journey": "module-builder/quiz-picker",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. Course.quizzesConnection takes no `filter` argument, QuizConnection exposes `edges` but not `nodes`, and PageInfo exposes neither hasPreviousPage nor startCursor."
+    },
+    {
+      "operation": "GetFilesQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts",
+      "journey": "module-builder/file-picker",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The port's Course type has no filesConnection field at all."
+    },
+    {
+      "operation": "GetPagesQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts",
+      "journey": "module-builder/page-picker",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. Course.pagesConnection takes no `filter` argument, PageConnection exposes `edges` but not `nodes`, and PageInfo exposes neither hasPreviousPage nor startCursor."
+    },
+    {
+      "operation": "GetCourseFolders",
+      "kind": "query",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useCourseFolders.ts",
+      "journey": "module-builder/folder-picker",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. FolderConnection exposes `edges` but not `nodes`."
+    },
+    {
+      "operation": "GetCourseQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/discussion_topic_edit_v2/graphql/Queries.js",
+      "journey": "discussion/topic-edit-course",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema with the verbatim EditV2Course fragment and rejected. The port's Course type has no `_id` field, and the fragment's assignmentGroupsConnection/usersConnection/groupSetsConnection/sectionsConnection each select `nodes`, which the port's connections do not expose."
+    },
+    {
+      "operation": "GetCourseUserQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/discussion_topics_post/graphql/Queries.js",
+      "journey": "discussion/post-course-user",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The port's Course type has no `_id` field, which the frontend's course selection asks for."
+    },
+    {
+      "operation": "GetCourseProficiencyRatings",
+      "kind": "query",
+      "frontend_file": "ui/shared/assignments/graphql/student/Queries.js",
+      "journey": "student/assignment-mastery",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The port's Course type has no outcomeProficiency field, and Query.course takes no `after` argument for the connection cursor."
+    },
+    {
+      "operation": "GetAccountOutcomeProficiency",
+      "kind": "query",
+      "frontend_file": "ui/shared/outcomes/graphql/MasteryScale.js",
+      "journey": "outcomes/mastery-scale",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The port's Account type has no outcomeProficiency field."
+    },
+    {
+      "operation": "LearningOutcomesGroupQuery",
+      "kind": "query",
+      "frontend_file": "ui/shared/outcomes/graphql/Outcomes.js",
+      "journey": "outcomes/group-tree",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The port's Account and Course types have no `_id` field, and Account has no rootOutcomeGroup field."
+    },
+    {
+      "operation": "SearchOutcomeAlignmentsQuery",
+      "kind": "query",
+      "frontend_file": "ui/shared/outcomes/graphql/Management.js",
+      "journey": "outcomes/alignments",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. LearningOutcomeGroup.outcomes takes no searchQuery/filter/first/after arguments, LearningOutcomeGroup.outcomesCount takes no searchQuery argument, and LearningOutcome has no alignments field. This is the operation that reads Canvas' QuizItem, so it is the operation that proves the QuizItem gap."
+    },
+    {
+      "operation": "SaveAssignment",
+      "kind": "mutation",
+      "frontend_file": "ui/features/assignments_show_teacher_deprecated/react/assignmentData.js",
+      "journey": "teacher/creates-assignment",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The schema has no AssignmentOverrideCreateOrUpdate input type, UpdateAssignmentInput has no assignmentOverrides field, and the port's Assignment type has no `_id`, `unlockAt`, `lockAt` or `state` fields."
+    },
+    {
+      "operation": "CreateSubmission",
+      "kind": "mutation",
+      "frontend_file": "ui/shared/assignments/graphql/student/Mutations.js",
+      "journey": "student/uploads-and-submits",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The schema has no OnlineSubmissionType enum, and CreateSubmissionInput carries only assignmentId/userId/body — it has no submissionType, fileIds, mediaId, resourceLinkLookupUuid, url or studentId."
+    },
+    {
+      "operation": "PostAssignmentGrades",
+      "kind": "mutation",
+      "frontend_file": "ui/shared/post-assignment-grades-tray/react/Api.js",
+      "journey": "teacher/posts-grade",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. PostAssignmentGradesInput has no gradedOnly field, and PostAssignmentGradesPayload has no progress field (it carries success and errors instead)."
+    },
+    {
+      "operation": "GetConversationsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/inbox/graphql/Queries.js",
+      "journey": "inbox/conversations",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The schema has no ConversationFilterInput input type and the Query type has no conversations field."
+    },
+    {
+      "operation": "GetStudentAssignment",
+      "kind": "query",
+      "frontend_file": "ui/shared/assignments/graphql/student/Queries.js",
+      "journey": "student/reloads-and-sees-grade",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema with the verbatim StudentAssignment/Rubric/Submission fragments and rejected. The port's Assignment type has no `_id` field, SubmissionConnection exposes `edges` but not `nodes`, and the frontend's submission selection asks for fields the port's Submission type does not carry."
+    },
+    {
+      "operation": "GetSubmissionByAssignmentQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/discussion_topics_post/graphql/Queries.js",
+      "journey": "student/reloads-and-sees-grade",
+      "backend": "canvas-rails",
+      "verdict": "FAIL",
+      "reason": "Run against the mounted schema and rejected. The port's Assignment type has no `_id` field and SubmissionConnection exposes `edges` but not `nodes`."
+    },
+    {
+      "operation": "GetDiscussionsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts",
+      "journey": "module-builder/discussion-picker",
+      "backend": "canvas-rails",
+      "verdict": "UNVERIFIED",
+      "reason": "Not run against the mounted schema. The operation was located in the frontend but its outcome was not exercised, so no claim is made about the port's answer."
+    },
+    {
+      "operation": "GetCoursePeopleQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/discussion_topics_post/graphql/Queries.js",
+      "journey": "discussion/course-people",
+      "backend": "canvas-rails",
+      "verdict": "UNVERIFIED",
+      "reason": "Not run against the mounted schema. The operation was located in the frontend but its outcome was not exercised, so no claim is made about the port's answer."
+    }
+  ]
+}

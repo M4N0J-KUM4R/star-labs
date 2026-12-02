@@ -70,6 +70,7 @@ mod mutations_batch_g1;
 mod mutations_batch_g2;
 mod mutations_batch_g3;
 mod node;
+mod node_authz;
 mod outcomes_media;
 mod pages;
 mod query_root;
