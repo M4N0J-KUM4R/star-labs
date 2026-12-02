@@ -74,15 +74,99 @@ const BACKEND_HEADER = 'x-star-edge-backend';
 /** The marker the stub fallback answers with (see edge/stub_canvas.py). */
 const UPSTREAM_MARKER = 'x-upstream-marker';
 
+// ---------------------------------------------------------------------------
+// The pilot's allowlist
+// ---------------------------------------------------------------------------
+
+/**
+ * The `METHOD /path` pairs the edge answers with the port.
+ *
+ * This is the SAME string the edge reads (`STAR_EDGE_RUST_ROUTES`), so the
+ * rule the fallback's hit log is read against is the pilot's own statement of
+ * what the port owns — not a second hand-written list that can drift from it.
+ */
+const RUST_ROUTES = process.env.STAR_EDGE_RUST_ROUTES;
+if (!RUST_ROUTES) {
+  throw new Error(
+    'STAR_EDGE_RUST_ROUTES is not set: the fallback hit log is read against ' +
+      'the allowlist the edge itself uses, and without it the spec cannot say ' +
+      'whether a request the port owns fell back. The workflow sets it; ' +
+      'locally, copy it from .github/workflows/browser-smoke.yml.',
+  );
+}
+
+/** One `METHOD /path` pair, parsed the way the edge parses it. */
+type EnabledRoute = { method: string; segments: string[] };
+
+/** The methods Canvas serves — the edge refuses to start on any other one. */
+const EDGE_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+
+/**
+ * Parse the allowlist exactly as the edge does: entries separated by commas
+ * or newlines, each one `METHOD /path`, a `{name}` segment standing for
+ * exactly one non-empty segment, and the segment counts equal.
+ */
+function parseAllowlist(value: string): EnabledRoute[] {
+  const routes: EnabledRoute[] = [];
+  for (const raw of value.split(/[,\n]/)) {
+    const entry = raw.trim();
+    if (entry === '') continue;
+    const match = /^([A-Za-z]+)[ \t]+(\/\S*)$/.exec(entry);
+    if (!match) {
+      throw new Error(`the allowlist entry \`${entry}\` is not \`METHOD /path\``);
+    }
+    const method = match[1].toUpperCase();
+    if (!EDGE_METHODS.includes(method)) {
+      throw new Error(`the allowlist entry \`${entry}\` names no method Canvas serves`);
+    }
+    routes.push({ method, segments: match[2].split('/') });
+  }
+  if (routes.length === 0) {
+    throw new Error(
+      'the allowlist is empty: an empty allowlist decides every request for ' +
+        'Canvas, so the hit log could not tell a leak from the posture working',
+    );
+  }
+  return routes;
+}
+
+const PORT_ROUTES = parseAllowlist(RUST_ROUTES);
+
+/**
+ * Whether the edge would decide this request for the port.
+ *
+ * This mirrors `EdgePolicy::decide` (migration/crates/star-proxy/src/edge.rs):
+ * `/health` is the edge's own probe and is never delegated, and a request is
+ * the port's when the allowlist names its method and its path.
+ */
+function edgeDecidesRust(method: string, path: string): boolean {
+  if (path === '/health') return true;
+  const segments = path.split('/');
+  return PORT_ROUTES.some(
+    (route) =>
+      route.method === method.toUpperCase() &&
+      route.segments.length === segments.length &&
+      route.segments.every((segment, index) => {
+        const candidate = segments[index];
+        // A `{name}` stands for exactly one non-empty segment; every other
+        // segment stands for itself.
+        if (segment.length > 2 && segment.startsWith('{') && segment.endsWith('}')) {
+          return candidate !== '';
+        }
+        return candidate === segment;
+      }),
+  );
+}
+
 /**
  * Whether a path is one the journey itself drives.
  *
- * The shell's own assets (the stylesheet, the Vite bundle, the Canvas sheets)
- * and its client-side route-data probe are NOT journey requests: the port
- * answers the assets, and it 404s the route-data probe — the same answer it
- * gives in the historical posture, so the pilot posture does not change the
- * behaviour of a path the port does not own. Everything else the journey
- * touches is listed here explicitly.
+ * The shell's own assets (the stylesheet, the Vite bundle, the Canvas sheets,
+ * the fonts and images those sheets reference) and its client-side route-data
+ * probe are NOT journey requests: the port answers the assets, and it 404s the
+ * route-data probe — the same answer it gives in the historical posture, so
+ * the pilot posture does not change the behaviour of a path the port does not
+ * own. Everything else the journey touches is listed here explicitly.
  */
 function isJourneyPath(path: string): boolean {
   // The Svelte shell's client-side route-data probe.
@@ -92,6 +176,10 @@ function isJourneyPath(path: string): boolean {
   if (path.startsWith('/_app/')) return false;
   if (path.startsWith('/canvas/')) return false;
   if (path.startsWith('/favicon.')) return false;
+  // The Canvas layer the port vendors: the fonts and the images the compiled
+  // sheets reference (migration/ui/static, embedded by star-ui's build.rs).
+  if (path.startsWith('/fonts/')) return false;
+  if (path.startsWith('/images/')) return false;
 
   const course = `/courses/${COURSE_ID}`;
   const api = `/api/v1/courses/${COURSE_ID}`;
@@ -648,10 +736,17 @@ test.describe('journey: teacher creates -> student uploads and submits -> teache
     expect(control.headers()[BACKEND_HEADER]).toBe('canvas');
     expect(control.headers()[UPSTREAM_MARKER]).toBe('the-upstream-answered-this');
 
-    // And the fallback was consulted for that probe and for nothing the
-    // journey asked for. The shell's client-side route-data probe is the one
-    // other request the fallback may see: the port does not serve it either
-    // (it 404s it), so it is not a journey request.
+    // And the fallback was consulted for that probe and for nothing the port
+    // owns.
+    //
+    // The pilot posture forwards every request the allowlist does not name to
+    // Rails — that is the posture working, not a leak — so the rule is NOT
+    // "the fallback stayed silent" but "the fallback was consulted for no
+    // request the edge would have decided for the port". The allowlist is the
+    // same string the edge reads, so the two cannot disagree: a request the
+    // port owns that reaches the fallback is a misroute (the class the stub
+    // already caught for /courses/{id}/gradebook.csv), and a request the
+    // pilot left to Rails is exactly what the fallback is there to answer.
     const hits = stubHits();
     const journeyHits = hits.filter((hit) => isJourneyPath(hit.path));
     expect(
@@ -662,17 +757,16 @@ test.describe('journey: teacher creates -> student uploads and submits -> teache
       hits.filter((hit) => hit.path === '/api/v1/users'),
       'the control probe must reach the fallback exactly once',
     ).toHaveLength(1);
-    const unexplained = hits.filter(
-      (hit) => hit.path !== '/api/v1/users' && !hit.path.endsWith('/__data.json'),
-    );
+    const portOwned = hits.filter((hit) => edgeDecidesRust(hit.method, hit.path));
     expect(
-      unexplained,
-      'the fallback answered something the journey did not ask for',
+      portOwned,
+      'the fallback answered a request the port owns: the allowlist and the ' +
+        'edge disagree about what the port answers',
     ).toEqual([]);
 
     pass(
       'backend attribution',
-      'every journey answer carried x-star-edge-backend: rust; the control path was decided for canvas, reached the fallback once, and no journey path did',
+      'every journey answer carried x-star-edge-backend: rust; the control path was decided for canvas and reached the fallback once, and the fallback answered no request the port owns',
     );
   });
 

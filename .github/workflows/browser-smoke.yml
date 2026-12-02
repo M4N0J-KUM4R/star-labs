@@ -60,6 +60,15 @@ jobs:
       # to the stub fallback, so the journey can prove it never fell back.
       STAR_PILOT_PORT: '18090'
       STAR_STUB_PORT: '18091'
+      # It names EVERY path the port owns that the journey's pages request:
+      # the pages themselves, the API the journey drives, the shell's own
+      # probes (its current-user, badge-counter and dashboard-card fetches)
+      # and the assets the port embeds (the stylesheet, the Vite bundle, the
+      # Canvas sheets, the fonts and images those sheets reference). A path
+      # the port owns must not change behaviour between postures: left off the
+      # list, the edge forwards it to Rails and the journey's pages run on
+      # Rails answers (in CI: on the stub), which is neither parity nor a
+      # measurement.
       STAR_EDGE_RUST_ROUTES: >-
         GET /dashboard, GET /login, POST /login/canvas, POST /logout,
         GET /courses/{id}, GET /courses/{id}/assignments,
@@ -73,7 +82,12 @@ jobs:
         GET /api/v1/courses/{courseId}/assignments/{assignmentId}/submissions/{userId},
         POST /api/v1/courses/{courseId}/assignments/{assignmentId}/submissions/{userId}/files,
         GET /static/{hash}/{file}, GET /_app/{dir}/{group}/{file},
-        GET /canvas/{rev}/{variant}/{file}, GET /favicon.svg, GET /favicon.ico
+        GET /canvas/{rev}/{variant}/{file}, GET /favicon.svg, GET /favicon.ico,
+        GET /robots.txt,
+        GET /fonts/{family}/{file}, GET /fonts/{family}/{variant}/{file},
+        GET /images/{file}, GET /images/{dir}/{file},
+        GET /api/v1/auth/me, GET /api/v1/users/self/todo,
+        GET /api/v1/dashboard/dashboard_cards, GET /api/v1/conversations/unread_count
     steps:
       - uses: actions/checkout@v4
 

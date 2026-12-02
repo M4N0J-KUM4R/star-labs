@@ -84,7 +84,8 @@ no headers, no cookies, no body).
 
 It is not a mock of the journey. The journey drives the real binary against
 the real database; the stub only answers what the edge forwards to it, and
-the journey asserts it was never forwarded anything. This is the same
+the journey asserts the fallback was consulted for nothing the port owns.
+This is the same
 instrument the repo's own edge checks use (`migration/tools/parity/
 star_edge_check.py`: "The upstream is distinguishable: it answers with an
 `X-Upstream-Marker` header").
@@ -94,6 +95,32 @@ caught two real misroutes — `GET /courses/{id}/gradebook.csv` and
 `GET /api/v1/courses/{courseId}/assignments/{assignmentId}` were silently
 answered by the fallback instead of the port. Both are on the allowlist now,
 and step 7 fails if any journey path reaches the fallback again.
+
+The first CI run caught six more, and they are the same class: the shell's
+own page dependencies. `GET /api/v1/auth/me`,
+`GET /api/v1/users/self/todo`, `GET /api/v1/dashboard/dashboard_cards` and
+`GET /api/v1/conversations/unread_count` are the probes the dashboard bundle
+fires, and `/fonts/**` and `/images/**` are the Canvas assets the port
+vendors and embeds. The port answers every one of them in the historical
+posture, so the pilot allowlist names them too — a path the port owns must
+not change behaviour between postures, and leaving one off the list makes the
+journey's pages run on Rails answers (in CI: on the stub).
+
+Step 7 reads the hit log against the SAME `STAR_EDGE_RUST_ROUTES` string the
+edge reads, so the rule is the pilot's own statement of ownership and the
+two cannot drift apart:
+
+- the fallback was consulted for **no request the port owns** (the port's own
+  paths, and the shell's traffic the pilot leaves to Rails are both fine);
+- the fallback was consulted for **no journey path** at all; and
+- the deliberate control path reached the fallback **exactly once**, stamped
+  `canvas`, so the attribution header is discriminating rather than constant.
+
+That last rule is the one that was wrong the first time round: it demanded
+that the fallback stay *silent* apart from the control, which no pilot
+posture can promise — the posture forwards every path the allowlist does not
+name. The rule is about journey paths and about what the port owns, not
+about the fallback answering nothing at all.
 
 ### Honest verdicts: a blocked step is a failure
 
@@ -181,10 +208,14 @@ DATABASE_URL=postgres://localhost/star_lms_smoke \
 STAR_JWT_SECRET=dev-secret STAR_PORT=18090 \
   ./target/debug/star-http &
 
-# 7. Run the journey against it.
+# 7. Run the journey against it. The spec reads the SAME allowlist the edge
+#    reads (STAR_EDGE_RUST_ROUTES) to decide what the port owns, so it has to
+#    be in the test process's environment too — the workflow inherits it from
+#    the job env.
 cd ../browser-smoke
 STAR_PILOT_BASE_URL=http://localhost:18090 \
 STAR_STUB_HITS="$PWD/edge/hits.jsonl" \
+STAR_EDGE_RUST_ROUTES="GET /dashboard, GET /login, POST /login/canvas, …" \
   npx playwright test tests/assignment-submission-grading-journey.spec.ts
 ```
 

@@ -19,11 +19,18 @@ journey can assert:
 
   * every request the journey made was answered by Rust
     (`x-star-edge-backend: rust`), and
-  * the fallback was never consulted for the journey's paths — the recorded hit
-    log for those paths is empty, and
+  * the fallback was consulted for no request the port owns — the recorded hit
+    log holds no entry for a journey path, and none for a request the edge
+    would have decided for the port either, and
   * the attribution is discriminating rather than a constant: a path that is
     deliberately NOT on the allowlist IS forwarded here, comes back stamped
     `canvas`, and shows up in the hit log exactly once.
+
+The hit log may legitimately hold traffic for a path the pilot left to Rails
+(a path the allowlist does not name): the pilot posture forwards those, and
+the stub is what answers them. That is the posture working. What must never
+appear in the log is a path the port owns — the journey's own paths, or the
+shell's own traffic that the port answers in the historical posture.
 
 The marker header follows the convention the repo's own edge checks use
 (`migration/tools/parity/star_edge_check.py`): the upstream answers with
