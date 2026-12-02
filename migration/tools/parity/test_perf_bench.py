@@ -7,16 +7,29 @@ mode on its own, and compute the percentiles by one fixed definition.
 These tests pin all of that without needing the port, a database, or a
 Rails instance.
 
+The staging-safe lane gets the same treatment plus its own rules: it
+measures a protected staging endpoint without disclosing it, and it
+refuses a run whose measured requests were not all correct. Its tests
+use a scripted opener instead of the network: no request leaves the
+process.
+
 Run from migration/tools/parity:
     python3 -m unittest -v test_perf_bench
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import sys
+import tempfile
+import time
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -113,6 +126,381 @@ class PgLoadDegradation(unittest.TestCase):
         self.assertNotIn("xact_commit_per_s", summary)
 
 
+class FakeHeaders:
+    """Headers that behave like the ones urllib hands back."""
+
+    def __init__(self, items):
+        self._items = dict(items)
+
+    def items(self):
+        return list(self._items.items())
+
+
+class FakeResponse:
+    """A response the scripted opener hands back."""
+
+    def __init__(self, status, headers, body):
+        self.status = status
+        self.headers = FakeHeaders(headers)
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeOpener:
+    """An opener that answers from a script instead of the network.
+
+    The staging-safe tests never make a request: the tool is handed this
+    opener, and the opener records what it was asked for.
+    """
+
+    def __init__(self, status=200, headers=None, body=None, error=None,
+                 delay=0.001):
+        self.status = status
+        self.headers = dict(headers or {})
+        self.body = OK_BODY.encode() if body is None else body
+        self.error = error
+        self.delay = delay
+        self.requests = []
+
+    def open(self, request, timeout=None):
+        self.requests.append(request)
+        if self.delay:
+            time.sleep(self.delay)
+        if self.error is not None:
+            raise self.error
+        return FakeResponse(self.status, self.headers, self.body)
+
+
+class FakePgSampler:
+    """A load sampler that records the URL and reports it unreachable."""
+
+    seen: list = []
+
+    def __init__(self, database_url, interval=0.25):
+        FakePgSampler.seen.append(database_url)
+
+    def start(self):
+        return None
+
+    def stop(self):
+        return {"available": False, "samples": 0, "reason": "not reachable"}
+
+
+@contextlib.contextmanager
+def perf_environment(**values):
+    """Only the given STAR_PERF_* variables are set for one run."""
+    keys = (pb.STAR_PERF_TARGET_URL_ENV, pb.STAR_PERF_TOKEN_ENV,
+            pb.STAR_PERF_APPROVED_HOST_ENV)
+    saved = {key: os.environ.pop(key, None) for key in keys}
+    for key, value in values.items():
+        if value is not None:
+            os.environ[key] = value
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+class StagingSafeMode(unittest.TestCase):
+    """The staging-safe lane: measured without disclosing, or refused."""
+
+    TARGET = "https://staging-secret-host.example:8443"
+    TOKEN = "tok-SECRET-abc123"
+    APPROVED_HOST = "staging-secret-host.example"
+
+    def _run(self, opener, out_dir, env=None, argv=None, inject=True):
+        """Run the staging-safe lane and return (exit code, stdout, stderr)."""
+        environment = env if env is not None else {
+            pb.STAR_PERF_TARGET_URL_ENV: self.TARGET,
+            pb.STAR_PERF_TOKEN_ENV: self.TOKEN,
+            pb.STAR_PERF_APPROVED_HOST_ENV: self.APPROVED_HOST,
+        }
+        arguments = argv or [
+            "staging-safe", "--label", "staging_rust",
+            "--expected-backend", "rust", "--out-dir", str(out_dir),
+            "--concurrency", "1", "--warmup", "1", "--duration", "0.05",
+            "--repeats", "1",
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with perf_environment(**environment):
+                code = pb.main(arguments,
+                               opener=opener if inject else None)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def _summary(self, out_dir):
+        return json.loads((out_dir / "staging_rust.json").read_text(encoding="utf-8"))
+
+    def test_all_correct_requests_succeed(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, _ = self._run(opener, Path(tmp))
+            self.assertEqual(code, 0)
+            summary = self._summary(Path(tmp))
+            self.assertEqual(summary["failures"], [])
+            self.assertEqual(summary["correct"], summary["sent"])
+            self.assertGreater(summary["sent"], 0)
+
+    def test_wrong_backend_is_refused(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "canvas"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr = self._run(opener, Path(tmp))
+            self.assertEqual(code, 3)
+            summary = self._summary(Path(tmp))
+            self.assertGreater(summary["wrong_backend"], 0)
+            self.assertTrue(any("wrong backend" in reason
+                                for reason in summary["failures"]))
+            self.assertIn("wrong backend", stderr)
+
+    def test_incorrect_response_is_refused(self):
+        opener = FakeOpener(status=500, body=b"")
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, _ = self._run(opener, Path(tmp))
+            self.assertEqual(code, 3)
+            summary = self._summary(Path(tmp))
+            self.assertEqual(summary["correct"], 0)
+            self.assertGreater(summary["status_err"], 0)
+            self.assertTrue(any("not correct" in reason
+                                for reason in summary["failures"]))
+
+    def test_redirect_is_refused_and_never_followed(self):
+        error = urllib.error.HTTPError(
+            "https://staging-secret-host.example:8443/api/v1/courses", 302,
+            "Found", FakeHeaders({"Location": "https://elsewhere.example/"}),
+            io.BytesIO(b""))
+        opener = FakeOpener(error=error)
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, _ = self._run(opener, Path(tmp))
+            self.assertEqual(code, 3)
+            summary = self._summary(Path(tmp))
+            self.assertEqual(summary["correct"], 0)
+            # the location was never requested: the opener saw only the
+            # listing request itself
+            for request in opener.requests:
+                self.assertNotIn("elsewhere.example", request.full_url)
+        # and the opener the lane builds refuses a redirect outright
+        self.assertIsNone(pb.RefuseRedirect().redirect_request(
+            None, None, 302, "Found", {}, "https://elsewhere.example/"))
+
+    def test_staging_safe_uses_the_redirect_refusing_opener(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(pb, "strict_opener",
+                                   return_value=opener) as refusing:
+                code, _, _ = self._run(opener, Path(tmp), inject=False)
+            self.assertEqual(code, 0)
+            self.assertTrue(refusing.called)
+            self.assertTrue(opener.requests)
+
+    def test_diagnostic_bench_keeps_its_own_opener(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(pb, "strict_opener",
+                                   return_value=opener) as refusing:
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    code = pb.main([
+                        "bench", "--url", "http://127.0.0.1:9/diag",
+                        "--token", "diag-token", "--label", "diag",
+                        "--out-dir", tmp, "--concurrency", "1", "--warmup", "0",
+                        "--duration", "0.02", "--repeats", "1",
+                    ], opener=opener)
+            self.assertEqual(code, 0)
+            self.assertFalse(refusing.called)
+
+    def test_nothing_discloses_the_endpoint_the_credential_or_the_database(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        FakePgSampler.seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            with mock.patch.object(pb, "PgLoadSampler", FakePgSampler):
+                code, stdout, stderr = self._run(opener, out_dir)
+            self.assertEqual(code, 0)
+            # this lane contacts no database at all
+            self.assertEqual(FakePgSampler.seen, [])
+            published = stdout + stderr
+            published += (out_dir / "staging_rust.json").read_text(encoding="utf-8")
+            published += (out_dir / "summary.csv").read_text(encoding="utf-8")
+            for raw in out_dir.glob("*.jsonl"):
+                published += raw.read_text(encoding="utf-8")
+            for secret in (self.TARGET, self.TOKEN, "staging-secret-host",
+                           "tok-SECRET"):
+                self.assertNotIn(secret, published)
+
+    def test_the_load_numbers_are_reported_unavailable_not_sampled(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(opener, Path(tmp))
+            summary = self._summary(Path(tmp))
+            self.assertFalse(summary["pg_available"])
+            self.assertFalse(summary["pg"]["available"])
+            self.assertEqual(summary["pg"]["samples"], 0)
+            self.assertIn("reason", summary["pg"])
+
+    def test_an_unknown_response_backend_is_never_published(self):
+        opaque = "opaque-9f3a2b7c-value"
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: opaque})
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, stdout, stderr = self._run(opener, out_dir)
+            # the value is not a known backend label, so the run is refused
+            self.assertEqual(code, 3)
+            published = stdout + stderr
+            published += (out_dir / "staging_rust.json").read_text(encoding="utf-8")
+            for raw in out_dir.glob("*.jsonl"):
+                published += raw.read_text(encoding="utf-8")
+            self.assertNotIn(opaque, published)
+            self.assertIn(pb.UNRECOGNIZED_BACKEND, published)
+
+    def test_an_absent_approved_host_is_refused_before_any_request(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr = self._run(opener, Path(tmp), env={
+                pb.STAR_PERF_TARGET_URL_ENV: self.TARGET,
+                pb.STAR_PERF_TOKEN_ENV: self.TOKEN,
+                pb.STAR_PERF_APPROVED_HOST_ENV: None,
+            })
+            self.assertEqual(code, 4)
+            self.assertIn(pb.STAR_PERF_APPROVED_HOST_ENV, stderr)
+            self.assertEqual(opener.requests, [])
+
+    def test_a_mismatched_approved_host_is_refused_before_any_request(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr = self._run(opener, Path(tmp), env={
+                pb.STAR_PERF_TARGET_URL_ENV: self.TARGET,
+                pb.STAR_PERF_TOKEN_ENV: self.TOKEN,
+                pb.STAR_PERF_APPROVED_HOST_ENV: "other-host.example",
+            })
+            self.assertEqual(code, 4)
+            self.assertIn("approved host", stderr)
+            self.assertEqual(opener.requests, [])
+
+    def test_loopback_needs_the_owners_explicit_approval(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr = self._run(opener, Path(tmp), env={
+                pb.STAR_PERF_TARGET_URL_ENV: "http://127.0.0.1:8099",
+                pb.STAR_PERF_TOKEN_ENV: self.TOKEN,
+                pb.STAR_PERF_APPROVED_HOST_ENV: None,
+            })
+            self.assertEqual(code, 4)
+            self.assertEqual(opener.requests, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, _ = self._run(opener, Path(tmp), env={
+                pb.STAR_PERF_TARGET_URL_ENV: "http://127.0.0.1:8099",
+                pb.STAR_PERF_TOKEN_ENV: self.TOKEN,
+                pb.STAR_PERF_APPROVED_HOST_ENV: "127.0.0.1",
+            })
+            self.assertEqual(code, 0)
+
+    def test_the_expected_backend_must_be_an_allowed_label(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr = self._run(opener, Path(tmp), argv=[
+                "staging-safe", "--label", "staging_rust",
+                "--expected-backend", "nginx", "--out-dir", str(tmp),
+                "--concurrency", "1", "--warmup", "1", "--duration", "0.05",
+                "--repeats", "1",
+            ])
+            self.assertEqual(code, 4)
+            self.assertIn("--expected-backend", stderr)
+            self.assertEqual(opener.requests, [])
+
+    def test_the_summary_records_a_placeholder_instead_of_the_url(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(opener, Path(tmp))
+            summary = self._summary(Path(tmp))
+            self.assertEqual(summary["url"], pb.REDACTED)
+            self.assertEqual(summary["mode"], "staging-safe")
+            self.assertNotIn(self.TARGET, json.dumps(summary))
+            # the recorded command names the environment, not the endpoint
+            self.assertIn(pb.STAR_PERF_TARGET_URL_ENV, summary["commands"][1])
+            self.assertNotIn(self.TARGET, " ".join(summary["commands"]))
+
+    def test_cpu_and_rss_stay_unavailable_rather_than_invented(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(opener, Path(tmp))
+            summary = self._summary(Path(tmp))
+            self.assertIsNone(summary["server_cpu_s_total"])
+            self.assertIsNone(summary["server_peak_rss_mb"])
+            self.assertIsNone(summary["cpu_s_per_1k_correct"])
+
+    def test_missing_inputs_are_refused_without_repeating_them(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, stdout, stderr = self._run(opener, Path(tmp), env={
+                pb.STAR_PERF_TARGET_URL_ENV: None,
+                pb.STAR_PERF_TOKEN_ENV: None,
+                pb.STAR_PERF_APPROVED_HOST_ENV: self.APPROVED_HOST,
+            })
+            self.assertEqual(code, 4)
+            self.assertIn(pb.STAR_PERF_TARGET_URL_ENV, stderr)
+            self.assertNotIn(self.TOKEN, stdout + stderr)
+            self.assertEqual(opener.requests, [])
+
+    def test_a_production_host_is_refused(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr = self._run(opener, Path(tmp), env={
+                pb.STAR_PERF_TARGET_URL_ENV: "https://www.instructure.com",
+                pb.STAR_PERF_TOKEN_ENV: self.TOKEN,
+                pb.STAR_PERF_APPROVED_HOST_ENV: "www.instructure.com",
+            })
+            self.assertEqual(code, 4)
+            self.assertIn("production", stderr)
+            self.assertEqual(opener.requests, [])
+
+    def test_a_plain_http_target_is_refused(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr = self._run(opener, Path(tmp), env={
+                pb.STAR_PERF_TARGET_URL_ENV: "http://staging-secret-host.example",
+                pb.STAR_PERF_TOKEN_ENV: self.TOKEN,
+                pb.STAR_PERF_APPROVED_HOST_ENV: self.APPROVED_HOST,
+            })
+            self.assertEqual(code, 4)
+            self.assertIn("HTTPS", stderr)
+            self.assertEqual(opener.requests, [])
+
+
+class DiagnosticModeUnchanged(unittest.TestCase):
+    """The diagnostic lane keeps publishing its URL and its command."""
+
+    def test_diagnostic_summary_still_carries_the_url(self):
+        opener = FakeOpener(headers={pb.BACKEND_HEADER: "rust"})
+        with tempfile.TemporaryDirectory() as tmp:
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = pb.main([
+                    "bench", "--url", "http://127.0.0.1:9/diag",
+                    "--token", "diag-token", "--label", "diag",
+                    "--out-dir", tmp, "--concurrency", "1", "--warmup", "0",
+                    "--duration", "0.02", "--repeats", "1",
+                ], opener=opener)
+            self.assertEqual(code, 0)
+            summary = json.loads((Path(tmp) / "diag.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["url"], "http://127.0.0.1:9/diag")
+            self.assertIn("http://127.0.0.1:9/diag", summary["commands"][0])
+            # the diagnostic lane records the credential as an environment
+            # reference, never as the value
+            self.assertNotIn("diag-token", summary["commands"][0])
+
+
 class Summarize(unittest.TestCase):
     """The aggregation over repeats: totals, means, worst-case memory."""
 
@@ -152,6 +540,460 @@ class Summarize(unittest.TestCase):
         summary = pb.summarize(runs)
         self.assertEqual(summary["correct_rps_mean"], 0.0)
         self.assertIsNone(summary["cpu_s_per_1k_correct"])
+
+
+# --------------------------------------------------------------------------- #
+# the PostgreSQL detail, published per repeat
+# --------------------------------------------------------------------------- #
+
+def _run_with_pg(sample, label="x", correct=100, rps=100.0, p95=5.0):
+    """One repeat of a configuration with a PostgreSQL sample attached."""
+    return {
+        "label": label, "url": "u", "expected_backend": None,
+        "repeat": 1, "sent": correct, "correct": correct,
+        "wrong_backend": 0, "status_err": 0, "parse_err": 0,
+        "shape_err": 0, "exc": 0, "wall_s": 1.0,
+        "backend_counts": {}, "correct_rps": rps,
+        "latency_ms_correct": {"p50": 1.0, "p95": p95, "p99": p95,
+                               "max": p95, "n": correct},
+        "client_cpu_s": 0.0, "server_cpu_s": 1.0,
+        "server_peak_rss_mb": 50.0, "cpu_s_per_1k_correct": None,
+        "pg": sample,
+    }
+
+
+class PgDetailPublished(unittest.TestCase):
+    """The per-repeat PostgreSQL samples reach the published artifacts."""
+
+    SAMPLE = {"available": True, "samples": 40, "numbackends_max": 7,
+              "xact_commit_per_s": 12.5, "xact_rollback_per_s": 0.25,
+              "tup_returned_per_s": 300.0}
+
+    def test_every_repeat_keeps_its_own_sample(self):
+        runs = [_run_with_pg(self.SAMPLE), _run_with_pg(self.SAMPLE)]
+        summary = pb.summarize(runs)
+        self.assertEqual(len(summary["pg"]), 2)
+        self.assertEqual(summary["pg"][0]["xact_commit_per_s"], 12.5)
+        self.assertEqual(summary["pg"][0]["numbackends_max"], 7)
+        self.assertTrue(summary["pg_available"])
+
+    def test_a_repeat_that_sampled_nothing_is_null_not_zero(self):
+        runs = [_run_with_pg(self.SAMPLE), _run_with_pg(None)]
+        summary = pb.summarize(runs)
+        self.assertIsNone(summary["pg"][1])
+        self.assertFalse(summary["pg_available"])
+        self.assertIn("pg_reason", summary)
+
+    def test_an_unreachable_database_is_unavailable_with_its_reason(self):
+        sample = {"available": False, "samples": 0,
+                  "reason": "connect failed: OperationalError"}
+        summary = pb.summarize([_run_with_pg(sample)])
+        self.assertFalse(summary["pg_available"])
+        self.assertEqual(summary["pg_reason"], "connect failed: OperationalError")
+
+    def test_the_csv_carries_the_load_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "summary.csv"
+            pb.write_summary_csv(csv_path, pb.summarize([_run_with_pg(self.SAMPLE)]))
+            row = csv_path.read_text(encoding="utf-8").splitlines()[1]
+            self.assertIn("12.5", row)
+            self.assertIn("300.0", row)
+
+    def test_the_csv_leaves_an_unmeasured_load_empty_not_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "summary.csv"
+            summary = pb.summarize([_run_with_pg(None)])
+            pb.write_summary_csv(csv_path, summary)
+            row = csv_path.read_text(encoding="utf-8").splitlines()[1]
+            cells = row.split(",")
+            column = pb.SUMMARY_CSV_COLUMNS.index("pg_xact_commit_per_s")
+            self.assertEqual(cells[column], "")
+            self.assertNotEqual(cells[column], "0")
+
+
+# --------------------------------------------------------------------------- #
+# the compare mode: two tiers of one listing through one front edge
+# --------------------------------------------------------------------------- #
+
+class FakeEdge:
+    """An edge that answers from a script instead of a port.
+
+    The compare driver is handed this edge in place of the real one, so
+    the tests need no nginx binary, no listener and no network. The
+    reload flips the backend the scripted opener answers with, exactly
+    as reloading the real edge flips the allowlist it serves.
+    """
+
+    last = None
+
+    def __init__(self, nginx, prefix, conf, port):
+        self.url = "http://127.0.0.1:%d" % port
+        self.backend = "canvas"
+        self.stamp = True
+        self.reloads = 0
+        FakeEdge.last = self
+
+    def reload(self):
+        self.reloads += 1
+        self.backend = "rust" if self.reloads >= 2 else "canvas"
+
+    def master_pid(self):
+        return None
+
+    def stop(self):
+        pass
+
+
+class RoutingOpener:
+    """An opener that answers the edge and the upstreams from a script.
+
+    The Rails upstream answers on its own address; every other address
+    is the edge, and the edge answers with whatever backend it is
+    currently serving.
+    """
+
+    def __init__(self, rails_url=None, rails_error=None, delay=0.001):
+        self.rails_url = rails_url
+        self.rails_error = rails_error
+        self.delay = delay
+        self.requests = []
+
+    def open(self, request, timeout=None):
+        url = request.full_url
+        self.requests.append(url)
+        if self.delay:
+            time.sleep(self.delay)
+        if self.rails_url and url.startswith(self.rails_url):
+            if self.rails_error is not None:
+                raise self.rails_error
+            return FakeResponse(200, {pb.BACKEND_HEADER: "canvas"},
+                                OK_BODY.encode())
+        edge = FakeEdge.last
+        if edge is None or not edge.stamp:
+            return FakeResponse(200, {}, OK_BODY.encode())
+        return FakeResponse(200, {pb.BACKEND_HEADER: edge.backend},
+                            OK_BODY.encode())
+
+
+class CompareVerdicts(unittest.TestCase):
+    """What a tier's own answers say about the tier."""
+
+    def _tier(self, **overrides):
+        tier = {"expected_backend": "canvas", "sent": 10, "correct": 10,
+                "wrong_backend": 0, "backend_counts": {"canvas": 10}}
+        tier.update(overrides)
+        return tier
+
+    def test_a_matching_tier_is_usable(self):
+        verdict = pb.tier_verdict(self._tier())
+        self.assertEqual(verdict["status"], "ok")
+        self.assertEqual(verdict["failures"], [])
+
+    def test_a_wrong_backend_answer_fails_the_tier(self):
+        verdict = pb.tier_verdict(self._tier(
+            correct=0, wrong_backend=10, backend_counts={"rust": 10}))
+        self.assertEqual(verdict["status"], "failed")
+        self.assertTrue(any("wrong backend" in reason
+                            for reason in verdict["failures"]))
+
+    def test_a_missing_backend_is_unavailable_and_never_a_pass(self):
+        verdict = pb.tier_verdict(self._tier(
+            correct=0, wrong_backend=10, backend_counts={"none": 10}))
+        self.assertEqual(verdict["status"], "unavailable")
+        self.assertNotEqual(verdict["status"], "ok")
+        self.assertTrue(any("attributed" in reason
+                            for reason in verdict["failures"]))
+
+    def test_a_tier_with_no_request_is_unavailable(self):
+        verdict = pb.tier_verdict(self._tier(sent=0, correct=0,
+                                             backend_counts={}))
+        self.assertEqual(verdict["status"], "unavailable")
+
+    def test_an_incorrect_answer_fails_the_tier(self):
+        verdict = pb.tier_verdict(self._tier(correct=8))
+        self.assertEqual(verdict["status"], "failed")
+
+
+class CompareDelta(unittest.TestCase):
+    """The difference between two tiers, and the absence of one."""
+
+    def _tier(self, **overrides):
+        tier = {"p50_ms": 10.0, "p95_ms": 20.0, "p99_ms": 30.0,
+                "max_ms": 40.0, "correct_rps_mean": 100.0,
+                "correct_rps_min": 90.0, "correct_rps_max": 110.0,
+                "server_cpu_s_total": 2.0, "cpu_s_per_1k_correct": 20.0,
+                "server_peak_rss_mb": 50.0}
+        tier.update(overrides)
+        return tier
+
+    def test_a_matching_pair_produces_a_delta(self):
+        delta = pb.compare_delta(self._tier(), self._tier(p95_ms=10.0))
+        self.assertEqual(delta["definition"], "rust - canvas")
+        self.assertEqual(delta["metrics"]["p95_ms"]["delta"], -10.0)
+        self.assertEqual(delta["metrics"]["p95_ms"]["percent"], -50.0)
+        self.assertTrue(delta["metrics"]["p95_ms"]["lower_is_better"])
+        self.assertFalse(delta["metrics"]["correct_rps_mean"]["lower_is_better"])
+
+    def test_a_metric_one_side_could_not_measure_has_no_delta(self):
+        delta = pb.compare_delta(self._tier(), self._tier(server_cpu_s_total=None))
+        entry = delta["metrics"]["server_cpu_s_total"]
+        self.assertIsNone(entry["delta"])
+        self.assertIsNone(entry["percent"])
+        self.assertIn("rust", entry["reason"])
+
+
+class CompareFootprint(unittest.TestCase):
+    """The footprint of the whole edge with both stacks up."""
+
+    def test_the_sampler_sums_the_processes_it_read(self):
+        readings = {10: (1.0, 8 * 2 ** 20), 11: (2.0, 16 * 2 ** 20)}
+        sampler = pb.ProcessSetSampler([10, 11],
+                                       reader=lambda pid: readings[pid])
+        sampler.start()
+        readings[10] = (1.5, 8 * 2 ** 20)
+        readings[11] = (2.25, 16 * 2 ** 20)
+        sample = sampler.stop()
+        self.assertTrue(sample["available"])
+        self.assertEqual(sample["cpu_s_total"], 0.75)
+        self.assertEqual(sample["peak_rss_mb_total"], 24.0)
+        self.assertEqual(len(sample["processes"]), 2)
+
+    def test_the_combined_row_sums_the_sampled_processes(self):
+        sample = {"available": True, "pids": [10, 11],
+                  "cpu_s_total": 3.0, "peak_rss_mb_total": 70.0,
+                  "processes": {"10": {"available": True, "cpu_s": 1.0,
+                                       "peak_rss_mb": 20.0},
+                                "11": {"available": True, "cpu_s": 2.0,
+                                       "peak_rss_mb": 50.0}}}
+        components = {"nginx_master": {"measured": True, "pids": [10]},
+                      "rails": {"measured": True, "pids": [11]}}
+        footprint = pb.combined_footprint(sample, "rust-tier", 150, components)
+        self.assertEqual(footprint["label"], "combined_edge_rails_rust")
+        self.assertEqual(footprint["window"], "rust-tier")
+        self.assertTrue(footprint["available"])
+        self.assertEqual(footprint["cpu_s_total"], 3.0)
+        self.assertEqual(footprint["peak_rss_mb_total"], 70.0)
+        self.assertEqual(footprint["cpu_s_per_1k_correct"], 20.0)
+
+    def test_a_stack_part_that_is_not_here_leaves_the_total_unavailable(self):
+        sample = {"available": True, "pids": [10], "cpu_s_total": 1.0,
+                  "peak_rss_mb_total": 20.0, "processes": {}}
+        components = {"nginx_master": {"measured": True, "pids": [10]},
+                      "rails": {"measured": False, "pids": [],
+                                "reason": "the Rails instance is not a process "
+                                          "on this host"}}
+        footprint = pb.combined_footprint(sample, "rust-tier", 100, components)
+        self.assertFalse(footprint["available"])
+        self.assertIsNone(footprint["cpu_s_total"])
+        self.assertIsNone(footprint["peak_rss_mb_total"])
+        self.assertIsNone(footprint["cpu_s_per_1k_correct"])
+        self.assertIn("rails", footprint["reason"])
+
+    def test_a_process_that_could_not_be_read_leaves_the_total_unavailable(self):
+        def reader(pid):
+            if pid == 11:
+                raise OSError("no such process")
+            return (1.0, 4 * 2 ** 20)
+        sampler = pb.ProcessSetSampler([10, 11], reader=reader)
+        sampler.start()
+        sample = sampler.stop()
+        self.assertFalse(sample["available"])
+        self.assertIsNone(sample["cpu_s_total"])
+        self.assertIsNone(sample["peak_rss_mb_total"])
+        footprint = pb.combined_footprint(sample, "rust-tier", 100, {})
+        self.assertFalse(footprint["available"])
+        self.assertIsNone(footprint["cpu_s_per_1k_correct"])
+        self.assertIn("reason", footprint)
+
+
+class CompareEdgeRendering(unittest.TestCase):
+    """The driver renders the shipped configuration, or refuses to run."""
+
+    def _replacements(self):
+        return pb.edge_replacements(Path("/tmp/star-edge-compare"), 18081,
+                                    "127.0.0.1:1", "127.0.0.1:2")
+
+    def test_every_substituted_literal_appears_exactly_once(self):
+        shipped = pb.SHIPPED_CONF.read_text(encoding="utf-8")
+        for literal in self._replacements():
+            self.assertEqual(shipped.count(literal), 1, literal)
+
+    def test_the_rendered_configuration_is_the_shipped_one(self):
+        shipped = pb.SHIPPED_CONF.read_text(encoding="utf-8")
+        replacements = self._replacements()
+        rendered = pb.render_edge_conf(shipped, replacements)
+        self.assertNotEqual(rendered, shipped)
+        for literal, value in replacements.items():
+            self.assertNotIn(literal, rendered)
+            self.assertIn(value, rendered)
+
+    def test_a_drifted_configuration_refuses_to_render(self):
+        # A literal that appears twice would be substituted twice, and one
+        # that is gone means the shipped file changed: either way the
+        # driver refuses rather than rendering something else.
+        with self.assertRaises(pb.CompareRefusal):
+            pb.render_edge_conf("listen 8081;\nlisten 8081;\n",
+                                {"listen 8081;": "listen 1;"})
+        with self.assertRaises(pb.CompareRefusal):
+            pb.render_edge_conf("listen 8081;\n",
+                                {"not in the file at all;": "x"})
+
+    def test_the_rails_tier_enables_nothing_and_the_rust_tier_one_pair(self):
+        canvas = pb.tier_allowlist("canvas")
+        rust = pb.tier_allowlist("rust")
+        self.assertEqual(pb.active_map_entries(canvas), [])
+        self.assertEqual(pb.active_map_entries(rust), [pb.ENABLED_PAIR])
+        self.assertEqual(pb.ENABLED_PAIR,
+                         '"~^GET /api/v1/courses$" star_edge_rust;')
+
+
+class CompareDriver(unittest.TestCase):
+    """The driver end to end, against a scripted edge and opener."""
+
+    RAILS_URL = "http://rails-secret-host.example:8100"
+    RUST_URL = "http://127.0.0.1:8099"
+    TOKEN = "tok-COMPARE-secret-987"
+
+    def _run(self, opener, out_dir, argv=None):
+        arguments = argv or [
+            "compare", "--rails-upstream", self.RAILS_URL,
+            "--rust-upstream", self.RUST_URL, "--token", self.TOKEN,
+            "--out-dir", str(out_dir), "--concurrency", "1", "--warmup", "1",
+            "--duration", "0.2", "--repeats", "1", "--timeout", "1",
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with mock.patch.object(pb, "Edge", FakeEdge):
+                code = pb.main(arguments, opener=opener)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def _published(self, out_dir):
+        published = ""
+        for path in sorted(Path(out_dir).iterdir()):
+            published += path.read_text(encoding="utf-8")
+        return published
+
+    def test_a_matching_pair_of_tiers_produces_a_delta(self):
+        opener = RoutingOpener(rails_url=self.RAILS_URL)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, _ = self._run(opener, out_dir)
+            self.assertEqual(code, 0)
+            payload = json.loads((out_dir / "compare.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(payload["verdict"], "complete")
+            self.assertEqual(payload["delta"]["status"], "complete")
+            self.assertIn("p95_ms", payload["delta"]["metrics"])
+            self.assertIsNotNone(payload["delta"]["metrics"]["p95_ms"]["delta"])
+            # both tiers were measured against the same edge
+            tiers = payload["tiers"]
+            self.assertEqual(tiers["canvas"]["status"], "ok")
+            self.assertEqual(tiers["rust"]["status"], "ok")
+            self.assertEqual(tiers["canvas"]["url"], tiers["rust"]["url"])
+
+    def test_the_raw_jsonl_and_the_csv_are_published(self):
+        opener = RoutingOpener(rails_url=self.RAILS_URL)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            self._run(opener, out_dir)
+            raw = sorted(path.name for path in out_dir.glob("*.jsonl"))
+            self.assertEqual(raw, ["compare__canvas__r1.jsonl",
+                                   "compare__rust__r1.jsonl"])
+            rows = (out_dir / "summary.csv").read_text(
+                encoding="utf-8").splitlines()
+            labels = [row.split(",")[0] for row in rows[1:]]
+            self.assertIn("compare__canvas", labels)
+            self.assertIn("compare__rust", labels)
+            self.assertIn("combined_edge_rails_rust", labels)
+
+    def test_nothing_discloses_the_rails_endpoint_or_the_token(self):
+        opener = RoutingOpener(rails_url=self.RAILS_URL)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, stdout, stderr = self._run(opener, out_dir)
+            self.assertEqual(code, 0)
+            published = stdout + stderr + self._published(out_dir)
+            for secret in (self.RAILS_URL, "rails-secret-host",
+                           self.TOKEN, "tok-COMPARE"):
+                self.assertNotIn(secret, published)
+            self.assertIn(pb.REDACTED, published)
+
+    def test_a_tier_the_edge_does_not_serve_is_unavailable_not_a_pass(self):
+        # The edge never switches to the Rust backend, so the Rust tier
+        # cannot be run and the comparison is not made.
+        opener = RoutingOpener(rails_url=self.RAILS_URL)
+
+        class NeverSwitches(FakeEdge):
+            def reload(self):
+                self.reloads += 1
+                self.backend = "canvas"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            arguments = [
+                "compare", "--rails-upstream", self.RAILS_URL,
+                "--rust-upstream", self.RUST_URL, "--token", self.TOKEN,
+                "--out-dir", str(out_dir), "--concurrency", "1",
+                "--warmup", "1", "--duration", "0.2", "--repeats", "1",
+                "--timeout", "0.2",
+            ]
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with mock.patch.object(pb, "Edge", NeverSwitches):
+                    code = pb.main(arguments, opener=opener)
+            self.assertEqual(code, 5)
+            payload = json.loads((out_dir / "compare.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(payload["verdict"], "incomplete")
+            self.assertEqual(payload["tiers"]["rust"]["status"], "unavailable")
+            self.assertEqual(payload["delta"]["status"], "unavailable")
+            self.assertEqual(payload["delta"]["metrics"], {})
+
+    def test_an_unreachable_rails_instance_leaves_the_rails_tier_unavailable(self):
+        opener = RoutingOpener(rails_url=self.RAILS_URL,
+                               rails_error=ConnectionRefusedError("no route"))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, _ = self._run(opener, out_dir)
+            self.assertEqual(code, 5)
+            payload = json.loads((out_dir / "compare.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(payload["tiers"]["canvas"]["status"], "unavailable")
+            self.assertEqual(payload["tiers"]["rust"]["status"], "ok")
+            self.assertEqual(payload["verdict"], "incomplete")
+
+    def test_a_missing_token_is_refused_before_anything_is_started(self):
+        opener = RoutingOpener(rails_url=self.RAILS_URL)
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr = self._run(opener, Path(tmp), argv=[
+                "compare", "--rails-upstream", self.RAILS_URL,
+                "--rust-upstream", self.RUST_URL, "--token", "",
+                "--out-dir", str(Path(tmp)), "--concurrency", "1",
+                "--warmup", "1", "--duration", "0.1", "--repeats", "1",
+            ])
+            self.assertEqual(code, 4)
+            self.assertIn("token", stderr)
+            self.assertEqual(opener.requests, [])
+
+    def test_an_https_rails_instance_is_unavailable_not_refused(self):
+        # The shipped edge proxies plain HTTP upstreams, so an https
+        # Rails instance cannot be an upstream of it. The tier is
+        # unavailable; the run itself is not refused.
+        opener = RoutingOpener(rails_url=self.RAILS_URL)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, _ = self._run(opener, out_dir, argv=[
+                "compare", "--rails-upstream", "https://rails.example:8443",
+                "--rust-upstream", self.RUST_URL, "--token", self.TOKEN,
+                "--out-dir", str(out_dir), "--concurrency", "1",
+                "--warmup", "1", "--duration", "0.2", "--repeats", "1",
+                "--timeout", "1",
+            ])
+            self.assertEqual(code, 5)
+            payload = json.loads((out_dir / "compare.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(payload["tiers"]["canvas"]["status"], "unavailable")
+            self.assertIn("plain http", payload["rails_upstream_reason"])
 
 
 if __name__ == "__main__":

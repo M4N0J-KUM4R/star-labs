@@ -181,6 +181,147 @@ the arithmetic. CPU-seconds per 1,000 correct responses come from
 PostgreSQL load from `pg_stat_database` deltas, recorded as
 `available: false` with the reason when the database is not reachable.
 
+The PostgreSQL load is published **per repeat**, not only as a boolean:
+the summary's `pg` list holds one sample per repeat in repeat order, and
+`summary.csv` carries the detail columns
+(`pg_numbackends_max`, `pg_xact_commit_per_s`, `pg_xact_rollback_per_s`,
+`pg_tup_returned_per_s`). A load number that could not be measured is an
+empty cell in the table and `null` in the summary, with the reason in
+`pg_reason` — never a zero, which would read as "measured, and it was
+nothing".
+
+### The compare lane: two tiers through one edge
+
+`perf_bench.py compare` measures the **Rails tier** and the **Rust tier**
+of the same listing through the **same** front edge, so the only
+difference between the two numbers is the backend that answered.
+
+* **One edge, one port, two tiers.** The driver renders the shipped
+  `infra/star-edge/nginx.conf` with this run's addresses and starts it.
+  It does not drive a deployed edge: the tiers differ by the allowlist
+  file alone, and the allowlist is a file the run owns — flipping a tier
+  in a deployed edge would change the posture of a live site to make a
+  measurement.
+* **The drift rule.** Every environment-specific directive the driver
+  substitutes carries a value that appears **exactly once** in the
+  shipped file, and the driver asserts that before substituting. A
+  drifted configuration refuses the run: a driver that silently rendered
+  something other than what staging runs would prove nothing. This is
+  the same rule `star_edge_check.py` applies to the same file.
+* **The two tiers.** `canvas` is the shipped `enabled.map` exactly as it
+  ships — nothing enabled, so the listing goes to Rails. `rust` is the
+  same file with exactly one enabled pair,
+  `"~^GET /api/v1/courses$" star_edge_rust;`, so the listing goes to
+  star-http. The edge is reloaded between the tiers and the driver waits
+  until the edge answers with that tier's backend before it times
+  anything, because nginx reloads asynchronously.
+* **Identical everything else.** Same request mix, same concurrency,
+  warm-up, duration and repeats, same token, same data snapshot, same
+  edge URL.
+* **Attribution is required.** Every answer of a tier has to carry
+  `x-star-edge-backend` naming that tier's backend. A tier whose answers
+  cannot be attributed is **unavailable**, never a pass; a tier whose
+  answers carry the other backend is **failed**. The correctness filter
+  is the existing `classify()`, so there is one notion of correctness.
+* **A comparison needs both tiers.** The delta is published only when
+  both tiers are usable; one usable tier is published as an incomplete
+  comparison, never as a comparison.
+
+```sh
+cd migration
+python3 tools/parity/perf_bench.py compare \
+  --rails-upstream "$RAILS_BASE_URL" \
+  --rust-upstream "http://127.0.0.1:8099" \
+  --token "$STAR_REPLAY_TOKEN" \
+  --out-dir perf/compare \
+  --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
+  --rails-pid "$RAILS_PID" --rust-pid "$RUST_PID" \
+  --database-url "$DATABASE_URL" \
+  --nginx /usr/sbin/nginx
+```
+
+Artifacts: `compare.json` (both tiers, the delta, the combined footprint,
+the verdict), `compare__canvas.json` and `compare__rust.json` (the per-tier
+summaries), `compare__<tier>__r<n>.jsonl` (the raw per-request rows) and
+`summary.csv` (the evidence table: one row per tier plus the combined
+row).
+
+**The combined footprint** is the footprint of the whole edge with **both
+stacks up** — Rails and star-http and nginx simultaneously — published as
+its own row, labelled `combined_edge_rails_rust`, over the Rust tier's
+window: the sum of the CPU-seconds and of the peak RSS over the nginx
+master, its workers, the Rails process and the star-http process. A part
+of the stack that is not a process on this host (a Rails instance on
+another machine) cannot be in that total: the row then reports
+`available: false` with the reason and the per-part `components`
+breakdown, rather than summing the parts that happen to be local. A
+partial sum would read as the footprint of the whole stack, and it is not.
+
+**The Rails endpoint is redacted** the way the staging-safe lane redacts
+its target, and the bearer token is never published: the payload is
+scrubbed of both and then checked for both before it is written, and a
+payload that still carries one is not written at all. The candidate's own
+address and the edge's loopback URL are published — they are the identity
+of what was measured.
+
+**The shipped edge proxies plain HTTP upstreams**, so the Rails instance
+has to be reachable over plain HTTP from the host that runs the driver;
+an `https` instance has to be reached through TLS termination in front of
+the edge. The driver reports the Rails tier unavailable with that reason
+instead of measuring the edge's own error.
+
+The lane's tests (`test_perf_bench.py`, `CompareDriver`, `CompareVerdicts`,
+`CompareFootprint`, `CompareEdgeRendering`) drive a scripted edge and a
+scripted opener, so they make no request, start no nginx and touch no
+database.
+
+### The staging-safe lane
+
+`perf_bench.py staging-safe` measures a protected staging endpoint
+without disclosing it. The endpoint and the credential come from the
+environment (`STAR_PERF_TARGET_URL`, `STAR_PERF_TOKEN`), never from the
+command line, so neither sits in the process table nor in the command the
+summary records. The owner approves exactly one hostname in
+`STAR_PERF_APPROVED_HOST`, and the target has to name that hostname
+exactly — a loopback target is no exception and needs the owner's
+explicit approval too. Every check runs offline, before a request is
+sent. A redirect is refused, never followed; a known production host is
+refused outright; a non-loopback target has to be HTTPS.
+
+Nothing about the endpoint is published: the summary records
+`"[redacted]"` instead of the URL, the per-request JSONL records only the
+known backend labels (`rust`, `canvas`) and maps every other response
+value to `unrecognized`, and every published string is scrubbed of the
+protected values. The lane contacts **no database**: the PostgreSQL load
+numbers are reported unavailable rather than sampled, because a database
+URL would be an arbitrary address this lane has no approval for.
+
+The lane is refused (exit 3) when any measured request was not correct
+or was served by the wrong backend — `--expected-backend` is required and
+must be one of the allowed labels, because without it a wrong-backend
+answer cannot be told apart from a correct one. Exit 4 means the inputs
+were refused. CPU and RSS stay unavailable unless the harness owns the
+measured process; they are never invented.
+
+```sh
+cd migration
+STAR_PERF_TARGET_URL="$STAGING_BASE_URL" STAR_PERF_TOKEN="$STAGING_TOKEN" \
+STAR_PERF_APPROVED_HOST="$STAGING_HOST" \
+  python3 tools/parity/perf_bench.py staging-safe \
+  --expected-backend rust --label staging_rust --out-dir perf \
+  --concurrency 6 --warmup 40 --duration 8 --repeats 2
+```
+
+**Both targets must pass the strict equivalence gate first**
+(`equivalence_check.py --strict-release`). What this benchmark proves is
+correctness of shape and backend attribution, not parity with the
+recorded Canvas corpus: a measured response is counted only when it is a
+200 with the listing's shape and the intended backend's header. Parity is
+the gate's verdict, not this lane's.
+
+The lane's own tests (`test_perf_bench.py`, `StagingSafeMode`) drive a
+scripted opener, so they make no request and touch no network.
+
 Both tools are stdlib-only and carry their own regression tests
 (`test_equivalence_check.py`, `test_perf_bench.py`) and a stub-upstream
 self-test (`perf_bench.py self-test`) that prove the gate can turn red
@@ -189,3 +330,25 @@ and the benchmark refuses to count incorrect responses. CI:
 source-derived — recorded once from a running Canvas — and a live Rails
 comparison remains unverified until a staging URL exists; the summary
 says so rather than leaving the gap silent.
+
+### The CI comparison job
+
+`.github/workflows/performance-evidence.yml` has a `compare` job that
+builds the candidate, installs nginx, seeds the replay database and runs
+`perf_bench.py compare` against the **same** edge for both tiers. It
+archives the raw per-request JSONL, the per-tier summaries, `summary.csv`
+and the comparison summary with the deltas.
+
+The job is honest about what it measured. Exit 3 (a tier failed its
+checks) and exit 4 (the driver refused its inputs) fail the job. Exit 5
+— a tier was unavailable, usually because no Rails instance is reachable
+from the runner — leaves the job green and the job summary says
+**no comparison is published**: one usable tier is not a comparison, and a
+Rust-only number is never presented as one. The Rails instance comes from
+the protected environment's `RAILS_BASE_URL` secret; it has to be
+reachable over plain HTTP, because the shipped edge proxies plain HTTP
+upstreams.
+
+The protocol this job implements is written down in
+`docs/performance-comparison.md`, together with the metric list and the
+gaps that are still open.

@@ -29,6 +29,21 @@ name: Performance evidence
 #
 # Timings are Rust-only diagnostics, not comparative speed evidence. No
 # second branch or independently built binary is used for comparison.
+#
+# 3. The comparison: `perf_bench.py compare` measures the same listing
+#    twice through the SAME front edge -- once with the shipped
+#    allowlist (the listing goes to Rails) and once with the pilot pair
+#    enabled (the listing goes to star-http). One nginx process, one
+#    listening port, the identical request mix at the identical budget
+#    against the identical edge URL. A tier whose answers cannot be
+#    attributed to its backend is unavailable or failed, never a pass,
+#    and a comparison needs both tiers: one usable tier is published as
+#    an incomplete comparison, never as a comparison. The Rails
+#    instance the owner approves has to be reachable over plain HTTP
+#    from the runner, because the shipped edge proxies plain HTTP
+#    upstreams; without one the Rails tier is reported unavailable and
+#    the job says so instead of publishing a Rust-only number as a
+#    comparison.
 
 on:
   push:
@@ -40,6 +55,8 @@ on:
       - 'migration/tools/parity/test_equivalence_check.py'
       - 'migration/tools/parity/seed_replay_db.py'
       - 'migration/tools/parity/test_seed_replay_db.py'
+      - 'infra/star-edge/nginx.conf'
+      - 'infra/star-edge/enabled.map'
       - '.github/workflows/performance-evidence.yml'
   pull_request:
     paths:
@@ -49,6 +66,8 @@ on:
       - 'migration/tools/parity/test_equivalence_check.py'
       - 'migration/tools/parity/seed_replay_db.py'
       - 'migration/tools/parity/test_seed_replay_db.py'
+      - 'infra/star-edge/nginx.conf'
+      - 'infra/star-edge/enabled.map'
       - '.github/workflows/performance-evidence.yml'
   workflow_dispatch:
     inputs:
@@ -207,6 +226,158 @@ jobs:
           path: |
             migration/perf/
           if-no-files-found: error
+
+
+  compare:
+    # The two tiers of the same listing through the same front edge.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Gate the measurement core
+        # the benchmark's own regression tests: correct-only counting,
+        # percentile math, backend attribution, error bucketing, the two
+        # compare tiers and the redaction rules
+        run: python3 -m unittest discover -s tools/parity -p 'test_perf_bench.py'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the migration binary
+        run: cargo build --locked --release --bin star-http
+
+      - name: Install nginx
+        # the shipped front edge, run by the real nginx binary
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx-light
+
+      - name: Start the port and seed the replay database
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+          STAR_REPLAY_SEED_DISPOSABLE: "1"
+        run: |
+          ./target/release/star-http &
+          echo "$!" > /tmp/star-http.pid
+          for _ in $(seq 1 180); do
+            if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          python3 -m pip install --quiet "psycopg[binary]"
+          # The same read-only profile the diagnostic lane uses: the
+          # listing has to have the courses the token may read, or the
+          # tiers would measure an empty list.
+          python3 tools/parity/seed_replay_db.py --profile root-account-sis
+
+      - name: Compare the Rails tier and the Rust tier through the edge
+        # The driver renders the shipped `infra/star-edge/nginx.conf`
+        # with this run's addresses and starts it, then measures the
+        # same listing twice through it: once with the shipped
+        # allowlist (Rails answers) and once with the pilot pair enabled
+        # (star-http answers). The identical mix at the identical budget
+        # against the identical edge URL, and the edge is reloaded
+        # between the tiers.
+        #
+        # The Rails instance comes from the protected environment when it
+        # has one. The shipped edge proxies plain HTTP upstreams, so an
+        # https Rails instance cannot be an upstream of it and the Rails
+        # tier is reported unavailable with that reason; the job then
+        # says so and publishes no comparison.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
+        run: |
+          mkdir -p perf/compare
+          set +e
+          python3 tools/parity/perf_bench.py compare \
+            --rails-upstream "$RAILS_BASE_URL" \
+            --rust-upstream "http://127.0.0.1:$STAR_PORT" \
+            --token "$STAR_REPLAY_TOKEN" \
+            --out-dir perf/compare \
+            --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
+            --rust-pid "$(cat /tmp/star-http.pid)" \
+            --database-url "$DATABASE_URL" \
+            --nginx /usr/sbin/nginx \
+            --note "Two tiers of the same listing through the shipped edge" \
+            > perf/compare/console.log 2>&1
+          status=$?
+          set -e
+          cat perf/compare/console.log
+          echo "compare exit_code=$status" >> "$GITHUB_STEP_SUMMARY"
+          # 3 is a tier that failed its checks and 4 is a refused input:
+          # both are defects and fail the job. 5 is an unavailable tier
+          # (no reachable Rails instance, or an edge that did not
+          # attribute its answers): the job reports it and stays green,
+          # because nothing was proved wrong.
+          if [ "$status" -eq 3 ] || [ "$status" -eq 4 ]; then
+            echo "the comparison failed or refused its inputs (exit $status)" >&2
+            exit "$status"
+          fi
+
+      - name: Report the comparison honestly
+        if: always()
+        run: |
+          if [ ! -f perf/compare/compare.json ]; then
+            echo "- The comparison published no verdict: the driver did not get far enough to write one." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "### Rails vs Rust through the shipped edge"
+            echo ""
+            echo "- verdict: $(jq -r '.verdict' perf/compare/compare.json)"
+            echo "- Rails tier: $(jq -r '.tiers.canvas.status // "unavailable"' perf/compare/compare.json)"
+            echo "- Rust tier: $(jq -r '.tiers.rust.status // "unavailable"' perf/compare/compare.json)"
+            echo "- p95 ms: canvas $(jq -r '.delta.metrics.p95_ms.canvas // "unavailable"' perf/compare/compare.json), rust $(jq -r '.delta.metrics.p95_ms.rust // "unavailable"' perf/compare/compare.json)"
+            echo "- p99 ms: canvas $(jq -r '.delta.metrics.p99_ms.canvas // "unavailable"' perf/compare/compare.json), rust $(jq -r '.delta.metrics.p99_ms.rust // "unavailable"' perf/compare/compare.json)"
+            echo "- correct req/s: canvas $(jq -r '.delta.metrics.correct_rps_mean.canvas // "unavailable"' perf/compare/compare.json), rust $(jq -r '.delta.metrics.correct_rps_mean.rust // "unavailable"' perf/compare/compare.json)"
+            echo "- CPU-s per 1,000 correct: canvas $(jq -r '.delta.metrics.cpu_s_per_1k_correct.canvas // "unavailable"' perf/compare/compare.json), rust $(jq -r '.delta.metrics.cpu_s_per_1k_correct.rust // "unavailable"' perf/compare/compare.json)"
+            echo "- peak RSS MB: canvas $(jq -r '.delta.metrics.server_peak_rss_mb.canvas // "unavailable"' perf/compare/compare.json), rust $(jq -r '.delta.metrics.server_peak_rss_mb.rust // "unavailable"' perf/compare/compare.json)"
+            echo "- combined footprint: $(jq -r '.combined.available' perf/compare/compare.json) ($(jq -r '.combined.reason // "measured" | .[0:160]' perf/compare/compare.json))"
+            echo "- PostgreSQL load (Rust tier): $(jq -r '.tiers.rust.pg_available // false' perf/compare/compare.json)"
+            echo ""
+            if [ "$(jq -r '.verdict' perf/compare/compare.json)" != "complete" ]; then
+              echo "- **No comparison is published.** One tier is not usable, so the delta above is empty; a single tier is not a comparison."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop the port
+        if: always()
+        run: |
+          [ -f /tmp/star-http.pid ] && kill "$(cat /tmp/star-http.pid)" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          # the raw per-request JSONL of both tiers, the per-tier
+          # summaries, the comparison summary with the deltas, and the
+          # evidence table. The archive is absent only when the driver
+          # refused its inputs, which fails the job above.
+          name: performance-compare
+          path: |
+            migration/perf/compare/
+          if-no-files-found: warn
 
 
   strict-release:

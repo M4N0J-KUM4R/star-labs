@@ -32,6 +32,29 @@ staging URL, which the CI job records as unverified when absent.
 
 Subcommands:
     bench   run one configuration against a live URL and write raw + summary
+    compare
+            measure the Rails tier and the Rust tier of the same listing
+            through the SAME front edge: one nginx process, one listening
+            port, two allowlist tiers, the identical request mix at the
+            identical budget against the identical edge URL. The driver
+            renders and starts the shipped edge itself
+            (`infra/star-edge/nginx.conf`) with its own addresses, under
+            the same drift rule `star_edge_check.py` applies, so the two
+            tiers differ only in the allowlist the edge serves. Every
+            answer of a tier has to be attributed through
+            `x-star-edge-backend`: a tier that cannot be attributed is
+            unavailable or failed, never a pass. The Rails endpoint is
+            redacted and the bearer token is never published.
+    staging-safe
+            run the same measurement against a protected staging endpoint
+            without disclosing it. The target and the credential come from
+            the environment, the target has to name the one hostname the
+            owner approved (`STAR_PERF_APPROVED_HOST`), a redirect is
+            never followed, no database is contacted, and neither the
+            host/URL, the request text nor the bearer token reaches a log
+            line, an exception, the JSONL, the recorded commands or any
+            artifact. It fails when a measured request was not correct or
+            was served by the wrong backend.
     pg-load sample PostgreSQL's `pg_stat_database` deltas while a
             configuration runs (used by bench; kept a subcommand so its
             degradation is visible and testable)
@@ -45,6 +68,28 @@ Usage:
         --token "$STAR_REPLAY_TOKEN" --label rust_direct \\
         --out-dir perf --concurrency 6 --warmup 40 --duration 8 --repeats 2
 
+    # the staging-safe lane: the endpoint and the credential are the
+    # protected environment's, never this command line
+    STAR_PERF_TARGET_URL=... STAR_PERF_TOKEN=... \\
+    STAR_PERF_APPROVED_HOST=... \\
+        perf_bench.py staging-safe --expected-backend rust \\
+        --label staging_rust --out-dir perf
+
+    # the two tiers of the same listing through one front edge: the
+    # driver renders and starts the shipped edge with its own addresses
+    perf_bench.py compare --rails-upstream http://127.0.0.1:8100 \
+        --rust-upstream http://127.0.0.1:8099 \
+        --token "$STAR_REPLAY_TOKEN" --out-dir perf \
+        --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
+        --nginx /usr/sbin/nginx
+
+Exit codes: 0 the measurement is usable; 3 the measurement is refused
+(a measured request was not correct, or was served by the wrong backend,
+or a compare tier failed its checks); 4 the run refused its inputs (a
+missing or unacceptable target, a stale configuration, an upstream the
+shipped edge cannot proxy); 5 the measurement is unavailable (a compare
+tier could not be run, so nothing was compared).
+
 Stdlib only. No timestamps inside the numbers (only in the run log), no
 absolute paths in the written summary.
 """
@@ -55,19 +100,69 @@ import argparse
 import json
 import math
 import os
+import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 BACKEND_HEADER = "x-star-edge-backend"
 
 # The listing the benchmark drives, and the shape a correct answer has.
 LISTING_PATH = "/api/v1/courses"
+
+# --------------------------------------------------------------------------- #
+# staging-safe mode
+# --------------------------------------------------------------------------- #
+# The staging-safe lane measures a protected staging endpoint and must not
+# disclose it. Three values can carry a secret out of a benchmark: the
+# endpoint (host/URL), the credential, and the database URL. In this mode
+# none of them reaches a log line, an exception, the raw JSONL, the
+# summary's recorded commands or any artifact:
+#
+# * the endpoint and the credential are read from the environment, so they
+#   never sit in the process table or in the recorded command;
+# * the summary records a placeholder instead of the URL, and the JSONL
+#   records a safe label instead of the served backend's raw value;
+# * every published string is finally scrubbed of the protected values and
+#   of anything URL-shaped.
+#
+# The same policy as `equivalence_check.py`'s strict gate: a redirect is
+# refused rather than followed, and a known production host is refused
+# outright. The rules are repeated here rather than imported so this tool
+# stays standalone.
+
+STAR_PERF_TARGET_URL_ENV = "STAR_PERF_TARGET_URL"
+STAR_PERF_TOKEN_ENV = "STAR_PERF_TOKEN"
+STAR_PERF_APPROVED_HOST_ENV = "STAR_PERF_APPROVED_HOST"
+
+REDACTED = "[redacted]"
+
+# A value that may be published: the run label. Anything else (a URL, a
+# space, a slash) is refused, so a response cannot smuggle text into an
+# artifact.
+SAFE_LABEL = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+
+# The only backend labels that may be published. A response's
+# `x-star-edge-backend` value is either one of these or it is
+# `unrecognized`: a header is a response-controlled value, and even one
+# that looks like a harmless label is not evidence.
+ALLOWED_BACKEND_LABELS = ("rust", "canvas")
+UNRECOGNIZED_BACKEND = "unrecognized"
+
+# The hosts Canvas' production runs on. Staging-safe evidence must never
+# come from production.
+PRODUCTION_HOSTS = ("instructure.com", "canvaslms.com")
+
+# A local port the harness owns may be measured over plain HTTP; anything
+# else carries a bearer token and has to be HTTPS.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
 def free_port() -> int:
@@ -211,7 +306,8 @@ class Bench:
     def __init__(self, url: str, token: str, expected_backend: str | None,
                  concurrency: int, warmup: int, duration: float,
                  timeout: float, server_pid: int | None,
-                 database_url: str | None):
+                 database_url: str | None,
+                 opener=None, safe: bool = False):
         self.url = url.rstrip("/")
         self.token = token
         self.expected_backend = expected_backend
@@ -221,6 +317,13 @@ class Bench:
         self.timeout = timeout
         self.server_pid = server_pid
         self.database_url = database_url
+        # The opener the requests go through. `None` is the diagnostic
+        # path's own `urlopen`; the staging-safe lane passes an opener
+        # that refuses redirects.
+        self.opener = opener
+        # Staging-safe: the endpoint, the served backend's raw value and
+        # the request text never reach an artifact.
+        self.safe = safe
 
     def fetch_once(self) -> tuple[int, dict, str, float]:
         request = urllib.request.Request(
@@ -228,9 +331,11 @@ class Bench:
             headers={"Authorization": "Bearer %s" % self.token},
             method="GET",
         )
+        send = (self.opener.open if self.opener is not None
+                else urllib.request.urlopen)
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with send(request, timeout=self.timeout) as response:
                 return (response.status, {k.lower(): v for k, v in response.headers.items()},
                         response.read().decode("utf-8", "replace"),
                         (time.monotonic() - started) * 1000.0)
@@ -240,12 +345,37 @@ class Bench:
                     body, (time.monotonic() - started) * 1000.0)
 
     def warm_up(self) -> int:
+        """How many warm-up requests answered 200 (the diagnostic path)."""
         ok = 0
         for _ in range(self.warmup):
             status, _, _, _ = self.fetch_once()
             if status == 200:
                 ok += 1
         return ok
+
+    def warm_up_counts(self) -> dict:
+        """What the warm-up requests answered, counted by kind.
+
+        The staging-safe lane needs to know whether the endpoint was
+        answering correctly before the timed repeats start; a wrong
+        backend during warm-up is a refusal, not a number.
+        """
+        counts = {"sent": 0, "ok": 0, "correct": 0, "wrong_backend": 0}
+        for _ in range(self.warmup):
+            try:
+                status, headers, body, _ = self.fetch_once()
+            except Exception:  # noqa: BLE001 - a failed warm-up is a count
+                counts["sent"] += 1
+                continue
+            counts["sent"] += 1
+            if status == 200:
+                counts["ok"] += 1
+            correct, kind = classify(status, headers, body, self.expected_backend)
+            if correct:
+                counts["correct"] += 1
+            elif kind and kind.startswith("wrong-backend"):
+                counts["wrong_backend"] += 1
+        return counts
 
     def one_repeat(self, label: str, repeat: int, out_dir: Path | None,
                    log) -> dict:
@@ -261,7 +391,14 @@ class Bench:
         stop_at = time.monotonic() + self.duration
 
         if self.server_pid is not None:
-            cpu_before, _ = read_process_stats(self.server_pid)
+            try:
+                cpu_before, _ = read_process_stats(self.server_pid)
+            except OSError:
+                if not self.safe:
+                    raise
+                cpu_before = None
+        else:
+            cpu_before = None
         client_cpu_before = sum(os.times()[:4])
         sampler = (PgLoadSampler(self.database_url)
                    if self.database_url else None)
@@ -282,12 +419,17 @@ class Bench:
                     status, latency = 0, (time.monotonic() - stop_at) * 1000.0
                     headers, body, correct, kind, error = {}, "", False, None, \
                         type(caught).__name__
+                served = headers.get(BACKEND_HEADER)
                 row = {
                     "lat_ms": round(latency, 3),
                     "status": status,
-                    "backend": headers.get(BACKEND_HEADER),
+                    # The served backend is a response-controlled value: in
+                    # staging-safe mode only a known label is published, and
+                    # every other value becomes `unrecognized`.
+                    "backend": safe_backend(served) if self.safe else served,
                     "correct": bool(correct),
-                    "error": kind or error,
+                    "error": (safe_error_kind(kind) if self.safe else kind)
+                    or error,
                 }
                 local_rows.append(row)
                 if correct:
@@ -322,9 +464,15 @@ class Bench:
         wall = time.monotonic() - wall_before
         client_cpu = sum(os.times()[:4]) - client_cpu_before
         server_cpu = server_rss = None
-        if self.server_pid is not None:
-            server_cpu, server_rss = read_process_stats(self.server_pid)
-            server_cpu -= cpu_before
+        if self.server_pid is not None and cpu_before is not None:
+            try:
+                server_cpu, server_rss = read_process_stats(self.server_pid)
+            except OSError:
+                if not self.safe:
+                    raise
+                server_cpu = server_rss = None
+            if server_cpu is not None:
+                server_cpu -= cpu_before
         pg = sampler.stop() if sampler else None
 
         if out_dir is not None:
@@ -338,7 +486,8 @@ class Bench:
         result = {
             "label": label,
             "repeat": repeat,
-            "url": self.url,
+            # The endpoint is not published in staging-safe mode.
+            "url": REDACTED if self.safe else self.url,
             "path": LISTING_PATH,
             "expected_backend": self.expected_backend,
             "concurrency": self.concurrency,
@@ -368,13 +517,32 @@ class Bench:
 
 
 def summarize(runs: list[dict]) -> dict:
-    """Aggregate repeats of one configuration."""
+    """Aggregate repeats of one configuration.
+
+    The per-repeat PostgreSQL samples are kept, not dropped: the load a
+    run put on the database is the one number that says whether the
+    answer was cheap or expensive to produce, and a summary that kept
+    only "was it available" could not show it. They are published per
+    repeat, in repeat order, so a reader can see the deltas and not
+    only their aggregate.
+
+    Availability is reported, never assumed. A run with no database URL
+    sampled nothing, and `pg_available` says so with a reason: the
+    absence of a sample is not a load of zero.
+    """
     latencies = [r["latency_ms_correct"] for r in runs]
     correct = sum(r["correct"] for r in runs)
     wall = sum(r["wall_s"] for r in runs)
     rps_values = [r["correct_rps"] for r in runs]
     server_cpu = [r["server_cpu_s"] for r in runs if r["server_cpu_s"] is not None]
     rss = [r["server_peak_rss_mb"] for r in runs if r["server_peak_rss_mb"] is not None]
+    pg_samples = [r.get("pg") for r in runs]
+    pg_available = bool(pg_samples) and all(
+        sample is not None and sample.get("available") for sample in pg_samples)
+    backend_counts: dict[str, int] = {}
+    for run in runs:
+        for key, count in (run.get("backend_counts") or {}).items():
+            backend_counts[key] = backend_counts.get(key, 0) + count
     summary = {
         "label": runs[0]["label"],
         "url": runs[0]["url"],
@@ -382,6 +550,10 @@ def summarize(runs: list[dict]) -> dict:
         "repeats": len(runs),
         "sent": sum(r["sent"] for r in runs),
         "correct": correct,
+        # Which backend answered, counted over the repeats. The compare
+        # driver judges a tier on this: an answer that cannot be
+        # attributed to a backend is not a measurement of anything.
+        "backend_counts": backend_counts,
         "wrong_backend": sum(r["wrong_backend"] for r in runs),
         "status_err": sum(r["status_err"] for r in runs),
         "parse_err": sum(r["parse_err"] for r in runs),
@@ -399,10 +571,808 @@ def summarize(runs: list[dict]) -> dict:
         "cpu_s_per_1k_correct": round(sum(server_cpu) / correct * 1000.0, 4)
         if server_cpu and correct else None,
         "server_peak_rss_mb": max(rss) if rss else None,
-        "pg_available": all(r["pg"]["available"] for r in runs if r["pg"]),
+        # The per-repeat PostgreSQL samples, in repeat order. A repeat
+        # that sampled nothing contributes `null`, never a zero.
+        "pg": pg_samples,
+        "pg_available": pg_available,
         "raw_files": ["%s__r%d.jsonl" % (r["label"], r["repeat"]) for r in runs],
     }
+    if not pg_available:
+        summary["pg_reason"] = pg_reason(pg_samples)
     return summary
+
+
+def pg_reason(pg_samples) -> str | None:
+    """Why the PostgreSQL load numbers are absent; None when they are there."""
+    if not pg_samples or all(sample is None for sample in pg_samples):
+        return "no database URL was supplied, so no load was sampled"
+    for sample in pg_samples:
+        if sample is not None and not sample.get("available"):
+            return sample.get("reason") or "the database was not reachable"
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# staging-safe mode: the helpers
+# --------------------------------------------------------------------------- #
+
+class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect handler that never follows a redirect.
+
+    `redirect_request` returning None makes urllib raise the redirect as an
+    HTTP error instead of replaying the request -- and the bearer token --
+    against the location the response named.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Never build the replay request, so the token is never replayed."""
+        return None
+
+
+def strict_opener():
+    """The opener the staging-safe lane uses: no redirect is ever followed."""
+    return urllib.request.build_opener(RefuseRedirect())
+
+
+def safe_backend(value):
+    """The served backend as it may be published.
+
+    Only the known backend labels survive. Every other value a response
+    puts in `x-star-edge-backend` -- however harmless it looks -- becomes
+    `unrecognized`, so no response-controlled text reaches an artifact.
+    """
+    if value is None:
+        return None
+    text = str(value)
+    return text if text in ALLOWED_BACKEND_LABELS else UNRECOGNIZED_BACKEND
+
+
+def safe_error_kind(kind):
+    """The error kind with the served backend reduced to a safe label."""
+    if kind is None:
+        return None
+    if kind.startswith("wrong-backend(") and kind.endswith(")"):
+        served = kind[len("wrong-backend("):-1]
+        return "wrong-backend(%s)" % (safe_backend(served) or "none")
+    return kind
+
+
+def scrub_text(text: str, secrets) -> str:
+    """Remove the protected values, and anything URL-shaped, from a string."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, REDACTED)
+    text = re.sub(r"(?i)\bbearer\s+\S+", "Bearer " + REDACTED, text)
+    text = re.sub(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s\"'<>]+", REDACTED + "-url",
+                  text)
+    return text
+
+
+def scrub_structure(value, secrets):
+    """The same scrubbing over a JSON-shaped structure."""
+    if isinstance(value, str):
+        return scrub_text(value, secrets)
+    if isinstance(value, dict):
+        return {key: scrub_structure(item, secrets)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrub_structure(item, secrets) for item in value]
+    return value
+
+
+class StagingSafeRefusal(Exception):
+    """A refusal whose message carries no value it is about."""
+
+
+def staging_safe_inputs(expected_backend):
+    """(target, token, approved host) from the environment, or refuse.
+
+    The endpoint and the credential are the protected environment's: they
+    are read from the environment rather than the command line, so neither
+    sits in the process table or in the command a summary records. The
+    owner approves exactly one hostname, and the target has to name that
+    hostname exactly -- a loopback target is no exception, it needs the
+    owner's explicit approval too. Every check below is offline and runs
+    before a single request is sent, and every refusal states what is
+    wrong without ever repeating the value.
+    """
+    target = (os.environ.get(STAR_PERF_TARGET_URL_ENV) or "").strip()
+    token = (os.environ.get(STAR_PERF_TOKEN_ENV) or "").strip()
+    approved = (os.environ.get(STAR_PERF_APPROVED_HOST_ENV) or "").strip()
+
+    if not approved:
+        raise StagingSafeRefusal(
+            "no owner-approved staging host was supplied in %s"
+            % STAR_PERF_APPROVED_HOST_ENV)
+    approved = approved.lower().rstrip(".")
+    if any(bad in approved for bad in ("://", "/", ":", "*", " ", "\t")):
+        raise StagingSafeRefusal(
+            "the owner-approved staging host must be one bare hostname")
+    if not expected_backend:
+        raise StagingSafeRefusal(
+            "--expected-backend is required: without it a wrong-backend "
+            "answer cannot be told apart from a correct one")
+    if expected_backend not in ALLOWED_BACKEND_LABELS:
+        raise StagingSafeRefusal(
+            "--expected-backend must be one of %s"
+            % ", ".join(ALLOWED_BACKEND_LABELS))
+    if not target:
+        raise StagingSafeRefusal(
+            "no staging target was supplied in %s" % STAR_PERF_TARGET_URL_ENV)
+    if not token:
+        raise StagingSafeRefusal(
+            "no staging credential was supplied in %s" % STAR_PERF_TOKEN_ENV)
+    if any(character.isspace() for character in token):
+        raise StagingSafeRefusal(
+            "the staging credential must be one bearer token without "
+            "whitespace")
+    try:
+        parts = urlsplit(target)
+    except ValueError:
+        raise StagingSafeRefusal("the staging target is not a URL")
+    if parts.scheme not in ("http", "https"):
+        raise StagingSafeRefusal(
+            "the staging target must be an http or https URL")
+    if parts.username or parts.password:
+        raise StagingSafeRefusal(
+            "the staging target must not carry credentials in the URL")
+    if parts.query or parts.fragment:
+        raise StagingSafeRefusal(
+            "the staging target must be a base URL without a query or a "
+            "fragment")
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:
+        raise StagingSafeRefusal("the staging target has no host")
+    if any(host == production or host.endswith("." + production)
+           for production in PRODUCTION_HOSTS):
+        raise StagingSafeRefusal(
+            "the staging target names a known production host; staging-safe "
+            "evidence must not come from production")
+    if host != approved:
+        raise StagingSafeRefusal(
+            "the staging target does not name the owner-approved host")
+    if parts.scheme != "https" and host not in LOOPBACK_HOSTS:
+        raise StagingSafeRefusal(
+            "the staging target must use HTTPS unless it is loopback")
+    return target, token, approved
+
+
+def staging_safe_failures(summary: dict) -> list[str]:
+    """Why the staging-safe evidence is refused; empty means usable."""
+    reasons = []
+    sent = summary.get("sent", 0)
+    correct = summary.get("correct", 0)
+    if not sent:
+        reasons.append("no request was measured")
+    elif correct != sent:
+        reasons.append("%d of %d measured requests were not correct"
+                       % (sent - correct, sent))
+    if summary.get("wrong_backend"):
+        reasons.append("%d measured requests were served by the wrong backend"
+                       % summary["wrong_backend"])
+    warm = summary.get("warmup") or {}
+    if warm.get("sent") and warm.get("correct") != warm.get("sent"):
+        reasons.append("%d of %d warm-up requests were not correct"
+                       % (warm["sent"] - warm["correct"], warm["sent"]))
+    return reasons
+
+
+# --------------------------------------------------------------------------- #
+# compare mode: two tiers of one listing through one front edge
+# --------------------------------------------------------------------------- #
+# The comparison the owner asked for: the same listing, measured through
+# the same front edge, once served by Rails and once served by star-http.
+#
+# The edge is the shipped `infra/star-edge/nginx.conf`, rendered with
+# this run's own addresses under the same drift rule `star_edge_check.py`
+# applies: every environment-specific directive carries a value that
+# appears exactly once in the shipped file, and the driver asserts that
+# before it substitutes anything. A drifted configuration refuses the
+# run, because a driver that silently rendered something other than what
+# staging runs would prove nothing.
+#
+# The driver renders and starts the edge itself rather than driving a
+# deployed one. The two tiers differ by the allowlist file alone, and
+# the allowlist is a file this run owns: flipping a tier in a deployed
+# edge would change the posture of a live site to make a measurement,
+# which no benchmark may do.
+#
+# Tier `canvas` is the shipped allowlist exactly as it ships, so the
+# edge's default upstream (Rails) answers the listing. Tier `rust` is
+# the same file with exactly one enabled pair, the pilot GET, so the
+# listing reaches star-http. Nothing else differs: one nginx process,
+# one listening port, the same upstreams, the identical request mix at
+# the identical budget against the identical edge URL, and the edge is
+# reloaded between the tiers.
+
+SHIP_DIR = Path(__file__).resolve().parents[3] / "infra" / "star-edge"
+SHIPPED_CONF = SHIP_DIR / "nginx.conf"
+SHIPPED_MAP = SHIP_DIR / "enabled.map"
+
+# The one pair the Rust tier enables. The method is part of the pair,
+# the path is the listing's, and the value names the shipped upstream
+# group -- not an address.
+ENABLED_PAIR = '"~^GET %s$" star_edge_rust;' % LISTING_PATH
+
+# The tiers, in the order they are measured, with the backend every
+# answer of the tier has to carry.
+COMPARE_TIERS = (("canvas", "canvas"), ("rust", "rust"))
+
+# The metrics a delta is computed for, and the way each one reads.
+DELTA_METRICS = (
+    ("p50_ms", True),
+    ("p95_ms", True),
+    ("p99_ms", True),
+    ("max_ms", True),
+    ("correct_rps_mean", False),
+    ("correct_rps_min", False),
+    ("correct_rps_max", False),
+    ("server_cpu_s_total", True),
+    ("cpu_s_per_1k_correct", True),
+    ("server_peak_rss_mb", True),
+)
+
+
+class CompareRefusal(Exception):
+    """A refusal whose message names no value it is about."""
+
+
+def active_map_entries(text: str) -> list[str]:
+    """The allowlist entries a map file actually enables.
+
+    A comment line is not an entry and a blank line is not an entry:
+    the shipped allowlist ships with the pilot pair present but
+    commented out, and the Rails tier is the tier in which nothing is
+    enabled.
+    """
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
+def render_edge_conf(shipped: str, replacements: dict[str, str]) -> str:
+    """The shipped configuration with this run's addresses substituted.
+
+    Every substituted literal must appear exactly once in the shipped
+    file: a missing one means the shipped configuration changed and this
+    driver has to be updated, and a repeated one means the substitution
+    would be wrong. Refusing to run on drift is the point, and it is the
+    rule `star_edge_check.py` applies to the same file.
+    """
+    text = shipped
+    for literal, value in replacements.items():
+        count = text.count(literal)
+        if count != 1:
+            raise CompareRefusal(
+                "the shipped edge configuration could not be rendered: "
+                "`%s` appears %d times, exactly once expected -- the "
+                "configuration and this driver have drifted" % (literal, count))
+        text = text.replace(literal, value)
+    return text
+
+
+def edge_replacements(prefix: Path, edge_port: int, rails_address: str,
+                      rust_address: str) -> dict[str, str]:
+    """The substitutions this run makes to the shipped configuration.
+
+    Every key is a literal of the shipped file and every key appears
+    there exactly once: `render_edge_conf` refuses the run otherwise,
+    and a test pins that this list still matches the shipped file, so a
+    configuration change cannot silently leave the driver rendering
+    something other than what staging runs.
+    """
+    return {
+        "listen 8081;": "listen %d;" % edge_port,
+        "server canvas.internal:3000;": "server %s;" % rails_address,
+        "server 127.0.0.1:8080;": "server %s;" % rust_address,
+        "include /etc/star-edge/enabled.map;": "include %s/enabled.map;" % prefix,
+        "pid /run/star-edge/nginx.pid;": "pid %s/nginx.pid;" % prefix,
+        "error_log /var/log/star-edge/error.log;": (
+            "error_log %s/error.log;" % prefix),
+        "access_log /var/log/star-edge/access.log;": (
+            "access_log %s/access.log;" % prefix),
+        "client_body_temp_path /var/lib/star-edge/body;": (
+            "client_body_temp_path %s/body;" % prefix),
+        "proxy_temp_path /var/lib/star-edge/proxy;": (
+            "proxy_temp_path %s/proxy;" % prefix),
+        "fastcgi_temp_path /var/lib/star-edge/fastcgi;": (
+            "fastcgi_temp_path %s/fastcgi;" % prefix),
+        "uwsgi_temp_path /var/lib/star-edge/uwsgi;": (
+            "uwsgi_temp_path %s/uwsgi;" % prefix),
+        "scgi_temp_path /var/lib/star-edge/scgi;": (
+            "scgi_temp_path %s/scgi;" % prefix),
+    }
+
+
+def upstream_address(url: str) -> str:
+    """The `host:port` an nginx upstream block names for a base URL.
+
+    The shipped edge proxies plain HTTP upstreams
+    (`proxy_pass http://$star_edge_upstream;`), so an upstream has to
+    be a plain http URL: an https instance is reached through TLS
+    termination in front of the edge, not through the edge itself. The
+    port is explicit because an upstream block names one.
+
+    This says nothing about whether the instance answers, or answers
+    correctly; that is what the tier's own measurement is for.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise CompareRefusal("the upstream is not a URL")
+    if parts.scheme != "http":
+        raise CompareRefusal(
+            "the upstream must be a plain http URL: the shipped edge "
+            "proxies plain HTTP upstreams, so an https instance has to be "
+            "reached through TLS termination in front of the edge")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise CompareRefusal(
+            "the upstream must be a base URL without a path, a query or a "
+            "fragment")
+    try:
+        port = parts.port or 80
+    except ValueError:
+        raise CompareRefusal("the upstream names no valid port")
+    if not parts.hostname:
+        raise CompareRefusal("the upstream names no host")
+    return "%s:%d" % (parts.hostname, port)
+
+
+def tier_allowlist(tier: str) -> str:
+    """The allowlist a tier is served with.
+
+    The Rails tier is the shipped allowlist exactly as it ships, so the
+    edge's default upstream answers the listing. The Rust tier is the
+    same file with exactly one enabled pair, the pilot GET, so the
+    listing reaches star-http and nothing else does.
+    """
+    shipped = SHIPPED_MAP.read_text(encoding="utf-8")
+    if tier == "canvas":
+        return shipped
+    if tier == "rust":
+        return shipped + ENABLED_PAIR + "\n"
+    raise CompareRefusal("unknown tier %r" % tier)
+
+
+def wait_for_url(url: str, timeout: float) -> bool:
+    """Wait until a URL answers; False when it did not answer in time."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=2.0):
+                return True
+        except urllib.error.HTTPError:
+            return True
+        except Exception:  # noqa: BLE001 - not up yet
+            time.sleep(0.25)
+    return False
+
+
+def wait_for_backend(base_url: str, expected: str, timeout: float,
+                     opener=None) -> bool:
+    """Wait until the edge answers with the tier's backend.
+
+    nginx reloads asynchronously: the worker that answers right after a
+    reload may still be the old one, so timing a tier before the edge
+    has switched would measure the other backend under this tier's
+    name. The request carries no credential, and the answer is only
+    read for its backend header.
+    """
+    send = opener.open if opener is not None else urllib.request.urlopen
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            request = urllib.request.Request(base_url + LISTING_PATH,
+                                             method="GET")
+            with send(request, timeout=2.0) as response:
+                headers = {k.lower(): v for k, v in response.headers.items()}
+            if headers.get(BACKEND_HEADER) == expected:
+                return True
+        except Exception:  # noqa: BLE001 - not switched yet
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def upstream_reachable(url: str, timeout: float, opener=None) -> tuple:
+    """Whether an upstream answers at all, and why it did not when it did not.
+
+    An upstream that refuses the connection or times out is unreachable.
+    An upstream that answers with a status is reachable, whatever that
+    status is. The distinction is what separates "the tier could not be
+    run" from "the tier ran and answered wrongly".
+    """
+    send = opener.open if opener is not None else urllib.request.urlopen
+    try:
+        request = urllib.request.Request(url + LISTING_PATH, method="GET")
+        with send(request, timeout=timeout) as response:
+            response.read()
+        return True, None
+    except urllib.error.HTTPError:
+        return True, None
+    except Exception as error:  # noqa: BLE001 - the kind is the report
+        return False, type(error).__name__
+
+
+def child_pids(parent_pid: int, proc_root: Path = Path("/proc")) -> list[int]:
+    """The pids whose parent is `parent_pid`.
+
+    nginx forks its workers, so the footprint of the edge is the master
+    plus the workers, not the master alone. The parent is read from the
+    same `/proc/<pid>/stat` the CPU accounting reads, and a platform
+    without `/proc` has no children to find and says so with an empty
+    list rather than an exception.
+    """
+    children: list[int] = []
+    try:
+        entries = sorted(proc_root.iterdir())
+    except OSError:
+        return children
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            text = (entry / "stat").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        fields = text.rsplit(")", 1)[-1].split()
+        if len(fields) < 2:
+            continue
+        try:
+            if int(fields[1]) == parent_pid:
+                children.append(int(entry.name))
+        except ValueError:
+            continue
+    return children
+
+
+class ProcessSetSampler:
+    """Sample a set of processes' CPU and RSS across one measurement window.
+
+    The edge is several processes: the nginx master, its workers, the
+    Rails instance and star-http. The footprint of the cutover posture
+    is the sum over all of them, so the sampler takes a set of pids
+    rather than one. Each pid's CPU-seconds come from the same
+    `/proc/<pid>/stat` reading the single-process accounting uses, so
+    the two are comparable; the RSS is sampled repeatedly and the peak
+    is kept, because the footprint of a stack is its high-water mark.
+
+    A pid that cannot be read -- it exited, or the platform has no
+    `/proc` -- leaves the total unavailable with its reason. It never
+    contributes a zero: a total over the processes that happened to be
+    readable would understate the footprint and read as a measurement.
+    """
+
+    def __init__(self, pids, interval: float = 0.2, reader=read_process_stats):
+        """The pids to watch, the interval between samples and the reader.
+
+        The reader is a parameter so that the accounting can be proved
+        without a `/proc`: the tests hand it a table of readings and
+        check the arithmetic the real reader produces.
+        """
+        self.pids = [pid for pid in dict.fromkeys(pids) if pid]
+        self.interval = interval
+        self.reader = reader
+        self._before: dict[int, float] = {}
+        self._peak: dict[int, int] = {}
+        self._reason: str | None = None
+        self._finished = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _read(self, pid: int):
+        """(cpu-seconds, rss-bytes) of a pid, or None when it cannot be read."""
+        try:
+            return self.reader(pid)
+        except (OSError, ValueError, IndexError) as error:
+            if self._reason is None:
+                self._reason = "pid %d could not be read: %s" % (
+                    pid, type(error).__name__)
+            return None
+
+    def start(self) -> None:
+        """Take the opening snapshot and start sampling."""
+        self._before = {}
+        self._peak = {}
+        for pid in self.pids:
+            reading = self._read(pid)
+            if reading is None:
+                continue
+            cpu, rss = reading
+            self._before[pid] = cpu
+            self._peak[pid] = rss
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        """Keep the peak RSS current until the window closes.
+
+        Only the peak is tracked here: the CPU is read at the two ends
+        of the window, because a CPU total is a difference and a
+        difference sampled in the middle would be counted twice.
+        """
+        while not self._finished.is_set():
+            for pid in self.pids:
+                reading = self._read(pid)
+                if reading is not None:
+                    self._peak[pid] = max(self._peak.get(pid, 0), reading[1])
+            self._finished.wait(self.interval)
+
+    def stop(self) -> dict:
+        """The window's CPU deltas, the peak RSS and the totals."""
+        self._finished.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        processes: dict[str, dict] = {}
+        cpu_total = 0.0
+        rss_total = 0
+        complete = bool(self.pids)
+        for pid in self.pids:
+            reading = self._read(pid)
+            before = self._before.get(pid)
+            peak = self._peak.get(pid)
+            if reading is None or before is None or peak is None:
+                complete = False
+                processes[str(pid)] = {"available": False, "cpu_s": None,
+                                       "peak_rss_mb": None}
+                continue
+            delta = round(reading[0] - before, 4)
+            processes[str(pid)] = {
+                "available": True,
+                "cpu_s": delta,
+                "peak_rss_mb": round(peak / 2**20, 2),
+            }
+            cpu_total += delta
+            rss_total += peak
+        summary = {
+            "available": complete,
+            "pids": list(self.pids),
+            "processes": processes,
+            "cpu_s_total": round(cpu_total, 4) if complete else None,
+            "peak_rss_mb_total": round(rss_total / 2**20, 2) if complete else None,
+        }
+        if not complete:
+            summary["reason"] = self._reason or (
+                "no process was sampled" if not self.pids
+                else "one of the sampled processes could not be measured")
+        return summary
+
+
+def tier_verdict(tier: dict) -> dict:
+    """Whether a measured tier is usable, and why it is not when it is not.
+
+    A tier is usable only when every answer it measured carried the
+    backend that tier was meant to exercise. The edge stamps every
+    routed answer, so a missing stamp means the answer cannot be
+    attributed to any backend at all: the tier is unavailable, never a
+    pass. A stamp naming the other backend is a failure, not an
+    absence -- the edge decided, and it decided wrongly.
+
+    The correctness of the answers themselves is the existing filter's
+    verdict; this only says which backend answered.
+    """
+    expected = tier.get("expected_backend")
+    sent = tier.get("sent", 0)
+    correct = tier.get("correct", 0)
+    counts = tier.get("backend_counts") or {}
+    missing = counts.get("none", 0)
+    failures: list[str] = []
+    if not sent:
+        return {"status": "unavailable",
+                "failures": ["no request was measured"]}
+    if missing == sent:
+        return {"status": "unavailable",
+                "failures": ["no answer carried the %s header, so no answer "
+                             "could be attributed to a backend"
+                             % BACKEND_HEADER]}
+    if missing:
+        failures.append("%d of %d answers carried no %s header"
+                        % (missing, sent, BACKEND_HEADER))
+    attributed = sorted(key for key in counts if key != "none")
+    if attributed != [expected]:
+        failures.append("the tier answered by %s instead of %s"
+                        % (", ".join(attributed) or "no backend", expected))
+    if tier.get("wrong_backend"):
+        failures.append("%d answers were served by the wrong backend"
+                        % tier["wrong_backend"])
+    if correct != sent:
+        failures.append("%d of %d measured answers were not correct"
+                        % (sent - correct, sent))
+    return {"status": "failed" if failures else "ok", "failures": failures}
+
+
+def compare_delta(canvas: dict, rust: dict) -> dict:
+    """The difference between the two tiers, metric by metric.
+
+    The delta is always `rust - canvas`, so a sign has a meaning: a
+    negative latency delta says the Rust tier was faster, a negative
+    CPU delta says it was cheaper. `lower_is_better` says how each
+    metric is to be read. A metric one side could not measure has no
+    delta and says which side was missing; it is never a zero.
+
+    A delta is a difference between two measurements, not a cause: it
+    says what the two tiers did, not why.
+    """
+    delta = {"definition": "rust - canvas", "metrics": {}}
+    for key, lower_is_better in DELTA_METRICS:
+        left = canvas.get(key)
+        right = rust.get(key)
+        entry = {"canvas": left, "rust": right, "lower_is_better": lower_is_better}
+        if left is None or right is None:
+            entry["delta"] = None
+            entry["percent"] = None
+            entry["reason"] = ("the %s tier could not measure %s"
+                               % ("canvas" if left is None else "rust", key))
+        else:
+            entry["delta"] = round(right - left, 4)
+            entry["percent"] = (round((right - left) / left * 100.0, 2)
+                                if left else None)
+        delta["metrics"][key] = entry
+    return delta
+
+
+def combined_footprint(sample: dict, window: str, correct: int,
+                       components: dict) -> dict:
+    """The footprint of the whole edge with both stacks up.
+
+    The cutover posture keeps Rails up as the fallback while star-http
+    takes the pilot route, so the footprint that matters is the sum over
+    every process in front of the user: the nginx master, its workers,
+    Rails and star-http. The window is the Rust tier's, because that is
+    the posture the owner is deciding about; the Rails tier's own
+    window is published beside it.
+
+    `components` names what each part of the stack is and whether it was
+    measured here. A part that is not on this host -- a Rails instance
+    in another data centre, say -- cannot be in the total, and the row
+    says so instead of quietly summing the parts that happen to be
+    local. A total over the measurable parts would read as the footprint
+    of the whole stack, and it is not.
+
+    A part that could not be sampled leaves the total unavailable with
+    its reason: a sum over the processes that happened to be readable
+    would understate the footprint and read as a measurement.
+    """
+    unmeasured = sorted(name for name, part in components.items()
+                        if not part.get("measured"))
+    available = bool(sample.get("available")) and not unmeasured
+    footprint = {
+        "label": "combined_edge_rails_rust",
+        "window": window,
+        "available": available,
+        "components": components,
+        "processes": sample.get("processes", {}),
+        "pids": sample.get("pids", []),
+        "cpu_s_total": sample.get("cpu_s_total") if available else None,
+        "peak_rss_mb_total": (sample.get("peak_rss_mb_total")
+                              if available else None),
+    }
+    if not available:
+        footprint["reason"] = (
+            "not measured on this host: %s" % ", ".join(unmeasured)
+            if unmeasured else
+            (sample.get("reason")
+             or "one of the processes could not be sampled"))
+        footprint["cpu_s_per_1k_correct"] = None
+    elif correct:
+        footprint["cpu_s_per_1k_correct"] = round(
+            sample["cpu_s_total"] / correct * 1000.0, 4)
+    else:
+        footprint["cpu_s_per_1k_correct"] = None
+    return footprint
+
+
+def protected_values(token: str, endpoints) -> list[str]:
+    """The strings the compare driver must never publish.
+
+    The bearer token and the Rails endpoint are the two values that
+    could carry a secret out of a run. The Rails endpoint is listed in
+    every form it can appear in: the whole URL, the URL without its
+    trailing slash, the host and port, and the host alone.
+    """
+    values = [token]
+    for endpoint in endpoints:
+        if not endpoint:
+            continue
+        values.append(endpoint)
+        values.append(endpoint.rstrip("/"))
+        parts = urlsplit(endpoint)
+        if parts.netloc:
+            values.append(parts.netloc)
+        if parts.hostname:
+            values.append(parts.hostname)
+    return [value for value in values if value]
+
+
+def scrub_protected_values(value, secrets):
+    """Remove the protected values from every published string.
+
+    The staging-safe lane scrubs anything URL-shaped, because nothing in
+    that lane may name an endpoint. The compare driver publishes the
+    edge's own loopback URL on purpose -- both tiers were measured
+    against it, and that identity is the point of the comparison -- so
+    here only the protected values are removed: the bearer token and
+    the Rails endpoint. A bearer token that reached a string without its
+    name is scrubbed too.
+    """
+    if isinstance(value, str):
+        text = value
+        for secret in secrets:
+            if secret:
+                text = text.replace(secret, REDACTED)
+        return re.sub(r"(?i)\bbearer\s+\S+", "Bearer " + REDACTED, text)
+    if isinstance(value, dict):
+        return {key: scrub_protected_values(item, secrets)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrub_protected_values(item, secrets) for item in value]
+    return value
+
+
+def find_leaks(payload, secrets) -> list[str]:
+    """Which of the protected values survived into a published payload.
+
+    The scrubber is the first line; this is the check that says it
+    worked. A payload that still carries the token or the Rails endpoint
+    is not published at all.
+    """
+    text = json.dumps(payload, default=str)
+    return [secret for secret in secrets if secret and secret in text]
+
+
+class Edge:
+    """The shipped front edge, rendered for this run and driven by nginx.
+
+    The same shape as the edge `star_edge_check.py` drives: the shipped
+    configuration, the real nginx binary, and a reload between the
+    tiers. This driver owns the configuration it renders, so the reload
+    is a reload of this run's own file.
+    """
+
+    def __init__(self, nginx: str, prefix: Path, conf: Path, port: int):
+        """Start the rendered configuration and wait for the edge to answer.
+
+        The nginx binary is the real one and the configuration is the
+        shipped file with this run's addresses, so what answers here is
+        what staging runs. A refusal or a silent edge is an error, not
+        an empty measurement.
+        """
+        self.nginx = nginx
+        self.prefix = prefix
+        self.conf = conf
+        self.port = port
+        self.url = "http://127.0.0.1:%d" % port
+        started = subprocess.run([nginx, "-c", str(conf), "-p", str(prefix)],
+                                 capture_output=True, text=True)
+        if started.returncode != 0:
+            raise CompareRefusal(
+                "nginx refused the rendered configuration: %s"
+                % (started.stderr.strip() or started.stdout.strip()))
+        if not wait_for_url(self.url + "/health", 30.0):
+            log = prefix / "error.log"
+            detail = (log.read_text(encoding="utf-8") if log.exists()
+                      else "no error log")
+            raise CompareRefusal("the front edge did not start: %s" % detail)
+
+    def reload(self) -> None:
+        """Reload the edge with the allowlist as it is on disk now."""
+        subprocess.run([self.nginx, "-c", str(self.conf), "-p", str(self.prefix),
+                        "-s", "reload"], check=True)
+
+    def master_pid(self) -> int | None:
+        """The pid of the nginx master, from the pid file this run rendered."""
+        try:
+            return int((self.prefix / "nginx.pid").read_text(
+                encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+
+    def stop(self) -> None:
+        """Stop the edge; a leaked listener would make the next run lie."""
+        subprocess.run([self.nginx, "-c", str(self.conf), "-p", str(self.prefix),
+                        "-s", "quit"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 # --------------------------------------------------------------------------- #
@@ -461,7 +1431,7 @@ class StubUpstream:
         self.server.server_close()
 
 
-def cmd_self_test(args) -> int:
+def cmd_self_test(args, opener=None) -> int:
     """Prove the measurement core against stub upstreams.
 
     Each mode of the stub upstream breaks exactly one rule the benchmark
@@ -548,7 +1518,62 @@ def cmd_self_test(args) -> int:
 
 # --------------------------------------------------------------------------- #
 
-def cmd_bench(args) -> int:
+# The columns of the per-directory CSV: the combined evidence table.
+# The PostgreSQL detail is here too, not only in the JSON summary: the
+# load the database carried is part of the evidence table, and a cell
+# that could not be measured is left empty rather than filled with a
+# zero.
+SUMMARY_CSV_COLUMNS = ["label", "repeats", "sent", "correct", "wrong_backend",
+                       "status_err", "parse_err", "shape_err", "exc",
+                       "correct_rps_mean", "p50_ms", "p95_ms", "p99_ms", "max_ms",
+                       "server_cpu_s_total", "cpu_s_per_1k_correct",
+                       "server_peak_rss_mb", "pg_available",
+                       "pg_numbackends_max", "pg_xact_commit_per_s",
+                       "pg_xact_rollback_per_s", "pg_tup_returned_per_s"]
+
+
+def write_summary_csv(csv_path: Path, summary: dict) -> None:
+    """Append one row to the per-directory evidence table.
+
+    A metric that could not be measured is written as an empty cell, the
+    CSV's own null: an empty cell says "not measured", a zero would say
+    "measured, and it was nothing".
+    """
+    new_file = not csv_path.exists()
+    row = dict(summary)
+    row.update(pg_summary_columns(summary))
+    with csv_path.open("a", encoding="utf-8") as handle:
+        if new_file:
+            handle.write(",".join(SUMMARY_CSV_COLUMNS) + "\n")
+        handle.write(",".join(
+            "" if row.get(column) is None else str(row.get(column))
+            for column in SUMMARY_CSV_COLUMNS) + "\n")
+
+
+def pg_summary_columns(summary: dict) -> dict:
+    """The PostgreSQL load numbers of a summary, as CSV cells.
+
+    The numbers come from the repeat whose sample was the longest, so
+    the table carries the busiest repeat of the run rather than an
+    average that could hide a spike. A number that was not measured is
+    absent, never zero.
+    """
+    samples = [sample for sample in (summary.get("pg") or [])
+               if isinstance(sample, dict) and sample.get("available")]
+    if not samples:
+        return {column: None for column in
+                ("pg_numbackends_max", "pg_xact_commit_per_s",
+                 "pg_xact_rollback_per_s", "pg_tup_returned_per_s")}
+    busiest = max(samples, key=lambda sample: sample.get("samples", 0))
+    return {
+        "pg_numbackends_max": busiest.get("numbackends_max"),
+        "pg_xact_commit_per_s": busiest.get("xact_commit_per_s"),
+        "pg_xact_rollback_per_s": busiest.get("xact_rollback_per_s"),
+        "pg_tup_returned_per_s": busiest.get("tup_returned_per_s"),
+    }
+
+
+def cmd_bench(args, opener=None) -> int:
     """Benchmark one configuration and write raw + summary artifacts."""
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -558,7 +1583,8 @@ def cmd_bench(args) -> int:
         server_pid = None
     bench = Bench(args.url, args.token, args.expected_backend,
                   args.concurrency, args.warmup, args.duration,
-                  args.timeout, server_pid, args.database_url)
+                  args.timeout, server_pid, args.database_url,
+                  opener=opener)
     warm_ok = bench.warm_up()
     print("warm-up: %d/%d ok" % (warm_ok, args.warmup))
     runs = [bench.one_repeat(args.label, repeat, out_dir, print)
@@ -577,22 +1603,421 @@ def cmd_bench(args) -> int:
     (out_dir / ("%s.json" % args.label)).write_text(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     # append to a per-directory CSV for the combined evidence table
-    csv_path = out_dir / "summary.csv"
-    columns = ["label", "repeats", "sent", "correct", "wrong_backend",
-               "status_err", "parse_err", "shape_err", "exc",
-               "correct_rps_mean", "p50_ms", "p95_ms", "p99_ms", "max_ms",
-               "cpu_s_per_1k_correct", "server_peak_rss_mb", "pg_available"]
-    new_file = not csv_path.exists()
-    with csv_path.open("a", encoding="utf-8") as handle:
-        if new_file:
-            handle.write(",".join(columns) + "\n")
-        handle.write(",".join(
-            str(summary.get(column)) for column in columns) + "\n")
+    write_summary_csv(out_dir / "summary.csv", summary)
     print(json.dumps(summary, indent=2))
     return 0 if summary["correct"] > 0 and summary["wrong_backend"] == 0 else 3
 
 
-def cmd_pg_load(args) -> int:
+def cmd_staging_safe(args, opener=None) -> int:
+    """Benchmark a protected staging endpoint without disclosing it.
+
+    The endpoint and the credential come from the environment; the target
+    has to name the one hostname the owner approved; a redirect is never
+    followed; the summary records a placeholder instead of the URL and the
+    JSONL records a safe label instead of the served backend's raw value;
+    and every published string is scrubbed of the protected values. The
+    run is refused when a measured request was not correct or was served
+    by the wrong backend.
+
+    No database is contacted in this lane: the PostgreSQL load numbers
+    are reported unavailable rather than sampled, because the database
+    URL would be an arbitrary address this lane has no approval for.
+    """
+    try:
+        target, token, approved = staging_safe_inputs(args.expected_backend)
+    except StagingSafeRefusal as refusal:
+        print("staging-safe benchmark refused: %s" % refusal, file=sys.stderr)
+        return 4
+    if not SAFE_LABEL.match(args.label):
+        print("staging-safe benchmark refused: --label must be one simple "
+              "label (letters, digits, '.', '_', ':' or '-')",
+              file=sys.stderr)
+        return 4
+    secrets = [target, token]
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bench = Bench(target, token, args.expected_backend,
+                  args.concurrency, args.warmup, args.duration,
+                  args.timeout, args.server_pid, None,
+                  opener=opener if opener is not None else strict_opener(),
+                  safe=True)
+    warm = {"sent": 0, "ok": 0, "correct": 0, "wrong_backend": 0}
+    try:
+        warm = bench.warm_up_counts()
+        print("warm-up: %d/%d answered 200" % (warm["ok"], args.warmup))
+        runs = [bench.one_repeat(args.label, repeat, out_dir, print)
+                for repeat in range(1, args.repeats + 1)]
+    except Exception as error:  # noqa: BLE001 - reported, never raised
+        # Only the kind of failure is reported: an exception's own message
+        # can carry the endpoint it was about.
+        print("staging-safe benchmark failed: %s" % type(error).__name__,
+              file=sys.stderr)
+        return 3
+    summary = summarize(runs)
+    summary["mode"] = "staging-safe"
+    summary["url"] = REDACTED
+    summary["warmup"] = warm
+    summary["note"] = args.note
+    # The load numbers are absent, not invented: this lane contacts no
+    # database, so there is nothing to sample.
+    summary["pg_available"] = False
+    summary["pg"] = {"available": False, "samples": 0,
+                     "reason": "staging-safe mode contacts no database"}
+    # The recorded command names the environment, never the endpoint or
+    # the credential.
+    summary["commands"] = [
+        "python3 tools/parity/perf_bench.py staging-safe --expected-backend %s"
+        " --label %s --out-dir %s --concurrency %d --warmup %d --duration %s"
+        " --repeats %d" % (
+            args.expected_backend, args.label, args.out_dir, args.concurrency,
+            args.warmup, args.duration, args.repeats),
+        "the target and the credential come from the environment (%s, %s);"
+        " the target has to name the owner-approved host in %s" % (
+            STAR_PERF_TARGET_URL_ENV, STAR_PERF_TOKEN_ENV,
+            STAR_PERF_APPROVED_HOST_ENV),
+    ]
+    summary["failures"] = staging_safe_failures(summary)
+    payload = scrub_structure(summary, secrets)
+    (out_dir / ("%s.json" % args.label)).write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    write_summary_csv(out_dir / "summary.csv", payload)
+    print(json.dumps(payload, indent=2))
+    if payload["failures"]:
+        print("staging-safe benchmark refused: %s"
+              % "; ".join(payload["failures"]), file=sys.stderr)
+        return 3
+    return 0
+
+
+def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
+                         out_dir, opener, rails_pid, rust_pid,
+                         upstream_url, unusable_reason=None) -> dict:
+    """Measure one tier of the comparison and judge it.
+
+    The tier's allowlist is written and the edge reloaded, and the edge
+    is asked which backend it answers with before anything is timed:
+    nginx reloads asynchronously, so timing a tier before the edge has
+    switched would measure the other backend under this tier's name.
+
+    The processes in front of the user are sampled across the whole
+    window, so the combined footprint of the edge with both stacks up
+    can be published next to the tier's own numbers. The worker set is
+    read after the reload, because a reload forks new workers and
+    retires the old ones.
+
+    A tier that could not be run at all is reported as unavailable with
+    the reason; it is never reported as a tier with no numbers. An
+    upstream the shipped edge cannot proxy is such a reason: the tier
+    is not attempted, because the edge would answer with its own error
+    rather than with the tier's backend.
+    """
+    allowlist.write_text(tier_allowlist(tier), encoding="utf-8")
+    edge.reload()
+    if unusable_reason:
+        return {
+            "tier": tier,
+            "expected_backend": expected_backend,
+            "measured": False,
+            "status": "unavailable",
+            "failures": [unusable_reason],
+        }
+    if upstream_url:
+        reachable, kind = upstream_reachable(upstream_url, args.timeout, opener)
+        if not reachable:
+            return {
+                "tier": tier,
+                "expected_backend": expected_backend,
+                "measured": False,
+                "status": "unavailable",
+                "failures": ["the %s upstream did not answer (%s)"
+                             % (tier, kind)],
+            }
+    if not wait_for_backend(edge.url, expected_backend, args.timeout, opener):
+        return {
+            "tier": tier,
+            "expected_backend": expected_backend,
+            "measured": False,
+            "status": "unavailable",
+            "failures": ["the edge did not answer with the %s backend after "
+                         "the reload" % expected_backend],
+        }
+    master = edge.master_pid()
+    workers = child_pids(master) if master else []
+    pids = ([master] if master else []) + workers
+    pids.extend(pid for pid in (rails_pid, rust_pid) if pid)
+    components = {
+        "nginx_master": {
+            "measured": bool(master),
+            "pids": [master] if master else [],
+            "reason": None if master else "the edge's master pid is unknown",
+        },
+        "nginx_workers": {
+            "measured": bool(workers),
+            "pids": workers,
+            "reason": None if workers else "no worker of the edge was found",
+        },
+        "rails": {
+            "measured": bool(rails_pid),
+            "pids": [rails_pid] if rails_pid else [],
+            "reason": None if rails_pid else
+            "the Rails instance is not a process on this host, so its "
+            "memory and CPU are not in this total",
+        },
+        "rust": {
+            "measured": bool(rust_pid),
+            "pids": [rust_pid] if rust_pid else [],
+            "reason": None if rust_pid else
+            "the star-http process was not named, so its memory and CPU "
+            "are not in this total",
+        },
+    }
+    sampler = ProcessSetSampler(pids)
+    sampler.start()
+    try:
+        bench = Bench(edge.url, args.token, expected_backend,
+                      args.concurrency, args.warmup, args.duration,
+                      args.timeout, rails_pid if tier == "canvas" else rust_pid,
+                      args.database_url, opener=opener)
+        warm_ok = bench.warm_up()
+        print("warm-up: %d/%d ok" % (warm_ok, args.warmup))
+        runs = [bench.one_repeat("compare__%s" % tier, repeat, out_dir, print)
+                for repeat in range(1, args.repeats + 1)]
+    finally:
+        sample = sampler.stop()
+    summary = summarize(runs)
+    summary["tier"] = tier
+    summary["measured"] = True
+    summary["process_sample"] = sample
+    summary["components"] = components
+    verdict = tier_verdict(summary)
+    summary["status"] = verdict["status"]
+    summary["failures"] = verdict["failures"]
+    return summary
+
+
+def cmd_compare(args, opener=None) -> int:
+    """Measure the Rails tier and the Rust tier of one listing through one edge.
+
+    The driver renders the shipped front edge with its own addresses,
+    starts it, and then measures the same listing twice through it: once
+    with the shipped allowlist (the listing goes to Rails) and once with
+    the pilot pair enabled (the listing goes to star-http). Both tiers
+    get the identical request mix at the identical budget against the
+    identical edge URL, and the edge is reloaded between them.
+
+    A tier is only a tier when every answer it measured carried the
+    backend it was meant to exercise: an unattributable answer makes the
+    tier unavailable and an answer from the other backend makes it fail.
+    A comparison needs both tiers, so a single usable tier is published
+    as an incomplete comparison, never as a comparison.
+
+    The Rails endpoint is redacted the way the staging-safe lane
+    redacts its target, and the bearer token is never published: the
+    payload is scrubbed of both and then checked for both before it is
+    written, and a payload that still carries one is not written at all.
+
+    This measures two stacks behind one edge. It does not say the two
+    answer the same thing -- that is the equivalence gate's verdict --
+    and it does not measure anything on its own that a Rails instance
+    this job cannot reach cannot be measured against.
+    """
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    token = args.token or ""
+    if not token:
+        print("compare refused: no bearer token was supplied", file=sys.stderr)
+        return 4
+    if any(character.isspace() for character in token):
+        print("compare refused: the bearer token must be one token without "
+              "whitespace", file=sys.stderr)
+        return 4
+    send = opener if opener is not None else strict_opener()
+    secrets = protected_values(token, [args.rails_upstream])
+
+    try:
+        rust_address = upstream_address(args.rust_upstream)
+    except CompareRefusal as refusal:
+        print("compare refused: %s" % refusal, file=sys.stderr)
+        return 4
+
+    rails_address = None
+    rails_reason = None
+    if args.rails_upstream:
+        try:
+            rails_address = upstream_address(args.rails_upstream)
+        except CompareRefusal as refusal:
+            # An upstream the shipped edge cannot proxy does not make the
+            # run fail: the Rails tier is unavailable, and the comparison
+            # is not made.
+            rails_reason = str(refusal)
+    else:
+        rails_reason = "no Rails upstream was supplied"
+    if rails_address is None:
+        # The edge still has to name an upstream. A dead loopback
+        # address is honest: nothing answers there.
+        rails_address = "127.0.0.1:%d" % free_port()
+
+    try:
+        shipped_map = SHIPPED_MAP.read_text(encoding="utf-8")
+    except OSError:
+        print("compare refused: the shipped allowlist is not readable",
+              file=sys.stderr)
+        return 4
+    entries = active_map_entries(shipped_map)
+    if entries:
+        print("compare refused: the shipped allowlist now enables %s; the "
+              "Rails tier would no longer be the Rails tier" % entries,
+              file=sys.stderr)
+        return 4
+
+    prefix = Path(tempfile.mkdtemp(prefix="star-edge-compare."))
+    edge_port = free_port()
+    replacements = edge_replacements(prefix, edge_port, rails_address,
+                                     rust_address)
+    try:
+        conf_text = render_edge_conf(SHIPPED_CONF.read_text(encoding="utf-8"),
+                                     replacements)
+    except CompareRefusal as refusal:
+        print("compare refused: %s" % refusal, file=sys.stderr)
+        return 4
+    except OSError:
+        print("compare refused: the shipped edge configuration is not "
+              "readable", file=sys.stderr)
+        return 4
+    conf = prefix / "nginx.conf"
+    conf.write_text(conf_text, encoding="utf-8")
+    allowlist = prefix / "enabled.map"
+    allowlist.write_text(shipped_map, encoding="utf-8")
+
+    try:
+        edge = Edge(args.nginx, prefix, conf, edge_port)
+    except CompareRefusal as refusal:
+        print("compare unavailable: %s" % refusal, file=sys.stderr)
+        return 5
+    except OSError:
+        print("compare unavailable: the nginx binary was not usable at %s"
+              % args.nginx, file=sys.stderr)
+        return 5
+
+    try:
+        results = {}
+        for tier, expected_backend in COMPARE_TIERS:
+            if tier == "canvas":
+                upstream_url, unusable = args.rails_upstream, rails_reason
+            else:
+                upstream_url, unusable = args.rust_upstream, None
+            results[tier] = measure_compare_tier(
+                edge, tier, expected_backend, allowlist, args, out_dir,
+                send, args.rails_pid, args.rust_pid, upstream_url, unusable)
+    finally:
+        edge.stop()
+
+    canvas = results.get("canvas", {})
+    rust = results.get("rust", {})
+    statuses = {tier: result.get("status") for tier, result in results.items()}
+    failures = ["%s tier: %s" % (tier, reason)
+                for tier, result in results.items()
+                for reason in result.get("failures", [])]
+    if "failed" in statuses.values():
+        verdict = "failed"
+    elif "unavailable" in statuses.values():
+        verdict = "incomplete"
+    else:
+        verdict = "complete"
+
+    if verdict == "complete":
+        delta = compare_delta(canvas, rust)
+        delta["status"] = "complete"
+    else:
+        unusable = ["%s (%s)" % (tier, status)
+                    for tier, status in statuses.items() if status != "ok"]
+        delta = {"status": "unavailable", "definition": "rust - canvas",
+                 "metrics": {},
+                 "reason": "a comparison needs both tiers to be usable; "
+                           "unusable: %s" % ", ".join(unusable)}
+    combined = combined_footprint(rust.get("process_sample") or {},
+                                   "rust-tier", rust.get("correct", 0),
+                                   rust.get("components") or {})
+
+    payload = {
+        "mode": "compare",
+        "edge_url": edge.url,
+        # The Rails endpoint is the protected one; the candidate's own
+        # address is published, because it is the thing under test.
+        "rails_upstream": REDACTED if args.rails_upstream else None,
+        "rails_upstream_reason": rails_reason,
+        "rust_upstream": args.rust_upstream,
+        "concurrency": args.concurrency,
+        "warmup_requests": args.warmup,
+        "duration_budget_s": args.duration,
+        "repeats": args.repeats,
+        "tiers": results,
+        "delta": delta,
+        "combined": combined,
+        "verdict": verdict,
+        "failures": failures,
+        "note": args.note,
+        "commands": [
+            "python3 tools/parity/perf_bench.py compare --rails-upstream %s"
+            " --rust-upstream %s --out-dir %s --concurrency %d --warmup %d"
+            " --duration %s --repeats %d" % (
+                REDACTED if args.rails_upstream else "<none>",
+                args.rust_upstream, args.out_dir, args.concurrency,
+                args.warmup, args.duration, args.repeats),
+            "the credential is not part of the command: it comes from the "
+            "environment and is never recorded",
+        ],
+    }
+    published = scrub_protected_values(payload, secrets)
+    leaks = find_leaks(published, secrets)
+    if leaks:
+        print("compare refused: the published payload still carried %d "
+              "protected value(s)" % len(leaks), file=sys.stderr)
+        return 4
+
+    (out_dir / "compare.json").write_text(
+        json.dumps(published, indent=2) + "\n", encoding="utf-8")
+    for tier, result in results.items():
+        tier_payload = scrub_protected_values(result, secrets)
+        (out_dir / ("compare__%s.json" % tier)).write_text(
+            json.dumps(tier_payload, indent=2) + "\n", encoding="utf-8")
+        if result.get("measured"):
+            write_summary_csv(out_dir / "summary.csv", tier_payload)
+    if rust.get("measured"):
+        write_summary_csv(out_dir / "summary.csv", {
+            "label": combined["label"],
+            "repeats": rust.get("repeats"),
+            "sent": rust.get("sent"),
+            "correct": rust.get("correct"),
+            "wrong_backend": rust.get("wrong_backend"),
+            "status_err": rust.get("status_err"),
+            "parse_err": rust.get("parse_err"),
+            "shape_err": rust.get("shape_err"),
+            "exc": rust.get("exc"),
+            "correct_rps_mean": rust.get("correct_rps_mean"),
+            "p50_ms": rust.get("p50_ms"),
+            "p95_ms": rust.get("p95_ms"),
+            "p99_ms": rust.get("p99_ms"),
+            "max_ms": rust.get("max_ms"),
+            "server_cpu_s_total": combined.get("cpu_s_total"),
+            "cpu_s_per_1k_correct": combined.get("cpu_s_per_1k_correct"),
+            "server_peak_rss_mb": combined.get("peak_rss_mb_total"),
+            "pg_available": rust.get("pg_available"),
+            "pg": rust.get("pg"),
+        })
+
+    print(json.dumps(published, indent=2))
+    if failures:
+        print("compare %s: %s" % (verdict, "; ".join(failures)),
+              file=sys.stderr)
+    if verdict == "failed":
+        return 3
+    if verdict == "incomplete":
+        return 5
+    return 0
+
+
+def cmd_pg_load(args, opener=None) -> int:
     sampler = PgLoadSampler(args.database_url, interval=args.interval)
     sampler.start()
     time.sleep(args.seconds)
@@ -600,7 +2025,7 @@ def cmd_pg_load(args) -> int:
     return 0
 
 
-def main(argv=None) -> int:
+def main(argv=None, opener=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -622,6 +2047,68 @@ def main(argv=None) -> int:
     bench.add_argument("--database-url", help="PostgreSQL URL for load sampling")
     bench.set_defaults(func=cmd_bench)
 
+    # The comparison driver: two tiers of one listing through one front
+    # edge. The edge is rendered and started by the driver, so the tier
+    # it serves can be flipped without touching a deployed site.
+    compare = sub.add_parser("compare",
+                              help="measure the Rails tier and the Rust tier "
+                                   "of one listing through one front edge")
+    compare.add_argument("--rails-upstream",
+                         help="base URL of the Rails instance the edge "
+                              "defaults to; a plain http URL, because the "
+                              "shipped edge proxies plain HTTP upstreams. "
+                              "Without it the Rails tier is reported "
+                              "unavailable")
+    compare.add_argument("--rust-upstream", required=True,
+                         help="base URL of the star-http instance the "
+                              "enabled pair reaches")
+    compare.add_argument("--token", required=True)
+    compare.add_argument("--out-dir", required=True)
+    compare.add_argument("--concurrency", type=int, default=6)
+    compare.add_argument("--warmup", type=int, default=40)
+    compare.add_argument("--duration", type=float, default=8.0)
+    compare.add_argument("--repeats", type=int, default=2)
+    compare.add_argument("--timeout", type=float, default=10.0)
+    compare.add_argument("--note", default="")
+    compare.add_argument("--nginx", default="/usr/sbin/nginx",
+                         help="the nginx binary that runs the rendered edge")
+    compare.add_argument("--rails-pid", type=int,
+                         help="pid of a Rails process on this host, for the "
+                              "combined footprint; a remote instance has "
+                              "none, and the combined total is then "
+                              "unavailable")
+    compare.add_argument("--rust-pid", type=int,
+                         help="pid of the star-http process on this host, for "
+                              "the combined footprint")
+    compare.add_argument("--database-url",
+                         help="PostgreSQL URL for load sampling")
+    compare.set_defaults(func=cmd_compare)
+
+    # The staging-safe lane takes no endpoint and no credential on the
+    # command line: both are the protected environment's and come from the
+    # environment, so neither sits in the process table nor in the command
+    # a summary records.
+    safe = sub.add_parser("staging-safe",
+                          help="benchmark a staging endpoint without "
+                               "disclosing it")
+    safe.add_argument("--label", required=True)
+    safe.add_argument("--expected-backend", required=True,
+                      help="x-star-edge-backend value that counts as the "
+                           "intended backend; required, because without it a "
+                           "wrong-backend answer cannot be told apart from a "
+                           "correct one")
+    safe.add_argument("--out-dir", required=True)
+    safe.add_argument("--concurrency", type=int, default=6)
+    safe.add_argument("--warmup", type=int, default=40)
+    safe.add_argument("--duration", type=float, default=8.0)
+    safe.add_argument("--repeats", type=int, default=2)
+    safe.add_argument("--timeout", type=float, default=10.0)
+    safe.add_argument("--note", default="")
+    safe.add_argument("--server-pid", help="pid of a process this harness "
+                     "owns, for CPU and RSS accounting; CPU and RSS stay "
+                     "unavailable when it is not supplied")
+    safe.set_defaults(func=cmd_staging_safe)
+
     pg = sub.add_parser("pg-load", help="sample pg_stat_database deltas")
     pg.add_argument("--database-url", required=True)
     pg.add_argument("--seconds", type=float, default=5.0)
@@ -632,7 +2119,7 @@ def main(argv=None) -> int:
     self_test.set_defaults(func=cmd_self_test)
 
     args = parser.parse_args(argv)
-    return args.func(args)
+    return args.func(args, opener=opener)
 
 
 if __name__ == "__main__":
