@@ -28,6 +28,11 @@ useDefault = true
     '''^browser-smoke/.*''',
     # Scripts in orchestration/ that reference the CI fixture secret.
     '''^orchestration/.*''',
+    # The parity tools' own test suites construct fake tokens, DSNs and
+    # assignments to prove the redaction removes them. Same category as
+    # the Rust test suites above: a file that exists solely to construct
+    # fixtures.
+    '''(^|/)migration/tools/parity/test_.*\.py$''',
     # The recorded Canvas corpus. A recorded response can carry a signed
     # value — Canvas' todo items carry the LTI deep-linking message, which is
     # a JWT signed with the oracle's client secret. The corpus is a recording
