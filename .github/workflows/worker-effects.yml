@@ -18,6 +18,17 @@ name: worker-effects
 #   whose export is gone is destroyed (Canvas' `on_max_failures`);
 # - an interrupted export is retried without a second artifact;
 # - a repeated request does not duplicate the archive.
+#
+# `runner.temp` is NOT available in a job-level `env`: GitHub refuses the
+# whole workflow when a job-level environment entry names it, and the
+# workflow is then REJECTED before it runs anything. The storage directory
+# and the log files are therefore set in the STEPS that use them, where the
+# runner context is available.
+#
+# To make this job a hard gate on merging, the repository needs branch
+# protection on `main` with "Course export effects" as a required status
+# check -- `main` currently has none, so this job's result is a review
+# condition, not an enforced one.
 
 on:
   pull_request:
@@ -69,10 +80,7 @@ jobs:
     env:
       DATABASE_URL: postgres://star:star-test-only@localhost:5432/star_lms_test
       STAR_JWT_SECRET: github-actions-test-secret
-      # The byte store the export writes its archive into. The suites clean
-      # up after themselves, so a scratch directory is enough.
       STAR_STORAGE_BACKEND: local
-      STAR_STORAGE_DIR: ${{ runner.temp }}/star-worker-effects
     defaults:
       run:
         working-directory: migration
@@ -81,7 +89,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinen/rust-cache@v2
         with:
           workspaces: migration -> target
           shared-key: worker-effects
@@ -93,12 +101,38 @@ jobs:
         run: cargo clippy --locked -p star-worker -p star-jobs -p star-storage -p star-files -p star-content --all-targets -- -D warnings
 
       - name: The export effect suite
-        # The suite proves the operational properties; it skips itself when
-        # DATABASE_URL is unset, which is why the step greps the output.
+        # The suite proves the operational properties. It SKIPS ITSELF when
+        # DATABASE_URL is unset, so a grep for a test name alone would pass on
+        # a run where no test executed. The step asserts the number of tests
+        # that RAN, so a skipped suite fails the job instead of passing it.
+        env:
+          STAR_STORAGE_DIR: ${{ runner.temp }}/star-worker-effects
         run: |
-          cargo test --locked -p star-worker --test course_export_integration -- --test-threads=1 --nocapture 2>&1 | tee /tmp/export-effects.log
-          grep -q "a_request_queues_a_job_and_the_worker_produces_a_downloadable_archive" /tmp/export-effects.log
-          grep -q "test result: ok" /tmp/export-effects.log
+          set -o pipefail
+          cargo test --locked -p star-worker --test course_export_integration \
+            -- --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/export-effects.log"
+          # Every property, named: a request queues a job and the worker
+          # produces a downloadable archive; two competing workers produce one
+          # archive; a killed worker's job is recovered after the lease; an
+          # interrupted export is retried without a second artifact; a
+          # repeated request does not duplicate the archive; a failing export
+          # stops at its limit; a job whose export is gone is destroyed.
+          for test_name in \
+            a_request_queues_a_job_and_the_worker_produces_a_downloadable_archive \
+            two_competing_workers_produce_one_archive \
+            a_job_claimed_by_a_killed_worker_is_recovered_after_the_lease \
+            an_interrupted_export_is_retried_without_a_second_artifact \
+            a_repeated_request_does_not_duplicate_the_archive \
+            a_failing_export_stops_at_its_limit_and_is_kept_for_inspection \
+            a_job_whose_export_is_gone_is_destroyed
+          do
+            grep -q "test ${test_name} ... ok" "$RUNNER_TEMP/export-effects.log" \
+              || { echo "::error::the export effect suite did not run ${test_name}"; exit 1; }
+          done
+          # Seven tests RAN -- not "the suite did not skip".
+          grep -q "test result: ok. 7 passed" "$RUNNER_TEMP/export-effects.log" \
+            || { echo "::error::the export effect suite did not run all seven tests"; \
+                 grep -E "test result" "$RUNNER_TEMP/export-effects.log"; exit 1; }
 
       - name: The queue suite
         run: cargo test --locked -p star-jobs -- --test-threads=1
@@ -109,7 +143,15 @@ jobs:
         run: cargo build --locked --bin star-worker --bin star-http
 
       - name: The worker binary runs against the queue
-        # The worker process claims the due rows and stops on SIGTERM.
+        # The worker process claims the due rows and stops on SIGTERM. This
+        # is the binary the release ships, started the way the release starts
+        # it, against the same database.
+        env:
+          STAR_STORAGE_DIR: ${{ runner.temp }}/star-worker-effects
         run: |
-          timeout --signal=TERM 8 ./target/debug/star-worker 2>&1 | tee /tmp/worker.log || true
-          grep -q "worker started" /tmp/worker.log
+          set -o pipefail
+          timeout --signal=TERM 8 ./target/debug/star-worker 2>&1 | tee "$RUNNER_TEMP/worker.log" || true
+          grep -q "worker started" "$RUNNER_TEMP/worker.log" \
+            || { echo "::error::the worker binary did not start"; cat "$RUNNER_TEMP/worker.log"; exit 1; }
+          grep -q "worker stopped" "$RUNNER_TEMP/worker.log" \
+            || { echo "::error::the worker binary did not stop cleanly"; cat "$RUNNER_TEMP/worker.log"; exit 1; }
