@@ -24,6 +24,9 @@
 set -uo pipefail
 
 ORACLE_DIR=/tmp/oracle
+# The port Canvas listens on inside the container. Not 80: see the note
+# at the server step.
+ORACLE_PORT="${ORACLE_PORT:-8080}"
 STEPS="$ORACLE_DIR/steps.log"
 mkdir -p "$ORACLE_DIR"
 chmod 700 "$ORACLE_DIR"
@@ -164,7 +167,15 @@ step_ok "seed"
 # 7. serve. This script stays PID 1 and waits on the Rails process it owns:
 #    if this script exited here, the container would exit with it and the
 #    app would die before the probe could run.
-bundle exec rails server -b 0.0.0.0 -p 80 >"$ORACLE_DIR/server.log" 2>&1 &
+# A NON-DEFAULT port, on purpose. Canvas builds the absolute URLs it
+# returns from the request's host and port, and Rails omits the port
+# when it is the default for the scheme. The recording was made against
+# a server on a non-default port, so its `calendar.ics` carries one
+# ("http://127.0.0.1:[..]/feeds/calendars/..."). On port 80 the oracle
+# would answer "http://127.0.0.1/feeds/..." and every absolute URL in
+# the body would differ from the recording for a reason that has
+# nothing to do with the port's behaviour.
+bundle exec rails server -b 0.0.0.0 -p "$ORACLE_PORT" >"$ORACLE_DIR/server.log" 2>&1 &
 RAILS_PID=$!
 echo "$RAILS_PID" > "$ORACLE_DIR/server.pid"
 
@@ -186,7 +197,7 @@ for _ in $(seq 1 150); do
   # the one curl already printed, so a failed request produced "000000" --
   # which is not "000", so the readiness check passed on a server that was
   # never up. An empty answer is the failure.
-  ready="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1/api/v1/courses 2>/dev/null)"
+  ready="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$ORACLE_PORT/api/v1/courses" 2>/dev/null)"
   [ -z "$ready" ] && ready=000
   [ "$ready" != "000" ] && break
   sleep 4

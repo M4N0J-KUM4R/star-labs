@@ -28,7 +28,10 @@ set -uo pipefail
 
 ORACLE_DIR=/tmp/oracle
 CORPUS_DIR="${CORPUS_DIR:-/corpus}"
-BASE="http://127.0.0.1"
+# The same port the app listens on, and NOT the default 80: Canvas
+# builds its absolute URLs from the request's host and port, and Rails
+# leaves the port out when it is the default for the scheme.
+BASE="http://127.0.0.1:${ORACLE_PORT:-8080}"
 STEPS="$ORACLE_DIR/steps.log"
 CASE_FILE="$CORPUS_DIR/courses-get-courses.toml"
 
