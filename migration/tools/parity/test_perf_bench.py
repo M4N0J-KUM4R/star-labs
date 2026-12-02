@@ -217,7 +217,7 @@ class StagingSafeMode(unittest.TestCase):
     """The staging-safe lane: measured without disclosing, or refused."""
 
     TARGET = "https://staging-secret-host.example:8443"
-    TOKEN = "tok-SECRET-abc123"
+    TOKEN = "tok-TEST-abc123"
     APPROVED_HOST = "staging-secret-host.example"
 
     def _run(self, opener, out_dir, env=None, argv=None, inject=True):
@@ -852,7 +852,7 @@ class CompareDriver(unittest.TestCase):
 
     RAILS_URL = "http://rails-secret-host.example:8100"
     RUST_URL = "http://127.0.0.1:8099"
-    TOKEN = "tok-COMPARE-secret-987"
+    TOKEN = "tok-COMPARE-987"
 
     def _run(self, opener, out_dir, argv=None):
         arguments = argv or [
