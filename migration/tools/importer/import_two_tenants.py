@@ -194,9 +194,22 @@ def drop_owned_database(url: str, name: str, created: bool) -> bool:
     return True
 
 
+_DISPOSABLE_DATABASE_NAME: str | None = None
+
+
 def disposable_database_name() -> str:
-    """A name no other run can pick: the pid and the millisecond."""
-    return f"{DB_PREFIX}{os.getpid()}_{int(time.time() * 1000)}"
+    """A name no other run can pick: the pid and the millisecond.
+
+    It is computed ONCE per process. A name that is recomputed on every
+    call is a name that changes under the caller: the millisecond ticks
+    between two calls, the run creates the database under one name and
+    drops it under another, and the guard that checks the name against
+    the one the run used fails at random.
+    """
+    global _DISPOSABLE_DATABASE_NAME
+    if _DISPOSABLE_DATABASE_NAME is None:
+        _DISPOSABLE_DATABASE_NAME = f"{DB_PREFIX}{os.getpid()}_{int(time.time() * 1000)}"
+    return _DISPOSABLE_DATABASE_NAME
 
 
 # ---------------------------------------------------------------------------
