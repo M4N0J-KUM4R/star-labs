@@ -41,8 +41,13 @@ step_fail() {
   echo "step=$1 status=failed reason=$2" >> "$STEPS"
   log "FATAL $1: $2"
   if [ -n "${3:-}" ] && [ -f "$3" ]; then
+    # The error message is at the TOP of the log and the stack trace is at
+    # the bottom. Printing only the tail loses the message, which is the
+    # one thing worth reading.
+    log "----- head of $3 -----"
+    head -n 25 "$3" 2>&1 | sed 's/^/[oracle] /'
     log "----- tail of $3 -----"
-    tail -n 40 "$3" 2>&1 | sed 's/^/[oracle] /'
+    tail -n 15 "$3" 2>&1 | sed 's/^/[oracle] /'
     log "----- end of $3 -----"
   fi
   log "----- steps so far -----"
