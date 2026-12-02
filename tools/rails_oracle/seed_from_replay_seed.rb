@@ -93,10 +93,28 @@ end
 # Canvas allocates ids from a per-table sequence. A row created with an
 # explicit id does not move that sequence, so the next row would collide with
 # it. Every pinned id therefore moves its sequence with it.
+# The ids the recording pins: the developer key, the access token and the
+# roles. They are low numbers, so every sequence the seed touches is moved
+# ABOVE them first.
+#
+# Canvas creates its own "User-Generated" developer key lazily: an access
+# token with no developer key association asks for
+# `DeveloperKey.default`, which creates the key if it is missing
+# (`app/models/developer_key.rb`, `get_special_key`). That key takes the
+# next id from the sequence, so a sequence sitting at 1 hands it the id
+# the recording pins for the oracle's second key.
+SEQUENCE_FLOOR = 100
+
 def set_sequence(table, value)
   ActiveRecord::Base.connection.execute(
     "SELECT setval('#{table}_id_seq', #{value.to_i})"
   )
+end
+
+def raise_sequences_above_the_pinned_ids
+  %w[developer_keys access_tokens].each do |table|
+    set_sequence(table, SEQUENCE_FLOOR)
+  end
 end
 
 def rows_of(table)
@@ -510,7 +528,6 @@ def mint_token(user:, key_id:, token_id:, account:, email:, purpose:)
                            workflow_state: "active", email: email)
     key.save!
     puts "[seed] minted developer key id=#{key.id} for user #{user.id}"
-    set_sequence("developer_keys", key.id)
   else
     key.update!(workflow_state: "active", auto_expire_tokens: false,
                 root_account_id: account.resolved_root_account_id)
@@ -535,7 +552,6 @@ def mint_token(user:, key_id:, token_id:, account:, email:, purpose:)
   token.save!
   puts "[seed] minted access token id=#{token.id} for key #{key.id}"
   token.update!(workflow_state: "active")
-  set_sequence("access_tokens", token.id)
 
   [token.full_token, key.id]
 end
@@ -606,6 +622,7 @@ free_the_pinned_ids(
   [PINNED["developer_key_id"], OUTSIDER_DEVELOPER_KEY_ID],
   [PINNED["access_token_id"], OUTSIDER_ACCESS_TOKEN_ID]
 )
+raise_sequences_above_the_pinned_ids
 
 actor = users[PINNED["user_id"]]
 outsider = users[OUTSIDER_USER_ID]
