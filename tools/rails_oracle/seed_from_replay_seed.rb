@@ -71,12 +71,16 @@ OUTSIDER_USER_ID = 2
 OUTSIDER_DEVELOPER_KEY_ID = 2
 OUTSIDER_ACCESS_TOKEN_ID = 8
 
+# The summary grows as the seed runs: the helpers below add to the
+# nested lists, and the fixture ids are added at the end. The hash itself
+# is NOT frozen -- a frozen hash cannot take the fixture ids at the end,
+# which is exactly where the seed adds them.
 SUMMARY = {
   "fixture" => File.basename(SEED_PATH),
   "seeded" => {},
   "skipped" => [],
   "deviations" => [],
-}.freeze
+}
 
 def note_seed(item, value)
   SUMMARY["seeded"][item] = value
