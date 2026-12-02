@@ -509,6 +509,7 @@ def mint_token(user:, key_id:, token_id:, account:, email:, purpose:)
                            root_account_id: account.resolved_root_account_id,
                            workflow_state: "active", email: email)
     key.save!
+    puts "[seed] minted developer key id=#{key.id} for user #{user.id}"
     set_sequence("developer_keys", key.id)
   else
     key.update!(workflow_state: "active", auto_expire_tokens: false,
@@ -532,6 +533,7 @@ def mint_token(user:, key_id:, token_id:, account:, email:, purpose:)
                           purpose: purpose, workflow_state: "active")
   token.token = SecureRandom.hex(32)
   token.save!
+  puts "[seed] minted access token id=#{token.id} for key #{key.id}"
   token.update!(workflow_state: "active")
   set_sequence("access_tokens", token.id)
 
@@ -547,45 +549,57 @@ end
 # pins. Nothing in a disposable oracle references them, so the rows that
 # hold a pinned id are removed first, the way the built-in roles are
 # rewritten above. A deviation is recorded when a row is removed.
+def raw_rows(sql)
+  ActiveRecord::Base.connection.select_all(sql).to_a
+end
+
 def free_the_pinned_ids(key_ids, token_ids)
-  # The inventory first: a disposable oracle's own developer keys are
-  # disposable, and the recorded headers pin the key and token ids. The
-  # inventory goes to the log so a failure says what was actually there.
-  puts "[seed] developer keys before: " +
-       DeveloperKey.order(:id).map { |k| "#{k.id}(user #{k.user_id}, #{k.workflow_state})" }.join(", ")
-  puts "[seed] access tokens before: " +
-       AccessToken.order(:id).map { |t| "#{t.id}(key #{t.developer_key_id}, #{t.workflow_state})" }.join(", ")
+  # The inventory first, read with RAW SQL: a disposable oracle's own rows
+  # are disposable, and the recorded headers pin the key and token ids.
+  # The model's own query is not enough -- a row the model cannot see still
+  # holds its id, and the insert of the recorded id fails on it.
+  puts "[seed] developer_keys rows: " +
+       raw_rows("SELECT id, user_id, root_account_id, workflow_state FROM developer_keys ORDER BY id").inspect
+  puts "[seed] access_tokens rows: " +
+       raw_rows("SELECT id, developer_key_id, user_id, workflow_state FROM access_tokens ORDER BY id").inspect
+  puts "[seed] developer_keys sequence: " +
+       raw_rows("SELECT last_value, is_called FROM developer_keys_id_seq").inspect
   puts "[seed] users before: " +
        User.order(:id).map { |u| "#{u.id}(#{u.name})" }.join(", ")
 
   key_ids.each do |key_id|
-    key = DeveloperKey.find_by(id: key_id)
-    next if key.nil?
+    next if raw_rows("SELECT id FROM developer_keys WHERE id = #{key_id.to_i}").empty?
 
     # Canvas' `destroy` is a SOFT delete for both of these models
     # (`app/models/developer_key.rb` and `app/models/access_token.rb` set
     # `workflow_state = "deleted"` and keep the row), so the row has to
     # go for the id to be free again.
-    AccessToken.where(developer_key_id: key.id).delete_all
-    DeveloperKeyAccountBinding.where(developer_key_id: key.id).delete_all
-    DeveloperKey.where(id: key.id).delete_all
+    ActiveRecord::Base.connection.execute(
+      "DELETE FROM access_tokens WHERE developer_key_id = #{key_id.to_i}"
+    )
+    ActiveRecord::Base.connection.execute(
+      "DELETE FROM developer_key_account_bindings WHERE developer_key_id = #{key_id.to_i}"
+    )
+    ActiveRecord::Base.connection.execute(
+      "DELETE FROM developer_keys WHERE id = #{key_id.to_i}"
+    )
     note_deviation("developer key #{key_id}",
-                   "Canvas' own key held the id the recording pins; it was " \
+                   "a key already held the id the recording pins; it was " \
                    "removed so the oracle can mint its own at that id")
   end
 
   token_ids.each do |token_id|
-    next if AccessToken.find_by(id: token_id).nil?
+    next if raw_rows("SELECT id FROM access_tokens WHERE id = #{token_id.to_i}").empty?
 
-    AccessToken.where(id: token_id).delete_all
+    ActiveRecord::Base.connection.execute(
+      "DELETE FROM access_tokens WHERE id = #{token_id.to_i}"
+    )
     note_deviation("access token #{token_id}",
                    "a token already held the id the recording pins; it was removed")
   end
 
-  puts "[seed] developer keys after: " +
-       DeveloperKey.order(:id).map { |k| "#{k.id}(user #{k.user_id}, #{k.workflow_state})" }.join(", ")
-  puts "[seed] access tokens after: " +
-       AccessToken.order(:id).map { |t| "#{t.id}(key #{t.developer_key_id}, #{t.workflow_state})" }.join(", ")
+  puts "[seed] developer_keys after: " +
+       raw_rows("SELECT id, user_id, root_account_id, workflow_state FROM developer_keys ORDER BY id").inspect
 end
 
 free_the_pinned_ids(
