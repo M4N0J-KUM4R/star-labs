@@ -169,6 +169,27 @@ that endpoint runs — and it does not have to: the oracle is booted by the
 same job, from the pinned source, and seeded from the same committed
 fixture.
 
+## The first time it ran
+
+The workflow had never been dispatched. The first dispatch found nine real defects — a missing
+`config/security.yml`; an email channel built for a value that is not an address; a course's
+`end_at` where Canvas' column is `conclude_at`; a positional `find_by`; a developer key holding the
+id the recording pins; Canvas' lazily created "User-Generated" key taking that id from the
+sequence; a frozen summary hash; a readiness check that passed on a server that was never up
+(`curl ... || echo 000` appends a second `000` to the one curl already printed); a port-less oracle
+URL; and a server on the default port, which makes Rails leave the port out of every absolute URL
+it returns.
+
+With those fixed, the run is green:
+
+```
+Rust         courses-get-courses status=200 mismatches=0 result=equivalent
+Rails        courses-get-courses status=200 mismatches=0 result=equivalent
+Rust-vs-Rails courses-get-courses status=200 mismatches=0 result=equivalent
+```
+
+The live candidate, the live pinned Canvas oracle and the recorded case all agree.
+
 ## What it proves — and what it does not
 
 Proves: the pinned Canvas boots from scratch, migrates, and answers the
