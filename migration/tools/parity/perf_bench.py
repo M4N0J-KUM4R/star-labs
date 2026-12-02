@@ -44,7 +44,27 @@ Subcommands:
             answer of a tier has to be attributed through
             `x-star-edge-backend`: a tier that cannot be attributed is
             unavailable or failed, never a pass. The Rails endpoint is
-            redacted and the bearer token is never published.
+            redacted and the bearer token is never published. This is the
+            local lane: its endpoint and credential are command-line
+            arguments, so it is for an instance the run owns.
+    compare-protected
+            the same two tiers, against the owner's own Rails instance.
+            Every setting it needs -- the approved endpoint, the Rails
+            credential, the one host the owner approves, the candidate's
+            own credential -- is the protected environment's and is read
+            from the environment, so none of it sits in the process
+            table or in a recorded command. The two tiers carry SEPARATE
+            credentials: the Rails tier carries `RAILS_TOKEN` and the
+            Rust tier carries `RUST_CANDIDATE_TOKEN`, and the lane
+            refuses to run when the two are the same value. The approved
+            instance is HTTPS and the shipped edge proxies plain HTTP
+            upstreams, so the edge reaches it through the runner-local
+            bridge this lane starts (a loopback listener that opens a
+            verified TLS session to the approved endpoint). Live parity
+            is checked before anything is measured: without a passing
+            parity report the lane measures nothing. A tier that could
+            not be measured fails the run -- it is never a quiet
+            `incomplete` that leaves the job green.
     staging-safe
             run the same measurement against a protected staging endpoint
             without disclosing it. The target and the credential come from
@@ -55,6 +75,14 @@ Subcommands:
             line, an exception, the JSONL, the recorded commands or any
             artifact. It fails when a measured request was not correct or
             was served by the wrong backend.
+    tls-bridge
+            the runner-local bridge the protected lane starts: a loopback
+            HTTP listener that forwards to the approved HTTPS endpoint
+            over a verified TLS session and refuses any request that does
+            not carry the Rails credential. It is its own process, so its
+            CPU and memory are sampled as a named part of the measured
+            stack. The endpoint and the credential come from the
+            environment.
     pg-load sample PostgreSQL's `pg_stat_database` deltas while a
             configuration runs (used by bench; kept a subcommand so its
             degradation is visible and testable)
@@ -87,8 +115,10 @@ Exit codes: 0 the measurement is usable; 3 the measurement is refused
 (a measured request was not correct, or was served by the wrong backend,
 or a compare tier failed its checks); 4 the run refused its inputs (a
 missing or unacceptable target, a stale configuration, an upstream the
-shipped edge cannot proxy); 5 the measurement is unavailable (a compare
-tier could not be run, so nothing was compared).
+shipped edge cannot proxy, a missing protected setting, or no passing
+parity report); 5 the measurement is unavailable (a compare tier could
+not be run, so nothing was compared). A run that publishes no
+comparison never exits 0.
 
 Stdlib only. No timestamps inside the numbers (only in the run log), no
 absolute paths in the written summary.
@@ -97,11 +127,14 @@ absolute paths in the written summary.
 from __future__ import annotations
 
 import argparse
+import http.client
+import http.server
 import json
 import math
 import os
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -812,6 +845,67 @@ DELTA_METRICS = (
     ("server_peak_rss_mb", True),
 )
 
+# --------------------------------------------------------------------------- #
+# the protected comparison lane
+# --------------------------------------------------------------------------- #
+# The protected lane measures the same two tiers, but against the owner's
+# real Rails instance. Its endpoint, the Rails credential, the one host the
+# owner approves and the candidate's own credential are the protected
+# environment's settings, and they are read from the environment: none of
+# them is a command-line argument, so none of them sits in the process
+# table or in a command a summary records.
+#
+# The two tiers carry SEPARATE credentials. The Rails tier carries the Rails
+# credential; the Rust tier carries the candidate's own credential. One
+# credential for both would hand the owner's bearer token to the candidate
+# and the candidate's token to the owner's instance, so the lane refuses to
+# run when the two are the same value, and the bridge in front of the
+# approved endpoint refuses any request that does not carry the Rails
+# credential.
+
+RAILS_BASE_URL_ENV = "RAILS_BASE_URL"
+RAILS_TOKEN_ENV = "RAILS_TOKEN"
+RAILS_STAGING_HOST_ENV = "RAILS_STAGING_HOST"
+RUST_CANDIDATE_TOKEN_ENV = "RUST_CANDIDATE_TOKEN"
+
+# The protected environment the settings live in, and the repository the
+# commands that set them name.
+PROTECTED_ENVIRONMENT = "performance-staging"
+DEFAULT_REPOSITORY = "M4N0J-KUM4R/star-labs"
+
+# Every protected setting the lane needs: its name, whether the environment
+# holds it as a secret or as a variable, and what it is for. The names are
+# the ones the strict release gate already uses, so the owner configures
+# the environment once and both lanes read it.
+PROTECTED_SETTINGS = (
+    (RAILS_BASE_URL_ENV, "secret",
+     "the approved Rails staging endpoint"),
+    (RAILS_TOKEN_ENV, "secret",
+     "the Rails staging credential"),
+    (RAILS_STAGING_HOST_ENV, "variable",
+     "the one host the owner approves for the comparison"),
+    (RUST_CANDIDATE_TOKEN_ENV, "secret",
+     "the Rust candidate's own credential"),
+)
+
+# The bridge's own settings: the endpoint it fronts and the one credential
+# it accepts. They are the environment's too, and they reach the bridge
+# process through its environment rather than through its command line.
+BRIDGE_UPSTREAM_ENV = "PERF_BRIDGE_UPSTREAM"
+BRIDGE_TOKEN_ENV = "PERF_BRIDGE_TOKEN"
+
+# The bridge's own liveness path and the header that names its failures.
+# The edge answers its own `/health`; the bridge does the same, so a
+# caller can tell a bridge that is up from one that is not.
+BRIDGE_HEALTH_PATH = "/__bridge_health"
+BRIDGE_ERROR_HEADER = "x-star-edge-bridge-error"
+
+# The headers a proxy must not carry from one hop to the next.
+HOP_BY_HOP_HEADERS = frozenset({
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailer", "transfer-encoding", "upgrade", "content-length",
+})
+
 
 class CompareRefusal(Exception):
     """A refusal whose message names no value it is about."""
@@ -959,19 +1053,30 @@ def wait_for_backend(base_url: str, expected: str, timeout: float,
     has switched would measure the other backend under this tier's
     name. The request carries no credential, and the answer is only
     read for its backend header.
+
+    The stamp is read from an error answer as well. The edge stamps
+    every answer it routes -- `add_header ... always` -- and the
+    backends answer an unauthenticated request with 401 or 403, not
+    with 200. Waiting for a 2xx would wait forever on a tier that
+    routes correctly, and the tier would be reported unavailable when
+    it is in fact being served by the right backend.
     """
     send = opener.open if opener is not None else urllib.request.urlopen
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        headers: dict = {}
         try:
             request = urllib.request.Request(base_url + LISTING_PATH,
                                              method="GET")
             with send(request, timeout=2.0) as response:
                 headers = {k.lower(): v for k, v in response.headers.items()}
-            if headers.get(BACKEND_HEADER) == expected:
-                return True
+        except urllib.error.HTTPError as error:
+            headers = ({k.lower(): v for k, v in error.headers.items()}
+                       if error.headers else {})
         except Exception:  # noqa: BLE001 - not switched yet
             pass
+        if headers.get(BACKEND_HEADER) == expected:
+            return True
         time.sleep(0.25)
     return False
 
@@ -1263,15 +1368,19 @@ def combined_footprint(sample: dict, window: str, correct: int,
     return footprint
 
 
-def protected_values(token: str, endpoints) -> list[str]:
+def protected_values(token, endpoints) -> list[str]:
     """The strings the compare driver must never publish.
 
-    The bearer token and the Rails endpoint are the two values that
-    could carry a secret out of a run. The Rails endpoint is listed in
-    every form it can appear in: the whole URL, the URL without its
-    trailing slash, the host and port, and the host alone.
+    The bearer tokens and the Rails endpoint are the values that could
+    carry a secret out of a run. The Rails endpoint is listed in every
+    form it can appear in: the whole URL, the URL without its trailing
+    slash, the host and port, and the host alone.
+
+    `token` is one token or a list of them: the protected lane gives the
+    two tiers two credentials, and both are protected values.
     """
-    values = [token]
+    tokens = [token] if isinstance(token, str) else list(token)
+    values = [value for value in tokens if value]
     for endpoint in endpoints:
         if not endpoint:
             continue
@@ -1319,6 +1428,471 @@ def find_leaks(payload, secrets) -> list[str]:
     """
     text = json.dumps(payload, default=str)
     return [secret for secret in secrets if secret and secret in text]
+
+
+# --------------------------------------------------------------------------- #
+# the protected comparison lane: its settings, its bridge, its parity gate
+# --------------------------------------------------------------------------- #
+
+def protected_setting_command(name: str, kind: str) -> str:
+    """The command that puts one protected setting where the lane reads it.
+
+    The command names the setting, the environment it belongs to and the
+    repository it goes into, so the owner can run it rather than read a
+    diagnosis. It carries no value: the value is what the owner types
+    into the command.
+    """
+    repo = os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPOSITORY
+    if kind == "variable":
+        return ("gh variable set %s --env %s --repo %s"
+                % (name, PROTECTED_ENVIRONMENT, repo))
+    return ("gh secret set %s --env %s --repo %s"
+            % (name, PROTECTED_ENVIRONMENT, repo))
+
+
+def missing_protected_settings(environ=None) -> list[tuple[str, str, str]]:
+    """(name, kind, purpose) for every protected setting that is not set.
+
+    The names are the settings' names, never their values: a missing
+    setting has no value, and a present one's value is the owner's
+    secret.
+    """
+    source = os.environ if environ is None else environ
+    return [(name, kind, purpose)
+            for name, kind, purpose in PROTECTED_SETTINGS
+            if not (source.get(name) or "").strip()]
+
+
+def protected_settings_refusal(environ=None) -> str | None:
+    """Why the protected lane cannot run; None means it can.
+
+    Every missing setting is named and the exact command that sets it is
+    given, so the owner can run the command instead of reading a
+    diagnosis. A setting that is present is never repeated here: its
+    value is the owner's secret.
+    """
+    missing = missing_protected_settings(environ)
+    if not missing:
+        return None
+    lines = ["the protected comparison lane is missing %d protected setting(s) "
+             "of the %s environment:" % (len(missing), PROTECTED_ENVIRONMENT)]
+    for name, kind, purpose in missing:
+        lines.append("  %s (%s): %s" % (name, kind, purpose))
+        lines.append("    set it with: %s"
+                     % protected_setting_command(name, kind))
+    return "\n".join(lines)
+
+
+def approved_endpoint_refusal(url: str, approved_host: str) -> str | None:
+    """Why the approved endpoint may not be used; None means it may.
+
+    The same rules the strict release gate applies, repeated here so
+    this tool stays standalone: the endpoint has to be HTTPS, it has to
+    name exactly the one host the owner approved, and it may not carry
+    credentials, a query or a fragment.
+    """
+    if not url or not url.strip():
+        return "no Rails staging endpoint was supplied"
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return "the Rails staging endpoint is not a URL"
+    if parts.scheme != "https":
+        return ("the Rails staging endpoint must use HTTPS: the approved "
+                "instance is reached over TLS")
+    if not parts.netloc:
+        return "the Rails staging endpoint has no host"
+    if parts.username or parts.password:
+        return "the Rails staging endpoint must not carry credentials in the URL"
+    if parts.query or parts.fragment:
+        return ("the Rails staging endpoint must be a base URL without a "
+                "query or a fragment")
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:
+        return "the Rails staging endpoint has no host"
+    if not approved_host or not approved_host.strip():
+        return ("no owner-approved Rails staging host was supplied (%s)"
+                % RAILS_STAGING_HOST_ENV)
+    approved = approved_host.strip().lower().rstrip(".")
+    if any(bad in approved for bad in ("://", "/", ":", "*", " ", "\t")):
+        return "the owner-approved Rails staging host must be one bare hostname"
+    if host != approved:
+        return ("the Rails staging endpoint does not name the owner-approved "
+                "host")
+    if any(host == production or host.endswith("." + production)
+           for production in PRODUCTION_HOSTS):
+        return "the Rails staging endpoint names a known production host"
+    return None
+
+
+def credential_separation_refusal(rails_token: str, rust_token: str) -> str | None:
+    """Why the two tiers may not share a credential; None means they may.
+
+    The two tiers answer from two stacks with two credentials. One
+    credential for both would hand the owner's Rails bearer token to the
+    candidate and the candidate's token to the owner's instance, so the
+    lane refuses before it starts anything.
+    """
+    if rails_token and rust_token and rails_token == rust_token:
+        return ("the Rails credential and the Rust candidate's credential are "
+                "the same value: the two tiers must carry separate "
+                "credentials (%s and %s)"
+                % (RAILS_TOKEN_ENV, RUST_CANDIDATE_TOKEN_ENV))
+    return None
+
+
+def parity_gate(report_path) -> tuple[bool, str]:
+    """Whether a parity report proves that the two live backends agree.
+
+    The report is the strict release verdict of the equivalence checker:
+    it names the two live backends, the number of differences each one
+    has against the recorded case, a categorical result, and it says that
+    the answers were live. A report that does not say that is not a
+    parity proof, and the lane measures nothing without one: a
+    measurement taken against two backends that do not agree is not a
+    comparison.
+    """
+    if report_path is None:
+        return False, ("no parity report was supplied: the lane measures "
+                       "nothing until the live parity check has passed")
+    try:
+        report = json.loads(Path(report_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False, "the parity report could not be read"
+    if not isinstance(report, dict):
+        return False, "the parity report is not a verdict"
+    if report.get("mode") != "strict_release":
+        return False, "the parity report is not a strict release verdict"
+    if report.get("evidence") != "live_responses_only":
+        return False, "the parity report did not compare live answers"
+    if report.get("recorded_body_used_as_answer") is not False:
+        return False, ("the parity report used the recording as an answer in "
+                       "place of a live one")
+    verdicts = {entry.get("backend"): entry
+                for entry in report.get("verdicts") or []
+                if isinstance(entry, dict)}
+    for backend in ("Rust", "Rails"):
+        entry = verdicts.get(backend)
+        if entry is None:
+            return False, ("the parity report carries no verdict for the %s "
+                           "backend" % backend)
+        if entry.get("result") != "equivalent":
+            return False, ("the %s live answer did not match the recorded "
+                           "case (%s)" % (backend, entry.get("result")))
+    return True, ""
+
+
+def bearer_of(header_value) -> str:
+    """The bearer a request carries, or an empty string."""
+    if not header_value:
+        return ""
+    parts = str(header_value).split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return ""
+    return parts[1].strip()
+
+
+class HttpsForwarder:
+    """One verified TLS session to the approved endpoint.
+
+    The certificate is verified against the system trust store and the
+    hostname has to match the endpoint: the owner's bearer token travels
+    over this session, and an unverified one would hand it to whoever
+    answered.
+    """
+
+    def __init__(self, upstream: str, timeout: float = 10.0, context=None):
+        self.upstream = upstream.rstrip("/")
+        parts = urlsplit(self.upstream)
+        self.host = parts.hostname
+        self.port = parts.port or 443
+        self.netloc = parts.netloc
+        self.timeout = timeout
+        self.context = (context if context is not None
+                        else ssl.create_default_context())
+        self._local = threading.local()
+
+    def connection(self):
+        """This thread's session, opened on first use and kept alive."""
+        connection = getattr(self._local, "connection", None)
+        if connection is None:
+            connection = http.client.HTTPSConnection(
+                self.host, self.port, timeout=self.timeout,
+                context=self.context)
+            self._local.connection = connection
+        return connection
+
+    def forward(self, method, path, headers, body):
+        """(status, headers, body) of the approved endpoint's answer."""
+        send_headers = {}
+        for name, value in (headers or {}).items():
+            lowered = name.lower()
+            if lowered in HOP_BY_HOP_HEADERS or lowered == "host":
+                continue
+            send_headers[name] = value
+        # The approved instance answers as itself: the edge forwards the
+        # host the client used, which is the runner's loopback address.
+        send_headers["Host"] = self.netloc
+        last = None
+        for _attempt in (1, 2):
+            connection = self.connection()
+            try:
+                connection.request(method, path, body=body or None,
+                                   headers=send_headers)
+                response = connection.getresponse()
+                payload = response.read()
+                answer = [(name, value)
+                          for name, value in response.getheaders()
+                          if name.lower() not in HOP_BY_HOP_HEADERS]
+                return response.status, answer, payload
+            except (http.client.HTTPException, OSError) as error:
+                # A session the server closed is opened again once; a
+                # broken one is replaced.
+                last = error
+                self._local.connection = None
+                try:
+                    connection.close()
+                except Exception:  # noqa: BLE001 - it is already broken
+                    pass
+        raise last
+
+
+class TlsBridge:
+    """A loopback bridge from the edge's plain HTTP to an HTTPS endpoint.
+
+    The shipped edge proxies plain HTTP upstreams
+    (`proxy_pass http://$star_edge_upstream;`) and the owner's approved
+    Rails instance is HTTPS, so the edge cannot reach it as it ships.
+    The bridge is the TLS hop the edge does not make: it listens on
+    loopback in plain HTTP, opens a verified TLS session to the approved
+    endpoint, and forwards the request and the answer.
+
+    It is private to the run. It binds 127.0.0.1 only, it forwards to
+    one endpoint only, and the driver starts and stops it. The endpoint
+    and the credential reach it through its environment, never through
+    its command line.
+
+    It also keeps the two credentials apart: a request that carries any
+    bearer other than the Rails credential is refused rather than
+    forwarded, so the candidate's own credential cannot reach the
+    owner's instance even if the edge routes a tier wrongly.
+    """
+
+    def __init__(self, upstream: str, token: str, port: int, forwarder=None,
+                 timeout: float = 10.0):
+        self.upstream = upstream
+        self.token = token
+        self.port = port
+        self.forwarder = (forwarder if forwarder is not None
+                          else HttpsForwarder(upstream, timeout=timeout))
+        self.requests = 0
+        self.refused = 0
+        self.last_error = None
+        self.server = None
+        self.thread = None
+        bridge = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):  # noqa: N802 - the http.server API
+                bridge.handle(self)
+
+            def do_POST(self):  # noqa: N802 - the http.server API
+                bridge.handle(self)
+
+            def log_message(self, *args):  # noqa: A003
+                pass
+
+        self.handler_class = Handler
+
+    def start(self):
+        """Bind the loopback listener and serve on it.
+
+        The listener is opened here and not in the constructor, so a
+        bridge that is never started owns no socket.
+        """
+        self.server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", self.port), self.handler_class)
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self) -> None:
+        if self.server is None:
+            return
+        self.server.shutdown()
+        self.server.server_close()
+        self.server = None
+
+    def answer(self, handler, status, headers, body, error=None) -> None:
+        """Write one answer back to the caller."""
+        payload = body or b""
+        handler.send_response(status)
+        for name, value in (headers or []):
+            handler.send_header(name, value)
+        if error:
+            handler.send_header(BRIDGE_ERROR_HEADER, error)
+        handler.send_header("Content-Length", str(len(payload)))
+        handler.end_headers()
+        if payload:
+            handler.wfile.write(payload)
+
+    def handle(self, handler) -> None:
+        """One request: the health path, or a forwarded request."""
+        if handler.path == BRIDGE_HEALTH_PATH:
+            self.answer(handler, 200, [("Content-Type", "application/json")],
+                        b'{"status":"ok"}')
+            return
+        length = int(handler.headers.get("Content-Length") or 0)
+        body = handler.rfile.read(length) if length else b""
+        headers = {name: value for name, value in handler.headers.items()}
+        if bearer_of(headers.get("Authorization")) != self.token:
+            # Not the Rails credential: this request does not belong to
+            # the Rails tier, and it is refused rather than forwarded.
+            self.refused += 1
+            self.answer(handler, 403,
+                        [("Content-Type", "application/json")],
+                        b'{"error":"forbidden"}', "credential-mismatch")
+            return
+        self.requests += 1
+        try:
+            status, answer_headers, answer = self.forwarder.forward(
+                handler.command, handler.path, headers, body)
+        except Exception as error:  # noqa: BLE001 - the kind is the report
+            self.last_error = type(error).__name__
+            self.answer(handler, 502,
+                        [("Content-Type", "application/json")],
+                        b'{"error":"upstream-unreachable"}',
+                        "upstream-" + type(error).__name__)
+            return
+        self.answer(handler, status, answer_headers, answer)
+
+
+class BridgeProcess:
+    """The bridge as a child process of the driver.
+
+    The bridge is its own process so that its CPU and its memory are its
+    own and can be sampled as a named part of the measured stack. The
+    endpoint and the credential reach it through its environment, so
+    neither sits in its command line.
+    """
+
+    def __init__(self, upstream: str, token: str, port: int, probe_path: Path,
+                 timeout: float = 10.0):
+        self.upstream = upstream
+        self.token = token
+        self.port = port
+        self.probe_path = probe_path
+        self.timeout = timeout
+        self.process = None
+
+    def start(self) -> tuple[bool, str]:
+        """Start the bridge; (ok, reason). The reason names no value."""
+        environment = dict(os.environ)
+        environment[BRIDGE_UPSTREAM_ENV] = self.upstream
+        environment[BRIDGE_TOKEN_ENV] = self.token
+        self.process = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "tls-bridge",
+             "--port", str(self.port), "--probe-out", str(self.probe_path),
+             "--timeout", str(self.timeout)],
+            env=environment, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            if self.probe_path.exists():
+                probe = self.probe()
+                if not probe.get("reachable"):
+                    self.stop()
+                    return False, ("the runner-local bridge could not reach "
+                                   "the approved endpoint (%s)"
+                                   % self.kind(probe))
+                break
+            if self.process.poll() is not None:
+                return False, ("the runner-local bridge did not start (%s)"
+                               % self.kind(self.probe()))
+            time.sleep(0.1)
+        else:
+            self.stop()
+            return False, ("the runner-local bridge did not report its probe "
+                           "in time")
+        health = "http://127.0.0.1:%d%s" % (self.port, BRIDGE_HEALTH_PATH)
+        if not wait_for_url(health, 10.0):
+            self.stop()
+            return False, "the runner-local bridge did not answer its health probe"
+        return True, ""
+
+    def probe(self) -> dict:
+        """The bridge's own verdict about the approved endpoint."""
+        try:
+            probe = json.loads(self.probe_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return probe if isinstance(probe, dict) else {}
+
+    def kind(self, probe: dict) -> str:
+        """The categorical name of a failure: never a value."""
+        kind = str(probe.get("kind") or "unknown")
+        return kind if re.fullmatch(r"[A-Za-z_]{1,40}", kind) else "unknown"
+
+    def pid(self):
+        return self.process.pid if self.process else None
+
+    def stop(self) -> None:
+        if self.process is None:
+            return
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self.process = None
+
+
+def cmd_tls_bridge(args, opener=None) -> int:
+    """Run the loopback bridge in front of the approved endpoint.
+
+    The endpoint and the one credential the bridge accepts come from the
+    environment, never from the command line.
+
+    The bridge probes the approved endpoint before it serves anything: a
+    bridge that cannot reach the endpoint has to say so before the
+    measurement starts, not halfway through it. The probe's verdict is
+    written as JSON for the driver to read, and the failure's name is
+    categorical, so neither an endpoint nor a credential travels with
+    it.
+    """
+    upstream = (os.environ.get(BRIDGE_UPSTREAM_ENV) or "").strip()
+    token = (os.environ.get(BRIDGE_TOKEN_ENV) or "").strip()
+    probe = {"reachable": False, "kind": "not-configured"}
+    if upstream and token:
+        forwarder = HttpsForwarder(upstream, timeout=args.timeout)
+        try:
+            forwarder.forward("GET", LISTING_PATH,
+                              {"Authorization": "Bearer %s" % token}, b"")
+            probe = {"reachable": True, "kind": "answered"}
+        except Exception as error:  # noqa: BLE001 - the kind is the report
+            probe = {"reachable": False, "kind": type(error).__name__}
+    if args.probe_out:
+        path = Path(args.probe_out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(probe, indent=2) + "\n", encoding="utf-8")
+    if not probe["reachable"]:
+        print("the runner-local bridge could not reach the approved endpoint "
+              "(%s)" % probe["kind"], file=sys.stderr)
+        return 3
+    bridge = TlsBridge(upstream, token, args.port, timeout=args.timeout)
+    bridge.start()
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        bridge.stop()
+    return 0
 
 
 class Edge:
@@ -1691,13 +2265,19 @@ def cmd_staging_safe(args, opener=None) -> int:
 
 def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
                          out_dir, opener, rails_pid, rust_pid,
-                         upstream_url, unusable_reason=None) -> dict:
+                         upstream_url, token, unusable_reason=None,
+                         bridge_pid=None) -> dict:
     """Measure one tier of the comparison and judge it.
 
     The tier's allowlist is written and the edge reloaded, and the edge
     is asked which backend it answers with before anything is timed:
     nginx reloads asynchronously, so timing a tier before the edge has
     switched would measure the other backend under this tier's name.
+
+    `token` is the tier's own credential. The two tiers carry separate
+    ones: the Rails tier carries the Rails credential and the Rust tier
+    carries the candidate's own, so neither stack ever receives the
+    other's bearer token.
 
     The processes in front of the user are sampled across the whole
     window, so the combined footprint of the edge with both stacks up
@@ -1744,7 +2324,7 @@ def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
     master = edge.master_pid()
     workers = child_pids(master) if master else []
     pids = ([master] if master else []) + workers
-    pids.extend(pid for pid in (rails_pid, rust_pid) if pid)
+    pids.extend(pid for pid in (rails_pid, rust_pid, bridge_pid) if pid)
     components = {
         "nginx_master": {
             "measured": bool(master),
@@ -1771,10 +2351,19 @@ def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
             "are not in this total",
         },
     }
+    if bridge_pid:
+        # The bridge in front of the approved endpoint is a process of
+        # this run and a part of the measured path, so it is named here
+        # and counted in the total.
+        components["tls_bridge"] = {
+            "measured": True,
+            "pids": [bridge_pid],
+            "reason": None,
+        }
     sampler = ProcessSetSampler(pids)
     sampler.start()
     try:
-        bench = Bench(edge.url, args.token, expected_backend,
+        bench = Bench(edge.url, token, expected_backend,
                       args.concurrency, args.warmup, args.duration,
                       args.timeout, rails_pid if tier == "canvas" else rust_pid,
                       args.database_url, opener=opener)
@@ -1795,67 +2384,42 @@ def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
     return summary
 
 
-def cmd_compare(args, opener=None) -> int:
-    """Measure the Rails tier and the Rust tier of one listing through one edge.
+def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
+                   rails_reason, rails_probe, rust_address, rails_token,
+                   rust_token, credentials, commands, bridge_pid=None,
+                   parity=None) -> int:
+    """Measure the two tiers of one listing through one front edge.
 
-    The driver renders the shipped front edge with its own addresses,
-    starts it, and then measures the same listing twice through it: once
-    with the shipped allowlist (the listing goes to Rails) and once with
-    the pilot pair enabled (the listing goes to star-http). Both tiers
-    get the identical request mix at the identical budget against the
-    identical edge URL, and the edge is reloaded between them.
+    The shared core of both lanes. The shipped edge is rendered with
+    this run's addresses, started, and then the same listing is measured
+    twice through it: once with the shipped allowlist (the listing goes
+    to Rails) and once with the pilot pair enabled (the listing goes to
+    star-http). Both tiers get the identical request mix at the
+    identical budget against the identical edge URL, and the edge is
+    reloaded between them.
+
+    The two tiers carry separate credentials: `rails_token` for the tier
+    the edge routes to Rails and `rust_token` for the tier it routes to
+    star-http. Neither stack ever receives the other's bearer token.
 
     A tier is only a tier when every answer it measured carried the
     backend it was meant to exercise: an unattributable answer makes the
     tier unavailable and an answer from the other backend makes it fail.
     A comparison needs both tiers, so a single usable tier is published
-    as an incomplete comparison, never as a comparison.
+    as an incomplete comparison, never as a comparison, and the run says
+    so with a non-zero exit code.
 
-    The Rails endpoint is redacted the way the staging-safe lane
-    redacts its target, and the bearer token is never published: the
-    payload is scrubbed of both and then checked for both before it is
-    written, and a payload that still carries one is not written at all.
+    The Rails endpoint is redacted the way the staging-safe lane redacts
+    its target, and no bearer token is ever published: the payload is
+    scrubbed of them and then checked for them before it is written, and
+    a payload that still carries one is not written at all.
 
     This measures two stacks behind one edge. It does not say the two
-    answer the same thing -- that is the equivalence gate's verdict --
-    and it does not measure anything on its own that a Rails instance
-    this job cannot reach cannot be measured against.
+    answer the same thing -- that is the parity gate's verdict, and the
+    protected lane refuses to measure without it.
     """
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    token = args.token or ""
-    if not token:
-        print("compare refused: no bearer token was supplied", file=sys.stderr)
-        return 4
-    if any(character.isspace() for character in token):
-        print("compare refused: the bearer token must be one token without "
-              "whitespace", file=sys.stderr)
-        return 4
-    send = opener if opener is not None else strict_opener()
-    secrets = protected_values(token, [args.rails_upstream])
-
-    try:
-        rust_address = upstream_address(args.rust_upstream)
-    except CompareRefusal as refusal:
-        print("compare refused: %s" % refusal, file=sys.stderr)
-        return 4
-
-    rails_address = None
-    rails_reason = None
-    if args.rails_upstream:
-        try:
-            rails_address = upstream_address(args.rails_upstream)
-        except CompareRefusal as refusal:
-            # An upstream the shipped edge cannot proxy does not make the
-            # run fail: the Rails tier is unavailable, and the comparison
-            # is not made.
-            rails_reason = str(refusal)
-    else:
-        rails_reason = "no Rails upstream was supplied"
-    if rails_address is None:
-        # The edge still has to name an upstream. A dead loopback
-        # address is honest: nothing answers there.
-        rails_address = "127.0.0.1:%d" % free_port()
 
     try:
         shipped_map = SHIPPED_MAP.read_text(encoding="utf-8")
@@ -1903,12 +2467,14 @@ def cmd_compare(args, opener=None) -> int:
         results = {}
         for tier, expected_backend in COMPARE_TIERS:
             if tier == "canvas":
-                upstream_url, unusable = args.rails_upstream, rails_reason
+                upstream_url, unusable, token = rails_probe, rails_reason, rails_token
             else:
-                upstream_url, unusable = args.rust_upstream, None
+                upstream_url, unusable, token = (args.rust_upstream, None,
+                                                 rust_token)
             results[tier] = measure_compare_tier(
                 edge, tier, expected_backend, allowlist, args, out_dir,
-                send, args.rails_pid, args.rust_pid, upstream_url, unusable)
+                opener, args.rails_pid, args.rust_pid, upstream_url, token,
+                unusable, bridge_pid)
     finally:
         edge.stop()
 
@@ -1944,9 +2510,14 @@ def cmd_compare(args, opener=None) -> int:
         "edge_url": edge.url,
         # The Rails endpoint is the protected one; the candidate's own
         # address is published, because it is the thing under test.
-        "rails_upstream": REDACTED if args.rails_upstream else None,
+        "rails_upstream": REDACTED if rails_upstream else None,
         "rails_upstream_reason": rails_reason,
         "rust_upstream": args.rust_upstream,
+        # Which credential each tier carried, and whether they were
+        # separate. The values themselves are never published.
+        "credentials": credentials,
+        # The live parity verdict the measurement was taken under.
+        "parity": parity,
         "concurrency": args.concurrency,
         "warmup_requests": args.warmup,
         "duration_budget_s": args.duration,
@@ -1955,18 +2526,13 @@ def cmd_compare(args, opener=None) -> int:
         "delta": delta,
         "combined": combined,
         "verdict": verdict,
+        # A comparison is published only when both tiers were measured
+        # and usable. Anything else is an incomplete run, and the run's
+        # exit code says so.
+        "comparison_published": verdict == "complete",
         "failures": failures,
         "note": args.note,
-        "commands": [
-            "python3 tools/parity/perf_bench.py compare --rails-upstream %s"
-            " --rust-upstream %s --out-dir %s --concurrency %d --warmup %d"
-            " --duration %s --repeats %d" % (
-                REDACTED if args.rails_upstream else "<none>",
-                args.rust_upstream, args.out_dir, args.concurrency,
-                args.warmup, args.duration, args.repeats),
-            "the credential is not part of the command: it comes from the "
-            "environment and is never recorded",
-        ],
+        "commands": commands,
     }
     published = scrub_protected_values(payload, secrets)
     leaks = find_leaks(published, secrets)
@@ -2015,6 +2581,248 @@ def cmd_compare(args, opener=None) -> int:
     if verdict == "incomplete":
         return 5
     return 0
+
+
+def cmd_compare(args, opener=None) -> int:
+    """Measure the Rails tier and the Rust tier of one listing through one edge.
+
+    The local lane. Its endpoint and its credential are command-line
+    arguments, so it is for an instance the run owns -- a local Rails, a
+    stub -- and not for the owner's protected one. The protected lane is
+    `compare-protected`.
+
+    The driver renders the shipped front edge with its own addresses,
+    starts it, and then measures the same listing twice through it: once
+    with the shipped allowlist (the listing goes to Rails) and once with
+    the pilot pair enabled (the listing goes to star-http). Both tiers
+    get the identical request mix at the identical budget against the
+    identical edge URL, and the edge is reloaded between them.
+
+    A tier is only a tier when every answer it measured carried the
+    backend it was meant to exercise: an unattributable answer makes the
+    tier unavailable and an answer from the other backend makes it fail.
+    A comparison needs both tiers, so a single usable tier is published
+    as an incomplete comparison, never as a comparison, and the run exits
+    non-zero so the job that ran it cannot stay green over it.
+
+    The Rails endpoint is redacted the way the staging-safe lane
+    redacts its target, and the bearer token is never published: the
+    payload is scrubbed of both and then checked for both before it is
+    written, and a payload that still carries one is not written at all.
+    """
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    token = args.token or ""
+    if not token:
+        print("compare refused: no bearer token was supplied", file=sys.stderr)
+        return 4
+    if any(character.isspace() for character in token):
+        print("compare refused: the bearer token must be one token without "
+              "whitespace", file=sys.stderr)
+        return 4
+    send = opener if opener is not None else strict_opener()
+    secrets = protected_values(token, [args.rails_upstream])
+
+    try:
+        rust_address = upstream_address(args.rust_upstream)
+    except CompareRefusal as refusal:
+        print("compare refused: %s" % refusal, file=sys.stderr)
+        return 4
+
+    rails_address = None
+    rails_reason = None
+    if args.rails_upstream:
+        try:
+            rails_address = upstream_address(args.rails_upstream)
+        except CompareRefusal as refusal:
+            # An upstream the shipped edge cannot proxy does not make the
+            # run fail: the Rails tier is unavailable, and the comparison
+            # is not made.
+            rails_reason = str(refusal)
+    else:
+        rails_reason = "no Rails upstream was supplied"
+    if rails_address is None:
+        # The edge still has to name an upstream. A dead loopback
+        # address is honest: nothing answers there.
+        rails_address = "127.0.0.1:%d" % free_port()
+
+    credentials = {
+        "rails_tier": {"setting": "--token", "origin": "command-line argument",
+                       "published": False},
+        "rust_tier": {"setting": "--token", "origin": "command-line argument",
+                      "published": False},
+        "separate": False,
+        "distinct": False,
+        "note": ("this local lane gives both tiers the same credential; the "
+                 "protected lane gives each tier its own"),
+    }
+    commands = [
+        "python3 tools/parity/perf_bench.py compare --rails-upstream %s"
+        " --rust-upstream %s --out-dir %s --concurrency %d --warmup %d"
+        " --duration %s --repeats %d" % (
+            REDACTED if args.rails_upstream else "<none>",
+            args.rust_upstream, args.out_dir, args.concurrency,
+            args.warmup, args.duration, args.repeats),
+        "the credential is not part of the recorded command: it is never "
+        "recorded",
+    ]
+    return run_comparison(args, send, secrets,
+                          rails_upstream=args.rails_upstream,
+                          rails_address=rails_address,
+                          rails_reason=rails_reason,
+                          rails_probe=args.rails_upstream,
+                          rust_address=rust_address,
+                          rails_token=token, rust_token=token,
+                          credentials=credentials, commands=commands)
+
+
+def cmd_compare_protected(args, opener=None) -> int:
+    """Measure the owner's Rails instance and the candidate through one edge.
+
+    The protected lane. Every setting it needs is the protected
+    environment's: the approved endpoint, the Rails credential, the one
+    host the owner approves and the candidate's own credential. They are
+    read from the environment, so none of them sits in the process table
+    or in a command a summary records.
+
+    The lane refuses to run, before it starts anything, when a setting is
+    missing -- naming the setting and the command that sets it -- when
+    the endpoint is not the approved HTTPS one, when the two credentials
+    are the same value, or when there is no parity report proving that
+    the two live backends answer the recorded case the same way.
+
+    The two tiers carry separate credentials: the Rails tier carries the
+    Rails credential and the Rust tier carries the candidate's own, so
+    neither stack ever receives the other's bearer token.
+
+    The approved instance is HTTPS and the shipped edge proxies plain
+    HTTP upstreams, so the edge reaches the approved instance through
+    the runner-local bridge this lane starts: a loopback listener that
+    opens a verified TLS session to the approved endpoint and forwards
+    the request and the answer. The bridge is private to the run, and
+    its own CPU and memory are named in the measured footprint.
+
+    A tier that could not be measured is a failure of this run, not a
+    quiet one: the run exits non-zero and publishes no comparison.
+    """
+    out_dir = Path(args.out_dir or "perf/compare")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    refusal = protected_settings_refusal()
+    if refusal:
+        print("compare refused: %s" % refusal, file=sys.stderr)
+        return 4
+    settings = {name: (os.environ.get(name) or "").strip()
+                for name, _kind, _purpose in PROTECTED_SETTINGS}
+    rails_url = settings[RAILS_BASE_URL_ENV]
+    rails_token = settings[RAILS_TOKEN_ENV]
+    approved_host = settings[RAILS_STAGING_HOST_ENV]
+    rust_token = settings[RUST_CANDIDATE_TOKEN_ENV]
+
+    refusal = approved_endpoint_refusal(rails_url, approved_host)
+    if refusal:
+        print("compare refused: %s" % refusal, file=sys.stderr)
+        return 4
+    refusal = credential_separation_refusal(rails_token, rust_token)
+    if refusal:
+        print("compare refused: %s" % refusal, file=sys.stderr)
+        return 4
+    if any(character.isspace() for character in rails_token + rust_token):
+        print("compare refused: a credential must be one bearer token "
+              "without whitespace", file=sys.stderr)
+        return 4
+
+    if args.preflight:
+        # The settings are checked and nothing else happens: the job
+        # fails here, before it builds or starts anything, when the
+        # protected environment has not been given what the lane needs.
+        print("protected comparison preflight: the endpoint, the Rails "
+              "credential, the approved host and the candidate's own "
+              "credential are present, separate and usable")
+        return 0
+
+    # Live parity first: a measurement taken against two backends that do
+    # not answer the recorded case the same way is not a comparison.
+    parity_ok, parity_reason = parity_gate(args.parity_report)
+    if not parity_ok:
+        print("compare refused: %s" % parity_reason, file=sys.stderr)
+        return 4
+
+    if not args.rust_upstream:
+        print("compare refused: no Rust upstream was supplied", file=sys.stderr)
+        return 4
+
+    try:
+        rust_address = upstream_address(args.rust_upstream)
+    except CompareRefusal as refusal:
+        print("compare refused: %s" % refusal, file=sys.stderr)
+        return 4
+
+    send = opener if opener is not None else strict_opener()
+    secrets = protected_values([rails_token, rust_token], [rails_url])
+
+    # The bridge in front of the approved endpoint. The edge reaches the
+    # approved instance through it, because the shipped edge proxies
+    # plain HTTP upstreams and the approved instance is HTTPS.
+    bridge = BridgeProcess(rails_url, rails_token, free_port(),
+                           out_dir / "bridge-probe.json", args.timeout)
+    started, bridge_reason = bridge.start()
+    if started:
+        rails_address = "127.0.0.1:%d" % bridge.port
+        rails_reason = None
+    else:
+        # The approved instance could not be reached over TLS. The Rails
+        # tier is unavailable with that reason and the comparison is not
+        # made; the run says so and exits non-zero.
+        rails_address = "127.0.0.1:%d" % free_port()
+        rails_reason = bridge_reason
+
+    credentials = {
+        "rails_tier": {
+            "setting": RAILS_TOKEN_ENV,
+            "origin": "the protected environment's secret",
+            "published": False,
+        },
+        "rust_tier": {
+            "setting": RUST_CANDIDATE_TOKEN_ENV,
+            "origin": "the protected environment's secret or the job's own "
+                      "fixture token",
+            "published": False,
+        },
+        "separate": True,
+        "distinct": rails_token != rust_token,
+        "note": "the two tiers never carry the same credential",
+    }
+    parity = {
+        "report": Path(args.parity_report).name if args.parity_report else None,
+        "evidence": "live_responses_only",
+        "backends": ["Rust", "Rails"],
+        "result": "equivalent",
+        "note": "the live parity check ran before this measurement",
+    }
+    commands = [
+        "python3 tools/parity/perf_bench.py compare-protected --rust-upstream %s"
+        " --out-dir %s --concurrency %d --warmup %d --duration %s --repeats %d"
+        % (args.rust_upstream, args.out_dir, args.concurrency, args.warmup,
+           args.duration, args.repeats),
+        "the endpoint, the Rails credential and the candidate's credential "
+        "come from the environment (%s, %s, %s); the command line carries "
+        "none of them" % (RAILS_BASE_URL_ENV, RAILS_TOKEN_ENV,
+                          RUST_CANDIDATE_TOKEN_ENV),
+    ]
+    try:
+        return run_comparison(args, send, secrets,
+                              rails_upstream=rails_url,
+                              rails_address=rails_address,
+                              rails_reason=rails_reason,
+                              rails_probe=None,
+                              rust_address=rust_address,
+                              rails_token=rails_token, rust_token=rust_token,
+                              credentials=credentials, commands=commands,
+                              bridge_pid=bridge.pid() if started else None,
+                              parity=parity)
+    finally:
+        bridge.stop()
 
 
 def cmd_pg_load(args, opener=None) -> int:
@@ -2083,6 +2891,57 @@ def main(argv=None, opener=None) -> int:
     compare.add_argument("--database-url",
                          help="PostgreSQL URL for load sampling")
     compare.set_defaults(func=cmd_compare)
+
+    # The protected lane: the same two tiers, against the owner's own
+    # Rails instance. Every setting it needs comes from the protected
+    # environment, so none of them is a command-line argument.
+    protected = sub.add_parser(
+        "compare-protected",
+        help="measure the approved Rails instance and the Rust candidate "
+             "through one front edge, with the protected environment's own "
+             "settings and two separate credentials")
+    protected.add_argument("--rust-upstream",
+                            help="base URL of the star-http instance the "
+                                 "enabled pair reaches")
+    protected.add_argument("--out-dir", default="perf/compare")
+    protected.add_argument("--preflight", action="store_true",
+                            help="check the protected settings and stop; "
+                                 "nothing is built, started or measured")
+    protected.add_argument("--parity-report",
+                            help="the strict release verdict of the "
+                                 "equivalence checker; the lane measures "
+                                 "nothing without one")
+    protected.add_argument("--concurrency", type=int, default=6)
+    protected.add_argument("--warmup", type=int, default=40)
+    protected.add_argument("--duration", type=float, default=8.0)
+    protected.add_argument("--repeats", type=int, default=2)
+    protected.add_argument("--timeout", type=float, default=10.0)
+    protected.add_argument("--note", default="")
+    protected.add_argument("--nginx", default="/usr/sbin/nginx",
+                            help="the nginx binary that runs the rendered edge")
+    protected.add_argument("--rails-pid", type=int,
+                            help="pid of a Rails process on this host, for the "
+                                 "combined footprint; a remote instance has "
+                                 "none, and the combined total is then "
+                                 "unavailable")
+    protected.add_argument("--rust-pid", type=int,
+                            help="pid of the star-http process on this host, "
+                                 "for the combined footprint")
+    protected.add_argument("--database-url",
+                            help="PostgreSQL URL for load sampling")
+    protected.set_defaults(func=cmd_compare_protected)
+
+    # The runner-local bridge in front of the approved HTTPS endpoint. It
+    # is its own process, so its CPU and memory are its own; the endpoint
+    # and the one credential it accepts come from the environment.
+    bridge = sub.add_parser("tls-bridge",
+                             help="serve the runner-local HTTP-to-HTTPS "
+                                  "bridge in front of the approved endpoint")
+    bridge.add_argument("--port", type=int, required=True)
+    bridge.add_argument("--probe-out",
+                         help="file the probe's verdict is written to")
+    bridge.add_argument("--timeout", type=float, default=10.0)
+    bridge.set_defaults(func=cmd_tls_bridge)
 
     # The staging-safe lane takes no endpoint and no credential on the
     # command line: both are the protected environment's and come from the

@@ -214,10 +214,11 @@ difference between the two numbers is the backend that answered.
   `"~^GET /api/v1/courses$" star_edge_rust;`, so the listing goes to
   star-http. The edge is reloaded between the tiers and the driver waits
   until the edge answers with that tier's backend before it times
-  anything, because nginx reloads asynchronously.
+  anything, because nginx reloads asynchronously. The stamp is read from
+  an error answer too: the edge stamps every answer it routes, and a
+  backend answers an unauthenticated probe with 401, not with 200.
 * **Identical everything else.** Same request mix, same concurrency,
-  warm-up, duration and repeats, same token, same data snapshot, same
-  edge URL.
+  warm-up, duration and repeats, same data snapshot, same edge URL.
 * **Attribution is required.** Every answer of a tier has to carry
   `x-star-edge-backend` naming that tier's backend. A tier whose answers
   cannot be attributed is **unavailable**, never a pass; a tier whose
@@ -225,7 +226,12 @@ difference between the two numbers is the backend that answered.
   is the existing `classify()`, so there is one notion of correctness.
 * **A comparison needs both tiers.** The delta is published only when
   both tiers are usable; one usable tier is published as an incomplete
-  comparison, never as a comparison.
+  comparison, never as a comparison, and the run exits non-zero so the
+  job that ran it cannot stay green over it.
+
+This local lane takes its endpoint and its credential as arguments, so it
+is for an instance the run owns. The protected lane is
+`compare-protected` (below).
 
 ```sh
 cd migration
@@ -274,6 +280,82 @@ The lane's tests (`test_perf_bench.py`, `CompareDriver`, `CompareVerdicts`,
 `CompareFootprint`, `CompareEdgeRendering`) drive a scripted edge and a
 scripted opener, so they make no request, start no nginx and touch no
 database.
+
+### The protected lane: the owner's own Rails instance
+
+`perf_bench.py compare-protected` is the same comparison against the
+owner's real Rails instance. It differs from the local lane in four ways,
+and each of them is a rule the lane refuses to break.
+
+* **The settings are the protected environment's, and they come from the
+  environment.** `RAILS_BASE_URL` (the approved endpoint), `RAILS_TOKEN`
+  (the Rails credential), `RAILS_STAGING_HOST` (the one host the owner
+  approves) and `RUST_CANDIDATE_TOKEN` (the candidate's own credential)
+  are read from the environment, so none of them sits in the process table
+  or in a command the summary records. A setting that is missing is
+  **named**, together with the exact command that sets it:
+
+  ```
+  compare refused: the protected comparison lane is missing 1 protected
+  setting(s) of the performance-staging environment:
+    RAILS_BASE_URL (secret): the approved Rails staging endpoint
+      set it with: gh secret set RAILS_BASE_URL --env performance-staging --repo M4N0J-KUM4R/star-labs
+  ```
+
+* **The two tiers carry separate credentials.** The Rails tier carries
+  `RAILS_TOKEN` and the Rust tier carries `RUST_CANDIDATE_TOKEN`. One
+  credential for both would hand the owner's bearer token to the
+  candidate and the candidate's token to the owner's instance, so the
+  lane refuses to run when the two are the same value, and the bridge in
+  front of the approved endpoint refuses any request that does not carry
+  the Rails credential. The published payload names both settings and
+  prints neither value.
+
+* **The HTTPS upstream is reached through a runner-local bridge.** The
+  shipped edge proxies plain HTTP upstreams
+  (`proxy_pass http://$star_edge_upstream;`) and the approved instance is
+  HTTPS, so the edge cannot reach it as it ships. The bridge is the TLS
+  hop the edge does not make: a loopback listener that opens a **verified**
+  TLS session to the approved endpoint (the certificate chain and the
+  hostname are both checked) and forwards the request and the answer. It
+  is private to the run — it binds 127.0.0.1 only, it forwards to one
+  endpoint only, the driver starts and stops it, and it is its own
+  process, so its CPU and memory are named in the measured footprint. The
+  edge configuration stays the shipped one: only the addresses are
+  substituted, under the same drift rule as every other run.
+
+* **Live parity comes first.** The lane takes the strict release verdict
+  of `equivalence_check.py --strict-release` and measures nothing without
+  it: the candidate and the Rails instance have to have answered the
+  recorded `GET /api/v1/courses` case, live, the same way. A report that
+  is not a live verdict, or that carries a mismatch, refuses the run.
+
+```sh
+cd migration
+python3 tools/parity/perf_bench.py compare-protected \
+  --rust-upstream "http://127.0.0.1:8099" \
+  --out-dir perf/compare \
+  --parity-report perf/compare/parity.json \
+  --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
+  --rust-pid "$RUST_PID" \
+  --database-url "$DATABASE_URL" \
+  --nginx /usr/sbin/nginx
+```
+
+`compare-protected --preflight` checks the settings and stops: it starts
+nothing and sends nothing, so a job can fail fast — with the missing
+setting named — before it builds anything.
+
+**The lane fails closed.** Exit 4 is a refused input (a missing setting,
+an endpoint that is not the approved HTTPS one, one credential for both
+tiers, no passing parity report). Exit 5 is a tier that could not be
+measured. A run that publishes no comparison never exits 0, and the
+published payload says `comparison_published: false` with the reason.
+
+The lane's tests (`test_perf_bench.py`, `ProtectedLane`, `TlsBridgeForwarding`,
+`HttpsUpstream`, `WorkflowWiring`) use a scripted edge, a scripted opener
+and a fake bridge: no request leaves the process, no nginx is started, no
+binary is built and no database is contacted.
 
 ### The staging-safe lane
 
@@ -334,20 +416,26 @@ says so rather than leaving the gap silent.
 ### The CI comparison job
 
 `.github/workflows/performance-evidence.yml` has a `compare` job that
-builds the candidate, installs nginx, seeds the replay database and runs
-`perf_bench.py compare` against the **same** edge for both tiers. It
-archives the raw per-request JSONL, the per-tier summaries, `summary.csv`
-and the comparison summary with the deltas.
+builds the candidate, installs nginx, seeds the replay database, requires
+live parity and runs `perf_bench.py compare-protected` against the
+**same** edge for both tiers. It archives the raw per-request JSONL, the
+per-tier summaries, `summary.csv`, the parity verdict and the comparison
+summary with the deltas.
 
-The job is honest about what it measured. Exit 3 (a tier failed its
-checks) and exit 4 (the driver refused its inputs) fail the job. Exit 5
-— a tier was unavailable, usually because no Rails instance is reachable
-from the runner — leaves the job green and the job summary says
-**no comparison is published**: one usable tier is not a comparison, and a
-Rust-only number is never presented as one. The Rails instance comes from
-the protected environment's `RAILS_BASE_URL` secret; it has to be
-reachable over plain HTTP, because the shipped edge proxies plain HTTP
-upstreams.
+The job is **manual and protected**: it runs only on `workflow_dispatch`
+and it runs in the `performance-staging` environment, so the endpoint,
+the Rails credential, the approved host and the candidate's own
+credential are that environment's settings. The job has no `env:` of its
+own — the settings are mapped per step, from the environment's secrets
+and variables, and the driver reads them from the environment.
+
+The job is honest about what it measured, and it fails when it measured
+nothing. **Every** non-zero exit fails the job: exit 3 (a tier failed its
+checks), exit 4 (the driver refused its inputs) and exit 5 (a tier could
+not be measured). The summary says **no comparison is published** and
+prints the reason. A green run of this job therefore means a complete
+comparison with both tiers measured — never a Rust-only number presented
+as one.
 
 The protocol this job implements is written down in
 `docs/performance-comparison.md`, together with the metric list and the

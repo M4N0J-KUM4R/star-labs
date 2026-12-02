@@ -23,6 +23,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import ssl
 import sys
 import tempfile
 import time
@@ -994,6 +996,746 @@ class CompareDriver(unittest.TestCase):
                 encoding="utf-8"))
             self.assertEqual(payload["tiers"]["canvas"]["status"], "unavailable")
             self.assertIn("plain http", payload["rails_upstream_reason"])
+
+
+# --------------------------------------------------------------------------- #
+# the protected comparison lane
+# --------------------------------------------------------------------------- #
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "performance-evidence.yml"
+
+RAILS_URL = "https://rails-staging.example:8443"
+RAILS_HOST = "rails-staging.example"
+RAILS_TOKEN = "tok-RAILS-secret-9f3"
+CANDIDATE_TOKEN = "tok-CANDIDATE-fixture-2c7"
+
+
+def parity_report(backends=("Rust", "Rails"), result="equivalent"):
+    """A strict release verdict: two live answers, both equivalent."""
+    return {
+        "mode": "strict_release",
+        "evidence": "live_responses_only",
+        "recorded_body_used_as_answer": False,
+        "verdicts": [
+            {"backend": backend, "case": "courses-get-courses", "status": 200,
+             "mismatches": 0 if result == "equivalent" else 2,
+             "result": result}
+            for backend in backends
+        ],
+    }
+
+
+class FakeBridge:
+    """The runner-local bridge, without a process and without a socket."""
+
+    instances = []
+
+    def __init__(self, upstream, token, port, probe_path, timeout=10.0):
+        self.upstream = upstream
+        self.token = token
+        self.port = port
+        self.probe_path = probe_path
+        self.started = False
+        self.stopped = False
+        FakeBridge.instances.append(self)
+
+    def start(self):
+        self.started = True
+        return True, ""
+
+    def pid(self):
+        return 4242
+
+    def stop(self):
+        self.stopped = True
+
+
+class UnreachableBridge(FakeBridge):
+    """A bridge whose approved endpoint could not be reached over TLS."""
+
+    def start(self):
+        self.started = True
+        return False, ("the runner-local bridge could not reach the approved "
+                       "endpoint (SSLVerificationError)")
+
+
+class CredentialRecordingOpener:
+    """An opener that answers the edge and records every credential it saw.
+
+    The backend the edge is serving at the moment of the request is
+    recorded with it, so a test can say which credential reached which
+    tier.
+    """
+
+    def __init__(self):
+        self.requests = []
+
+    def open(self, request, timeout=None):
+        edge = FakeEdge.last
+        backend = edge.backend if edge is not None else "none"
+        self.requests.append((request.full_url,
+                              request.headers.get("Authorization"),
+                              backend))
+        if edge is None or not edge.stamp:
+            return FakeResponse(200, {}, OK_BODY.encode())
+        return FakeResponse(200, {pb.BACKEND_HEADER: edge.backend},
+                            OK_BODY.encode())
+
+
+class ProtectedLane(unittest.TestCase):
+    """The protected lane: its settings, its two credentials, its refusals."""
+
+    def setUp(self):
+        FakeBridge.instances = []
+        FakeEdge.last = None
+
+    def _environment(self, **overrides):
+        environment = {
+            pb.RAILS_BASE_URL_ENV: RAILS_URL,
+            pb.RAILS_TOKEN_ENV: RAILS_TOKEN,
+            pb.RAILS_STAGING_HOST_ENV: RAILS_HOST,
+            pb.RUST_CANDIDATE_TOKEN_ENV: CANDIDATE_TOKEN,
+        }
+        for name, value in overrides.items():
+            if value is None:
+                environment.pop(name, None)
+            else:
+                environment[name] = value
+        return environment
+
+    def _run(self, out_dir, environment=None, bridge=FakeBridge, opener=None,
+             argv=None, parity=parity_report()):
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        report_path = out_dir / "parity.json"
+        report_path.write_text(json.dumps(parity), encoding="utf-8")
+        arguments = argv or [
+            "compare-protected",
+            "--rust-upstream", "http://127.0.0.1:8099",
+            "--out-dir", str(out_dir),
+            "--parity-report", str(report_path),
+            "--concurrency", "1", "--warmup", "1", "--duration", "0.2",
+            "--repeats", "1", "--timeout", "1",
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        recorder = opener or CredentialRecordingOpener()
+        with mock.patch.dict(os.environ, environment or self._environment()):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                with mock.patch.object(pb, "Edge", FakeEdge):
+                    with mock.patch.object(pb, "BridgeProcess", bridge):
+                        code = pb.main(arguments, opener=recorder)
+        return code, stdout.getvalue(), stderr.getvalue(), recorder
+
+    def _published(self, out_dir):
+        published = ""
+        for path in sorted(Path(out_dir).iterdir()):
+            if path.is_file():
+                published += path.read_text(encoding="utf-8")
+        return published
+
+    # -- the settings ----------------------------------------------------- #
+
+    def test_every_missing_setting_is_named_with_the_command_that_sets_it(self):
+        for name, kind, _purpose in pb.PROTECTED_SETTINGS:
+            with self.subTest(setting=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    code, _, stderr, _ = self._run(
+                        tmp, environment=self._environment(**{name: None}))
+                    self.assertEqual(code, 4)
+                    self.assertIn(name, stderr)
+                    self.assertIn("%s set %s --env %s"
+                                  % ("gh variable" if kind == "variable"
+                                     else "gh secret", name,
+                                     pb.PROTECTED_ENVIRONMENT), stderr)
+                    self.assertIn("performance-staging", stderr)
+
+    def test_the_missing_setting_message_never_prints_a_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, stdout, stderr, _ = self._run(
+                tmp, environment=self._environment(**{pb.RAILS_TOKEN_ENV: None}))
+            self.assertEqual(code, 4)
+            self.assertNotIn(RAILS_URL, stderr)
+            self.assertNotIn(RAILS_TOKEN, stderr)
+            self.assertNotIn(CANDIDATE_TOKEN, stderr)
+            self.assertNotIn(RAILS_HOST, stderr)
+
+    def test_a_complete_environment_is_not_refused(self):
+        refusal = pb.protected_settings_refusal(self._environment())
+        self.assertIsNone(refusal)
+
+    def test_the_preflight_checks_the_settings_without_starting_anything(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, self._environment()):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = pb.main(["compare-protected", "--preflight",
+                                    "--out-dir", str(Path(tmp) / "perf")])
+            self.assertEqual(code, 0)
+            self.assertIn("preflight", stdout.getvalue())
+            self.assertEqual(FakeBridge.instances, [])
+
+    # -- the endpoint ----------------------------------------------------- #
+
+    def test_a_plain_http_endpoint_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr, _ = self._run(
+                tmp, environment=self._environment(
+                    **{pb.RAILS_BASE_URL_ENV: "http://" + RAILS_HOST}))
+            self.assertEqual(code, 4)
+            self.assertIn("HTTPS", stderr)
+
+    def test_an_endpoint_that_is_not_the_approved_host_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr, _ = self._run(
+                tmp, environment=self._environment(
+                    **{pb.RAILS_BASE_URL_ENV: "https://other-staging.example"}))
+            self.assertEqual(code, 4)
+            self.assertIn("approved", stderr)
+
+    def test_an_endpoint_with_a_query_or_credentials_is_refused(self):
+        for url in ("https://%s/?token=1" % RAILS_HOST,
+                    "https://user:pass@%s" % RAILS_HOST):
+            with self.subTest(url=url):
+                with tempfile.TemporaryDirectory() as tmp:
+                    code, _, stderr, _ = self._run(
+                        tmp, environment=self._environment(
+                            **{pb.RAILS_BASE_URL_ENV: url}))
+                    self.assertEqual(code, 4)
+                    self.assertIn("compare refused", stderr)
+
+    # -- the two credentials ----------------------------------------------- #
+
+    def test_one_credential_for_both_tiers_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr, _ = self._run(
+                tmp, environment=self._environment(
+                    **{pb.RUST_CANDIDATE_TOKEN_ENV: RAILS_TOKEN}))
+            self.assertEqual(code, 4)
+            self.assertIn(pb.RAILS_TOKEN_ENV, stderr)
+            self.assertIn(pb.RUST_CANDIDATE_TOKEN_ENV, stderr)
+            self.assertNotIn(RAILS_TOKEN, stderr)
+
+    def test_each_tier_carries_its_own_credential(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, _, recorder = self._run(tmp)
+            self.assertEqual(code, 0)
+            # The edge is asked which backend it routes with before a
+            # tier is timed, and that probe carries no credential; only
+            # the measured requests do.
+            rails_bearers = {auth for _url, auth, backend in recorder.requests
+                              if backend == "canvas" and auth}
+            rust_bearers = {auth for _url, auth, backend in recorder.requests
+                            if backend == "rust" and auth}
+            self.assertEqual(rails_bearers, {"Bearer " + RAILS_TOKEN})
+            self.assertEqual(rust_bearers, {"Bearer " + CANDIDATE_TOKEN})
+
+    def test_the_rails_credential_never_reaches_the_rust_tier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, stdout, stderr, recorder = self._run(tmp)
+            self.assertEqual(code, 0)
+            for url, auth, backend in recorder.requests:
+                if backend == "rust":
+                    self.assertNotIn(RAILS_TOKEN, auth or "")
+                if backend == "canvas":
+                    self.assertNotIn(CANDIDATE_TOKEN, auth or "")
+            published = stdout + stderr + self._published(tmp)
+            self.assertNotIn(RAILS_TOKEN, published)
+            self.assertNotIn(CANDIDATE_TOKEN, published)
+
+    def test_the_published_payload_names_both_credentials_and_neither_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, _, _ = self._run(tmp)
+            self.assertEqual(code, 0)
+            payload = json.loads((Path(tmp) / "compare.json").read_text(
+                encoding="utf-8"))
+            credentials = payload["credentials"]
+            self.assertTrue(credentials["separate"])
+            self.assertTrue(credentials["distinct"])
+            self.assertEqual(credentials["rails_tier"]["setting"],
+                             pb.RAILS_TOKEN_ENV)
+            self.assertEqual(credentials["rust_tier"]["setting"],
+                             pb.RUST_CANDIDATE_TOKEN_ENV)
+            self.assertFalse(credentials["rails_tier"]["published"])
+            self.assertFalse(credentials["rust_tier"]["published"])
+
+    def test_the_approved_endpoint_never_reaches_the_published_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, stdout, stderr, _ = self._run(tmp)
+            self.assertEqual(code, 0)
+            published = stdout + stderr + self._published(tmp)
+            self.assertNotIn(RAILS_URL, published)
+            self.assertNotIn(RAILS_HOST, published)
+            self.assertIn(pb.REDACTED, published)
+
+    # -- live parity first ------------------------------------------------ #
+
+    def test_the_lane_measures_nothing_without_a_parity_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr, recorder = self._run(tmp, argv=[
+                "compare-protected", "--rust-upstream", "http://127.0.0.1:8099",
+                "--out-dir", str(Path(tmp)), "--concurrency", "1",
+                "--warmup", "1", "--duration", "0.2", "--repeats", "1",
+            ])
+            self.assertEqual(code, 4)
+            self.assertIn("parity", stderr)
+            self.assertEqual(recorder.requests, [])
+
+    def test_a_parity_mismatch_stops_the_measurement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr, recorder = self._run(
+                tmp, parity=parity_report(result="mismatch"))
+            self.assertEqual(code, 4)
+            self.assertIn("did not match", stderr)
+            self.assertEqual(recorder.requests, [])
+
+    def test_a_parity_report_that_is_not_live_is_refused(self):
+        report = parity_report()
+        report["evidence"] = "recording"
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr, _ = self._run(tmp, parity=report)
+            self.assertEqual(code, 4)
+            self.assertIn("live", stderr)
+
+    def test_a_parity_report_that_used_the_recording_as_an_answer_is_refused(self):
+        report = parity_report()
+        report["recorded_body_used_as_answer"] = True
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr, _ = self._run(tmp, parity=report)
+            self.assertEqual(code, 4)
+            self.assertIn("recording", stderr)
+
+    def test_the_published_payload_carries_the_live_parity_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, _, _ = self._run(tmp)
+            self.assertEqual(code, 0)
+            payload = json.loads((Path(tmp) / "compare.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(payload["parity"]["evidence"], "live_responses_only")
+            self.assertEqual(payload["parity"]["result"], "equivalent")
+
+    # -- fail closed ------------------------------------------------------- #
+
+    def test_an_unavailable_tier_fails_the_run_and_publishes_no_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _, stderr, _ = self._run(tmp, bridge=UnreachableBridge)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(code, 5)
+            payload = json.loads((Path(tmp) / "compare.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(payload["verdict"], "incomplete")
+            self.assertFalse(payload["comparison_published"])
+            self.assertEqual(payload["tiers"]["canvas"]["status"], "unavailable")
+            self.assertIn("approved endpoint", payload["rails_upstream_reason"])
+            self.assertEqual(payload["delta"]["status"], "unavailable")
+            self.assertEqual(payload["delta"]["metrics"], {})
+
+    def test_a_tier_the_edge_does_not_serve_fails_the_run(self):
+        class NeverSwitches(FakeEdge):
+            def reload(self):
+                self.reloads += 1
+                self.backend = "canvas"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "parity.json").write_text(
+                json.dumps(parity_report()), encoding="utf-8")
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, self._environment()):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    with mock.patch.object(pb, "Edge", NeverSwitches):
+                        with mock.patch.object(pb, "BridgeProcess", FakeBridge):
+                            code = pb.main([
+                                "compare-protected",
+                                "--rust-upstream", "http://127.0.0.1:8099",
+                                "--out-dir", str(out_dir),
+                                "--parity-report", str(out_dir / "parity.json"),
+                                "--concurrency", "1", "--warmup", "1",
+                                "--duration", "0.2", "--repeats", "1",
+                                "--timeout", "1",
+                            ], opener=CredentialRecordingOpener())
+            self.assertEqual(code, 5)
+            payload = json.loads((out_dir / "compare.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(payload["verdict"], "incomplete")
+            self.assertFalse(payload["comparison_published"])
+
+    def test_the_bridge_is_stopped_when_the_run_is_over(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._run(tmp)
+            self.assertTrue(FakeBridge.instances)
+            self.assertTrue(FakeBridge.instances[-1].stopped)
+
+    def test_the_edge_reaches_the_approved_instance_through_the_bridge(self):
+        # The shipped edge names the bridge's loopback address as its
+        # Rails upstream, and the approved endpoint appears nowhere in
+        # the configuration the edge runs.
+        with tempfile.TemporaryDirectory() as tmp:
+            created = []
+            original = tempfile.mkdtemp
+
+            def spy(*args, **kwargs):
+                path = original(*args, **kwargs)
+                created.append(Path(path))
+                return path
+
+            out_dir = Path(tmp)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "parity.json").write_text(
+                json.dumps(parity_report()), encoding="utf-8")
+            with mock.patch.object(pb.tempfile, "mkdtemp", spy):
+                with mock.patch.dict(os.environ, self._environment()):
+                    with mock.patch.object(pb, "Edge", FakeEdge):
+                        with mock.patch.object(pb, "BridgeProcess", FakeBridge):
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                with contextlib.redirect_stderr(io.StringIO()):
+                                    code = pb.main([
+                                        "compare-protected",
+                                        "--rust-upstream", "http://127.0.0.1:8099",
+                                        "--out-dir", str(out_dir),
+                                        "--parity-report", str(out_dir / "parity.json"),
+                                        "--concurrency", "1", "--warmup", "1",
+                                        "--duration", "0.2", "--repeats", "1",
+                                        "--timeout", "1",
+                                    ], opener=CredentialRecordingOpener())
+            self.assertEqual(code, 0)
+            bridge = FakeBridge.instances[-1]
+            rendered = (created[-1] / "nginx.conf").read_text(encoding="utf-8")
+            self.assertIn("server 127.0.0.1:%d;" % bridge.port, rendered)
+            self.assertNotIn(RAILS_HOST, rendered)
+            self.assertNotIn(RAILS_URL, rendered)
+
+
+class TlsBridgeForwarding(unittest.TestCase):
+    """The runner-local bridge: what it forwards, and what it refuses."""
+
+    def setUp(self):
+        FakeBridge.instances = []
+
+    def _handler(self, authorization=None, path="/api/v1/courses"):
+        headers = {"Host": "127.0.0.1:8081"}
+        if authorization is not None:
+            headers["Authorization"] = authorization
+        return FakeHandler(path=path, headers=headers)
+
+    def test_the_bridge_forwards_the_rails_tier_to_the_approved_endpoint(self):
+        forwarder = FakeForwarder()
+        bridge = pb.TlsBridge(RAILS_URL, RAILS_TOKEN, 0, forwarder=forwarder)
+        handler = self._handler("Bearer " + RAILS_TOKEN)
+        bridge.handle(handler)
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(len(forwarder.calls), 1)
+        call = forwarder.calls[0]
+        self.assertEqual(call["path"], "/api/v1/courses")
+        self.assertEqual(call["headers"]["Authorization"],
+                         "Bearer " + RAILS_TOKEN)
+
+    def test_the_bridge_refuses_a_request_that_is_not_the_rails_credential(self):
+        forwarder = FakeForwarder()
+        bridge = pb.TlsBridge(RAILS_URL, RAILS_TOKEN, 0, forwarder=forwarder)
+        handler = self._handler("Bearer " + CANDIDATE_TOKEN)
+        bridge.handle(handler)
+        self.assertEqual(handler.status, 403)
+        self.assertEqual(forwarder.calls, [])
+        self.assertIn((pb.BRIDGE_ERROR_HEADER, "credential-mismatch"),
+                      handler.sent)
+
+    def test_the_bridge_refuses_a_request_without_a_credential(self):
+        forwarder = FakeForwarder()
+        bridge = pb.TlsBridge(RAILS_URL, RAILS_TOKEN, 0, forwarder=forwarder)
+        handler = self._handler()
+        bridge.handle(handler)
+        self.assertEqual(handler.status, 403)
+        self.assertEqual(forwarder.calls, [])
+
+    def test_the_bridge_answers_its_own_health_path(self):
+        forwarder = FakeForwarder()
+        bridge = pb.TlsBridge(RAILS_URL, RAILS_TOKEN, 0, forwarder=forwarder)
+        handler = self._handler(path=pb.BRIDGE_HEALTH_PATH)
+        bridge.handle(handler)
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(forwarder.calls, [])
+
+    def test_an_unreachable_approved_endpoint_is_reported_categorically(self):
+        forwarder = FakeForwarder(error=ConnectionRefusedError("no route"))
+        bridge = pb.TlsBridge(RAILS_URL, RAILS_TOKEN, 0, forwarder=forwarder)
+        handler = self._handler("Bearer " + RAILS_TOKEN)
+        bridge.handle(handler)
+        self.assertEqual(handler.status, 502)
+        self.assertIn((pb.BRIDGE_ERROR_HEADER, "upstream-ConnectionRefusedError"),
+                      handler.sent)
+
+
+class HttpsUpstream(unittest.TestCase):
+    """The TLS hop: the session to the approved endpoint."""
+
+    def test_the_session_names_the_approved_host_and_drops_hop_headers(self):
+        connection = FakeConnection()
+        forwarder = pb.HttpsForwarder(RAILS_URL, timeout=1.0)
+        forwarder._local.connection = connection
+        status, headers, body = forwarder.forward(
+            "GET", "/api/v1/courses",
+            {"Authorization": "Bearer " + RAILS_TOKEN,
+             "Host": "127.0.0.1:8081",
+             "Connection": "keep-alive",
+             "Content-Length": "0"},
+            b"")
+        self.assertEqual(status, 200)
+        method, path, sent_body, sent_headers = connection.requests[0]
+        self.assertEqual(method, "GET")
+        self.assertEqual(path, "/api/v1/courses")
+        self.assertEqual(sent_headers["Host"], "rails-staging.example:8443")
+        self.assertEqual(sent_headers["Authorization"], "Bearer " + RAILS_TOKEN)
+        self.assertNotIn("Connection", sent_headers)
+        self.assertNotIn("Content-Length", sent_headers)
+        self.assertNotIn("content-length", [name.lower() for name, _v in headers])
+
+    def test_the_session_verifies_the_certificate_by_default(self):
+        forwarder = pb.HttpsForwarder(RAILS_URL, timeout=1.0)
+        self.assertTrue(forwarder.context.check_hostname)
+        self.assertEqual(forwarder.context.verify_mode, ssl.CERT_REQUIRED)
+
+
+class EdgeBackendStamp(unittest.TestCase):
+    """The edge's stamp is read from an error answer as well."""
+
+    def test_an_error_answer_that_carries_the_stamp_counts_as_switched(self):
+        class ErrorOpener:
+            def open(self, request, timeout=None):
+                raise urllib.error.HTTPError(
+                    request.full_url, 401, "Unauthorized",
+                    FakeHeaders({pb.BACKEND_HEADER: "rust"}), None)
+
+        self.assertTrue(pb.wait_for_backend("http://127.0.0.1:1", "rust", 2.0,
+                                            opener=ErrorOpener()))
+
+    def test_an_error_answer_without_the_stamp_does_not(self):
+        class ErrorOpener:
+            def open(self, request, timeout=None):
+                raise urllib.error.HTTPError(
+                    request.full_url, 401, "Unauthorized", FakeHeaders({}), None)
+
+        self.assertFalse(pb.wait_for_backend("http://127.0.0.1:1", "rust", 0.5,
+                                             opener=ErrorOpener()))
+
+    def test_a_plain_answer_with_the_stamp_counts_as_switched(self):
+        class OkOpener:
+            def open(self, request, timeout=None):
+                return FakeResponse(200, {pb.BACKEND_HEADER: "canvas"},
+                                    OK_BODY.encode())
+
+        self.assertTrue(pb.wait_for_backend("http://127.0.0.1:1", "canvas", 2.0,
+                                            opener=OkOpener()))
+
+
+class WorkflowWiring(unittest.TestCase):
+    """The compare job is protected, manual and fail-closed."""
+
+    def setUp(self):
+        self.text = WORKFLOW.read_text(encoding="utf-8")
+
+    def _compare_block(self):
+        """The compare job's own lines, from its header to the next job."""
+        lines = self.text.splitlines()
+        start = None
+        for index, line in enumerate(lines):
+            if line == "  compare:":
+                start = index
+                break
+        self.assertIsNotNone(start, "the compare job is not in the workflow")
+        for index in range(start + 1, len(lines)):
+            if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[index]):
+                return "\n".join(lines[start:index])
+        return "\n".join(lines[start:])
+
+    def _step(self, block, title):
+        """One step's own lines, from its name to the next step."""
+        lines = block.splitlines()
+        start = None
+        for index, line in enumerate(lines):
+            if line.strip().startswith("- name: " + title):
+                start = index
+                break
+        self.assertIsNotNone(start, "the step %r is not in the job" % title)
+        for index in range(start + 1, len(lines)):
+            if lines[index].strip().startswith("- name:") or \
+                    lines[index].strip().startswith("- uses:"):
+                return "\n".join(lines[start:index])
+        return "\n".join(lines[start:])
+
+    def _run_script(self, step):
+        """The shell a step runs, without its env block."""
+        lines = step.splitlines()
+        for index, line in enumerate(lines):
+            if line.strip() == "run: |":
+                script = []
+                for follow in lines[index + 1:]:
+                    if follow.strip() and not follow.startswith(" " * 10):
+                        break
+                    script.append(follow.strip())
+                return "\n".join(script)
+        return ""
+
+    def test_the_compare_job_runs_in_the_protected_environment(self):
+        self.assertIn("environment: performance-staging", self._compare_block())
+
+    def test_the_compare_job_is_a_manual_one(self):
+        block = self._compare_block()
+        self.assertIn("github.event_name == 'workflow_dispatch'", block)
+
+    def test_the_compare_job_has_no_environment_of_its_own(self):
+        # A job-level env would carry the protected settings for every
+        # step; the settings belong to the protected environment and are
+        # mapped per step.
+        for line in self._compare_block().splitlines():
+            self.assertFalse(line.startswith("    env:"),
+                             "the compare job must not have its own env")
+
+    def test_the_settings_come_from_the_protected_environment(self):
+        block = self._compare_block()
+        self.assertIn("${{ secrets.RAILS_BASE_URL }}", block)
+        self.assertIn("${{ secrets.RAILS_TOKEN }}", block)
+        self.assertIn("${{ vars.RAILS_STAGING_HOST", block)
+        self.assertIn("${{ env.RUST_CANDIDATE_TOKEN }}", block)
+
+    def test_no_credential_is_passed_on_the_command_line(self):
+        block = self._compare_block()
+        # The Rails credential is the owner's: it never reaches a command
+        # line, a process table or a log line.
+        self.assertNotIn("$RAILS_TOKEN", block)
+        # The measurement carries no credential and no endpoint at all:
+        # both of the tiers' credentials and the endpoint come from the
+        # environment.
+        script = self._run_script(self._step(block, "Compare the Rails tier"))
+        self.assertNotIn("--token", script)
+        self.assertNotIn("--rails-upstream", script)
+        self.assertNotIn("RAILS_BASE_URL", script)
+        self.assertNotIn("RAILS_TOKEN", script)
+        self.assertNotIn("RUST_CANDIDATE_TOKEN", script)
+
+    def test_the_live_parity_check_runs_before_the_measurement(self):
+        block = self._compare_block()
+        parity = block.index("Require live parity before anything is measured")
+        measurement = block.index("Compare the Rails tier and the Rust tier")
+        self.assertLess(parity, measurement)
+
+    def test_the_compare_step_fails_the_job_on_any_non_zero_exit(self):
+        block = self._compare_block()
+        self.assertIn('-ne 0', block)
+        self.assertIn('exit "$status"', block)
+
+    def test_the_every_referenced_path_exists(self):
+        for path in ("migration/tools/parity/perf_bench.py",
+                     "migration/tools/parity/equivalence_check.py",
+                     "migration/tools/parity/seed_replay_db.py",
+                     "migration/rust/app-cases/http",
+                     "infra/star-edge/nginx.conf",
+                     "infra/star-edge/enabled.map"):
+            with self.subTest(path=path):
+                self.assertTrue((REPO_ROOT / path).exists(), path)
+
+    def test_the_workflow_parses(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML is not installed")
+        document = yaml.safe_load(self.text)
+        self.assertIn("compare", document["jobs"])
+        job = document["jobs"]["compare"]
+        self.assertEqual(job["environment"], "performance-staging")
+        self.assertIn("workflow_dispatch", job["if"])
+        self.assertIsNone(job.get("env"))
+        for step in job["steps"]:
+            with self.subTest(step=step.get("name")):
+                for name, value in (step.get("env") or {}).items():
+                    if name in ("RAILS_BASE_URL", "RAILS_TOKEN",
+                                "RAILS_STAGING_HOST", "RUST_CANDIDATE_TOKEN"):
+                        self.assertIn("${{", str(value))
+
+
+class FakeWriter:
+    """The socket a handler writes to, without a socket."""
+
+    def __init__(self):
+        self.chunks = []
+
+    def write(self, data):
+        self.chunks.append(data)
+
+
+class FakeHandler:
+    """The server side of one bridge request, without a socket."""
+
+    def __init__(self, path="/api/v1/courses", headers=None, command="GET",
+                 body=b""):
+        self.path = path
+        self.headers = headers or {}
+        self.command = command
+        self.rfile = io.BytesIO(body)
+        self.status = None
+        self.sent = []
+        self.wfile = FakeWriter()
+
+    def send_response(self, status):
+        self.status = status
+
+    def send_header(self, name, value):
+        self.sent.append((name, value))
+
+    def end_headers(self):
+        pass
+
+
+class FakeForwarder:
+    """A forwarder that records what the bridge handed it."""
+
+    def __init__(self, status=200, body=b"[]", headers=None, error=None):
+        self.calls = []
+        self.status = status
+        self.body = body
+        self.headers = headers or [("Content-Type", "application/json")]
+        self.error = error
+
+    def forward(self, method, path, headers, body):
+        self.calls.append({"method": method, "path": path,
+                           "headers": dict(headers or {}), "body": body})
+        if self.error is not None:
+            raise self.error
+        return self.status, self.headers, self.body
+
+
+class FakeHttpResponse:
+    """What a connection answers with."""
+
+    def __init__(self, status, headers, body):
+        self.status = status
+        self._headers = headers
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def getheaders(self):
+        return list(self._headers)
+
+
+class FakeConnection:
+    """A TLS session, without a socket."""
+
+    def __init__(self):
+        self.requests = []
+        self.closed = False
+
+    def request(self, method, path, body=None, headers=None):
+        self.requests.append((method, path, body, headers))
+
+    def getresponse(self):
+        return FakeHttpResponse(200, [("Content-Type", "application/json"),
+                                      ("Content-Length", "2")], b"[]")
+
+    def close(self):
+        self.closed = True
 
 
 if __name__ == "__main__":

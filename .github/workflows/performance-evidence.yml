@@ -30,20 +30,37 @@ name: Performance evidence
 # Timings are Rust-only diagnostics, not comparative speed evidence. No
 # second branch or independently built binary is used for comparison.
 #
-# 3. The comparison: `perf_bench.py compare` measures the same listing
-#    twice through the SAME front edge -- once with the shipped
+# 3. The comparison: `perf_bench.py compare-protected` measures the same
+#    listing twice through the SAME front edge -- once with the shipped
 #    allowlist (the listing goes to Rails) and once with the pilot pair
 #    enabled (the listing goes to star-http). One nginx process, one
 #    listening port, the identical request mix at the identical budget
 #    against the identical edge URL. A tier whose answers cannot be
 #    attributed to its backend is unavailable or failed, never a pass,
 #    and a comparison needs both tiers: one usable tier is published as
-#    an incomplete comparison, never as a comparison. The Rails
-#    instance the owner approves has to be reachable over plain HTTP
-#    from the runner, because the shipped edge proxies plain HTTP
-#    upstreams; without one the Rails tier is reported unavailable and
-#    the job says so instead of publishing a Rust-only number as a
-#    comparison.
+#    an incomplete comparison, never as a comparison.
+#
+#    The comparison job is a manual, protected one: it runs only on
+#    workflow_dispatch and it runs in the `performance-staging`
+#    environment, so the endpoint, the Rails credential, the one host the
+#    owner approves and the candidate's own credential are that
+#    environment's settings. The two tiers carry SEPARATE credentials:
+#    the Rails tier carries RAILS_TOKEN and the Rust tier carries the
+#    candidate's own token, and the lane refuses to run when the two are
+#    the same value.
+#
+#    Live parity comes first: the candidate and the owner's Rails
+#    instance both answer the recorded case, live, and the measurement
+#    does not start without that verdict.
+#
+#    The approved instance is HTTPS and the shipped edge proxies plain
+#    HTTP upstreams, so the edge reaches the approved instance through a
+#    runner-local bridge that opens a verified TLS session to it. The
+#    edge configuration is the shipped one either way.
+#
+#    The job fails when it measures nothing. A tier that could not be
+#    measured exits non-zero, and the job fails with it: an `incomplete`
+#    comparison is never published as a green run.
 
 on:
   push:
@@ -229,9 +246,23 @@ jobs:
 
 
   compare:
-    # The two tiers of the same listing through the same front edge.
+    # The protected comparison: the owner's own Rails instance and this
+    # branch's candidate, measured through the shipped edge.
+    #
+    # It is a manual, protected job. It runs only on workflow_dispatch,
+    # and it runs in the `performance-staging` environment, so the
+    # endpoint, the Rails credential, the one host the owner approves
+    # and the candidate's own credential come from that environment's
+    # secrets and variables -- never from this file and never from this
+    # job's own env.
+    #
+    # It fails when it measures nothing. A tier that could not be
+    # measured exits non-zero and the job fails with it: an `incomplete`
+    # comparison is never published as a green run.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    environment: performance-staging
     defaults:
       run:
         working-directory: migration
@@ -255,8 +286,43 @@ jobs:
       - name: Gate the measurement core
         # the benchmark's own regression tests: correct-only counting,
         # percentile math, backend attribution, error bucketing, the two
-        # compare tiers and the redaction rules
+        # compare tiers, the protected lane's refusals and the redaction
+        # rules
         run: python3 -m unittest discover -s tools/parity -p 'test_perf_bench.py'
+
+      - name: Mint the candidate's own credential
+        # The Rust candidate's credential is its own. The protected
+        # environment may supply one; otherwise this job mints a fixture
+        # token for its own throwaway candidate. It is never the Rails
+        # credential, and the driver refuses to run when the two are the
+        # same value.
+        env:
+          PROTECTED_CANDIDATE_TOKEN: ${{ secrets.RUST_CANDIDATE_TOKEN }}
+        run: |
+          if [ -n "$PROTECTED_CANDIDATE_TOKEN" ]; then
+            echo "the candidate's credential comes from the protected environment"
+            echo "RUST_CANDIDATE_TOKEN=$PROTECTED_CANDIDATE_TOKEN" >> "$GITHUB_ENV"
+          else
+            # A fixture token for this job's own throwaway candidate. It is
+            # minted as hex so it is never empty and never a word.
+            echo "RUST_CANDIDATE_TOKEN=ci-replay-$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | head -c 32)" >> "$GITHUB_ENV"
+            echo "the candidate's credential is this job's own fixture token"
+          fi
+
+      - name: Preflight the protected settings
+        # Offline, and first: the endpoint, the Rails credential, the
+        # approved host and the candidate's own credential are checked
+        # before anything is built or asked for. A setting the protected
+        # environment does not have is named, together with the exact
+        # command that sets it.
+        env:
+          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
+          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
+          RAILS_STAGING_HOST: ${{ vars.RAILS_STAGING_HOST || secrets.RAILS_STAGING_HOST }}
+          RUST_CANDIDATE_TOKEN: ${{ env.RUST_CANDIDATE_TOKEN }}
+        run: |
+          python3 tools/parity/perf_bench.py compare-protected --preflight \
+            --out-dir perf/compare
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -273,7 +339,8 @@ jobs:
         env:
           DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
-          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          # The candidate accepts its own credential, never the Rails one.
+          STAR_REPLAY_TOKEN: ${{ env.RUST_CANDIDATE_TOKEN }}
           STAR_PORT: "8099"
           STAR_REPLAY_SEED_DISPOSABLE: "1"
         run: |
@@ -289,6 +356,24 @@ jobs:
           # tiers would measure an empty list.
           python3 tools/parity/seed_replay_db.py --profile root-account-sis
 
+      - name: Require live parity before anything is measured
+        # The candidate and the owner's Rails instance both answer the
+        # recorded GET /api/v1/courses case, live. A measurement taken
+        # against two backends that do not agree is not a comparison, so
+        # this runs before the measurement and its verdict is what the
+        # comparison step requires.
+        env:
+          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
+          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
+          RAILS_STAGING_HOST: ${{ vars.RAILS_STAGING_HOST || secrets.RAILS_STAGING_HOST }}
+          RUST_CANDIDATE_TOKEN: ${{ env.RUST_CANDIDATE_TOKEN }}
+        run: |
+          mkdir -p perf/compare
+          python3 tools/parity/equivalence_check.py --cases rust/app-cases/http \
+            --url http://127.0.0.1:8099 --token "$RUST_CANDIDATE_TOKEN" \
+            --strict-release --timeout 30 \
+            --out perf/compare/parity.json
+
       - name: Compare the Rails tier and the Rust tier through the edge
         # The driver renders the shipped `infra/star-edge/nginx.conf`
         # with this run's addresses and starts it, then measures the
@@ -298,24 +383,29 @@ jobs:
         # against the identical edge URL, and the edge is reloaded
         # between the tiers.
         #
-        # The Rails instance comes from the protected environment when it
-        # has one. The shipped edge proxies plain HTTP upstreams, so an
-        # https Rails instance cannot be an upstream of it and the Rails
-        # tier is reported unavailable with that reason; the job then
-        # says so and publishes no comparison.
+        # The two tiers carry separate credentials: the Rails tier
+        # carries RAILS_TOKEN and the Rust tier carries the candidate's
+        # own token. Neither is on the command line, and neither is
+        # printed.
+        #
+        # The approved instance is HTTPS and the shipped edge proxies
+        # plain HTTP upstreams, so the driver starts a runner-local
+        # bridge that opens a verified TLS session to the approved
+        # endpoint and forwards to it. The edge configuration is the
+        # shipped one either way.
         env:
-          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
-          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
-          STAR_PORT: "8099"
           RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
+          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
+          RAILS_STAGING_HOST: ${{ vars.RAILS_STAGING_HOST || secrets.RAILS_STAGING_HOST }}
+          RUST_CANDIDATE_TOKEN: ${{ env.RUST_CANDIDATE_TOKEN }}
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_PORT: "8099"
         run: |
-          mkdir -p perf/compare
           set +e
-          python3 tools/parity/perf_bench.py compare \
-            --rails-upstream "$RAILS_BASE_URL" \
+          python3 tools/parity/perf_bench.py compare-protected \
             --rust-upstream "http://127.0.0.1:$STAR_PORT" \
-            --token "$STAR_REPLAY_TOKEN" \
             --out-dir perf/compare \
+            --parity-report perf/compare/parity.json \
             --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
             --rust-pid "$(cat /tmp/star-http.pid)" \
             --database-url "$DATABASE_URL" \
@@ -326,13 +416,12 @@ jobs:
           set -e
           cat perf/compare/console.log
           echo "compare exit_code=$status" >> "$GITHUB_STEP_SUMMARY"
-          # 3 is a tier that failed its checks and 4 is a refused input:
-          # both are defects and fail the job. 5 is an unavailable tier
-          # (no reachable Rails instance, or an edge that did not
-          # attribute its answers): the job reports it and stays green,
-          # because nothing was proved wrong.
-          if [ "$status" -eq 3 ] || [ "$status" -eq 4 ]; then
-            echo "the comparison failed or refused its inputs (exit $status)" >&2
+          # Every non-zero exit is a failure of this job: 3 is a tier that
+          # failed its checks, 4 is a refused input, and 5 is a tier that
+          # could not be measured. A run that measured nothing is not a
+          # green run.
+          if [ "$status" -ne 0 ]; then
+            echo "the comparison published no comparison (exit $status)" >&2
             exit "$status"
           fi
 
@@ -340,13 +429,16 @@ jobs:
         if: always()
         run: |
           if [ ! -f perf/compare/compare.json ]; then
-            echo "- The comparison published no verdict: the driver did not get far enough to write one." >> "$GITHUB_STEP_SUMMARY"
+            echo "- **No comparison was published.** The driver refused its inputs before it wrote a verdict." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           {
             echo "### Rails vs Rust through the shipped edge"
             echo ""
             echo "- verdict: $(jq -r '.verdict' perf/compare/compare.json)"
+            echo "- comparison published: $(jq -r '.comparison_published' perf/compare/compare.json)"
+            echo "- live parity before the measurement: $(jq -r '.parity.result // "not run"' perf/compare/compare.json) ($(jq -r '.parity.evidence // "none"' perf/compare/compare.json))"
+            echo "- credentials: the Rails tier used $(jq -r '.credentials.rails_tier.setting' perf/compare/compare.json), the Rust tier used $(jq -r '.credentials.rust_tier.setting' perf/compare/compare.json); separate: $(jq -r '.credentials.separate' perf/compare/compare.json); neither value is published"
             echo "- Rails tier: $(jq -r '.tiers.canvas.status // "unavailable"' perf/compare/compare.json)"
             echo "- Rust tier: $(jq -r '.tiers.rust.status // "unavailable"' perf/compare/compare.json)"
             echo "- p95 ms: canvas $(jq -r '.delta.metrics.p95_ms.canvas // "unavailable"' perf/compare/compare.json), rust $(jq -r '.delta.metrics.p95_ms.rust // "unavailable"' perf/compare/compare.json)"
@@ -358,7 +450,8 @@ jobs:
             echo "- PostgreSQL load (Rust tier): $(jq -r '.tiers.rust.pg_available // false' perf/compare/compare.json)"
             echo ""
             if [ "$(jq -r '.verdict' perf/compare/compare.json)" != "complete" ]; then
-              echo "- **No comparison is published.** One tier is not usable, so the delta above is empty; a single tier is not a comparison."
+              echo "- **No comparison is published.** One tier is not usable, so the delta above is empty; a single tier is not a comparison, and the job failed over it."
+              jq -r '.failures[]? | "  - \(.)"' perf/compare/compare.json
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 

@@ -6,9 +6,13 @@ and PostgreSQL when configured; it does not aggregate nginx, Rails, or host-wide
 CPU. Missing process metrics stay `unavailable`—never fill them with zero or label
 Rust-only CPU as combined CPU.
 
-The `compare` mode of `perf_bench.py` implements the protocol below. **No live
-comparison has been made yet** — see *What is still unverified* at the end of this
-document.
+The **protected comparison** lane of `perf_bench.py` implements the protocol
+below: `perf_bench.py compare-protected` measures the owner's own Rails instance
+and this branch's candidate through the shipped edge, with two separate
+credentials and a live parity gate in front of the measurement. It runs in the
+`performance-staging` environment, it is a manual (`workflow_dispatch`) job, and
+it fails when it measures nothing. **No live comparison has been made yet** —
+see *What is still unverified* at the end of this document.
 
 ## Preconditions
 
@@ -25,8 +29,8 @@ document.
 
 ## The compare driver: the protocol it implements
 
-`perf_bench.py compare` measures the Rails tier and the Rust tier of the *same*
-listing through the *same* front edge. Its model is fixed, so that the only
+`perf_bench.py compare-protected` measures the Rails tier and the Rust tier of the
+*same* listing through the *same* front edge. Its model is fixed, so that the only
 difference between the two numbers is the backend that answered:
 
 * **One edge.** One nginx process, one listening port, one rendered
@@ -46,10 +50,18 @@ difference between the two numbers is the backend that answered:
   exactly one enabled pair, `"~^GET /api/v1/courses$" star_edge_rust;`, so the
   listing goes to star-http. Nothing else differs. The edge is reloaded between
   the tiers, and the driver waits until the edge answers with the tier's backend
-  before it times anything (nginx reloads asynchronously).
+  before it times anything (nginx reloads asynchronously). The stamp is read from
+  an error answer too: the edge stamps every answer it routes, and a backend
+  answers the driver's unauthenticated probe with 401, not with 200.
 * **Identical everything else.** Both tiers send the identical request mix at
-  the identical budget — same concurrency, warm-up, duration, repeats, token,
-  data snapshot — against the identical edge URL.
+  the identical budget — same concurrency, warm-up, duration, repeats, data
+  snapshot — against the identical edge URL.
+* **Separate credentials.** The Rails tier carries `RAILS_TOKEN` and the Rust
+  tier carries `RUST_CANDIDATE_TOKEN`. One credential for both would hand the
+  owner's bearer token to the candidate and the candidate's token to the owner's
+  instance, so the lane refuses to run when the two are the same value, and the
+  bridge in front of the approved endpoint refuses any request that does not
+  carry the Rails credential. Neither value is ever published.
 * **Backend attribution is required.** Every answer of a tier must carry
   `x-star-edge-backend` naming that tier's backend. A tier whose answers cannot
   be attributed is **unavailable**, never a pass; a tier whose answers carry the
@@ -59,7 +71,45 @@ difference between the two numbers is the backend that answered:
   latency numbers.
 * **A comparison needs both tiers.** The delta is published only when both
   tiers are usable. One usable tier is published as an incomplete comparison
-  (verdict `incomplete`, exit 5), never as a comparison.
+  (verdict `incomplete`, exit 5), never as a comparison, and the run exits
+  non-zero so the job that ran it cannot stay green over it.
+
+### Live parity comes first
+
+Before anything is measured, the candidate and the owner's Rails instance have
+to have answered the recorded `GET /api/v1/courses` case, live, the same way.
+The verdict is the strict release verdict of `equivalence_check.py
+--strict-release`, and the lane refuses to measure without it: a report that is
+not a live verdict, or that carries a mismatch, refuses the run (exit 4) before
+anything is started. A measurement taken against two backends that do not agree
+is not a comparison.
+
+### The HTTPS upstream: the runner-local bridge
+
+The shipped edge proxies plain HTTP upstreams (`proxy_pass
+http://$star_edge_upstream;`) and the owner's approved instance is HTTPS, so the
+edge cannot reach it as it ships. The lane puts a **runner-local bridge** in
+front of the edge's Rails upstream:
+
+* It binds `127.0.0.1` only, forwards to one endpoint only, and is started and
+  stopped by the driver. It is private to the run.
+* It opens a **verified** TLS session to the approved endpoint: the certificate
+  chain and the hostname are both checked, because the owner's bearer token
+  travels over that session.
+* It sets the `Host` header to the approved endpoint's host, so the approved
+  instance answers as itself rather than as the runner's loopback address.
+* It refuses any request that does not carry the Rails credential, so the
+  candidate's own credential cannot reach the owner's instance even if the edge
+  routes a tier wrongly.
+* It is its own process, so its CPU and memory are its own: they are sampled
+  and published as the `tls_bridge` component of the measured footprint.
+
+The edge configuration stays the shipped one: only the addresses are
+substituted, under the same drift rule as every other run. The alternative — an
+HTTPS-capable edge — would mean injecting `proxy_ssl_*` directives the shipped
+file does not have, and measuring an edge configuration that does not exist in
+staging; the bridge's cost is one extra loopback hop in the Rails tier, which
+is stated with the numbers rather than hidden.
 
 ### The metrics it reports, per tier
 
@@ -86,7 +136,9 @@ footprint is the sum of the CPU-seconds and of the peak RSS over **all** the
 sampled processes: the nginx master, its workers, the Rails process and the
 star-http process. It is published as its own row, labelled
 `combined_edge_rails_rust`, over the Rust tier's window, because that window is
-the cutover posture the owner is deciding about.
+the cutover posture the owner is deciding about. In the protected lane the
+runner-local bridge in front of the approved endpoint is a named component too
+(`tls_bridge`), because it is a process of the measured path.
 
 A stack part that is not a process on this host — a Rails instance in another
 data centre — cannot be in that total. The row then says so (`available:
@@ -98,44 +150,77 @@ the footprint of the whole stack, and it is not.
 
 The Rails endpoint is redacted the way the `staging-safe` lane redacts its
 target: the published summary carries a placeholder, and every published string
-is scrubbed of the endpoint in every form it can appear in. The bearer token is
-never published, and the payload is checked for both before it is written — a
-payload that still carries one is not written at all. The candidate's own
-address and the edge's loopback URL *are* published: they are the identity of
-what was measured, and they are not secrets.
+is scrubbed of the endpoint in every form it can appear in. Neither bearer
+token is ever published, and the payload is checked for both before it is
+written — a payload that still carries one is not written at all. The candidate's
+own address and the edge's loopback URL *are* published: they are the identity of
+what was measured, and they are not secrets. The published payload names **which
+setting** each tier carried (`RAILS_TOKEN`, `RUST_CANDIDATE_TOKEN`) and prints
+neither value.
+
+### The protected settings
+
+The protected lane takes everything from the `performance-staging` environment,
+read from the process environment, never from a command line:
+
+| Setting | Kind | What it is |
+|---|---|---|
+| `RAILS_BASE_URL` | secret | the approved Rails staging endpoint (HTTPS, the approved host) |
+| `RAILS_TOKEN` | secret | the Rails staging credential — the Rails tier's credential |
+| `RAILS_STAGING_HOST` | variable | the one host the owner approves for the comparison |
+| `RUST_CANDIDATE_TOKEN` | secret | the Rust candidate's own credential — the Rust tier's credential |
+
+A missing setting is named, with the command that sets it:
+
+```sh
+gh secret set RAILS_BASE_URL --env performance-staging --repo M4N0J-KUM4R/star-labs
+gh secret set RAILS_TOKEN --env performance-staging --repo M4N0J-KUM4R/star-labs
+gh variable set RAILS_STAGING_HOST --env performance-staging --repo M4N0J-KUM4R/star-labs
+gh secret set RUST_CANDIDATE_TOKEN --env performance-staging --repo M4N0J-KUM4R/star-labs
+```
+
+The candidate's credential may be a job-local fixture token instead of a
+protected secret; it is never the Rails credential, and the lane refuses to run
+when the two are the same value.
 
 ### Running it
 
 ```sh
 cd migration
-python3 tools/parity/perf_bench.py compare \
-  --rails-upstream "$RAILS_BASE_URL" \
+python3 tools/parity/perf_bench.py compare-protected \
   --rust-upstream "http://127.0.0.1:8099" \
-  --token "$STAR_REPLAY_TOKEN" \
   --out-dir perf/compare \
+  --parity-report perf/compare/parity.json \
   --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
-  --rails-pid "$RAILS_PID" --rust-pid "$RUST_PID" \
+  --rust-pid "$RUST_PID" \
   --database-url "$DATABASE_URL" \
   --nginx /usr/sbin/nginx
 ```
 
+`compare-protected --preflight` checks the settings and stops — it starts
+nothing and sends nothing — so a job can fail fast, with the missing setting
+named, before it builds anything.
+
 Artifacts: `perf/compare/compare.json` (both tiers, the delta, the combined
-footprint, the verdict), `perf/compare/compare__canvas.json` and
+footprint, the verdict, the credential split and the parity verdict),
+`perf/compare/compare__canvas.json` and
 `compare__rust.json` (the per-tier summaries), `perf/compare/compare__<tier>__r<n>.jsonl`
-(the raw per-request rows) and `perf/compare/summary.csv` (the evidence table,
-one row per tier plus the combined row).
+(the raw per-request rows), `perf/compare/summary.csv` (the evidence table,
+one row per tier plus the combined row) and `perf/compare/parity.json` (the
+live parity verdict the measurement was taken under).
 
 Exit codes: `0` both tiers usable and the comparison published; `3` a tier
 failed its checks (wrong backend, or answers that were not correct); `4` the
-inputs were refused (no token, a drifted configuration, an upstream the shipped
-edge cannot proxy); `5` a tier was unavailable, so nothing was compared.
+inputs were refused (a missing protected setting, an endpoint that is not the
+approved HTTPS one, one credential for both tiers, no passing parity report, a
+drifted configuration); `5` a tier was unavailable, so nothing was compared.
+**A run that publishes no comparison never exits 0.**
 
-**The shipped edge proxies plain HTTP upstreams** (`proxy_pass
-http://$star_edge_upstream;`), so the Rails instance has to be reachable over
-plain HTTP from the host that runs the driver. An `https` Rails instance has to
-be reached through TLS termination in front of the edge; the driver then
-reports the Rails tier unavailable with that reason rather than measuring the
-edge's own error.
+The local lane (`perf_bench.py compare`) keeps the plain-HTTP rule: its
+`--rails-upstream` has to be a plain `http` URL, because the shipped edge
+proxies plain HTTP upstreams, and an `https` instance there is reported as an
+unavailable tier rather than measured. The protected lane reaches an HTTPS
+approved instance through the runner-local bridge described above.
 
 ## Measurements
 
@@ -216,18 +301,20 @@ Everything below is a gap the compare driver does **not** close by itself. Each
 one is a reason a published number is absent rather than zero.
 
 * **No live comparison has been made.** The driver's tests are synthetic — a
-  scripted opener and a scripted edge, no request on a port, no nginx, no
-  database. The first live run is the CI job's, and it needs an owner-supplied
-  Rails instance.
-* **The Rails tier needs a plain-HTTP Rails instance.** The shipped edge
-  proxies plain HTTP upstreams, so an `https` Rails instance cannot be an
-  upstream of it. Until one is reachable over plain HTTP from the runner, the
-  Rails tier is reported unavailable and the job publishes no comparison.
-* **The combined footprint needs both stacks on one host.** A Rails instance
-  on another host contributes no process to sample, so the total is reported
-  unavailable with the per-part `components` breakdown rather than as a
-  partial sum. Measuring it needs a Rails instance on the same machine as the
-  edge and the candidate.
+  scripted opener, a scripted edge and a fake bridge, no request on a port, no
+  nginx, no binary and no database. The first live run is the CI job's, and it
+  needs the owner to configure the `performance-staging` environment and to
+  approve the run.
+* **The `performance-staging` environment has no settings yet.** Until the
+  owner sets `RAILS_BASE_URL`, `RAILS_TOKEN` and `RAILS_STAGING_HOST` there,
+  the protected job fails at its preflight, naming each missing setting and the
+  command that sets it. That is the intended behaviour: the lane is the owner's
+  real instance or it does not run.
+* **The Rails tier's own footprint is not on the runner.** An approved instance
+  on another host contributes no process to sample, so the combined total is
+  reported unavailable with the per-part `components` breakdown rather than as a
+  partial sum. The runner-local bridge's own CPU and memory *are* on the runner
+  and are sampled as the `tls_bridge` component.
 * **No live nginx-overhead number.** The per-tier CPU is the serving
   backend's own process CPU; the edge's CPU is in the combined row only, and
   only when every component was sampled. A separate nginx-only measurement
@@ -237,7 +324,14 @@ one is a reason a published number is absent rather than zero.
   persisted per repeat and land in `summary.csv`, but the recorded live
   configurations have not produced them; the CI job's comparison will be the
   first to carry them.
-* **The equivalence gate is still the parity verdict.** The compare driver
-  proves shape and backend attribution, not parity with the recorded Canvas
-  corpus. A comparison may only be read after
-  `equivalence_check.py --strict-release` passes for both backends.
+* **The parity verdict is the gate's, not the driver's.** The compare driver
+  proves shape and backend attribution; it does not compare the two backends'
+  answers itself. It requires the strict release verdict of
+  `equivalence_check.py --strict-release` — live answers from the candidate and
+  from the Rails instance against the recorded case — and measures nothing
+  without it.
+* **The bridge is one extra hop in the Rails tier.** The approved instance is
+  HTTPS and the shipped edge proxies plain HTTP, so the Rails tier is measured
+  through the runner-local bridge. Its overhead is inside the Rails tier's
+  numbers. The comparison is therefore conservative with respect to the Rust
+  tier, and the numbers say so rather than hiding it.
