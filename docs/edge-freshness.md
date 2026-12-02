@@ -35,8 +35,13 @@ of those rows. A refresh that fails advances nothing and exits non-zero.
 It prints one summary line:
 
 ```
-scope=default generation=42 rows=1180 source_id=canvas-live
+scope=default generation=42 rows=1180 removed=3 skipped=0 source_id=canvas-live
 ```
+
+`removed` is how many rows the reconciliation took away because the source
+no longer has them, and `skipped` is how many rows of the source the port
+could not hold (a row the port has no entity for is a row the port does not
+have, so it carries no grant).
 
 The consumer is the edge middleware. Before it dispatches, it reads the
 scope's row and decides:
@@ -136,13 +141,14 @@ seconds away.
 So a revocation that lands just after a refresh finds a copy that was
 last refreshed up to `N` seconds ago, and the port keeps trusting that
 copy for `B` more seconds. A permission revoked at the source can
-therefore still be honoured for up to **`N + B` seconds**.
+therefore still be honoured for up to **`min(B, N + D)` seconds**, where
+`D` is how long the refresh itself takes.
 
-With the shipped bound of `B = 30` seconds, a refresh every `N`
-seconds leaves a window of `N + 30` seconds in which the port may
-answer from a copy that does not have the revocation yet. Shortening the
-bound shortens the window; it cannot shorten it to nothing, because the
-mirror itself takes time.
+With the shipped bound of `B = 30` seconds, a refresh every `N` seconds
+leaves a window of `min(30, N + D)` seconds in which the port may answer
+from a copy that does not have the revocation yet. The bound CAPS the
+window; it does not add to it. Shortening the bound shortens the window;
+it cannot shorten it to nothing, because the mirror itself takes time.
 
 The window closes only if the refresh RECONCILES the revoked rows, and it
 now does.
@@ -169,23 +175,97 @@ So the refresh now removes what the source no longer has:
   port keeps answering from Rails rather than from a copy it cannot
   vouch for.
 
-The window is therefore `N + B` with `N` the refresh interval and `B` the
-bound -- and `N` is now the real constraint, because the reconciliation
-makes the copy converge instead of drifting.
+### Removed, or marked revoked
 
-**The number is now measured, not estimated.** The check revokes an
-enrollment at the source, runs the refresh, and reads the clock: the
-delay it reports is the wall-clock time from the revocation to the
-moment the port's copy no longer holds the revoked grant. The refresh's
-summary carries `removed=`, so the report says how many rows the
-reconciliation removed as well as how long it took.
+Canvas deletes most of these rows **softly**: the row is still there and
+its state says it is not live. The port's copy has to end up in the same
+state, and how it gets there depends on what the port's own authorization
+reads.
 
-The measured delay is the time until the next refresh finds the
-revocation, plus the refresh itself. It is a property of the refresh
-INTERVAL, not of the bound: the bound `B` is how long a copy may be
-stale before the edge stops trusting it, and the delay is how long the
-copy actually stays stale. The release decision turns on the measured
-number, and the refresh interval is what an operator sets.
+| table | Canvas deletes it | the port's copy |
+|---|---|---|
+| `enrollments` | softly -- `Enrollment#destroy`, `app/models/enrollment.rb:957-959` | **marked**: the port's permission layer reads `enrollments.workflow_state` (`star-permissions/src/check.rs:189`) and a marked enrollment is inactive, which grants nothing (`star-permissions/src/rules.rs:311`) |
+| `account_users` | softly -- `AccountUser#destroy`, `app/models/account_user.rb:72-76`, live scope `AccountUser.active`, `app/models/account_user.rb:51` | **removed**: the port's permission layer reads `account_users` without a state column (`star-permissions/src/check.rs:133-141`), so a row the port keeps is a row the port still honours |
+| `role_overrides` | **hardly** -- no `destroy` override in `app/models/role_override.rb`, and the table has no `workflow_state` column at all (`db/migrate/20101210192618_init_canvas_db.rb:4537-4549`) | **removed**: there is no state to mark |
+| `users` | softly -- `User#destroy`, `app/models/user.rb:1248-1254` | the row stays (the port's users are the port's own) and the revocation marker `last_logged_out` moves -- Canvas stamps it in `User#stamp_logout_time!`, `app/models/user.rb:3856-3858` |
+| `access_tokens` | softly -- `AccessToken#destroy`, `app/models/access_token.rb:144-149` | **marked**, never removed: the row is the PORT's own credential, and the port's auth reads the token's state (`star-auth/src/access_token.rs:148`) |
+| `developer_keys` | softly -- `DeveloperKey#destroy`, `app/models/developer_key.rb:141-147` | **marked**, never removed: the key is the port's own, and the port's auth reads its state (`star-auth/src/access_token.rs:158`) |
+
+The rule behind the table: **a row the port's authorization can see a
+marker on is marked, and a row it cannot is removed.** Removing is never
+wrong for a grant -- a row the port does not hold grants nothing -- and
+marking is never wrong for a row whose marker the port reads.
+
+A token and a key are never removed, because they are the port's OWN
+credential: the port mints its token and owns its keys, and the source's
+rows are Canvas' own. A refresh that removed them would take the port's
+credential with it. Their revocation is the state the mirror copies.
+
+### `ok` means the scope was covered
+
+The generation advances in the SAME transaction as the rows, so `ok` and
+the rows it describes are committed together or not at all. A refresh that
+fails -- a source that cannot be read, a row the port cannot take, a
+constraint the port refuses -- rolls the whole thing back, advances
+nothing, and leaves `state = 'failed'` in the ledger, which the edge
+answers with `refresh_failed`. A refresh that is killed mid-flight leaves
+the previous generation exactly where it was.
+
+The rows the port cannot hold are counted (`skipped=`) and published, and
+they are rows the port has no entity for: a row the port does not have
+carries no grant, so skipping it cannot over-grant. Every row the port
+CAN hold was written, which is what "the scope was covered" means here.
+
+### The measured number
+
+**The window is `min(B, N + D)`, not `N + B`.**
+
+* `B` is the bound: how old the copy may be before the edge stops
+  trusting it and sends the request to Rails.
+* `N` is the refresh interval the operator sets.
+* `D` is how long the refresh itself takes -- the measured part.
+
+A revocation that lands at the source stops being honoured either when
+the next refresh reconciles it (at most `N + D` later) or when the copy
+ages past the bound (at most `B` later), whichever comes first. The bound
+does not ADD to the interval; it CAPS it.
+
+`D` is measured, with a clock, against the pilot's own copy (39 covered
+rows) on a PostgreSQL 16 database:
+
+| measurement | value |
+|---|---|
+| the refresh, steady state | 56 ms -- 482 ms over 12 runs, mean 153 ms |
+| the first refresh against a freshly prepared copy | 181 ms -- 1515 ms (cold caches). One run immediately after the copy was seeded took 14.7 s, while the disk was still busy |
+| the revocation to the copy no longer holding the grant | **150 ms** (the refresh after the revocation took 141 ms) |
+
+The pilot assumes `N = 30` seconds -- the refresh runs at least as often
+as the bound. With that assumption and the measured `D`:
+
+| `N` | exposure (`min(B, N + D)`) | what binds |
+|---|---|---|
+| 15 s | 15.2 s (15.5 s with the slowest observed refresh) | the reconciliation |
+| 30 s (the pilot's assumption) | 30 s | the bound |
+| 60 s | 30 s | the bound, and the port is off the Rust path for half of every minute |
+
+**The release decision turns on `N`, not on the bound.** The reconciliation
+makes the copy converge instead of drifting, so a revocation is gone from
+the copy within `D` of the refresh that follows it; the bound is what
+stops the port from answering at all while the copy is stale.
+
+### When the refresh is slow, or fails
+
+| what the refresh does | what the port does | the exposure |
+|---|---|---|
+| succeeds | the copy is correct again within `D` | `min(B, N + D)` |
+| is slower than the bound | the copy ages past `B` WHILE the refresh is still running, so the edge stops trusting it and sends the request to Rails; when the refresh commits, the copy is both fresh and correct | `B` |
+| fails | nothing is committed, the generation does not advance, the ledger says `failed`, the edge answers `refresh_failed` and sends the request to Rails. The copy stays stale until a refresh succeeds | `B` |
+| never runs | the copy ages out after `B` and the guard holds -- but the copy is still wrong, so the reconciliation still has to happen | `B` |
+
+A slow or failed refresh is therefore not a longer exposure: it is the
+guard doing its job. The copy is the problem, and only a successful
+refresh fixes it.
+
 
 ## The two postures are alternatives
 
