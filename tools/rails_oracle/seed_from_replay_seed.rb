@@ -468,7 +468,7 @@ note_seed("enrollments", rows_of("enrollments").map { |row| row["id"] }.sort)
 # AccountAdmin role never reaches the user and the listing answers a body
 # without the SIS fields the recording carries.
 rows_of("account_users").each do |row|
-  account = Account.find_by(row["account_id"])
+  account = Account.find_by(id: row["account_id"])
   user = users[row["user_id"]]
   if account.nil? || user.nil?
     note_skip("account_users", "row #{row['id']} points at an account or a user " \
