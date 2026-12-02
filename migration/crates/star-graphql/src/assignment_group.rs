@@ -21,7 +21,7 @@
 //! `available|deleted` states and deleted ones are filtered here, like
 //! Canvas's `AssignmentGroup.active` scope).
 
-use async_graphql::{SimpleObject, ID};
+use async_graphql::{ComplexObject, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -77,9 +77,28 @@ pub struct AssignmentGroupEdge {
 
 /// Relay connection for assignment groups.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct AssignmentGroupConnection {
     pub edges: Vec<AssignmentGroupEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl AssignmentGroupConnection {
+    /// Canvas `AssignmentGroupConnection.nodes` — `nodes: [crate::root_types::AssignmentGroup]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [AssignmentGroupEdge]`, `nodes: [crate::root_types::AssignmentGroup]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<crate::root_types::AssignmentGroup>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -152,12 +171,10 @@ pub(crate) async fn fetch_assignment_group_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(AssignmentGroupConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }

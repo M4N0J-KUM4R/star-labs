@@ -18,7 +18,7 @@
 //! see the topic sees its non-deleted entries (parity with the
 //! star-discussions REST entries listing).
 
-use async_graphql::{SimpleObject, ID};
+use async_graphql::{ComplexObject, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -70,9 +70,28 @@ pub struct DiscussionEntryEdge {
 
 /// Relay connection for discussion entries.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct DiscussionEntryConnection {
     pub edges: Vec<DiscussionEntryEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl DiscussionEntryConnection {
+    /// Canvas `DiscussionEntryConnection.nodes` — `nodes: [DiscussionEntry]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [DiscussionEntryEdge]`, `nodes: [DiscussionEntry]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<DiscussionEntry>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -137,12 +156,10 @@ pub(crate) async fn fetch_topic_entries_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(DiscussionEntryConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }

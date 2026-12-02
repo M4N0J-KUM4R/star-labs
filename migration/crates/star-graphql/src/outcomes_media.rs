@@ -30,7 +30,7 @@
 //! (`media_objects.user_id`), and the 0098 listing is explicitly
 //! user-scoped.
 
-use async_graphql::{Context, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -155,9 +155,28 @@ pub struct LearningOutcomeEdge {
 
 /// Relay connection for learning outcomes.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct LearningOutcomeConnection {
     pub edges: Vec<LearningOutcomeEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl LearningOutcomeConnection {
+    /// Canvas `LearningOutcomeConnection.nodes` — `nodes: [crate::root_types::LearningOutcome]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [LearningOutcomeEdge]`, `nodes: [crate::root_types::LearningOutcome]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<crate::root_types::LearningOutcome>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -248,13 +267,11 @@ pub(crate) async fn fetch_course_outcome_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(LearningOutcomeConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

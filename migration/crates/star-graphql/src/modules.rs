@@ -37,7 +37,7 @@
 //! `AuthUser` extractor (HTTP 401), so every resolver here can assume an
 //! authenticated caller.
 
-use async_graphql::{Context, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -299,9 +299,28 @@ pub struct ModuleEdge {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct ModuleConnection {
     pub edges: Vec<ModuleEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl ModuleConnection {
+    /// Canvas `ModuleConnection.nodes` — `nodes: [Module]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [ModuleEdge]`, `nodes: [Module]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<Module>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -311,9 +330,28 @@ pub struct ModuleItemEdge {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct ModuleItemConnection {
     pub edges: Vec<ModuleItemEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl ModuleItemConnection {
+    /// Canvas `ModuleItemConnection.nodes` — `nodes: [ModuleItem]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [ModuleItemEdge]`, `nodes: [ModuleItem]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<ModuleItem>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -377,13 +415,11 @@ pub(crate) async fn fetch_module_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(ModuleConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -458,13 +494,11 @@ async fn fetch_module_item_page(
     // recompute has_next_page from the raw row count.
     let has_next_page = edges.len() > page_size;
     edges.truncate(page_size);
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(ModuleItemConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

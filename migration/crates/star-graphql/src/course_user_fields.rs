@@ -35,7 +35,7 @@
 //! `Course.allowFinalGradeOverride`, `User.uuid`, `User.shortName`,
 //! `User.pronouns`, `User.loginId`, `User.sisId`/`integrationId`.
 
-use async_graphql::{Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -62,6 +62,20 @@ pub struct Account {
 #[Object]
 impl Account {
     async fn id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+
+    /// Canvas `Account._id` — the legacy canvas id.
+    ///
+    /// Canvas declares it on `Types::AccountType` through
+    /// `Interfaces::LegacyIDInterface` (`app/graphql/types/account_type.rb:24`),
+    /// which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+    /// (`app/graphql/interfaces/legacy_id_interface.rb:22`) — the plain local
+    /// id, non-null (`schema.graphql`: `type Account implements ...
+    /// LegacyIDInterface ... { _id: ID! }`). The port renders the plain local
+    /// id on `Account.id` as well (the documented id deviation, `src/node.rs`).
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
         ID(self.id.to_string())
     }
 
@@ -162,9 +176,28 @@ pub struct UserEdge {
 
 /// Relay connection for a course's users (Canvas `usersConnection`).
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct UserConnection {
     pub edges: Vec<UserEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl UserConnection {
+    /// Canvas `UserConnection.nodes` — `nodes: [User]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [UserEdge]`, `nodes: [User]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<User>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 /// Row of the users × enrollments × user_profiles join behind
@@ -250,14 +283,12 @@ pub(crate) async fn fetch_user_page(
             }
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(UserConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

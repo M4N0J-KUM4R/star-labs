@@ -1,0 +1,268 @@
+//! The diagnostic behind `operations.manifest.json`.
+//!
+//! It runs every operation in the manifest against the mounted schema and
+//! prints the outcome and the schema errors, so the manifest's verdicts and
+//! reasons can be re-derived from evidence instead of from a guess:
+//!
+//! ```text
+//! cargo test -p star-graphql --test manifest_verdict_probe -- --nocapture
+//! ```
+//!
+//! The output feeds `tools/rewrite_manifest.py`, which rewrites the manifest's
+//! verdicts and FAIL reasons from it. The manifest itself is re-checked
+//! against the mounted schema by `tests/operations_manifest_integration.rs`,
+//! so the probe is a diagnostic, not the gate.
+
+use axum_test::TestServer;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use star_common::AppState;
+
+#[path = "support/frontend_operations.rs"]
+mod frontend_operations;
+
+use frontend_operations::*;
+
+const MANIFEST: &str = include_str!("../operations.manifest.json");
+
+fn run_prefix() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "gql-probe-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis() + n as i64
+    )
+}
+
+async fn setup() -> (TestServer, PgPool, String) {
+    let db_url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .connect(&db_url)
+        .await
+        .expect("connect to Postgres");
+    star_db::run_migrations(&pool)
+        .await
+        .expect("run migrations");
+    let state = AppState {
+        db: pool.clone(),
+        jwt_secret: "test-jwt-secret".to_string(),
+    };
+    let app = axum::Router::new()
+        .nest("/api/graphql", star_graphql::router())
+        .with_state(state);
+    (TestServer::new(app).expect("build"), pool, run_prefix())
+}
+
+async fn seed_user(pool: &PgPool, prefix: &str, name: &str, role: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO users (name, email, password_hash, role) VALUES ($1,$2,$3,$4) RETURNING id",
+    )
+    .bind(name)
+    .bind(format!("{prefix}-{name}@test.local"))
+    .bind(star_auth::hash_password("pw-test-1234").expect("hash"))
+    .bind(role)
+    .fetch_one(pool)
+    .await
+    .expect("seed user")
+}
+
+async fn seed_course(pool: &PgPool, prefix: &str, name: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO courses (name, course_code) VALUES ($1,$2) RETURNING id")
+        .bind(name)
+        .bind(format!("{prefix}-{name}"))
+        .fetch_one(pool)
+        .await
+        .expect("seed course")
+}
+
+async fn seed_enrollment(pool: &PgPool, user_id: i64, course_id: i64, role: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO enrollments (user_id, course_id, role, workflow_state) \
+         VALUES ($1,$2,$3,'active') RETURNING id",
+    )
+    .bind(user_id)
+    .bind(course_id)
+    .bind(role)
+    .fetch_one(pool)
+    .await
+    .expect("seed enrollment")
+}
+
+fn auth(user_id: i64, role: &str) -> String {
+    let token = star_auth::create_token(user_id, role, "test-jwt-secret").expect("mint token");
+    format!("Bearer {token}")
+}
+
+#[tokio::test]
+async fn probe_prints_every_manifest_outcome() {
+    let (server, pool, prefix) = setup().await;
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let course = seed_course(&pool, &prefix, "ProbeCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    let token = auth(teacher, "teacher");
+
+    let id = course.to_string();
+    let cases: Vec<(&str, &str, Value)> = vec![
+        (
+            "GetAssignmentGroupsQuery",
+            GETASSIGNMENTGROUPSQUERY_DOCUMENT,
+            json!({ "courseId": id }),
+        ),
+        (
+            "GetCourseName",
+            GETCOURSENAME_DOCUMENT,
+            json!({ "courseId": id }),
+        ),
+        (
+            "GetGroupQuery",
+            GETGROUPQUERY_DOCUMENT,
+            json!({ "groupId": "1" }),
+        ),
+        (
+            "GetInternalSettings",
+            GETINTERNALSETTINGS_DOCUMENT,
+            json!({}),
+        ),
+        (
+            "GetAssignments",
+            GETASSIGNMENTS_DOCUMENT,
+            json!({ "courseID": id, "gradingPeriodID": null, "studentId": id, "after": null }),
+        ),
+        (
+            "GetAssignmentsQuery",
+            GETASSIGNMENTSQUERY_DOCUMENT,
+            json!({ "courseId": id, "searchTerm": null, "after": null }),
+        ),
+        (
+            "GetQuizzesQuery",
+            GETQUIZZESQUERY_DOCUMENT,
+            json!({ "courseId": id, "searchTerm": null, "after": null }),
+        ),
+        (
+            "GetFilesQuery",
+            GETFILESQUERY_DOCUMENT,
+            json!({ "courseId": id, "searchTerm": null, "after": null }),
+        ),
+        (
+            "GetPagesQuery",
+            GETPAGESQUERY_DOCUMENT,
+            json!({ "courseId": id, "searchTerm": null, "after": null }),
+        ),
+        (
+            "GetCourseFolders",
+            GETCOURSEFOLDERS_DOCUMENT,
+            json!({ "courseId": id }),
+        ),
+        (
+            "GetCourseQuery",
+            GETCOURSEQUERY_DOCUMENT,
+            json!({ "courseId": id }),
+        ),
+        (
+            "GetCourseUserQuery",
+            GETCOURSEUSERQUERY_DOCUMENT,
+            json!({ "courseId": id }),
+        ),
+        (
+            "GetCourseProficiencyRatings",
+            GETCOURSEPROFICIENCYRATINGS_DOCUMENT,
+            json!({ "courseID": id, "cursor": null }),
+        ),
+        (
+            "GetAccountOutcomeProficiency",
+            GETACCOUNTOUTCOMEPROFICIENCY_DOCUMENT,
+            json!({ "contextId": "1", "proficiencyRatingsCursor": null }),
+        ),
+        (
+            "LearningOutcomesGroupQuery",
+            LEARNINGOUTCOMESGROUPQUERY_DOCUMENT,
+            json!({ "id": id, "type": "Course", "rootGroupId": "1", "includeGlobalRootGroup": false, "parentAccountsCursor": null }),
+        ),
+        (
+            "SearchOutcomeAlignmentsQuery",
+            SEARCHOUTCOMEALIGNMENTSQUERY_DOCUMENT,
+            json!({ "id": "1", "outcomesCursor": null, "outcomesContextId": id, "outcomesContextType": "Course", "searchQuery": null, "searchFilter": null }),
+        ),
+        (
+            "SaveAssignment",
+            SAVEASSIGNMENT_DOCUMENT,
+            json!({ "id": "1", "name": "n", "description": null, "dueAt": null, "unlockAt": null, "lockAt": null, "pointsPossible": 10.0, "state": null, "assignmentOverrides": null }),
+        ),
+        (
+            "CreateSubmission",
+            CREATESUBMISSION_DOCUMENT,
+            json!({ "assignmentLid": "1", "submissionID": "1", "type": "online_text_entry", "body": "b", "fileIds": null, "mediaId": null, "resourceLinkLookupUuid": null, "url": null, "studentId": null }),
+        ),
+        (
+            "PostAssignmentGrades",
+            POSTASSIGNMENTGRADES_DOCUMENT,
+            json!({ "assignmentId": "1", "gradedOnly": false }),
+        ),
+        (
+            "GetConversationsQuery",
+            GETCONVERSATIONSQUERY_DOCUMENT,
+            json!({ "filters": null, "searchTerm": null, "myConversations": false, "includeAllConversations": false }),
+        ),
+        (
+            "GetStudentAssignment",
+            GETSTUDENTASSIGNMENT_DOCUMENT,
+            json!({ "assignmentLid": "1", "submissionID": "1" }),
+        ),
+        (
+            "GetSubmissionByAssignmentQuery",
+            GETSUBMISSIONBYASSIGNMENTQUERY_DOCUMENT,
+            json!({ "assignmentId": "1" }),
+        ),
+        (
+            "GetDiscussionsQuery",
+            GETDISCUSSIONSQUERY_DOCUMENT,
+            json!({ "courseId": id, "searchTerm": null, "after": null }),
+        ),
+        (
+            "getCoursePeopleQuery",
+            GETCOURSEPEOPLEQUERY_DOCUMENT,
+            json!({ "courseId": id, "searchTerm": null, "enrollmentRoleIds": null, "sortField": "name", "sortDirection": null, "enrollmentsSortField": "userName", "enrollmentsSortDirection": null }),
+        ),
+    ];
+
+    let manifest: Value = serde_json::from_str(MANIFEST).expect("manifest");
+    println!("\n=== PROBE RESULTS ===");
+    for (operation, document, variables) in cases {
+        let resp = server
+            .post("/api/graphql")
+            .add_header(axum::http::header::AUTHORIZATION, &token)
+            .json(&json!({ "query": document, "variables": variables }))
+            .await;
+        let body: Value = resp.json::<Value>();
+        let errors: Vec<String> = body
+            .get("errors")
+            .and_then(|e| e.as_array())
+            .map(|a| {
+                a.iter()
+                    .map(|e| e["message"].as_str().unwrap_or("").to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let recorded = manifest["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["operation"].as_str() == Some(operation))
+            .map(|e| e["verdict"].as_str().unwrap_or("?"))
+            .unwrap_or("<not in manifest>");
+        let actual = if errors.is_empty() {
+            "ANSWERED"
+        } else {
+            "REJECTED"
+        };
+        println!("--- {operation}: recorded={recorded} actual={actual}");
+        for e in errors.iter() {
+            println!("      err: {e}");
+        }
+    }
+    println!("=== END PROBE ===\n");
+}

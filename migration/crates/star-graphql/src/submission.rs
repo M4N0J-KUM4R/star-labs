@@ -25,7 +25,7 @@
 //! (enrolled students, TAs) sees only their own. A student with no submission
 //! gets empty edges — star-lms has no unsubmitted placeholder rows.
 
-use async_graphql::{SimpleObject, ID};
+use async_graphql::{ComplexObject, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -125,9 +125,28 @@ pub struct SubmissionEdge {
 
 /// Relay connection for submissions.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct SubmissionConnection {
     pub edges: Vec<SubmissionEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl SubmissionConnection {
+    /// Canvas `SubmissionConnection.nodes` — `nodes: [Submission]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [SubmissionEdge]`, `nodes: [Submission]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<Submission>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -212,14 +231,12 @@ pub(crate) async fn fetch_submission_page(
             }
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(SubmissionConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

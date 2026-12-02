@@ -28,7 +28,7 @@
 //! `AuthUser` extractor (HTTP 401), so every resolver here can assume an
 //! authenticated caller.
 
-use async_graphql::{Context, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -351,9 +351,28 @@ pub struct FolderEdge {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct FolderConnection {
     pub edges: Vec<FolderEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl FolderConnection {
+    /// Canvas `FolderConnection.nodes` — `nodes: [Folder]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [FolderEdge]`, `nodes: [Folder]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<Folder>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -449,13 +468,11 @@ pub(crate) async fn fetch_folder_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(FolderConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

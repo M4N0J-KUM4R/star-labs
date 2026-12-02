@@ -1246,3 +1246,84 @@ pub const GETSUBMISSIONBYASSIGNMENTQUERY_DOCUMENT: &str = r#"query GetSubmission
       }
     }
   }"#;
+
+/// `ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts` — `GetDiscussionsQuery`.
+pub const GETDISCUSSIONSQUERY_DOCUMENT: &str = r#"query GetDiscussionsQuery($courseId: ID!, $searchTerm: String, $after: String) {
+    course: legacyNode(_id: $courseId, type: Course) {
+      ... on Course {
+        discussionsConnection(first: 25, after: $after, filter: {searchTerm: $searchTerm}) {
+          nodes {
+            _id
+            id
+            title
+            published
+          }
+          pageInfo {
+            hasNextPage
+            hasPreviousPage
+            endCursor
+            startCursor
+          }
+        }
+      }
+    }
+  }"#;
+
+/// `ui/features/course_people_new/graphql/Queries.tsx` — `getCoursePeopleQuery`.
+pub const GETCOURSEPEOPLEQUERY_DOCUMENT: &str = r#"query getCoursePeopleQuery(
+    $courseId: ID!,
+    $searchTerm: String,
+    $enrollmentRoleIds: [ID!],
+    $sortField: CourseUsersSortFieldType!,
+    $sortDirection: CourseUsersSortDirectionType,
+    $enrollmentsSortField: EnrollmentsSortFieldType!,
+    $enrollmentsSortDirection: EnrollmentsSortDirectionType
+  ) {
+    course(id: $courseId) {
+      usersConnection(
+        filter: {
+          searchTerm: $searchTerm
+          enrollmentRoleIds: $enrollmentRoleIds
+          excludeTestStudents: true
+        }
+        sort: {
+          field: $sortField,
+          direction: $sortDirection
+        }
+      ) {
+        nodes {
+          name
+          _id
+          sisId
+          avatarUrl
+          pronouns
+          loginId
+          enrollments(
+            courseId: $courseId,
+            excludeConcluded: true,
+            sort: {
+              field: $enrollmentsSortField,
+              direction: $enrollmentsSortDirection
+            }
+          ) {
+            _id
+            type
+            state
+            lastActivityAt
+            totalActivityTime
+            canBeRemoved
+            sisRole
+            htmlUrl
+            associatedUser {
+              _id
+              name
+            }
+            section {
+              _id
+              name
+            }
+          }
+        }
+      }
+    }
+  }"#;

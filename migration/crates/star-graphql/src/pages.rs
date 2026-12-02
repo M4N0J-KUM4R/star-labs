@@ -30,7 +30,7 @@
 //! `AuthUser` extractor (HTTP 401), so every resolver here can assume an
 //! authenticated caller.
 
-use async_graphql::{Enum, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Enum, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -236,9 +236,28 @@ pub struct PageEdge {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct PageConnection {
     pub edges: Vec<PageEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl PageConnection {
+    /// Canvas `PageConnection.nodes` — `nodes: [Page]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [PageEdge]`, `nodes: [Page]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<Page>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -342,13 +361,11 @@ pub(crate) async fn fetch_page_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(PageConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

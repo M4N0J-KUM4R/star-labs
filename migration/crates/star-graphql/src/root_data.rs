@@ -220,14 +220,12 @@ pub(crate) async fn fetch_group_assignments(
             node: row.into(),
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(crate::assignment::AssignmentConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -362,14 +360,12 @@ pub(crate) async fn fetch_institutional_tag_connection(
             },
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(InstitutionalTagConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -459,14 +455,12 @@ pub(crate) async fn fetch_institutional_tag_users(
             },
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(crate::course_user_fields::UserConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -834,15 +828,13 @@ pub(crate) async fn fetch_grades_connection(
             node,
         });
     }
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(crate::root_types::GradesConnection {
         edges,
-        nodes,
-        page_info: PageInfo {
-            has_next_page: false,
-            end_cursor,
-        },
+        nodes: Some(nodes.into_iter().map(Some).collect()),
+        page_info: PageInfo::new(false, false, start_cursor, end_cursor),
     })
 }
 
@@ -899,15 +891,13 @@ pub(crate) async fn fetch_content_tag_connection(
             updated_at: None,
         });
     }
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(crate::root_types::ContentTagConnection {
         edges,
-        nodes,
-        page_info: PageInfo {
-            has_next_page: false,
-            end_cursor,
-        },
+        nodes: Some(nodes.into_iter().map(Some).collect()),
+        page_info: PageInfo::new(false, false, start_cursor, end_cursor),
     })
 }
 
@@ -1115,14 +1105,12 @@ pub(crate) async fn fetch_proficiency_rating_connection(
             },
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(ProficiencyRatingConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page: false,
-            end_cursor,
-        },
+        page_info: PageInfo::new(false, false, start_cursor, end_cursor),
     })
 }
 
@@ -1554,7 +1542,7 @@ pub(crate) async fn fetch_course_instructors(
     let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     Ok(InstructorWithEnrollmentsConnection {
         edges,
-        nodes,
+        nodes: Some(nodes.into_iter().map(Some).collect()),
         page_info: TotalCountPageInfo {
             has_next_page,
             has_previous_page: false,

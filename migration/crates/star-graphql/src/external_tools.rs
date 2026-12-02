@@ -24,7 +24,7 @@
 //! with the star-lti REST tool listing, which gates on course
 //! visibility. Deleted tools are filtered (Canvas `active` scope).
 
-use async_graphql::{Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -176,9 +176,28 @@ pub struct ExternalToolEdge {
 
 /// Relay connection for external tools.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct ExternalToolConnection {
     pub edges: Vec<ExternalToolEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl ExternalToolConnection {
+    /// Canvas `ExternalToolConnection.nodes` — `nodes: [ExternalTool]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [ExternalToolEdge]`, `nodes: [ExternalTool]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<ExternalTool>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -247,12 +266,10 @@ pub(crate) async fn fetch_external_tool_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(ExternalToolConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }

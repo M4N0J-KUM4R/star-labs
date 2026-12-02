@@ -17,7 +17,7 @@
 //! assignment of the course. Deviation documented in
 //! `specs/gql/assignments.md`.
 
-use async_graphql::{Context, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -66,6 +66,21 @@ pub struct Assignment {
 #[Object]
 impl Assignment {
     async fn id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+
+    /// Canvas `Assignment._id` — the legacy canvas id.
+    ///
+    /// Canvas declares it on `Types::AssignmentType` through
+    /// `Interfaces::LegacyIDInterface` (`app/graphql/types/assignment_type.rb:32`),
+    /// which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+    /// (`app/graphql/interfaces/legacy_id_interface.rb:22`) — the plain local
+    /// id, non-null (`schema.graphql`: `type Assignment implements ...
+    /// LegacyIDInterface ... { _id: ID! }`). The port renders the plain local
+    /// id on `Assignment.id` as well (the documented id deviation,
+    /// `src/node.rs`).
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
         ID(self.id.to_string())
     }
 
@@ -148,9 +163,26 @@ pub struct AssignmentEdge {
 
 /// Relay connection for assignments.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct AssignmentConnection {
     pub edges: Vec<AssignmentEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl AssignmentConnection {
+    /// Canvas `AssignmentConnection.nodes` — `nodes: [Assignment]`
+    /// (`schema.graphql`: `edges: [AssignmentEdge]`, `nodes: [Assignment]`,
+    /// `pageInfo: PageInfo!`). Canvas' `nodes` is the same list as `edges`,
+    /// so the port derives it from the edges and the two can never disagree.
+    async fn nodes(&self) -> Option<Vec<Option<Assignment>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -207,12 +239,10 @@ pub(crate) async fn fetch_assignment_page(
         })
         .collect();
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
 
     Ok(AssignmentConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }

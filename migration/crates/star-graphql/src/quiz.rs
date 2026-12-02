@@ -35,7 +35,7 @@
 //! `AuthUser` extractor (HTTP 401), so every resolver here can assume an
 //! authenticated caller.
 
-use async_graphql::{Context, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -134,6 +134,20 @@ pub struct Quiz {
 #[Object]
 impl Quiz {
     async fn id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+
+    /// Canvas `Quiz._id` — the legacy canvas id.
+    ///
+    /// Canvas declares it on `Types::QuizType` through
+    /// `Interfaces::LegacyIDInterface` (`app/graphql/types/quiz_type.rb:29`),
+    /// which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+    /// (`app/graphql/interfaces/legacy_id_interface.rb:22`) — the plain local
+    /// id, non-null (`schema.graphql`: `type Quiz implements ...
+    /// LegacyIDInterface ... { _id: ID! }`). The port renders the plain local
+    /// id on `Quiz.id` as well (the documented id deviation, `src/node.rs`).
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
         ID(self.id.to_string())
     }
 
@@ -335,9 +349,28 @@ pub struct QuizEdge {
 
 /// Relay connection for quizzes.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct QuizConnection {
     pub edges: Vec<QuizEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl QuizConnection {
+    /// Canvas `QuizConnection.nodes` — `nodes: [Quiz]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [QuizEdge]`, `nodes: [Quiz]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<Quiz>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -347,9 +380,28 @@ pub struct QuizSubmissionEdge {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct QuizSubmissionConnection {
     pub edges: Vec<QuizSubmissionEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl QuizSubmissionConnection {
+    /// Canvas `QuizSubmissionConnection.nodes` — `nodes: [QuizSubmission]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [QuizSubmissionEdge]`, `nodes: [QuizSubmission]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<QuizSubmission>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -359,9 +411,28 @@ pub struct QuizQuestionEdge {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct QuizQuestionConnection {
     pub edges: Vec<QuizQuestionEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl QuizQuestionConnection {
+    /// Canvas `QuizQuestionConnection.nodes` — `nodes: [QuizQuestion]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [QuizQuestionEdge]`, `nodes: [QuizQuestion]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<QuizQuestion>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -433,14 +504,12 @@ pub(crate) async fn fetch_quiz_page(
             }
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(QuizConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -500,14 +569,12 @@ async fn fetch_quiz_submission_page(
             }
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(QuizSubmissionConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -560,14 +627,12 @@ async fn fetch_quiz_question_page(
             }
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(QuizQuestionConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

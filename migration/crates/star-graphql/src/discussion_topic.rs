@@ -195,7 +195,7 @@ pub struct DiscussionEdge {
 #[derive(Debug, Clone, SimpleObject)]
 pub struct DiscussionConnection {
     pub edges: Vec<DiscussionEdge>,
-    pub nodes: Vec<Discussion>,
+    pub nodes: Option<Vec<Option<Discussion>>>,
     pub page_info: PageInfo,
 }
 
@@ -255,15 +255,13 @@ pub(crate) async fn fetch_discussion_topic_page(
         })
         .collect();
     let nodes: Vec<Discussion> = edges.iter().map(|edge| edge.node.clone()).collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(DiscussionConnection {
         edges,
-        nodes,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        nodes: Some(nodes.into_iter().map(Some).collect()),
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

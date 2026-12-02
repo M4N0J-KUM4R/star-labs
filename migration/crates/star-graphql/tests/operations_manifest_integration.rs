@@ -317,6 +317,26 @@ async fn manifest_pass_operations_are_answered() {
         Outcome::Answered,
     )
     .await;
+    assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GetCourseName",
+        GETCOURSENAME_DOCUMENT,
+        json!({ "courseId": course.to_string() }),
+        Outcome::Answered,
+    )
+    .await;
+    assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GetCourseUserQuery",
+        GETCOURSEUSERQUERY_DOCUMENT,
+        json!({ "courseId": course.to_string() }),
+        Outcome::Answered,
+    )
+    .await;
 
     cleanup(&pool, &prefix).await;
 }
@@ -371,16 +391,6 @@ async fn manifest_fail_operations_are_rejected() {
         (
             "GetCourseQuery",
             GETCOURSEQUERY_DOCUMENT,
-            json!({ "courseId": id }),
-        ),
-        (
-            "GetCourseName",
-            GETCOURSENAME_DOCUMENT,
-            json!({ "courseId": id }),
-        ),
-        (
-            "GetCourseUserQuery",
-            GETCOURSEUSERQUERY_DOCUMENT,
             json!({ "courseId": id }),
         ),
         (
@@ -470,6 +480,24 @@ async fn manifest_fail_operations_are_rejected() {
             "GetSubmissionByAssignmentQuery",
             GETSUBMISSIONBYASSIGNMENTQUERY_DOCUMENT,
             json!({ "assignmentId": "1" }),
+        ),
+        (
+            "GetDiscussionsQuery",
+            GETDISCUSSIONSQUERY_DOCUMENT,
+            json!({ "courseId": id, "searchTerm": null, "after": null }),
+        ),
+        (
+            "getCoursePeopleQuery",
+            GETCOURSEPEOPLEQUERY_DOCUMENT,
+            json!({
+                "courseId": id,
+                "searchTerm": null,
+                "enrollmentRoleIds": null,
+                "sortField": "name",
+                "sortDirection": null,
+                "enrollmentsSortField": "userName",
+                "enrollmentsSortDirection": null
+            }),
         ),
     ];
 
@@ -661,6 +689,84 @@ async fn quiz_item_is_mounted_but_not_at_canvas_shape_or_path() {
     );
 
     cleanup(&pool, &prefix).await;
+}
+
+// ---------------------------------------------------------------------------
+// 4. No entry is left unverified
+// ---------------------------------------------------------------------------
+
+/// Every operation in the manifest is exercised by this file: a PASS entry is
+/// run and must be answered, a FAIL entry is run and must be rejected. An
+/// entry that is neither would make no claim about the port — the state the
+/// two former UNVERIFIED entries were in, and the reason they are now
+/// resolved.
+///
+/// The check is deliberately a count and a name list rather than a second
+/// copy of the verdict table: a new manifest entry that nobody runs fails
+/// here instead of quietly widening the manifest.
+#[tokio::test]
+async fn every_manifest_entry_is_exercised() {
+    let manifest: Value = serde_json::from_str(MANIFEST).expect("manifest is valid JSON");
+    let operations = manifest["operations"].as_array().expect("operations array");
+
+    let unverified: Vec<&str> = operations
+        .iter()
+        .filter(|e| e["verdict"] == "UNVERIFIED")
+        .map(|e| e["operation"].as_str().expect("operation name"))
+        .collect();
+    assert!(
+        unverified.is_empty(),
+        "every manifest entry must be run against the mounted schema; these are still \
+         UNVERIFIED: {unverified:?}"
+    );
+
+    // The names exercised by the two verdict tests above.
+    let exercised = [
+        // PASS
+        "GetAssignmentGroupsQuery",
+        "GetGroupQuery",
+        "GetInternalSettings",
+        "GetCourseName",
+        "GetCourseUserQuery",
+        // FAIL
+        "GetAssignments",
+        "GetAssignmentsQuery",
+        "GetQuizzesQuery",
+        "GetFilesQuery",
+        "GetPagesQuery",
+        "GetCourseFolders",
+        "GetCourseQuery",
+        "GetCourseProficiencyRatings",
+        "GetAccountOutcomeProficiency",
+        "LearningOutcomesGroupQuery",
+        "SearchOutcomeAlignmentsQuery",
+        "SaveAssignment",
+        "CreateSubmission",
+        "PostAssignmentGrades",
+        "GetConversationsQuery",
+        "GetStudentAssignment",
+        "GetSubmissionByAssignmentQuery",
+        "GetDiscussionsQuery",
+        "getCoursePeopleQuery",
+    ];
+
+    let listed: Vec<&str> = operations
+        .iter()
+        .map(|e| e["operation"].as_str().expect("operation name"))
+        .collect();
+    assert_eq!(
+        listed.len(),
+        exercised.len(),
+        "the manifest lists {} operations but the harness exercises {}: {listed:?}",
+        listed.len(),
+        exercised.len()
+    );
+    for name in exercised {
+        assert!(
+            listed.contains(&name),
+            "the harness exercises `{name}`, which the manifest does not list: {listed:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
