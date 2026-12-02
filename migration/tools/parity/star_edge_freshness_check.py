@@ -1218,7 +1218,10 @@ def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Pro
                 name,
                 FAIL,
                 "through the edge, a request whose copy cannot be vouched "
-                f"for did not reach Rails: {'; '.join(reasons)}",
+                f"for did not reach Rails: {'; '.join(reasons)}; the answer's "
+                f"freshness verdict was {answer.header('x-star-edge-freshness')!r} "
+                f"and the generation row was "
+                f"{ctx.port_database.generation(pilot_scope)!r}",
             )
         fallback = describe(answer)
 
