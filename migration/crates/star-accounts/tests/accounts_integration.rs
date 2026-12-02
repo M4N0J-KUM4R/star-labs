@@ -986,8 +986,9 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
     // the SIS ones only to a caller with SIS rights
     // (`canvas-src/lib/api/v1/course_json.rb:117-130`), and the calendar URL
     // is derived from the request's host and the course's own uuid. The
-    // actor here has no SIS rights, so the SIS values are null -- and the
-    // field is still present, because a null is a value and not an omission.
+    // actor here is an admin of the root account, so it holds `:manage_sis`
+    // and the fields are there -- the values are null because the course
+    // carries no SIS ids, and a null is a value and not an omission.
     for present in [
         "sis_course_id",
         "sis_import_id",
@@ -1001,15 +1002,15 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
     }
     assert!(
         listed[0]["sis_course_id"].is_null(),
-        "no SIS rights: {body}"
+        "the course carries no SIS id: {body}"
     );
     assert!(
         listed[0]["sis_import_id"].is_null(),
-        "no SIS rights: {body}"
+        "the course carries no SIS batch: {body}"
     );
     assert!(
         listed[0]["integration_id"].is_null(),
-        "no SIS rights: {body}"
+        "the course carries no integration: {body}"
     );
 
     // The pagination is in the header, not in the body. Canvas' default page
@@ -1180,11 +1181,15 @@ async fn list_account_courses_includes_subaccount_courses() {
     assert_eq!(data[0]["id"], older);
     assert_eq!(data[0]["name"], "OlderCourse");
     assert_eq!(data[0]["course_code"], format!("{prefix}-OlderCourse"));
-    assert!(
-        data[0].get("description").is_none(),
-        "NULL description is omitted: {}",
-        data[0]
-    );
+    // Canvas' course listing carries no `description` and no `updated_at`:
+    // the recorded answer has neither.
+    for absent in ["description", "updated_at"] {
+        assert!(
+            data[0].get(absent).is_none(),
+            "{absent} is not rendered on this route: {}",
+            data[0]
+        );
+    }
 
     assert_eq!(data[1]["id"], newer);
     assert_eq!(data[1]["name"], "NewerCourse");

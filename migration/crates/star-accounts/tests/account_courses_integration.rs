@@ -1094,6 +1094,99 @@ async fn the_search_term_finds_the_courses() {
 }
 
 #[tokio::test]
+async fn the_sis_fields_are_absent_without_the_sis_rights() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None).await;
+    seed_account_user(&pool, account, admin).await;
+    seed_course_with_values(
+        &pool,
+        &prefix,
+        &CourseValues {
+            name: "Sis".to_string(),
+            course_code: "SIS".to_string(),
+            uuid: "uuid-sis-00000000000000000000000".to_string(),
+            sis_source_id: Some("SIS-42".to_string()),
+            sis_batch_id: Some(11),
+            integration_id: Some("integration-42".to_string()),
+            ..Default::default()
+        },
+        account,
+        account,
+    )
+    .await;
+
+    // The account admin holds the SIS rights, so the three SIS fields are
+    // carried (`canvas-src/lib/api/v1/course_json.rb:117-130`).
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let raw = resp.text();
+    let body: Value = serde_json::from_str(&raw).expect("a JSON body");
+    let row = body.as_array().expect("bare array body")[0]
+        .as_object()
+        .expect("a course object");
+    assert_eq!(row["sis_course_id"], "SIS-42", "the SIS id: {body}");
+    assert_eq!(row["sis_import_id"], 11, "the SIS batch: {body}");
+    assert_eq!(
+        row["integration_id"], "integration-42",
+        "the integration: {body}"
+    );
+
+    // Take the rights away. Role 6 is the built-in `AccountAdmin` role
+    // (`star-db/migrations/0267_builtin_account_roles.sql`); `read_sis` and
+    // `manage_sis` are `available_to: AccountAdmin`
+    // (`star-permissions/src/registry.rs`), so an `enabled = false` override
+    // takes them away.
+    for permission in ["read_sis", "manage_sis"] {
+        sqlx::query(
+            "INSERT INTO role_overrides \
+               (permission, enabled, locked, context_type, context_id, role_id) \
+             VALUES ($1, false, true, 'Account', $2, 6)",
+        )
+        .bind(permission)
+        .bind(account)
+        .execute(&pool)
+        .await
+        .expect("seed the SIS override");
+    }
+
+    // Canvas leaves the key out entirely when the right is not held — the
+    // field is not rendered with a null in it.
+    let resp = server
+        .get(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let raw = resp.text();
+    let body: Value = serde_json::from_str(&raw).expect("a JSON body");
+    let row = body.as_array().expect("bare array body")[0]
+        .as_object()
+        .expect("a course object");
+    for absent in ["sis_course_id", "sis_import_id", "integration_id"] {
+        assert!(
+            row.get(absent).is_none(),
+            "{absent} must not be rendered without the right: {body}"
+        );
+    }
+    // The rest of the field set is unchanged: the row still carries the
+    // thirty fields that do not need the right.
+    assert_eq!(
+        first_course_keys(&raw).len(),
+        30,
+        "the field set without the SIS rights: {body}"
+    );
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
 async fn the_sis_course_id_is_searchable_only_with_sis_rights() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
