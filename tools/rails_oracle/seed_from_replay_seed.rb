@@ -1,0 +1,710 @@
+# Seed the disposable Canvas oracle from the recorded replay fixture.
+#
+# The oracle is only an oracle if it answers the recorded request the way the
+# recording says it did. The recorded case `courses-get-courses` pins a whole
+# world behind one answer: an actor, an account, a course, a course section,
+# an enrollment term, two built-in roles, a developer key and an access
+# token, each with an exact id. This script rebuilds that world from
+# `migration/tools/parity/replay-seed.json` -- the fixture the Rust side is
+# seeded with -- so both backends answer the same request from the same rows.
+#
+# What it does NOT do:
+#
+# * it does not invent a fixture of its own. Every row comes from the
+#   committed replay seed, so the oracle and the port see the same data.
+# * it does not write the access token anywhere a log can see it. The token
+#   goes to a file with mode 0600 inside the container; stdout carries only
+#   ids, counts and the names of the tables that were not created.
+# * it does not promise that every column of every table in the fixture is
+#   reproduced. The tables this script does not create are listed in the
+#   summary's `skipped` list with the reason, never dropped silently.
+#
+# Run inside the Canvas container:
+#   REPLAY_SEED_PATH=/corpus/tools/parity/replay-seed.json \
+#     bundle exec rails runner /oracle/seed_from_replay_seed.rb
+#
+# Re-running the script is safe: every row is found first and updated, so a
+# second run repairs a partial seed instead of duplicating it.
+require "json"
+require "securerandom"
+require "fileutils"
+
+ORACLE_DIR = ENV.fetch("ORACLE_DIR", "/tmp/oracle")
+SEED_PATH = ENV["REPLAY_SEED_PATH"] || ARGV[0]
+
+raise "REPLAY_SEED_PATH is not set" if SEED_PATH.nil? || SEED_PATH.strip.empty?
+raise "the replay seed #{SEED_PATH} does not exist" unless File.file?(SEED_PATH)
+
+FIXTURE = JSON.parse(File.read(SEED_PATH))
+
+# The ids the recorded case pins.
+#
+# * The actor is user 1: the recorded `x-canvas-user-id` is 10000000000001,
+#   which is Canvas' global id (shard 1 * 10^13 + row id).
+# * The developer key is 1 and the access token is 7: the recorded
+#   `x-canvas-meta` carries `dk=10000000000001` and `at=10000000000007`.
+# * The course is 1, in account 6, and account 6 is its own root account, so
+#   the course's `root_account_id` is 6 and the account's AccountAdmin role
+#   carries the `:manage_sis` right the recorded body shows.
+# * The course section is 3 and the enrollment term is 6, both as the
+#   recorded body shows.
+# * The teacher's enrollment carries the built-in TeacherEnrollment role of
+#   that root account, which the recording pins to the role id 44 (43 is the
+#   matching StudentEnrollment role).
+PINNED = {
+  "account_id" => 6,
+  "user_id" => 1,
+  "course_id" => 1,
+  "course_section_id" => 3,
+  "enrollment_term_id" => 6,
+  "teacher_role_id" => 44,
+  "student_role_id" => 43,
+  "developer_key_id" => 1,
+  "access_token_id" => 7,
+}.freeze
+
+# The fixture's actor is the parity user; the denied actor is the fixture's
+# user 2, which has no enrollment in the parity course. The listing route is
+# enrollment-backed on both sides, so a user without the enrollment cannot
+# see the course -- that is the denial the probe checks on the LISTING route.
+OUTSIDER_USER_ID = 2
+OUTSIDER_DEVELOPER_KEY_ID = 2
+OUTSIDER_ACCESS_TOKEN_ID = 8
+
+# The summary grows as the seed runs: the helpers below add to the
+# nested lists, and the fixture ids are added at the end. The hash itself
+# is NOT frozen -- a frozen hash cannot take the fixture ids at the end,
+# which is exactly where the seed adds them.
+SUMMARY = {
+  "fixture" => File.basename(SEED_PATH),
+  "seeded" => {},
+  "skipped" => [],
+  "deviations" => [],
+}
+
+def note_seed(item, value)
+  SUMMARY["seeded"][item] = value
+end
+
+def note_skip(table, reason)
+  SUMMARY["skipped"] << { "table" => table, "reason" => reason }
+end
+
+def note_deviation(item, reason)
+  SUMMARY["deviations"] << { "item" => item, "reason" => reason }
+end
+
+# Canvas allocates ids from a per-table sequence. A row created with an
+# explicit id does not move that sequence, so the next row would collide with
+# it. Every pinned id therefore moves its sequence with it.
+# The ids the recording pins: the developer key, the access token and the
+# roles. They are low numbers, so every sequence the seed touches is moved
+# ABOVE them first.
+#
+# Canvas creates its own "User-Generated" developer key lazily: an access
+# token with no developer key association asks for
+# `DeveloperKey.default`, which creates the key if it is missing
+# (`app/models/developer_key.rb`, `get_special_key`). That key takes the
+# next id from the sequence, so a sequence sitting at 1 hands it the id
+# the recording pins for the oracle's second key.
+SEQUENCE_FLOOR = 100
+
+def set_sequence(table, value)
+  ActiveRecord::Base.connection.execute(
+    "SELECT setval('#{table}_id_seq', #{value.to_i})"
+  )
+end
+
+def raise_sequences_above_the_pinned_ids
+  %w[developer_keys access_tokens].each do |table|
+    set_sequence(table, SEQUENCE_FLOOR)
+  end
+end
+
+def rows_of(table)
+  spec = FIXTURE[table]
+  return [] unless spec
+  columns = spec["columns"]
+  spec["rows"].map { |row| columns.to_h { |column| [column, row[column]] } }
+end
+
+# ----------------------------------------------------------------------
+# Accounts
+# ----------------------------------------------------------------------
+
+# Canvas' own bootstrap creates the default account and the site admin
+# account, and it does not create them with the ids the fixture names: the
+# fixture's ids came from the recording environment, which had three more
+# accounts before them. The account the recorded body pins is the parity
+# account, so that one gets an explicit id; the two special accounts keep the
+# ids Canvas gave them and the difference is recorded as a deviation.
+def ensure_account(id:, name:, root_account_id: 0, parent_account_id: nil)
+  account = Account.find_by(id: id)
+  if account.nil?
+    account = Account.new(id: id, name: name)
+    account.root_account_id = root_account_id
+    account.parent_account_id = parent_account_id
+    account.workflow_state = "registered"
+    account.save!
+    set_sequence("accounts", account.id)
+    return account
+  end
+
+  account.name = name
+  account.root_account_id = root_account_id
+  account.parent_account_id = parent_account_id
+  account.workflow_state = "registered"
+  account.save!
+  account
+end
+
+default_account = Account.default(force_create: true)
+site_admin_account = Account.site_admin(force_create: true)
+raise "the default account is missing" unless default_account
+raise "the site admin account is missing" unless site_admin_account
+
+fixture_accounts = rows_of("accounts")
+fixture_by_id = fixture_accounts.each_with_object({}) { |row, out| out[row["id"]] = row }
+
+default_row = fixture_accounts.find { |row| row["name"] == "Default Account" }
+site_admin_row = fixture_accounts.find { |row| row["name"] == "Site Admin" }
+parity_row = fixture_by_id[PINNED["account_id"]]
+raise "the replay seed has no Parity Account row" unless parity_row
+
+if default_row && default_row["id"] != default_account.id
+  note_deviation("account Default Account",
+                 "Canvas created the default account as id #{default_account.id}; " \
+                 "the fixture names id #{default_row['id']}. The recorded body " \
+                 "does not carry the default account's id.")
+end
+if site_admin_row && site_admin_row["id"] != site_admin_account.id
+  note_deviation("account Site Admin",
+                 "Canvas created the site admin account as id #{site_admin_account.id}; " \
+                 "the fixture names id #{site_admin_row['id']}. The recorded body " \
+                 "does not carry the site admin account's id.")
+end
+
+# The parity account is its own root account: Canvas' root convention is
+# `root_account_id.zero?`, and the recorded body carries `root_account_id: 6`
+# for the course, which only happens when account 6 resolves to itself. It
+# also has to be its own root for the account's AccountAdmin role to carry
+# the `:manage_sis` right the recorded body shows.
+parity_account = ensure_account(id: PINNED["account_id"], name: parity_row["name"])
+
+note_seed("default_account_id", default_account.id)
+note_seed("site_admin_account_id", site_admin_account.id)
+note_seed("parity_account_id", parity_account.id)
+
+# ----------------------------------------------------------------------
+# Built-in roles
+# ----------------------------------------------------------------------
+
+# The recorded body carries `role_id: 44` for the teacher's enrollment and 43
+# for the student's. Those are the built-in roles of the parity root account,
+# and Canvas allocates their ids from the roles sequence, so the ids depend
+# on how many accounts created a role set before this one. The recording
+# pinned them at 43 and 44, so those two roles are rewritten onto that block.
+#
+# The rewrite happens before anything references those roles: the
+# enrollments and the account membership below are created afterwards.
+def pin_builtin_roles(account, wanted_ids)
+  roles = Role.where(root_account_id: account.id).where(base_role_type: Role::BASE_TYPES).order(:id).to_a
+  by_type = roles.each_with_object({}) { |role, out| out[role.base_role_type] = role }
+
+  already = wanted_ids.all? { |name, id| by_type[name] && by_type[name].id == id }
+  return by_type if already
+
+  highest = 0
+  wanted_ids.each do |base_type, wanted_id|
+    role = by_type[base_type]
+    next unless role
+
+    if Role.where(id: wanted_id).where.not(id: role.id).exists?
+      raise "the role id the recording pins (#{wanted_id} for #{base_type}) is " \
+            "already taken by another role"
+    end
+
+    # Nothing references these rows yet, so the role can be removed and
+    # recreated with the id the recording carries.
+    Role.where(id: role.id).delete_all
+    Role.create!(id: wanted_id, name: base_type, base_role_type: base_type,
+                 workflow_state: :built_in, root_account_id: account.id)
+    highest = wanted_id if wanted_id > highest
+  end
+  set_sequence("roles", highest) unless highest.zero?
+
+  Role.where(root_account_id: account.id).where(base_role_type: Role::BASE_TYPES)
+      .each_with_object({}) { |role, out| out[role.base_role_type] = role }
+end
+
+roles = pin_builtin_roles(
+  parity_account,
+  "StudentEnrollment" => PINNED["student_role_id"],
+  "TeacherEnrollment" => PINNED["teacher_role_id"]
+)
+raise "the parity account has no built-in TeacherEnrollment role" unless roles["TeacherEnrollment"]
+
+note_seed("teacher_role_id", roles["TeacherEnrollment"].id)
+note_seed("student_role_id", roles["StudentEnrollment"].id)
+
+# The remaining fixture accounts are the recording environment's leftovers.
+# They carry no id the recorded case pins, so they are created best effort.
+# They are created after the role pinning on purpose: every account that
+# comes up creates a built-in role set, and the two role ids the recording
+# pins have to stay free.
+fixture_accounts.each do |row|
+  next if [default_row, site_admin_row, parity_row].include?(row)
+
+  if Account.find_by(id: row["id"])
+    note_deviation("account #{row['name']}",
+                   "id #{row['id']} is already taken by another account in this " \
+                   "database; the account is left as it is because no recorded " \
+                   "case pins it.")
+    next
+  end
+
+  ensure_account(id: row["id"], name: row["name"])
+end
+
+# ----------------------------------------------------------------------
+# Users, communication channels and pseudonyms
+# ----------------------------------------------------------------------
+
+# A bearer token only authenticates when its user owns a pseudonym in the
+# domain root account (`Account.default`): without one every request answers
+# 401, whatever the token says. The fixture's users carry the email the
+# recording's pseudonym had, so the pseudonym is created with that
+# unique_id.
+# Whether the fixture's value is an address Canvas will accept as an
+# email channel.
+#
+# Canvas validates an email channel's path with `EmailAddressValidator`
+# (`app/models/communication_channel.rb:190-200`). The fixture's users
+# carry the value their pseudonym had, and for some rows that value is
+# the pseudonym's unique_id rather than an address -- the recorded
+# corpus has users whose login is a hash, not an address. An email
+# channel with such a path is refused by Canvas, so the channel is only
+# created when the value is an address; the pseudonym carries the value
+# either way, and the pseudonym is what authenticates.
+def email_address?(value)
+  !!(value.to_s =~ /\A[^@\s]+@[^@\s]+\z/)
+end
+
+def ensure_user(id:, name:, sortable_name:, email:)
+  user = User.find_by(id: id)
+  if user.nil?
+    user = User.new(id: id, name: name, sortable_name: sortable_name)
+    user.workflow_state = "registered"
+    user.save!
+    set_sequence("users", user.id)
+  else
+    user.name = name
+    user.sortable_name = sortable_name
+    user.workflow_state = "registered"
+    user.save!
+  end
+
+  if email_address?(email)
+    channel = user.communication_channels.where(path: email).first_or_initialize
+    channel.path_type = "email"
+    channel.workflow_state = "active"
+    channel.save!
+  end
+
+  user
+end
+
+def ensure_pseudonym(user, account, unique_id)
+  pseudonym = Pseudonym.where(user_id: user.id, account_id: account.id)
+                       .where.not(workflow_state: "deleted").first
+  if pseudonym.nil?
+    pseudonym = Pseudonym.new(user: user, account: account, unique_id: unique_id)
+    pseudonym.save!
+  end
+  unless pseudonym.active?
+    pseudonym.update!(workflow_state: "active")
+  end
+  pseudonym
+end
+
+users = {}
+rows_of("users").each do |row|
+  email = row["email"]
+  if email.nil? || email.strip.empty?
+    note_skip("users", "row #{row['id']} has no email, so it has no pseudonym and " \
+                       "cannot authenticate")
+    next
+  end
+  users[row["id"]] = ensure_user(id: row["id"], name: row["name"],
+                                sortable_name: row["sortable_name"] || row["name"],
+                                email: email)
+  ensure_pseudonym(users[row["id"]], default_account, email)
+end
+raise "the replay seed has no parity user" unless users[PINNED["user_id"]]
+note_seed("users", users.keys.sort)
+
+# ----------------------------------------------------------------------
+# Enrollment term
+# ----------------------------------------------------------------------
+
+# The recorded body carries `enrollment_term_id: 6`. Canvas gives every
+# account a default term of its own, and the id that default term gets
+# depends on how many accounts existed before, so the term the course points
+# at is created with the recorded id instead.
+def ensure_term(id:, root_account_id:)
+  term = EnrollmentTerm.find_by(id: id)
+  if term.nil?
+    term = EnrollmentTerm.new(id: id, root_account_id: root_account_id,
+                               name: "Parity Term", term_code: "parity-term",
+                               workflow_state: "active",
+                               start_at: 1.year.ago, end_at: 1.year.from_now,
+                               accepting_enrollments: true, can_manually_enroll: true)
+    term.save!
+    set_sequence("enrollment_terms", term.id)
+    return term
+  end
+  term.update!(root_account_id: root_account_id, workflow_state: "active")
+  term
+end
+
+term = ensure_term(id: PINNED["enrollment_term_id"],
+                    root_account_id: parity_account.id)
+note_seed("enrollment_term_id", term.id)
+
+# ----------------------------------------------------------------------
+# Courses and course sections
+# ----------------------------------------------------------------------
+
+# The recorded body pins the course's own fields: the exact `created_at`, the
+# exact `uuid`, the account, the term, the time zone and the quota. Canvas
+# writes `created_at` and `uuid` itself, so both are set explicitly here.
+def ensure_course(id:, attributes:, account:, term:)
+  course = Course.find_by(id: id)
+  if course.nil?
+    course = Course.new(id: id)
+  end
+  course.account = account
+  course.name = attributes["name"]
+  course.course_code = attributes["course_code"]
+  course.enrollment_term_id = term.id
+  course.root_account_id = account.root_account_id.zero? ? account.id : account.root_account_id
+  course.default_view = attributes["default_view"] if attributes.key?("default_view")
+  course.start_at = attributes["start_at"] if attributes.key?("start_at")
+  # Canvas' course table has no `end_at`: the column is `conclude_at`
+  # (`db/migrate/20101210192618_init_canvas_db.rb`, the `courses` table).
+  # The API serializer calls it `end_at`, which is why the fixture carries
+  # that name.
+  course.conclude_at = attributes["end_at"] if attributes.key?("end_at")
+  course.is_public = attributes["is_public"] if attributes.key?("is_public")
+  course.public_syllabus = attributes["public_syllabus"] if attributes.key?("public_syllabus")
+  course.public_syllabus_to_auth = attributes["public_syllabus_to_auth"] if attributes.key?("public_syllabus_to_auth")
+  course.is_public_to_auth_users = attributes["is_public_to_auth_users"] if attributes.key?("is_public_to_auth_users")
+  course.time_zone = attributes["time_zone"] if attributes.key?("time_zone")
+  course.storage_quota = attributes["storage_quota"] if attributes.key?("storage_quota")
+  course.uuid = attributes["uuid"] if attributes.key?("uuid")
+  course.created_at = attributes["created_at"] if attributes.key?("created_at")
+  # The fixture carries no workflow state; the recorded body carries
+  # "available", and an unavailable course is not in the listing at all.
+  course.workflow_state = "available"
+  course.save!
+  course.update!(workflow_state: "available")
+  set_sequence("courses", course.id)
+  course
+end
+
+courses = {}
+rows_of("courses").each do |row|
+  courses[row["id"]] = ensure_course(id: row["id"], attributes: row,
+                                     account: parity_account, term: term)
+end
+note_seed("courses", courses.keys.sort)
+
+def ensure_section(id:, course:, name:)
+  section = CourseSection.find_by(id: id)
+  section ||= CourseSection.new(id: id)
+  section.course = course
+  section.name = name
+  section.workflow_state = "active"
+  section.save!
+  set_sequence("course_sections", section.id)
+  section
+end
+
+sections = {}
+rows_of("course_sections").each do |row|
+  course = courses[row["course_id"]]
+  if course.nil?
+    note_skip("course_sections", "row #{row['id']} points at course " \
+                                "#{row['course_id']}, which is not in the fixture")
+    next
+  end
+  sections[row["id"]] = ensure_section(id: row["id"], course: course, name: row["name"])
+end
+note_seed("course_sections", sections.keys.sort)
+
+# ----------------------------------------------------------------------
+# Enrollments
+# ----------------------------------------------------------------------
+
+# The listing route is enrollment-backed on both sides: the answer is the
+# courses the caller has an enrollment in. The recorded body carries the
+# actor's teacher enrollment, with the built-in role id 44.
+def ensure_enrollment(id:, user:, course:, section:, type:, role_id:, workflow_state:)
+  enrollment = Enrollment.find_by(id: id)
+  enrollment ||= Enrollment.new(id: id)
+  enrollment.user = user
+  enrollment.course = course
+  enrollment.type = type
+  enrollment.course_section = section
+  enrollment.workflow_state = workflow_state
+  enrollment.role_id = role_id if role_id
+  enrollment.save!
+  enrollment.update!(workflow_state: workflow_state)
+  set_sequence("enrollments", enrollment.id)
+  enrollment
+end
+
+rows_of("enrollments").each do |row|
+  user = users[row["user_id"]]
+  course = courses[row["course_id"]]
+  if user.nil? || course.nil?
+    note_skip("enrollments", "row #{row['id']} points at a user or a course " \
+                             "the fixture does not have")
+    next
+  end
+  section = sections[row["course_section_id"]]
+  role_id = row["role_id"]
+  role_id = nil unless row["type"].to_s.start_with?("Teacher", "Student", "Ta", "Designer", "Observer")
+
+  ensure_enrollment(id: row["id"], user: user, course: course, section: section,
+                    type: row["type"], role_id: role_id,
+                    workflow_state: row["workflow_state"] || "active")
+end
+note_seed("enrollments", rows_of("enrollments").map { |row| row["id"] }.sort)
+
+# ----------------------------------------------------------------------
+# Account membership
+# ----------------------------------------------------------------------
+
+# The actor administers the parity account. Without that row the account's
+# AccountAdmin role never reaches the user and the listing answers a body
+# without the SIS fields the recording carries.
+rows_of("account_users").each do |row|
+  account = Account.find_by(id: row["account_id"])
+  user = users[row["user_id"]]
+  if account.nil? || user.nil?
+    note_skip("account_users", "row #{row['id']} points at an account or a user " \
+                               "the fixture does not have")
+    next
+  end
+  role = Role.get_built_in_role("AccountAdmin", root_account_id: account.resolved_root_account_id)
+  if role.nil?
+    note_skip("account_users", "row #{row['id']} has no built-in AccountAdmin role " \
+                               "for account #{account.id}")
+    next
+  end
+
+  link = AccountUser.find_by(id: row["id"])
+  link ||= AccountUser.new(id: row["id"])
+  link.account = account
+  link.user = user
+  link.role_id = role.id
+  link.workflow_state = "active"
+  link.save!
+  link.update!(role_id: role.id, workflow_state: "active")
+  set_sequence("account_users", link.id)
+end
+
+# ----------------------------------------------------------------------
+# Developer key, account binding and access token
+# ----------------------------------------------------------------------
+
+# The bearer token lives on AccessToken, not on the developer key, and
+# `DeveloperKey#create_access_token` does not exist in this Canvas version.
+# The key has to be bound to an account for `usable_in_context?` to pass, and
+# the token's workflow state has to be "active": the Workflow gem's initial
+# state for an access token is "pending", and a pending token is not usable.
+def mint_token(user:, key_id:, token_id:, account:, email:, purpose:)
+  key = DeveloperKey.where(user_id: user.id).where.not(workflow_state: "deleted").first
+  if key.nil?
+    key = DeveloperKey.new(id: key_id, user_id: user.id, api_key: SecureRandom.hex(16),
+                           root_account_id: account.resolved_root_account_id,
+                           workflow_state: "active", email: email)
+    key.save!
+    puts "[seed] minted developer key id=#{key.id} for user #{user.id}"
+  else
+    key.update!(workflow_state: "active", auto_expire_tokens: false,
+                root_account_id: account.resolved_root_account_id)
+    if key.id != key_id
+      note_deviation("developer key #{email}",
+                     "the key already existed as id #{key.id}; the recording pins " \
+                     "id #{key_id}")
+    end
+  end
+
+  binding = DeveloperKeyAccountBinding.where(developer_key_id: key.id,
+                                             account_id: account.id).first_or_initialize
+  binding.workflow_state = "on"
+  binding.save!
+
+  AccessToken.where(developer_key_id: key.id, purpose: purpose)
+             .where.not(workflow_state: "deleted").update_all(workflow_state: "deleted")
+
+  token = AccessToken.new(id: token_id, developer_key_id: key.id, user_id: user.id,
+                          purpose: purpose, workflow_state: "active")
+  token.token = SecureRandom.hex(32)
+  token.save!
+  puts "[seed] minted access token id=#{token.id} for key #{key.id}"
+  token.update!(workflow_state: "active")
+
+  [token.full_token, key.id]
+end
+
+# The recorded headers pin the developer key and the access token ids, so
+# the oracle has to mint them at exactly those ids: `x-canvas-meta`
+# carries `dk=10000000000001` and `at=10000000000007`.
+#
+# Canvas' own `db:load_environment` creates developer keys of its own --
+# the site admin's -- and those rows can hold the ids the recording
+# pins. Nothing in a disposable oracle references them, so the rows that
+# hold a pinned id are removed first, the way the built-in roles are
+# rewritten above. A deviation is recorded when a row is removed.
+def raw_rows(sql)
+  ActiveRecord::Base.connection.select_all(sql).to_a
+end
+
+def free_the_pinned_ids(key_ids, token_ids)
+  # The inventory first, read with RAW SQL: a disposable oracle's own rows
+  # are disposable, and the recorded headers pin the key and token ids.
+  # The model's own query is not enough -- a row the model cannot see still
+  # holds its id, and the insert of the recorded id fails on it.
+  puts "[seed] developer_keys rows: " +
+       raw_rows("SELECT id, user_id, root_account_id, workflow_state FROM developer_keys ORDER BY id").inspect
+  puts "[seed] access_tokens rows: " +
+       raw_rows("SELECT id, developer_key_id, user_id, workflow_state FROM access_tokens ORDER BY id").inspect
+  puts "[seed] developer_keys sequence: " +
+       raw_rows("SELECT last_value, is_called FROM developer_keys_id_seq").inspect
+  puts "[seed] users before: " +
+       User.order(:id).map { |u| "#{u.id}(#{u.name})" }.join(", ")
+
+  key_ids.each do |key_id|
+    next if raw_rows("SELECT id FROM developer_keys WHERE id = #{key_id.to_i}").empty?
+
+    # Canvas' `destroy` is a SOFT delete for both of these models
+    # (`app/models/developer_key.rb` and `app/models/access_token.rb` set
+    # `workflow_state = "deleted"` and keep the row), so the row has to
+    # go for the id to be free again.
+    ActiveRecord::Base.connection.execute(
+      "DELETE FROM access_tokens WHERE developer_key_id = #{key_id.to_i}"
+    )
+    ActiveRecord::Base.connection.execute(
+      "DELETE FROM developer_key_account_bindings WHERE developer_key_id = #{key_id.to_i}"
+    )
+    ActiveRecord::Base.connection.execute(
+      "DELETE FROM developer_keys WHERE id = #{key_id.to_i}"
+    )
+    note_deviation("developer key #{key_id}",
+                   "a key already held the id the recording pins; it was " \
+                   "removed so the oracle can mint its own at that id")
+  end
+
+  token_ids.each do |token_id|
+    next if raw_rows("SELECT id FROM access_tokens WHERE id = #{token_id.to_i}").empty?
+
+    ActiveRecord::Base.connection.execute(
+      "DELETE FROM access_tokens WHERE id = #{token_id.to_i}"
+    )
+    note_deviation("access token #{token_id}",
+                   "a token already held the id the recording pins; it was removed")
+  end
+
+  puts "[seed] developer_keys after: " +
+       raw_rows("SELECT id, user_id, root_account_id, workflow_state FROM developer_keys ORDER BY id").inspect
+end
+
+free_the_pinned_ids(
+  [PINNED["developer_key_id"], OUTSIDER_DEVELOPER_KEY_ID],
+  [PINNED["access_token_id"], OUTSIDER_ACCESS_TOKEN_ID]
+)
+raise_sequences_above_the_pinned_ids
+
+actor = users[PINNED["user_id"]]
+outsider = users[OUTSIDER_USER_ID]
+raise "the replay seed has no denied actor (user #{OUTSIDER_USER_ID})" unless outsider
+
+actor_token, actor_key_id = mint_token(
+  user: actor, key_id: PINNED["developer_key_id"], token_id: PINNED["access_token_id"],
+  account: site_admin_account, email: "parity@example.com", purpose: "Parity oracle"
+)
+outsider_token, outsider_key_id = mint_token(
+  user: outsider, key_id: OUTSIDER_DEVELOPER_KEY_ID, token_id: OUTSIDER_ACCESS_TOKEN_ID,
+  account: site_admin_account, email: "user2@example.com", purpose: "Parity oracle denied"
+)
+
+note_seed("developer_key_id", actor_key_id)
+note_seed("access_token_id", PINNED["access_token_id"])
+
+# ----------------------------------------------------------------------
+# The tables this seed does not create
+# ----------------------------------------------------------------------
+
+# The fixture carries more tables than the pilot route depends on. Every one
+# of them is named here with the reason, so a reader can tell the difference
+# between "not needed" and "forgotten".
+CREATED_TABLES = %w[
+  accounts users courses course_sections enrollments account_users
+].freeze
+
+FIXTURE.each_key do |table|
+  next if CREATED_TABLES.include?(table)
+
+  note_skip(table, "the pilot listing case does not read this table, and its " \
+                   "rows carry Canvas' own model semantics (attachments, " \
+                   "context modules, SIS imports) that this seed does not " \
+                   "reproduce")
+end
+
+# Two fixture columns are the port's own concepts and have no Canvas
+# counterpart: `users.role` and `enrollments.role` name what the port stores,
+# while Canvas keeps the role in the account membership and in
+# `enrollments.type`. The seed records that rather than pretending to set it.
+note_deviation("users.role", "the fixture's role column is the port's own " \
+                              "concept; Canvas keeps the role in the account " \
+                              "membership and the enrollment rows")
+note_deviation("enrollments.role", "the fixture's role column is the port's own " \
+                                   "concept; Canvas names the role in " \
+                                   "enrollments.type")
+
+# ----------------------------------------------------------------------
+# The summary
+# ----------------------------------------------------------------------
+
+FileUtils.mkdir_p(ORACLE_DIR)
+FileUtils.chmod(0o700, ORACLE_DIR)
+
+# The tokens go to files with mode 0600 and are never printed: a token in a
+# CI log is a credential in a log.
+File.write(File.join(ORACLE_DIR, "token_actor"), actor_token)
+File.chmod(0o600, File.join(ORACLE_DIR, "token_actor"))
+File.write(File.join(ORACLE_DIR, "token_outsider"), outsider_token)
+File.chmod(0o600, File.join(ORACLE_DIR, "token_outsider"))
+
+fixture = {
+  "parity_account_id" => parity_account.id,
+  "parity_user_id" => actor.id,
+  "denied_user_id" => outsider.id,
+  "course_id" => courses[PINNED["course_id"]]&.id,
+  "course_section_id" => sections[PINNED["course_section_id"]]&.id,
+  "enrollment_term_id" => term.id,
+  "teacher_role_id" => roles["TeacherEnrollment"].id,
+  "developer_key_id" => actor_key_id,
+  "access_token_id" => PINNED["access_token_id"],
+}
+File.write(File.join(ORACLE_DIR, "fixture.json"), JSON.generate(fixture))
+SUMMARY["fixture_ids"] = fixture
+
+summary_text = JSON.pretty_generate(SUMMARY)
+File.write(File.join(ORACLE_DIR, "seed-summary.json"), summary_text + "\n")
+
+# stdout carries ids, counts and skip reasons. No token, no credential.
+puts summary_text
