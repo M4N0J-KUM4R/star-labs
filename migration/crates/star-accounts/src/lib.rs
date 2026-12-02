@@ -130,16 +130,65 @@ pub struct PaginatedAccountUsers {
     pub total: i64,
 }
 
+/// The `courses` row the account course list reads.
+///
+/// `workflow_state` is the stored column value; the API-facing value is
+/// `Course#api_state`, which `AccountCourseRow::into_course` applies.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct AccountCourseRow {
+    id: i64,
+    name: String,
+    course_code: String,
+    description: Option<String>,
+    account_id: Option<i64>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    workflow_state: String,
+}
+
+impl AccountCourseRow {
+    /// Turn the stored row into the row the route answers with.
+    fn into_course(self) -> AccountCourse {
+        AccountCourse {
+            id: self.id,
+            name: self.name,
+            course_code: self.course_code,
+            description: self.description,
+            account_id: self.account_id,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            workflow_state: course_api_state(&self.workflow_state).to_string(),
+        }
+    }
+}
+
+/// Canvas' `Course#api_state` (`canvas-src/app/models/course.rb:1934-1938`):
+/// the two pre-publication states are reported to the API as `unpublished`,
+/// and every other stored state is reported as itself.
+fn course_api_state(workflow_state: &str) -> &str {
+    match workflow_state {
+        "created" | "claimed" => "unpublished",
+        other => other,
+    }
+}
+
 /// Course summary for account course listing.
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+///
+/// `account_id` and `workflow_state` are course attributes Canvas' course
+/// serializer carries (`canvas-src/lib/api/v1/course_json.rb:22-35`, `:81`):
+/// `account_id` is the account the course itself belongs to, and
+/// `workflow_state` is `Course#api_state`, not the stored column value.
+#[derive(Debug, Clone, Serialize)]
 pub struct AccountCourse {
     pub id: i64,
     pub name: String,
     pub course_code: String,
+    pub account_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub workflow_state: String,
 }
 
 /// Canvas' default page size for an API list (`PER_PAGE`, `lib/api.rb:23`).
@@ -2199,14 +2248,20 @@ async fn create_sub_account(
 /// (`canvas-src/app/controllers/accounts_controller.rb:1059-1067`). There is
 /// no envelope: the pagination travels in the `Link` header.
 ///
-/// The rows carry this route's narrow course fields (`id`, `name`,
-/// `course_code`, `description`, `created_at`, `updated_at`). The recorded
-/// Canvas answer carries the full course serializer — `account_id`, `uuid`,
-/// `workflow_state`, `sis_course_id` and more
+/// The rows carry this route's course fields (`id`, `name`, `course_code`,
+/// `account_id`, `description`, `created_at`, `updated_at`, `workflow_state`).
+/// `account_id` is the account the course itself belongs to and
+/// `workflow_state` is Canvas' `Course#api_state`
+/// (`canvas-src/app/models/course.rb:1934-1938`), so a course stored as
+/// `created` or `claimed` is answered as `unpublished`.
+///
+/// The recorded Canvas answer carries the full course serializer — `uuid`,
+/// `sis_course_id` and more
 /// (`migration/rust/app-cases/http/accounts-get-accounts-courses.body`) — so
 /// the field set still differs from Canvas'. That difference stays open on
-/// purpose: widening the fields (the SIS ones in particular) and modelling
-/// the course serializer are their own slices, not part of this envelope.
+/// purpose: the remaining serializer fields (the SIS ones in particular) and
+/// the request-derived `calendar` feed are their own slices, not part of
+/// this envelope.
 async fn list_account_courses(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
@@ -2279,9 +2334,10 @@ async fn list_account_courses(
     .await
     .map_err(ApiError::from)?;
 
-    let courses: Vec<AccountCourse> = sqlx::query_as(&format!(
+    let rows: Vec<AccountCourseRow> = sqlx::query_as(&format!(
         r#"
-        SELECT id, name, course_code, description, created_at, updated_at
+        SELECT id, name, course_code, description, account_id, created_at,
+               updated_at, workflow_state
         FROM courses
         WHERE account_id IN ({placeholders})
         ORDER BY created_at DESC, id DESC
@@ -2291,6 +2347,11 @@ async fn list_account_courses(
     .fetch_all(&state.db)
     .await
     .map_err(ApiError::from)?;
+
+    let courses: Vec<AccountCourse> = rows
+        .into_iter()
+        .map(AccountCourseRow::into_course)
+        .collect();
 
     let link = account_course_link_header(&original_uri, page, per_page, total);
 
@@ -3492,6 +3553,18 @@ mod tests {
             role: "student".into(),
         };
         assert!(!is_admin(&auth));
+    }
+
+    #[test]
+    fn test_course_api_state() {
+        // `Course#api_state` (`canvas-src/app/models/course.rb:1934-1938`)
+        // reports the two pre-publication states as `unpublished`.
+        assert_eq!(course_api_state("created"), "unpublished");
+        assert_eq!(course_api_state("claimed"), "unpublished");
+        // Every other state is reported as itself.
+        for state in ["available", "unpublished", "completed", "deleted"] {
+            assert_eq!(course_api_state(state), state, "{state} is preserved");
+        }
     }
 
     #[test]
