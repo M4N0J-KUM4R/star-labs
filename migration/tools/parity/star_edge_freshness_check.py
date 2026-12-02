@@ -843,6 +843,9 @@ class Context:
     refresh_summary: dict | None = None
     revoked_states: dict = dataclasses.field(default_factory=dict)
     revoked_at: float | None = None
+    pilot_port: int | None = None
+    upstream_port: int | None = None
+    pilot: object | None = None
 
     def request_headers(self) -> dict[str, str]:
         """The headers the listing request carries.
@@ -1145,6 +1148,109 @@ def prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(
         f"{elapsed:.1f}s (the removal count is {removed!r})"
     )
     return Proof(name, PASS, detail)
+
+
+def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Proof:
+    """ONE deployment proves both properties.
+
+    The owner was right that the six proofs split the two edges: the
+    freshness fallback was proven inside the Rust process and the
+    rollback-with-Rust-down separately at nginx. Two deployments, two
+    topologies, and neither of them showed the whole picture.
+
+    So this proof puts the SHIPPED front edge in front of the PILOT
+    instance -- the same star-http, in the pilot posture, with the
+    freshness scope and bound the check chose -- and proves both
+    properties in that ONE topology:
+
+    * a request whose copy cannot be vouched for reaches RAILS, through
+      the edge, because the pilot's freshness gate decides it for Rails
+      before the request is dispatched to the port's read model;
+    * with star-http stopped, the same enabled pair reaches RAILS
+      through the SHIPPED rollback switch, and the edge's own 502 stays
+      visible in between.
+
+    The two decisions are not two deciders: nginx decides WHICH UPSTREAM
+    owns the pair, and the pilot decides whether the copy it would
+    answer from can be vouched for.
+    """
+    name = "one-topology-proves-the-fallback-and-the-rollback"
+    if not ctx.pilot_port or not ctx.upstream_port:
+        return Proof(
+            name,
+            BLOCKED,
+            "the check does not know the pilot's and the upstream's ports",
+        )
+    prefix = Path(tempfile.mkdtemp(prefix="star-edge-one-topology."))
+    edge = None
+    try:
+        edge_port = front.free_port()
+        conf = render_front_edge(
+            prefix, edge_port, ctx.upstream_port, ctx.pilot_port
+        )
+        allowlist = prefix / "enabled.map"
+        allowlist.write_text(f'"~^GET {ctx.listing_path}$" star_edge_rust;\n')
+        edge = front.Edge(ctx.nginx, prefix, conf, edge_port)
+
+        # The copy cannot be vouched for: there is no generation row, so
+        # the pilot's probe answers "missing" and the pilot decides the
+        # pair for Rails before it touches its own read model.
+        ctx.port_database.delete_generation(ctx.scope)
+        answer = ask(f"{edge.url}{ctx.listing_path}")
+        reasons = answered_by_rails(answer)
+        if reasons:
+            return Proof(
+                name,
+                FAIL,
+                "through the edge, a request whose copy cannot be vouched "
+                f"for did not reach Rails: {'; '.join(reasons)}",
+            )
+        fallback = describe(answer)
+
+        # With the port down, the edge's own 502 proves the pair really was
+        # enabled -- a silent answer from Rails would mean the rollback had
+        # already happened.
+        if ctx.pilot is not None:
+            ctx.pilot.stop()
+        if front.port_is_open(ctx.pilot_port):
+            return Proof(
+                name,
+                BLOCKED,
+                "star-http did not stop: the proof needs it to be down",
+            )
+        dead = ask(f"{edge.url}{ctx.listing_path}")
+        if dead.status != 502 or dead.backend() != "rust":
+            return Proof(
+                name,
+                BLOCKED,
+                "the enabled pair did not fail with the edge's own 502 while "
+                f"star-http was down: {describe(dead)}",
+            )
+
+        edge.run_the_shipped_switch()
+        answer = ask(f"{edge.url}{ctx.listing_path}")
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            answer = ask(f"{edge.url}{ctx.listing_path}")
+            if answer.upstream_answered():
+                break
+            time.sleep(0.25)
+        reasons = answered_by_rails(answer)
+        if reasons:
+            return Proof(name, FAIL, "; ".join(reasons))
+        return Proof(
+            name,
+            PASS,
+            f"the same edge: {fallback}; and with star-http down the "
+            f"shipped switch sent the pair to Rails -- {describe(answer)}",
+        )
+    except SystemExit as error:
+        return Proof(
+            name,
+            BLOCKED,
+            "the shipped front edge configuration drifted from the check: "
+            f"{error}",
+        )
 
 
 def prove_failed_refresh_goes_to_rails(ctx: Context) -> Proof:
@@ -1582,6 +1688,9 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
             source_id=args.source_id,
             nginx=args.nginx,
             enrollment_pairs=seeded_enrollments(),
+            pilot_port=int(pilot.port),
+            upstream_port=upstream_port,
+            pilot=pilot,
         )
 
         proofs.append(prove_missing_generation_goes_to_rails(ctx))
@@ -1593,6 +1702,7 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
         proofs.append(prove_failed_refresh_goes_to_rails(ctx))
         proofs.append(prove_rollback_with_rust_stopped(ctx))
         proofs.append(prove_the_check_restores_what_it_mutated(ctx))
+        proofs.append(prove_one_topology_proves_the_fallback_and_the_rollback(ctx))
     except Exception as error:  # noqa: BLE001 - the check reports, not crashes
         proofs.append(
             Proof(

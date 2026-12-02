@@ -475,6 +475,34 @@ class MeasuredDelayTests(unittest.TestCase):
         self.assertEqual(proof.verdict, check.BLOCKED)
 
 
+class OneTopologyTests(unittest.TestCase):
+    """One deployment, both properties."""
+
+    def _context(self, **kwargs):
+        return check.Context(
+            binary="/nonexistent/star-http",
+            port_database=None,
+            source_database=None,
+            port_url="http://127.0.0.1:1",
+            token=None,
+            scope="default",
+            bound_seconds=30,
+            **kwargs,
+        )
+
+    def test_without_the_pilot_and_upstream_ports_it_is_blocked(self):
+        proof = check.prove_one_topology_proves_the_fallback_and_the_rollback(
+            self._context()
+        )
+        self.assertEqual(proof.verdict, check.BLOCKED)
+
+    def test_a_blocked_proof_is_never_a_pass(self):
+        proof = check.prove_one_topology_proves_the_fallback_and_the_rollback(
+            self._context()
+        )
+        self.assertNotEqual(proof.verdict, check.PASS)
+
+
 class FakeCursor:
     """A cursor that answers the two queries the state dump runs."""
 
