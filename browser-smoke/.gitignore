@@ -1,3 +1,6 @@
 node_modules/
 test-results/
 playwright-report/
+# The pilot posture's run artifacts: the stub fallback's hit log and its log.
+edge/hits.jsonl
+edge/stub.log
