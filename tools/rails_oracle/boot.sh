@@ -66,6 +66,21 @@ if [ ! -f public/dist/rev-manifest.json ]; then
   echo '{}' > public/dist/rev-manifest.json || step_fail "prepare" "cannot write rev-manifest"
 fi
 
+# Canvas' security initializer reads config/security.yml. Upstream ships it
+# as an example and gitignores the real one, so without it the app aborts
+# before it can even migrate: "config/security.yml missing, see
+# security.yml.example". The key is disposable and generated per run.
+if [ ! -f config/security.yml ]; then
+  {
+    echo "production:"
+    echo "  encryption_key: $(head -c 48 /dev/urandom | base64 | tr -d '\n=')"
+    echo "  jwt_encryption_keys:"
+    echo "    - $(head -c 48 /dev/urandom | base64 | tr -d '\n=')"
+    echo "  lti_iss: http://localhost"
+  } > config/security.yml || step_fail "prepare" "cannot write config/security.yml"
+  chmod 600 config/security.yml || step_fail "prepare" "cannot chmod config/security.yml"
+fi
+
 # Canvas' Gemfile needs the bundler-multilock plugin, and db:load_environment
 # needs a domain. Both are disposable, local, and contain no credential.
 printf 'production:\n  domain: "localhost"\n  ssl: false\n' > config/domain.yml \
