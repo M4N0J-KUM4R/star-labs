@@ -32,8 +32,9 @@
 //! `last`, unless the page was not full and Folio could work the total out
 //! from the page itself (`lib/api.rb:497-544`, `folio/ordinal/page.rb`).
 //!
-//! The rows still carry this route's narrower field set; the full Canvas
-//! course serializer is a separate slice (see `lib.rs`).
+//! The rows carry Canvas' full course field set for this route, in Canvas'
+//! order — see [`crate::AccountCourse`] for the field set and its sources,
+//! and [`course_json`] for the values that are derived rather than stored.
 //!
 //! **What `include[]` does.** Canvas reads `include[]` for the extra fields
 //! it puts on the rows, and it does not use it to narrow the collection
@@ -53,7 +54,7 @@ use std::collections::BTreeMap;
 use sqlx::PgPool;
 use star_common::ApiError;
 
-use crate::AccountCourseRow;
+use crate::{AccountCourse, AccountCourseRow, CourseCalendar, SisRights};
 
 // --------------------------------------------------------------------------
 // Canvas' vocabulary
@@ -626,6 +627,98 @@ pub async fn list_courses(
     query.fetch_all(pool).await.map_err(ApiError::from)
 }
 
+// --------------------------------------------------------------------------
+// The row the route answers with
+// --------------------------------------------------------------------------
+
+/// The course row the route answers with.
+///
+/// The fields and their order are Canvas' (`crate::AccountCourse`); this
+/// function fills them from the stored row, the way Canvas fills them from
+/// its own course.
+pub fn course_json(row: AccountCourseRow, host: &str, sis: SisRights) -> AccountCourse {
+    AccountCourse {
+        id: row.id,
+        name: row.name,
+        course_code: row.course_code,
+        account_id: row.account_id,
+        created_at: row.created_at,
+        start_at: row.start_at,
+        default_view: row.default_view,
+        enrollment_term_id: row.enrollment_term_id,
+        is_public: row.is_public,
+        grading_standard_id: row.grading_standard_id,
+        root_account_id: row.root_account_id,
+        uuid: row.uuid.clone(),
+        license: row.license,
+        grade_passback_setting: row.grade_passback_setting,
+        end_at: row.end_at,
+        public_syllabus: row.public_syllabus,
+        public_syllabus_to_auth: row.public_syllabus_to_auth,
+        storage_quota_mb: storage_quota_mb(row.storage_quota, row.account_default_storage_quota_mb),
+        is_public_to_auth_users: row.is_public_to_auth_users,
+        homeroom_course: row.homeroom_course,
+        course_color: row.course_color,
+        friendly_name: row.friendly_name,
+        apply_assignment_group_weights: row.apply_assignment_group_weights,
+        calendar: calendar(host, row.uuid.as_deref(), row.id),
+        time_zone: row.time_zone,
+        blueprint: row.blueprint,
+        template: row.template,
+        sis_course_id: row.sis_source_id,
+        sis_import_id: row.sis_batch_id,
+        integration_id: row.integration_id,
+        hide_final_grades: row.hide_final_grades,
+        workflow_state: crate::course_api_state(&row.workflow_state).to_string(),
+        restrict_enrollments_to_course_dates: row.restrict_enrollments_to_course_dates,
+        sis,
+    }
+}
+
+/// Canvas' `Course#storage_quota_mb` (`canvas-src/app/models/course.rb:2050-2052`).
+///
+/// The quota is stored in bytes and Canvas divides it by `1.decimal_megabytes`
+/// — a **decimal** megabyte, a million bytes, not a binary one
+/// (`canvas-src/config/initializers/decimal_megabyte.rb:20-23`). The division
+/// is between two integers, so it truncates.
+///
+/// `Course#storage_quota` (`canvas-src/app/models/course.rb:2062-2066`) is the
+/// course's own quota, or the account's default quota, or Canvas' global
+/// default of 500 MB
+/// (`Setting.get("course_default_quota", 500.decimal_megabytes.to_s)`). The
+/// account's default is already in megabytes in the port's schema
+/// (`accounts.default_storage_quota_mb`).
+fn storage_quota_mb(storage_quota: Option<i64>, account_default_mb: Option<i64>) -> i64 {
+    const BYTES_PER_MB: i64 = 1_000_000;
+    const DEFAULT_QUOTA_MB: i64 = 500;
+
+    match storage_quota {
+        Some(bytes) => bytes / BYTES_PER_MB,
+        None => account_default_mb.unwrap_or(DEFAULT_QUOTA_MB),
+    }
+}
+
+/// Canvas' calendar feed for a course.
+///
+/// `add_helper_dependant_entries` writes
+/// `{"ics" => "#{feeds_calendar_url(course.feed_code)}.ics"}`
+/// (`canvas-src/lib/api/v1/course.rb:206`). The route is
+/// `/feeds/calendars/:feed_code` (`canvas-src/config/routes.rb:650-651`) and
+/// the feed code is the context type and the uuid
+/// (`canvas-src/config/initializers/active_record.rb:104-107`), which for a
+/// course is `course_<uuid>` — the type name is the underscored class name
+/// (`canvas-src/config/initializers/active_record.rb:360-362`). A course
+/// without a uuid falls back to its id, the way Canvas' `feed_code` does.
+fn calendar(host: &str, uuid: Option<&str>, id: i64) -> CourseCalendar {
+    let feed_code = match uuid {
+        Some(uuid) if !uuid.is_empty() => format!("course_{uuid}"),
+        _ => format!("course_{id}"),
+    };
+    CourseCalendar {
+        ics: format!("http://{host}/feeds/calendars/{feed_code}.ics"),
+    }
+}
+
 /// The SQL and its bound values.
 fn build_course_sql(
     set: &CourseSet,
@@ -819,8 +912,11 @@ fn build_course_sql(
     }
 
     let sql = format!(
-        "SELECT id, name, course_code, description, account_id, created_at, updated_at, workflow_state \
-         FROM courses WHERE {} ORDER BY {} LIMIT {} OFFSET {}",
+        "SELECT {} FROM courses \
+         LEFT JOIN accounts course_account ON course_account.id = courses.account_id \
+         LEFT JOIN accounts root_account ON root_account.id = courses.root_account_id \
+         WHERE {} ORDER BY {} LIMIT {} OFFSET {}",
+        COURSE_COLUMNS,
         conditions.join(" AND "),
         order_by(scope),
         per_page,
@@ -828,6 +924,81 @@ fn build_course_sql(
     );
     (sql, binds)
 }
+
+/// The columns of the course row the route answers with.
+///
+/// The order of the columns is not the order of the fields: the fields are
+/// put in order by `AccountCourse`'s `Serialize` implementation, which writes
+/// them in Canvas' order (`canvas-src/lib/api/v1/course_json.rb:22-35`, `:66`;
+/// `canvas-src/lib/api/v1/course.rb:106-186`).
+///
+/// The columns that carry a rule of Canvas' own are computed here, so the
+/// rule is in one place:
+///
+/// - `default_view` — Canvas fills the empty one with the default home page
+///   (`canvas-src/app/models/course.rb:1561`, `:4388-4390`);
+/// - `storage_quota` — the course's own quota, in bytes;
+/// - `account_default_storage_quota_mb` — the account's default quota, the
+///   fallback of `Course#storage_quota`
+///   (`canvas-src/app/models/course.rb:2062-2066`);
+/// - `is_public_to_auth_users` — Canvas keeps it as a course setting that
+///   defaults to false (`canvas-src/app/models/course.rb:4145`), the port
+///   keeps it in a column and in the settings hash;
+/// - `course_color` — a course setting
+///   (`canvas-src/app/models/course.rb:4154`, `:4155`);
+/// - `friendly_name` — `Course#friendly_name`
+///   (`canvas-src/app/models/course.rb:4226-4228`): the `alt_name` setting,
+///   and only on a K5 account (`Account#enable_as_k5_account?`,
+///   `canvas-src/app/models/account.rb:617-619`);
+/// - `time_zone` — `Course#time_zone` (`canvas-src/app/models/course.rb:77-81`):
+///   the course's own, or the root account's default;
+/// - `blueprint` — `MasterCourses::MasterTemplate.is_master_course?`
+///   (`canvas-src/app/models/master_courses/master_template.rb:152-161`): the
+///   course has an **active** master template
+///   (`canvas-src/lib/canvas/soft_deletable.rb:34`);
+/// - `hide_final_grades` — the `hide_final_grade` course setting
+///   (`canvas-src/app/models/course.rb:4114`), which the port keeps in a
+///   column and in the settings hash.
+const COURSE_COLUMNS: &str = "courses.id, \
+     courses.name, \
+     courses.course_code, \
+     courses.account_id, \
+     courses.created_at, \
+     courses.start_at, \
+     COALESCE(courses.default_view, 'modules') AS default_view, \
+     courses.enrollment_term_id, \
+     courses.is_public, \
+     courses.grading_standard_id, \
+     courses.root_account_id, \
+     courses.uuid, \
+     courses.license, \
+     courses.grade_passback_setting, \
+     courses.end_at, \
+     COALESCE(courses.public_syllabus, false) AS public_syllabus, \
+     COALESCE(courses.public_syllabus_to_auth, false) AS public_syllabus_to_auth, \
+     courses.storage_quota, \
+     course_account.default_storage_quota_mb::bigint AS account_default_storage_quota_mb, \
+     COALESCE(courses.is_public_to_auth_users, \
+              (courses.settings->>'is_public_to_auth_users') = 'true', false) \
+       AS is_public_to_auth_users, \
+     COALESCE(courses.homeroom_course, false) AS homeroom_course, \
+     courses.settings->>'course_color' AS course_color, \
+     (CASE WHEN (course_account.settings->'enable_as_k5_account'->>'value') = 'true' \
+           THEN NULLIF(courses.settings->>'alt_name', '') ELSE NULL END) AS friendly_name, \
+     COALESCE(courses.apply_assignment_group_weights, false) \
+       AS apply_assignment_group_weights, \
+     COALESCE(courses.time_zone, root_account.default_time_zone) AS time_zone, \
+     EXISTS (SELECT 1 FROM master_courses_master_templates mct \
+             WHERE mct.course_id = courses.id AND mct.workflow_state = 'active') AS blueprint, \
+     COALESCE(courses.template, false) AS template, \
+     courses.sis_source_id, \
+     courses.sis_batch_id, \
+     courses.integration_id, \
+     COALESCE(courses.hide_final_grades, \
+              (courses.settings->>'hide_final_grade') = 'true', false) AS hide_final_grades, \
+     courses.workflow_state, \
+     COALESCE(courses.restrict_enrollments_to_course_dates, false) \
+       AS restrict_enrollments_to_course_dates";
 
 /// The next placeholder, and the value it stands for.
 fn placeholder(binds: &mut Vec<Bind>, bind: Bind) -> String {

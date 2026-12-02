@@ -917,12 +917,11 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
 
     let listed = body.as_array().expect("bare array");
     assert_eq!(listed.len(), 1);
-    // The row carries this route's course fields. `account_id` and
-    // `workflow_state` are course attributes of Canvas' course serializer
-    // (`canvas-src/lib/api/v1/course_json.rb:22-35`, `:81`); the recorded
-    // Canvas answer carries the whole serializer (`uuid`, `sis_course_id`
-    // and more), so the field set still differs from Canvas' — that
-    // difference is open on purpose and is not closed by this envelope slice.
+    // The row carries Canvas' course field set for this route — the 33
+    // fields of the recorded answer
+    // (`migration/rust/app-cases/http/accounts-get-accounts-courses.body`).
+    // `account_id` and `workflow_state` are course attributes of Canvas'
+    // course serializer (`canvas-src/lib/api/v1/course_json.rb:22-35`, `:81`).
     let mut keys: Vec<&str> = listed[0]
         .as_object()
         .expect("course object")
@@ -934,11 +933,37 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
         keys,
         vec![
             "account_id",
+            "apply_assignment_group_weights",
+            "blueprint",
+            "calendar",
             "course_code",
+            "course_color",
             "created_at",
+            "default_view",
+            "end_at",
+            "enrollment_term_id",
+            "friendly_name",
+            "grade_passback_setting",
+            "grading_standard_id",
+            "hide_final_grades",
+            "homeroom_course",
             "id",
+            "integration_id",
+            "is_public",
+            "is_public_to_auth_users",
+            "license",
             "name",
-            "updated_at",
+            "public_syllabus",
+            "public_syllabus_to_auth",
+            "restrict_enrollments_to_course_dates",
+            "root_account_id",
+            "sis_course_id",
+            "sis_import_id",
+            "start_at",
+            "storage_quota_mb",
+            "template",
+            "time_zone",
+            "uuid",
             "workflow_state",
         ],
         "the course fields of this route: {body}"
@@ -957,21 +982,35 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
         "the course state: {body}"
     );
 
-    // The SIS fields and the calendar feed are still not rendered on this
-    // route: Canvas sends the SIS ones only to a caller with SIS rights
-    // (`course_json.rb:117-130`), and the calendar URL is derived from the
-    // request's host, which this slice does not do.
-    for absent in [
+    // The SIS fields and the calendar feed ARE rendered now. Canvas sends
+    // the SIS ones only to a caller with SIS rights
+    // (`canvas-src/lib/api/v1/course_json.rb:117-130`), and the calendar URL
+    // is derived from the request's host and the course's own uuid. The
+    // actor here has no SIS rights, so the SIS values are null -- and the
+    // field is still present, because a null is a value and not an omission.
+    for present in [
         "sis_course_id",
         "sis_import_id",
         "integration_id",
         "calendar",
     ] {
         assert!(
-            listed[0].get(absent).is_none(),
-            "{absent} must not be rendered on this route: {body}"
+            listed[0].get(present).is_some(),
+            "{present} is rendered on this route: {body}"
         );
     }
+    assert!(
+        listed[0]["sis_course_id"].is_null(),
+        "no SIS rights: {body}"
+    );
+    assert!(
+        listed[0]["sis_import_id"].is_null(),
+        "no SIS rights: {body}"
+    );
+    assert!(
+        listed[0]["integration_id"].is_null(),
+        "no SIS rights: {body}"
+    );
 
     // The pagination is in the header, not in the body. Canvas' default page
     // size for an API list is ten (`PER_PAGE`, `lib/api.rb:23`).
@@ -1054,28 +1093,38 @@ async fn list_account_courses_reports_the_api_state_of_a_pre_publication_course(
         format!("{prefix}-PrePublication"),
         "the course code: {body}"
     );
-    assert_eq!(
-        row["description"], "a test course",
-        "the description: {body}"
-    );
     assert!(row["created_at"].is_string(), "created_at: {body}");
-    assert!(row["updated_at"].is_string(), "updated_at: {body}");
 
-    // The SIS fields and the calendar feed stay absent on this route: the
-    // SIS ones are only sent to a caller with SIS rights
-    // (`course_json.rb:117-130`), and the calendar URL is derived from the
-    // request's host.
-    for absent in [
+    // Canvas does not carry a `description` on this route: the recorded
+    // answer has none, and the field Canvas has is `public_description`,
+    // which only comes with `include[]=description`
+    // (`canvas-src/lib/api/v1/course_json.rb:42`, `:78-79`). Neither does it
+    // carry an `updated_at` — the recorded answer has none.
+    for absent in ["description", "updated_at"] {
+        assert!(
+            row.get(absent).is_none(),
+            "{absent} must not be rendered on this route: {body}"
+        );
+    }
+
+    // The SIS fields are carried for a caller who holds the right
+    // (`canvas-src/lib/api/v1/course_json.rb:117-130`), and the calendar
+    // feed is derived from the request's host (`course_json.rb:206`).
+    for present in [
         "sis_course_id",
         "sis_import_id",
         "integration_id",
         "calendar",
     ] {
         assert!(
-            row.get(absent).is_none(),
-            "{absent} must not be rendered on this route: {body}"
+            row.get(present).is_some(),
+            "{present} must be rendered on this route: {body}"
         );
     }
+    assert!(
+        row["calendar"]["ics"].as_str().is_some(),
+        "the calendar feed: {body}"
+    );
 
     cleanup(&pool, &prefix).await;
 }
@@ -1140,9 +1189,16 @@ async fn list_account_courses_includes_subaccount_courses() {
     assert_eq!(data[1]["id"], newer);
     assert_eq!(data[1]["name"], "NewerCourse");
     assert_eq!(data[1]["course_code"], format!("{prefix}-NewerCourse"));
-    assert_eq!(data[1]["description"], "a test course");
+    // Canvas' course listing carries no `description` field.
+    assert!(data[1].get("description").is_none());
     assert!(data[1]["created_at"].is_string());
-    assert!(data[1]["updated_at"].is_string());
+    // Canvas' course listing carries no `updated_at`: the recorded answer
+    // has none.
+    assert!(
+        data[1].get("updated_at").is_none(),
+        "the listing has no updated_at field: {}",
+        data[1]
+    );
 
     assert_eq!(data[2]["id"], sub_course);
     assert_eq!(data[2]["name"], "SubCourse");

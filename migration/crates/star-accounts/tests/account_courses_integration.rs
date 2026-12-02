@@ -173,6 +173,144 @@ async fn seed_course(
     .expect("seed course")
 }
 
+/// The stored values of a seeded course.
+///
+/// The port's derived fields — `storage_quota_mb`, `blueprint`,
+/// `friendly_name`, `calendar` — have to be computed from rows like these,
+/// so the values are given explicitly instead of left to the defaults.
+#[derive(Clone)]
+struct CourseValues {
+    name: String,
+    course_code: String,
+    uuid: String,
+    created_at: String,
+    workflow_state: String,
+    storage_quota: i64,
+    time_zone: String,
+    default_view: String,
+    license: Option<String>,
+    is_public: Option<bool>,
+    enrollment_term_id: Option<i64>,
+    grading_standard_id: Option<i64>,
+    start_at: Option<String>,
+    end_at: Option<String>,
+    course_color: Option<String>,
+    alt_name: Option<String>,
+    sis_source_id: Option<String>,
+    sis_batch_id: Option<i64>,
+    integration_id: Option<String>,
+    hide_final_grades: Option<bool>,
+    is_public_to_auth_users: bool,
+    template: bool,
+    apply_assignment_group_weights: bool,
+    homeroom_course: bool,
+    restrict_enrollments_to_course_dates: bool,
+    public_syllabus: bool,
+    public_syllabus_to_auth: bool,
+}
+
+impl Default for CourseValues {
+    fn default() -> Self {
+        CourseValues {
+            name: "Course".to_string(),
+            course_code: "CODE".to_string(),
+            uuid: "uuid-course".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            workflow_state: "available".to_string(),
+            storage_quota: 500_000_000,
+            time_zone: "UTC".to_string(),
+            default_view: "modules".to_string(),
+            license: None,
+            is_public: None,
+            enrollment_term_id: None,
+            grading_standard_id: None,
+            start_at: None,
+            end_at: None,
+            course_color: None,
+            alt_name: None,
+            sis_source_id: None,
+            sis_batch_id: None,
+            integration_id: None,
+            hide_final_grades: None,
+            is_public_to_auth_users: false,
+            template: false,
+            apply_assignment_group_weights: false,
+            homeroom_course: false,
+            restrict_enrollments_to_course_dates: false,
+            public_syllabus: false,
+            public_syllabus_to_auth: false,
+        }
+    }
+}
+
+/// Create a course with the given stored values. Returns course id.
+async fn seed_course_with_values(
+    pool: &PgPool,
+    prefix: &str,
+    values: &CourseValues,
+    account_id: i64,
+    root_account_id: i64,
+) -> i64 {
+    // The course settings hold the two fields Canvas keeps there and the
+    // port's schema has no column for: the colour and the alternate name.
+    let settings = serde_json::json!({
+        "course_color": values.course_color,
+        "alt_name": values.alt_name,
+    });
+
+    sqlx::query_scalar(
+        r#"
+        INSERT INTO courses
+            (name, course_code, account_id, root_account_id, workflow_state, created_at,
+             uuid, storage_quota, time_zone, default_view, license, is_public,
+             enrollment_term_id, grading_standard_id, start_at, end_at, settings,
+             sis_source_id, sis_batch_id, integration_id, hide_final_grades,
+             is_public_to_auth_users, template, apply_assignment_group_weights,
+             homeroom_course, restrict_enrollments_to_course_dates,
+             public_syllabus, public_syllabus_to_auth)
+        VALUES ($1, $2, $3, $4, $5, $6::timestamptz,
+                $7, $8, $9, $10, $11, $12,
+                $13, $14, $15::timestamptz, $16::timestamptz, $17,
+                $18, $19, $20, $21,
+                $22, $23, $24,
+                $25, $26,
+                $27, $28)
+        RETURNING id
+        "#,
+    )
+    .bind(&values.name)
+    .bind(format!("{prefix}-{}", values.course_code))
+    .bind(account_id)
+    .bind(root_account_id)
+    .bind(&values.workflow_state)
+    .bind(&values.created_at)
+    .bind(&values.uuid)
+    .bind(values.storage_quota)
+    .bind(&values.time_zone)
+    .bind(&values.default_view)
+    .bind(&values.license)
+    .bind(values.is_public)
+    .bind(values.enrollment_term_id)
+    .bind(values.grading_standard_id)
+    .bind(&values.start_at)
+    .bind(&values.end_at)
+    .bind(settings)
+    .bind(&values.sis_source_id)
+    .bind(values.sis_batch_id)
+    .bind(&values.integration_id)
+    .bind(values.hide_final_grades)
+    .bind(values.is_public_to_auth_users)
+    .bind(values.template)
+    .bind(values.apply_assignment_group_weights)
+    .bind(values.homeroom_course)
+    .bind(values.restrict_enrollments_to_course_dates)
+    .bind(values.public_syllabus)
+    .bind(values.public_syllabus_to_auth)
+    .fetch_one(pool)
+    .await
+    .expect("seed course")
+}
+
 /// Delete every row created by this run.
 async fn cleanup(pool: &PgPool, prefix: &str) {
     let _ = sqlx::query("DELETE FROM courses WHERE course_code LIKE $1")
@@ -313,6 +451,301 @@ fn course_ids(body: &Value) -> Vec<i64> {
 }
 
 // ---------------------------------------------------------------------------
+// The recorded Canvas answer
+// ---------------------------------------------------------------------------
+
+/// The path of the recorded answer for this route.
+fn recorded_body_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../rust/app-cases/http/accounts-get-accounts-courses.body")
+}
+
+/// The field order of the first course of the recorded Canvas answer.
+///
+/// The recorded body is the authority for the field set and the order
+/// (`migration/rust/app-cases/http/accounts-get-accounts-courses.body`), so
+/// the test reads it instead of repeating it. `None` when the recording is
+/// not next to the crate.
+fn recorded_course_keys() -> Option<Vec<String>> {
+    let raw = std::fs::read_to_string(recorded_body_path()).ok()?;
+    Some(first_course_keys(&raw))
+}
+
+/// The fields the recorded Canvas answer carries as `null`.
+///
+/// A field the recording carries as `null` is a field the port has to carry
+/// as `null` too — it is a value, not an omission.
+fn recorded_null_keys() -> Option<Vec<String>> {
+    let raw = std::fs::read_to_string(recorded_body_path()).ok()?;
+    let body: Value = serde_json::from_str(&raw).ok()?;
+    let first = body.as_array()?.first()?;
+    let object = first.as_object()?;
+    Some(
+        object
+            .iter()
+            .filter(|(_, value)| value.is_null())
+            .map(|(key, _)| key.clone())
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn the_field_set_and_its_order_are_the_recorded_ones() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let Some(recorded_keys) = recorded_course_keys() else {
+        println!("SKIP: the recorded body is not next to the crate");
+        return;
+    };
+    let Some(recorded_nulls) = recorded_null_keys() else {
+        println!("SKIP: the recorded body is not next to the crate");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let root = seed_account(&pool, &format!("{prefix}-Root"), None).await;
+    seed_account_user(&pool, root, admin).await;
+    seed_course_with_values(
+        &pool,
+        &prefix,
+        &CourseValues {
+            name: "Recorded Shape".to_string(),
+            course_code: "SHAPE".to_string(),
+            uuid: "uuid-recorded-shape-000000000000000".to_string(),
+            ..Default::default()
+        },
+        root,
+        root,
+    )
+    .await;
+
+    let resp = server
+        .get(&format!("/accounts/{root}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+
+    // The field set and the order are the recorded ones — the recorded body
+    // is the authority, so the test reads it rather than repeating it.
+    let raw = resp.text();
+    assert_eq!(
+        first_course_keys(&raw),
+        recorded_keys,
+        "the field set and its order are the recorded ones"
+    );
+
+    // Every field the recording carries as `null` is carried as `null`: a
+    // null is a value, not an omission.
+    let body: Value = serde_json::from_str(&raw).expect("a JSON body");
+    let first = body.as_array().expect("bare array body")[0]
+        .as_object()
+        .expect("a course object");
+    for key in &recorded_nulls {
+        assert!(first.contains_key(key), "the field {key} is there");
+        assert!(first[key].is_null(), "the field {key} is null");
+    }
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn the_values_are_computed_from_the_rows() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "teacher").await;
+    let root = seed_account(&pool, &format!("{prefix}-Root"), None).await;
+    seed_account_user(&pool, root, admin).await;
+
+    // A K5 account: Canvas only answers a course's friendly name on one
+    // (`canvas-src/app/models/course.rb:4174`, `:4226-4228`).
+    sqlx::query(
+        "UPDATE accounts SET settings = jsonb_set(settings, '{enable_as_k5_account}', '{\"value\": true}'::jsonb) \
+         WHERE id = $1",
+    )
+    .bind(root)
+    .execute(&pool)
+    .await
+    .expect("make the account a K5 account");
+
+    // Two courses whose rows differ everywhere the answer can differ.
+    let first = seed_course_with_values(
+        &pool,
+        &prefix,
+        &CourseValues {
+            name: "Alpha".to_string(),
+            course_code: "ALPHA".to_string(),
+            uuid: "uuid-alpha-000000000000000000000".to_string(),
+            created_at: "2026-01-02T03:04:05Z".to_string(),
+            workflow_state: "available".to_string(),
+            storage_quota: 250_000_000,
+            time_zone: "America/Denver".to_string(),
+            default_view: "modules".to_string(),
+            alt_name: Some("Alpha the First".to_string()),
+            ..Default::default()
+        },
+        root,
+        root,
+    )
+    .await;
+
+    let second = seed_course_with_values(
+        &pool,
+        &prefix,
+        &CourseValues {
+            name: "Bravo".to_string(),
+            course_code: "BRAVO".to_string(),
+            uuid: "uuid-bravo-000000000000000000000".to_string(),
+            created_at: "2026-02-03T04:05:06Z".to_string(),
+            workflow_state: "created".to_string(),
+            storage_quota: 1_500_000_000,
+            time_zone: "Europe/Berlin".to_string(),
+            default_view: "assignments".to_string(),
+            license: Some("private".to_string()),
+            is_public: Some(true),
+            enrollment_term_id: Some(42),
+            grading_standard_id: Some(7),
+            start_at: Some("2026-03-01T00:00:00Z".to_string()),
+            end_at: Some("2026-04-01T00:00:00Z".to_string()),
+            course_color: Some("red".to_string()),
+            sis_source_id: Some("SIS-BRAVO".to_string()),
+            sis_batch_id: Some(11),
+            integration_id: Some("integration-bravo".to_string()),
+            hide_final_grades: Some(true),
+            is_public_to_auth_users: true,
+            template: true,
+            apply_assignment_group_weights: true,
+            homeroom_course: true,
+            restrict_enrollments_to_course_dates: true,
+            public_syllabus: true,
+            public_syllabus_to_auth: true,
+            ..Default::default()
+        },
+        root,
+        root,
+    )
+    .await;
+
+    // The first course is a blueprint course: it has an ACTIVE master
+    // template (`canvas-src/app/models/master_courses/master_template.rb:152-161`
+    // and `canvas-src/lib/canvas/soft_deletable.rb:34`).
+    sqlx::query(
+        "INSERT INTO master_courses_master_templates \
+         (course_id, full_course, workflow_state, root_account_id) \
+         VALUES ($1, true, 'active', $2)",
+    )
+    .bind(first)
+    .bind(root)
+    .execute(&pool)
+    .await
+    .expect("seed the master template");
+
+    let resp = server
+        .get(&format!("/accounts/{root}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    let listed = body.as_array().expect("bare array body");
+    assert_eq!(listed.len(), 2, "the listing holds both courses");
+    let alpha = &listed[0];
+    let bravo = &listed[1];
+
+    // The stored values come back as they are.
+    assert_eq!(alpha["id"].as_i64(), Some(first));
+    assert_eq!(bravo["id"].as_i64(), Some(second));
+    assert_eq!(alpha["name"], "Alpha");
+    assert_eq!(bravo["name"], "Bravo");
+    assert_eq!(alpha["course_code"], format!("{prefix}-ALPHA"));
+    assert_eq!(bravo["course_code"], format!("{prefix}-BRAVO"));
+    assert_eq!(alpha["created_at"], "2026-01-02T03:04:05Z");
+    assert_eq!(bravo["created_at"], "2026-02-03T04:05:06Z");
+    assert_eq!(alpha["uuid"], "uuid-alpha-000000000000000000000");
+    assert_eq!(bravo["uuid"], "uuid-bravo-000000000000000000000");
+    assert_eq!(alpha["default_view"], "modules");
+    assert_eq!(bravo["default_view"], "assignments");
+    assert_eq!(alpha["time_zone"], "America/Denver");
+    assert_eq!(bravo["time_zone"], "Europe/Berlin");
+    assert_eq!(alpha["license"], Value::Null);
+    assert_eq!(bravo["license"], "private");
+    assert_eq!(alpha["is_public"], Value::Null);
+    assert_eq!(bravo["is_public"], true);
+    assert_eq!(alpha["enrollment_term_id"], Value::Null);
+    assert_eq!(bravo["enrollment_term_id"], 42);
+    assert_eq!(alpha["grading_standard_id"], Value::Null);
+    assert_eq!(bravo["grading_standard_id"], 7);
+    assert_eq!(alpha["start_at"], Value::Null);
+    assert_eq!(bravo["start_at"], "2026-03-01T00:00:00Z");
+    assert_eq!(alpha["end_at"], Value::Null);
+    assert_eq!(bravo["end_at"], "2026-04-01T00:00:00Z");
+    assert_eq!(alpha["course_color"], Value::Null);
+    assert_eq!(bravo["course_color"], "red");
+    assert_eq!(alpha["sis_course_id"], Value::Null);
+    assert_eq!(bravo["sis_course_id"], "SIS-BRAVO");
+    assert_eq!(alpha["sis_import_id"], Value::Null);
+    assert_eq!(bravo["sis_import_id"], 11);
+    assert_eq!(alpha["integration_id"], Value::Null);
+    assert_eq!(bravo["integration_id"], "integration-bravo");
+    assert_eq!(alpha["hide_final_grades"], false);
+    assert_eq!(bravo["hide_final_grades"], true);
+    assert_eq!(alpha["is_public_to_auth_users"], false);
+    assert_eq!(bravo["is_public_to_auth_users"], true);
+    assert_eq!(alpha["template"], false);
+    assert_eq!(bravo["template"], true);
+    assert_eq!(alpha["apply_assignment_group_weights"], false);
+    assert_eq!(bravo["apply_assignment_group_weights"], true);
+    assert_eq!(alpha["homeroom_course"], false);
+    assert_eq!(bravo["homeroom_course"], true);
+    assert_eq!(alpha["restrict_enrollments_to_course_dates"], false);
+    assert_eq!(bravo["restrict_enrollments_to_course_dates"], true);
+    assert_eq!(alpha["public_syllabus"], false);
+    assert_eq!(bravo["public_syllabus"], true);
+    assert_eq!(alpha["public_syllabus_to_auth"], false);
+    assert_eq!(bravo["public_syllabus_to_auth"], true);
+
+    // The derived values are computed, not copied.
+    //
+    // `storage_quota_mb` is the quota in **decimal** megabytes
+    // (`canvas-src/config/initializers/decimal_megabyte.rb:20-23`), and the
+    // division truncates.
+    assert_eq!(alpha["storage_quota_mb"], 250);
+    assert_eq!(bravo["storage_quota_mb"], 1500);
+    // `workflow_state` is `Course#api_state`: a course stored as `created` is
+    // reported as `unpublished` (`canvas-src/app/models/course.rb:1934-1938`).
+    assert_eq!(alpha["workflow_state"], "available");
+    assert_eq!(bravo["workflow_state"], "unpublished");
+    // `blueprint` is the course's ACTIVE master template.
+    assert_eq!(alpha["blueprint"], true);
+    assert_eq!(bravo["blueprint"], false);
+    // `friendly_name` is the `alt_name` setting, and only on a K5 account.
+    assert_eq!(alpha["friendly_name"], "Alpha the First");
+    assert_eq!(bravo["friendly_name"], Value::Null);
+    // The calendar feed carries the course's own uuid.
+    assert!(
+        alpha["calendar"]["ics"]
+            .as_str()
+            .expect("the ics url")
+            .ends_with("/feeds/calendars/course_uuid-alpha-000000000000000000000.ics"),
+        "the ics url of the first course: {}",
+        alpha["calendar"]
+    );
+    assert!(
+        bravo["calendar"]["ics"]
+            .as_str()
+            .expect("the ics url")
+            .ends_with("/feeds/calendars/course_uuid-bravo-000000000000000000000.ics"),
+        "the ics url of the second course: {}",
+        bravo["calendar"]
+    );
+
+    cleanup(&pool, &prefix).await;
+}
+
+// ---------------------------------------------------------------------------
 // The listing
 // ---------------------------------------------------------------------------
 
@@ -366,11 +799,8 @@ async fn the_listing_answers_the_recorded_shape() {
     expected.sort_unstable();
     assert_eq!(ids, expected[..10]);
 
-    // The field set and its order. The port carries this route's narrower
-    // field set; the full Canvas serializer is a separate slice, so the
-    // assertion is on the fields the route does carry — in Canvas' relative
-    // order (`id`, `name`, `course_code`, `account_id`, `created_at`, then
-    // `workflow_state` last).
+    // The field set and its order: Canvas' full course field set for this
+    // route, in Canvas' order.
     assert_eq!(
         first_course_keys(&raw),
         vec![
@@ -379,8 +809,34 @@ async fn the_listing_answers_the_recorded_shape() {
             "course_code",
             "account_id",
             "created_at",
-            "updated_at",
-            "workflow_state"
+            "start_at",
+            "default_view",
+            "enrollment_term_id",
+            "is_public",
+            "grading_standard_id",
+            "root_account_id",
+            "uuid",
+            "license",
+            "grade_passback_setting",
+            "end_at",
+            "public_syllabus",
+            "public_syllabus_to_auth",
+            "storage_quota_mb",
+            "is_public_to_auth_users",
+            "homeroom_course",
+            "course_color",
+            "friendly_name",
+            "apply_assignment_group_weights",
+            "calendar",
+            "time_zone",
+            "blueprint",
+            "template",
+            "sis_course_id",
+            "sis_import_id",
+            "integration_id",
+            "hide_final_grades",
+            "workflow_state",
+            "restrict_enrollments_to_course_dates"
         ],
         "the field set and its order"
     );
