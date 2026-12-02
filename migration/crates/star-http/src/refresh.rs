@@ -1,0 +1,823 @@
+//! The refresh: the producer of the port's freshness ledger.
+//!
+//! The port's database is a separate copy of the Canvas database, so the
+//! copy drifts. This module is the only thing that moves it forward: it
+//! reads the covered rows from the source and writes them into the port,
+//! and it advances the generation row that the pilot edge reads — in the
+//! SAME transaction as the final commit of those rows. A crash therefore
+//! cannot leave a fresh generation over stale rows: either the rows and the
+//! generation are committed together, or neither is.
+//!
+//! # The form
+//!
+//! The refresh is a mode of the existing binary, not a second binary: the
+//! release upload stages `star-http` and `star-worker` from one SHA, and a
+//! third artifact is a bigger change than the pilot needs. The form is the
+//! SUBCOMMAND
+//!
+//! ```text
+//! star-http refresh --source-database-url <url> [--scope <name>] [--source-id <id>]
+//! ```
+//!
+//! There is no `--refresh` flag: the server mode refuses an argument it
+//! does not recognise, so the two can never be confused. The refresh
+//! short-circuits before the server binds a port.
+//!
+//! `--source-database-url` is required. `--scope` defaults to `default`.
+//! `--source-id` defaults to a derived identity of the source — the host,
+//! the port and the database name, never the credentials.
+//!
+//! # What is mirrored
+//!
+//! The mirrored set covers exactly what the pilot listing's authorization
+//! depends on. The columns copied per table are:
+//!
+//! | table | columns |
+//! |---|---|
+//! | `accounts` | `id`, `parent_account_id`, `workflow_state`, `settings` |
+//! | `users` | `id`, `last_logged_out` |
+//! | `account_users` | `id`, `account_id`, `user_id`, `role` |
+//! | `courses` | `id`, `account_id`, `workflow_state`, `name`, `course_code`, `sis_source_id`, `integration_id`, `sis_batch_id` |
+//! | `course_sections` | `id`, `course_id`, `name`, `workflow_state` |
+//! | `enrollments` | `id`, `user_id`, `course_id`, `type`, `workflow_state`, `limit_privileges_to_course_section` |
+//! | `role_overrides` | `id`, `permission`, `enabled`, `locked`, `context_type`, `context_id`, `role_id` |
+//! | `access_tokens` | `id`, `user_id`, `developer_key_id`, `workflow_state`, `expires_at`, `permanent_expires_at`, `last_used_at` |
+//!
+//! Every column above exists in Canvas' own schema (`db/migrate/
+//! 20101210192618_init_canvas_db.rb`), so the source can be read for it.
+//! The port's own extra columns — `users.email`, `users.password_hash`,
+//! `users.role`, `enrollments.role_id` — have no Canvas counterpart and are
+//! never written: the port keeps what it has.
+//!
+//! Two tables are mirrored onto the rows the port already has, and are
+//! never inserted:
+//!
+//! * `users` — the port's user rows carry the port's own credentials
+//!   (`email`, `password_hash`), which the source has no column for. Only
+//!   the revocation marker `last_logged_out` is copied, and a revocation
+//!   the port already applied is kept: the marker never moves backwards.
+//! * `access_tokens` — Canvas stores `crypted_token`, while the port's
+//!   `token` column holds the port's own credential and is `NOT NULL`.
+//!   Only the revocation state (and the expiry) is copied, and a token the
+//!   port revoked stays revoked.
+//!
+//! A row the port cannot hold is skipped rather than half-written: the
+//! foreign keys the port declares (`enrollments.user_id`, `courses.
+//! account_id`, …) are checked before the row is written, and a row the
+//! port does not have is a row the port cannot honour — so skipping it
+//! cannot over-grant.
+//!
+//! The refresh is idempotent: the rows are written by their primary key,
+//! so running it twice does not duplicate anything.
+
+use std::fmt;
+use std::time::Duration;
+
+use sqlx::postgres::{PgPoolOptions, PgRow};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+
+/// How many rows are read from the source and written to the port per round
+/// trip. The rows are read in keyset pages so a large table does not have
+/// to fit in memory at once.
+const BATCH: i64 = 1_000;
+
+/// How long the source pool waits for a connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The scope a refresh writes when the caller names none.
+const DEFAULT_SCOPE: &str = "default";
+
+/// One mirrored table.
+struct Mirror {
+    /// The table's name, the same on both sides.
+    table: &'static str,
+    /// The columns copied, in order.
+    columns: &'static [&'static str],
+    /// The update expression of a column that is not the plain copy.
+    ///
+    /// `{target}` is the row being written and `{source}` the row being
+    /// copied; a revocation is sticky in the port, so the port never hands
+    /// back a permission it took away.
+    sticky: &'static [(&'static str, &'static str)],
+    /// The condition a row must meet in the port to be written at all.
+    ///
+    /// The port's rows carry columns the source has no counterpart for, so
+    /// a row the port cannot hold is a row the port does not have.
+    requires: Option<&'static str>,
+    /// Whether a row the port does not have is created.
+    insert: bool,
+}
+
+/// The mirrored set: the tables the pilot listing's authorization depends
+/// on, and the columns copied from each. See the module doc for why.
+const MIRRORED: &[Mirror] = &[
+    Mirror {
+        table: "accounts",
+        columns: &["id", "parent_account_id", "workflow_state", "settings"],
+        sticky: &[],
+        requires: None,
+        insert: true,
+    },
+    Mirror {
+        table: "users",
+        columns: &["id", "last_logged_out"],
+        sticky: &[(
+            "last_logged_out",
+            "GREATEST({target}.last_logged_out, {source}.last_logged_out)",
+        )],
+        requires: None,
+        insert: false,
+    },
+    Mirror {
+        table: "account_users",
+        columns: &["id", "account_id", "user_id", "role"],
+        sticky: &[],
+        requires: Some("EXISTS (SELECT 1 FROM users u WHERE u.id = s.user_id)"),
+        insert: true,
+    },
+    Mirror {
+        table: "courses",
+        columns: &[
+            "id",
+            "account_id",
+            "workflow_state",
+            "name",
+            "course_code",
+            "sis_source_id",
+            "integration_id",
+            "sis_batch_id",
+        ],
+        sticky: &[],
+        requires: Some("EXISTS (SELECT 1 FROM accounts a WHERE a.id = s.account_id)"),
+        insert: true,
+    },
+    Mirror {
+        table: "course_sections",
+        columns: &["id", "course_id", "name", "workflow_state"],
+        sticky: &[],
+        requires: Some("EXISTS (SELECT 1 FROM courses c WHERE c.id = s.course_id)"),
+        insert: true,
+    },
+    Mirror {
+        table: "enrollments",
+        columns: &[
+            "id",
+            "user_id",
+            "course_id",
+            "type",
+            "workflow_state",
+            "limit_privileges_to_course_section",
+        ],
+        sticky: &[],
+        requires: Some(
+            "EXISTS (SELECT 1 FROM users u WHERE u.id = s.user_id) \
+             AND EXISTS (SELECT 1 FROM courses c WHERE c.id = s.course_id)",
+        ),
+        insert: true,
+    },
+    Mirror {
+        table: "role_overrides",
+        columns: &[
+            "id",
+            "permission",
+            "enabled",
+            "locked",
+            "context_type",
+            "context_id",
+            "role_id",
+        ],
+        sticky: &[],
+        requires: None,
+        insert: true,
+    },
+    Mirror {
+        table: "access_tokens",
+        columns: &[
+            "id",
+            "user_id",
+            "developer_key_id",
+            "workflow_state",
+            "expires_at",
+            "permanent_expires_at",
+            "last_used_at",
+        ],
+        sticky: &[(
+            "workflow_state",
+            "CASE WHEN {target}.workflow_state = 'deleted' THEN 'deleted' \
+             ELSE {source}.workflow_state END",
+        )],
+        requires: None,
+        insert: false,
+    },
+];
+
+/// Why a refresh could not run.
+#[derive(Debug)]
+pub enum RefreshError {
+    /// The arguments are wrong.
+    Usage(String),
+    /// The source could not be read, or the port could not be written.
+    Failed(String),
+}
+
+impl fmt::Display for RefreshError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Usage(message) => write!(formatter, "refresh: {message}"),
+            Self::Failed(message) => write!(formatter, "refresh: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for RefreshError {}
+
+/// The refresh's arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefreshArgs {
+    /// The source database. Required.
+    pub source_database_url: String,
+    /// The freshness scope the generation row belongs to.
+    pub scope: String,
+    /// The provenance of the source.
+    pub source_id: String,
+}
+
+impl RefreshArgs {
+    /// Parse the arguments that follow the `refresh` subcommand.
+    ///
+    /// Both `--flag value` and `--flag=value` are accepted.
+    pub fn parse(args: &[String]) -> Result<Self, RefreshError> {
+        let mut source_database_url: Option<String> = None;
+        let mut scope: Option<String> = None;
+        let mut source_id: Option<String> = None;
+
+        let mut index = 0;
+        while index < args.len() {
+            let argument = args[index].as_str();
+            let (name, inline) = match argument.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_string())),
+                None => (argument, None),
+            };
+            let mut take_value = |name: &str| -> Result<String, RefreshError> {
+                match inline.clone() {
+                    Some(value) => Ok(value),
+                    None => {
+                        index += 1;
+                        args.get(index)
+                            .cloned()
+                            .ok_or_else(|| RefreshError::Usage(format!("{name} needs a value")))
+                    }
+                }
+            };
+            match name {
+                "--source-database-url" => {
+                    source_database_url = Some(take_value("--source-database-url")?);
+                }
+                "--scope" => {
+                    scope = Some(take_value("--scope")?);
+                }
+                "--source-id" => {
+                    source_id = Some(take_value("--source-id")?);
+                }
+                other => {
+                    return Err(RefreshError::Usage(format!(
+                        "unknown argument `{other}`; the refresh takes \
+                         --source-database-url, --scope and --source-id"
+                    )));
+                }
+            }
+            index += 1;
+        }
+
+        let source_database_url = source_database_url
+            .filter(|url| !url.trim().is_empty())
+            .ok_or_else(|| {
+                RefreshError::Usage(
+                    "--source-database-url is required and must not be empty".to_string(),
+                )
+            })?;
+        let scope = scope
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DEFAULT_SCOPE.to_string());
+        let source_id = source_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| derive_source_id(&source_database_url));
+
+        Ok(Self {
+            source_database_url,
+            scope,
+            source_id,
+        })
+    }
+}
+
+/// The identity of the source, derived from its connection string.
+///
+/// The host, the port and the database name: enough to say which source a
+/// generation came from, and nothing that could be a credential.
+fn derive_source_id(url: &str) -> String {
+    let without_scheme = url.rsplit("://").next().unwrap_or(url);
+    let without_credentials = without_scheme
+        .rsplit('@')
+        .next()
+        .unwrap_or(without_scheme)
+        .split('?')
+        .next()
+        .unwrap_or(without_scheme);
+    if without_credentials.is_empty() {
+        "unknown-source".to_string()
+    } else {
+        without_credentials.to_string()
+    }
+}
+
+/// What a refresh committed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefreshOutcome {
+    /// The scope the generation row belongs to.
+    pub scope: String,
+    /// The generation the refresh committed.
+    pub generation: i64,
+    /// How many rows were mirrored.
+    pub rows: i64,
+    /// The provenance of the source.
+    pub source_id: String,
+}
+
+impl RefreshOutcome {
+    /// The one line the refresh prints.
+    ///
+    /// It carries the scope, the generation, the row count and the source's
+    /// identity — never a password, a token or a connection string.
+    pub fn summary(&self) -> String {
+        format!(
+            "scope={} generation={} rows={} source_id={}",
+            self.scope, self.generation, self.rows, self.source_id
+        )
+    }
+}
+
+/// Run the refresh: mirror the covered rows and advance the generation.
+pub async fn run(args: &RefreshArgs, port_pool: &PgPool) -> Result<RefreshOutcome, RefreshError> {
+    let source_pool = connect_source(&args.source_database_url).await?;
+    match mirror(&source_pool, port_pool, args).await {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => {
+            // The generation was not advanced, so the port stays as stale as
+            // it was. Say so in the ledger too: the edge then reports the
+            // failure instead of waiting for the bound to expire.
+            mark_failed(port_pool, &args.scope, &args.source_id).await;
+            Err(error)
+        }
+    }
+}
+
+/// Open the source pool.
+async fn connect_source(url: &str) -> Result<PgPool, RefreshError> {
+    PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(CONNECT_TIMEOUT)
+        .connect(url)
+        .await
+        .map_err(|error| {
+            RefreshError::Failed(format!(
+                "the source could not be reached: {}",
+                redact(&error.to_string(), url)
+            ))
+        })
+}
+
+/// Mirror the covered rows and advance the generation, in one transaction.
+///
+/// The generation is advanced in the same transaction as the final commit
+/// of the mirrored rows, so a crash can never leave a fresh generation over
+/// stale rows.
+pub async fn mirror(
+    source_pool: &PgPool,
+    port_pool: &PgPool,
+    args: &RefreshArgs,
+) -> Result<RefreshOutcome, RefreshError> {
+    let mut transaction = port_pool.begin().await.map_err(|error| {
+        RefreshError::Failed(format!(
+            "the port could not be written: {}",
+            redact(&error.to_string(), &args.source_database_url)
+        ))
+    })?;
+
+    // Serialize the refreshes of one scope: two of them running at once
+    // must not both claim the same generation.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+        .bind(&args.scope)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| RefreshError::Failed(format!("the scope could not be locked: {error}")))?;
+
+    let mut rows = 0;
+    for mirror in MIRRORED {
+        rows += mirror_table(
+            source_pool,
+            &mut transaction,
+            mirror,
+            &args.source_database_url,
+        )
+        .await?;
+    }
+
+    let generation = advance_generation(&mut transaction, &args.scope, &args.source_id).await?;
+
+    transaction.commit().await.map_err(|error| {
+        RefreshError::Failed(format!(
+            "the mirrored rows could not be committed: {}",
+            redact(&error.to_string(), &args.source_database_url)
+        ))
+    })?;
+
+    Ok(RefreshOutcome {
+        scope: args.scope.clone(),
+        generation,
+        rows,
+        source_id: args.source_id.clone(),
+    })
+}
+
+/// Mirror one table: read the source's rows in keyset pages and write them
+/// into the port.
+async fn mirror_table(
+    source_pool: &PgPool,
+    transaction: &mut Transaction<'_, Postgres>,
+    mirror: &Mirror,
+    source_database_url: &str,
+) -> Result<i64, RefreshError> {
+    let read_sql = format!(
+        "SELECT t.id, to_jsonb(t) FROM (SELECT {} FROM {} WHERE id > $1 ORDER BY id LIMIT $2) t",
+        mirror.columns.join(", "),
+        mirror.table
+    );
+    let write_sql = write_sql(mirror);
+
+    let mut last_id: i64 = 0;
+    let mut mirrored: i64 = 0;
+    loop {
+        let rows: Vec<PgRow> = sqlx::query(&read_sql)
+            .bind(last_id)
+            .bind(BATCH)
+            .fetch_all(source_pool)
+            .await
+            .map_err(|error| {
+                RefreshError::Failed(format!(
+                    "{} could not be read from the source: {}",
+                    mirror.table,
+                    redact(&error.to_string(), source_database_url)
+                ))
+            })?;
+        if rows.is_empty() {
+            break;
+        }
+        let mut payload = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: i64 = row.try_get("id").map_err(|error| {
+                RefreshError::Failed(format!("{} was read with no id: {error}", mirror.table))
+            })?;
+            last_id = id;
+            let json: serde_json::Value = row.try_get("to_jsonb").map_err(|error| {
+                RefreshError::Failed(format!("{} was read with no row: {error}", mirror.table))
+            })?;
+            payload.push(json);
+        }
+        sqlx::query(&write_sql)
+            .bind(serde_json::Value::Array(payload))
+            .execute(&mut **transaction)
+            .await
+            .map_err(|error| {
+                RefreshError::Failed(format!(
+                    "{} could not be written to the port: {}",
+                    mirror.table,
+                    redact(&error.to_string(), source_database_url)
+                ))
+            })?;
+        mirrored += rows.len() as i64;
+    }
+    Ok(mirrored)
+}
+
+/// The statement that writes one table's rows into the port.
+fn write_sql(mirror: &Mirror) -> String {
+    let columns = mirror.columns.join(", ");
+    let copied = mirror
+        .columns
+        .iter()
+        .map(|column| format!("s.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let set_list = mirror
+        .columns
+        .iter()
+        .filter(|column| **column != "id")
+        .map(|column| {
+            let source = if mirror.insert { "EXCLUDED" } else { "s" };
+            match mirror
+                .sticky
+                .iter()
+                .find(|(name, _)| name == column)
+                .map(|(_, expression)| *expression)
+            {
+                Some(expression) => format!(
+                    "{column} = {}",
+                    expression
+                        .replace("{target}", if mirror.insert { "EXCLUDED" } else { "t" })
+                        .replace("{source}", "s")
+                ),
+                None => format!("{column} = {source}.{column}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    if mirror.insert {
+        let requires = mirror.requires.unwrap_or("TRUE");
+        format!(
+            "INSERT INTO {table} ({columns}) SELECT {copied} \
+             FROM jsonb_populate_recordset(NULL::{table}, $1) s \
+             WHERE {requires} \
+             ON CONFLICT (id) DO UPDATE SET {set_list}",
+            table = mirror.table
+        )
+    } else {
+        format!(
+            "UPDATE {table} t SET {set_list} \
+             FROM jsonb_populate_recordset(NULL::{table}, $1) s WHERE t.id = s.id",
+            table = mirror.table
+        )
+    }
+}
+
+/// Advance the generation row, in the transaction that carries the mirrored
+/// rows.
+async fn advance_generation(
+    transaction: &mut Transaction<'_, Postgres>,
+    scope: &str,
+    source_id: &str,
+) -> Result<i64, RefreshError> {
+    let generation: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(generation), 0) + 1 FROM sync_generations WHERE scope = $1",
+    )
+    .bind(scope)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(|error| RefreshError::Failed(format!("the generation could not be read: {error}")))?;
+
+    sqlx::query(
+        "INSERT INTO sync_generations (scope, generation, applied_at, state, source_id) \
+         VALUES ($1, $2, now(), 'ok', $3) \
+         ON CONFLICT (scope) DO UPDATE SET generation = EXCLUDED.generation, \
+         applied_at = EXCLUDED.applied_at, state = EXCLUDED.state, \
+         source_id = EXCLUDED.source_id",
+    )
+    .bind(scope)
+    .bind(generation)
+    .bind(source_id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|error| {
+        RefreshError::Failed(format!("the generation could not be advanced: {error}"))
+    })?;
+
+    Ok(generation)
+}
+
+/// Record that the last refresh of this scope failed.
+///
+/// The generation is not advanced, so the port stays as stale as it was;
+/// the state says why.
+async fn mark_failed(port_pool: &PgPool, scope: &str, source_id: &str) {
+    let result = sqlx::query(
+        "INSERT INTO sync_generations (scope, generation, applied_at, state, source_id) \
+         VALUES ($1, 0, now(), 'failed', $2) \
+         ON CONFLICT (scope) DO UPDATE SET state = 'failed'",
+    )
+    .bind(scope)
+    .bind(source_id)
+    .execute(port_pool)
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(error = %error, scope = %scope, "the failed refresh could not be recorded");
+    }
+}
+
+/// The text with the source's connection string removed.
+///
+/// A driver error may quote the connection string, and the connection
+/// string carries the source's password: the error text must never carry
+/// it.
+fn redact(text: &str, url: &str) -> String {
+    let mut out = text.replace(url, "<redacted>");
+    if let Some((_, rest)) = url.split_once("://") {
+        if let Some((credentials, _)) = rest.split_once('@') {
+            out = out.replace(credentials, "<redacted>");
+            if let Some((_, password)) = credentials.split_once(':') {
+                if !password.is_empty() {
+                    out = out.replace(password, "<redacted>");
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(arguments: &[&str]) -> Vec<String> {
+        arguments.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn the_source_url_is_required() {
+        assert!(matches!(
+            RefreshArgs::parse(&args(&[])),
+            Err(RefreshError::Usage(_))
+        ));
+        assert!(matches!(
+            RefreshArgs::parse(&args(&["--source-database-url", "   "])),
+            Err(RefreshError::Usage(_))
+        ));
+        assert!(matches!(
+            RefreshArgs::parse(&args(&["--scope", "pilot"])),
+            Err(RefreshError::Usage(_))
+        ));
+    }
+
+    #[test]
+    fn an_unknown_argument_is_a_usage_error() {
+        assert!(matches!(
+            RefreshArgs::parse(&args(&[
+                "--source-database-url",
+                "postgres://source/db",
+                "--refresh",
+            ])),
+            Err(RefreshError::Usage(_))
+        ));
+    }
+
+    #[test]
+    fn the_scope_defaults_to_default_and_the_source_id_to_the_source() {
+        let parsed = RefreshArgs::parse(&args(&[
+            "--source-database-url",
+            "postgres://user:secret@canvas.example.edu:5432/canvas",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.scope, "default");
+        // The derived identity names the source and never its credentials.
+        assert_eq!(parsed.source_id, "canvas.example.edu:5432/canvas");
+        assert!(!parsed.source_id.contains("secret"));
+        assert!(!parsed.source_id.contains("user"));
+    }
+
+    #[test]
+    fn the_scope_and_the_source_id_can_be_named() {
+        let parsed = RefreshArgs::parse(&args(&[
+            "--source-database-url=postgres://canvas/canvas",
+            "--scope=pilot",
+            "--source-id=canvas-1",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.scope, "pilot");
+        assert_eq!(parsed.source_id, "canvas-1");
+    }
+
+    #[test]
+    fn the_summary_line_carries_no_secret() {
+        let outcome = RefreshOutcome {
+            scope: "default".to_string(),
+            generation: 7,
+            rows: 42,
+            source_id: "canvas.example.edu:5432/canvas".to_string(),
+        };
+        assert_eq!(
+            outcome.summary(),
+            "scope=default generation=7 rows=42 source_id=canvas.example.edu:5432/canvas"
+        );
+    }
+
+    #[test]
+    fn the_error_text_is_redacted() {
+        let url = "postgres://user:secret@canvas.example.edu:5432/canvas";
+        let redacted = redact(
+            "could not connect to postgres://user:secret@canvas.example.edu:5432/canvas",
+            url,
+        );
+        assert!(!redacted.contains("secret"));
+        assert!(redacted.contains("<redacted>"));
+    }
+
+    #[test]
+    fn the_mirrored_set_covers_the_authorization_of_the_pilot_listing() {
+        let columns = |table: &str| -> Vec<&'static str> {
+            MIRRORED
+                .iter()
+                .find(|mirror| mirror.table == table)
+                .map(|mirror| mirror.columns.to_vec())
+                .unwrap_or_default()
+        };
+
+        // A revoked enrollment is still an enrollment: its state is copied.
+        assert!(columns("enrollments").contains(&"workflow_state"));
+        // The course's own state decides whether it is listed at all.
+        assert!(columns("courses").contains(&"workflow_state"));
+        assert!(columns("courses").contains(&"account_id"));
+        // The account chain and the memberships behind it.
+        assert!(columns("accounts").contains(&"parent_account_id"));
+        assert!(columns("accounts").contains(&"workflow_state"));
+        assert!(columns("account_users").contains(&"role"));
+        // The permission overrides.
+        assert!(columns("role_overrides").contains(&"enabled"));
+        assert!(columns("role_overrides").contains(&"locked"));
+        // The revocation state: the session marker and the tokens.
+        assert!(columns("users").contains(&"last_logged_out"));
+        assert!(columns("access_tokens").contains(&"workflow_state"));
+        // The section a course is taught in.
+        assert!(columns("course_sections").contains(&"workflow_state"));
+    }
+
+    #[test]
+    fn the_port_only_columns_are_never_written() {
+        let columns = |table: &str| -> Vec<&'static str> {
+            MIRRORED
+                .iter()
+                .find(|mirror| mirror.table == table)
+                .map(|mirror| mirror.columns.to_vec())
+                .unwrap_or_default()
+        };
+
+        // The port's user rows carry the port's own credentials and the
+        // port's own site-admin marker; Canvas has no column for any of
+        // them.
+        for column in columns("users") {
+            assert!(
+                !["email", "password_hash", "role"].contains(&column),
+                "users.{column} is the port's own: the source has no such column"
+            );
+        }
+        // The port's enrollment rows point at the port's own roles table;
+        // Canvas carries the role in `type` and `role` instead.
+        assert!(
+            !columns("enrollments").contains(&"role_id"),
+            "enrollments.role_id is the port's own: the source has no such column"
+        );
+        // Canvas' access tokens are crypted; the port's token column holds
+        // the port's own secret and is never overwritten.
+        assert!(
+            !columns("access_tokens").contains(&"token"),
+            "the token itself must never be copied"
+        );
+    }
+
+    #[test]
+    fn the_users_and_the_tokens_are_never_inserted() {
+        for mirror in MIRRORED {
+            if matches!(mirror.table, "users" | "access_tokens") {
+                assert!(
+                    !mirror.insert,
+                    "{} carries the port's own credentials and must only be updated",
+                    mirror.table
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_write_statement_names_the_table_and_the_copied_columns() {
+        let enrollments = MIRRORED
+            .iter()
+            .find(|mirror| mirror.table == "enrollments")
+            .unwrap();
+        let sql = write_sql(enrollments);
+        assert!(sql.starts_with("INSERT INTO enrollments (id, user_id, course_id"));
+        assert!(sql.contains("ON CONFLICT (id) DO UPDATE SET"));
+        assert!(sql.contains("workflow_state = EXCLUDED.workflow_state"));
+        // A row the port cannot hold is skipped, not half-written.
+        assert!(sql.contains("EXISTS (SELECT 1 FROM users u WHERE u.id = s.user_id)"));
+    }
+
+    #[test]
+    fn a_revocation_is_sticky_in_the_port() {
+        let users = MIRRORED
+            .iter()
+            .find(|mirror| mirror.table == "users")
+            .unwrap();
+        let sql = write_sql(users);
+        assert!(sql.starts_with("UPDATE users t SET"));
+        assert!(sql.contains("GREATEST(t.last_logged_out, s.last_logged_out)"));
+        assert!(sql.contains("WHERE t.id = s.id"));
+
+        let tokens = MIRRORED
+            .iter()
+            .find(|mirror| mirror.table == "access_tokens")
+            .unwrap();
+        let sql = write_sql(tokens);
+        assert!(sql.contains("CASE WHEN t.workflow_state = 'deleted' THEN 'deleted'"));
+    }
+}

@@ -1,0 +1,1580 @@
+#!/usr/bin/env python3
+"""Prove the freshness guard: a stale or revoked permission goes to Rails.
+
+The port's PostgreSQL is a separate copy of the Rails database. There is
+no replication and no watermark, so the copy over-grants: an enrollment
+the source revoked is still an enrollment in the copy, and the read-only
+listing still hands out the course the source of truth took away.
+
+The guard is a rule the edge middleware applies before it dispatches: it
+reads the generation row of the scope and decides. A row that is absent,
+failed, unreadable or older than the bound is decided for Rails, and the
+request never reaches the port's read model. The decision is a new rule,
+not a retry: the request was never handed to Rust in the first place.
+
+This check starts the real binary against two real PostgreSQL databases
+— the port's own copy and the source it mirrors — and drives real
+requests. It proves, run by run:
+
+* **A missing generation** — the request reaches Rails, and the port's
+  read model was not consulted.
+* **A fresh generation** — the request reaches Rust, and Rails was not
+  consulted.
+* **A stale read model** — the permission is revoked *at the source*, the
+  refresh is not run, the bound lapses, and the request still reaches
+  Rails. This is the owner's requirement and the centre of the check:
+  the port's copy is knowingly out of date, and the guard is what stops
+  it from answering.
+* **A failed refresh** — the generation is marked failed, and the request
+  reaches Rails.
+* **The rollback with Rust stopped** — the staging front edge (nginx)
+  with the pilot pair enabled, star-http stopped, and the shipped
+  rollback script run as shipped: the same URL reaches Rails while
+  star-http is still down.
+
+What it does not prove: that the refresh covers every table the port
+reads (the copy is only as fresh as the producer), that the port's
+answers match Canvas (the corpus replay proves that), that the exposure
+window is zero (a permission revoked at the source can still be honoured
+for up to one refresh interval plus the bound), or that the nginx front
+edge enforces freshness — nginx cannot read a database, so the freshness
+posture is the in-binary edge and the two edges are alternatives, never
+both.
+
+Every proof ends in PASS, FAIL or BLOCKED, and the run exits non-zero
+unless every proof passed. A blocked proof is never a pass: a run that
+could not prove the guard must not look like a run that did.
+
+Usage (the real binary, as in CI):
+    STAR_REPLAY_TOKEN=... STAR_EDGE_FRESHNESS_DISPOSABLE=1 \
+    star_edge_freshness_check.py --binary target/release/star-http \
+        --port-database-url ... --source-database-url ...
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import dataclasses
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+# The sibling module ships the front edge's rendering, its binary start
+# and its rollback driving. Importing it keeps one implementation of
+# those three things: a second one would drift from the first, and the
+# first is the one the staging rehearsal runs.
+_PARITY_DIR = Path(__file__).resolve().parent
+if str(_PARITY_DIR) not in sys.path:
+    sys.path.insert(0, str(_PARITY_DIR))
+
+import star_edge_check as front  # noqa: E402
+
+try:
+    import psycopg
+except ImportError:  # pragma: no cover - the check reports, it does not crash
+    psycopg = None  # type: ignore[assignment]
+
+
+# The verdicts the contract names. Every one of them but `fresh` means
+# the same thing to the edge: the request is decided for Rails.
+VERDICT_FRESH = "fresh"
+VERDICT_STALE = "stale"
+VERDICT_MISSING = "missing"
+VERDICT_UNVERIFIABLE = "unverifiable"
+VERDICT_REFRESH_FAILED = "refresh_failed"
+
+NON_FRESH_VERDICTS = frozenset(
+    {VERDICT_STALE, VERDICT_MISSING, VERDICT_UNVERIFIABLE, VERDICT_REFRESH_FAILED}
+)
+
+# The response header that names the backend that answered.
+BACKEND_HEADER = "x-star-edge-backend"
+# The response header that names the freshness verdict. The contract
+# puts it in the pilot postures only.
+FRESHNESS_HEADER = "x-star-edge-freshness"
+
+# The pilot pair the check drives: the read-only listing.
+LISTING_PATH = "/api/v1/courses"
+PILOT_PAIR = f"GET {LISTING_PATH}"
+
+# The environment variables the contract names for the freshness rule.
+SCOPE_ENV = "STAR_EDGE_FRESHNESS_SCOPE"
+BOUND_ENV = "STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS"
+FRESHNESS_ENV_VARS = (SCOPE_ENV, BOUND_ENV)
+
+# The scope the check works in when the operator names none. It is the
+# contract's default, so the shipped configuration is what is proved.
+DEFAULT_SCOPE = "default"
+
+# The bound the check uses when the operator names none: the contract's
+# default. A check that shortened it would prove a configuration nobody
+# runs, and one that lengthened it would make the check wait.
+DEFAULT_MAX_AGE_SECONDS = 30
+
+# The acknowledgement the operator gives before the check may mutate a
+# database, and the markers a database name must carry to look
+# disposable.
+DISPOSABLE_ACK_ENV = "STAR_EDGE_FRESHNESS_DISPOSABLE"
+DISPOSABLE_NAME_MARKERS = (
+    "disposable",
+    "freshness",
+    "replay",
+    "scratch",
+    "throwaway",
+    "test",
+)
+
+# The summary line the refresh prints: one line, counts and names only.
+REFRESH_SUMMARY = re.compile(
+    r"^scope=(?P<scope>\S+)\s+generation=(?P<generation>\d+)\s+"
+    r"rows=(?P<rows>\d+)\s+source_id=(?P<source_id>\S+)$"
+)
+
+# The redaction patterns. A DSN, a URL with credentials, a bearer token
+# and an assigned secret are all things the check must never print.
+_DSN_RE = re.compile(
+    r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqps?)://\S+"
+)
+_USERINFO_RE = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/@]+:[^\s/@]+@\S+")
+_BEARER_RE = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=\-]+")
+_ASSIGNED_SECRET_RE = re.compile(
+    r"(?i)\b([A-Za-z0-9_]*(?:secret|token|password|passwd|pwd)[A-Za-z0-9_]*\s*[=:]\s*)\S+"
+)
+
+
+# ---------------------------------------------------------------------------
+# The verdicts, the assertions and the report — pure, and unit tested
+# ---------------------------------------------------------------------------
+
+
+def classify_verdict(row: dict | None, bound_seconds: int) -> str:
+    """The verdict the contract names for one generation row.
+
+    The order is the contract's: an absent row is `missing`, a row whose
+    state is not `ok` is `refresh_failed`, a row older than the bound is
+    `stale`, and a row whose age cannot be read is `unverifiable`. Every
+    one of them is not fresh, and not fresh means the request is decided
+    for Rails.
+
+    The state is compared exactly, as the contract words it, so a state
+    the producer never writes cannot be read as a fresh one.
+    """
+    if row is None:
+        return VERDICT_MISSING
+    if row.get("state") != "ok":
+        return VERDICT_REFRESH_FAILED
+    age = row.get("age_seconds")
+    if age is None:
+        return VERDICT_UNVERIFIABLE
+    return VERDICT_STALE if age > bound_seconds else VERDICT_FRESH
+
+
+@dataclasses.dataclass(frozen=True)
+class Answer:
+    """One HTTP answer, reduced to what a routing proof needs.
+
+    The body is kept because the proof needs to tell the port's answer
+    from the stand-in Rails' answer, and it is never printed: only its
+    shape is reported.
+    """
+
+    status: int
+    headers: dict[str, str]
+    body: str
+    upstream_hits_before: int
+    upstream_hits_after: int
+
+    def __post_init__(self) -> None:
+        """Lowercase the header names, once, on the way in.
+
+        HTTP header names are case-insensitive and the backends write
+        them lowercased. Normalising here means a lookup cannot miss a
+        header because of the case it was written in.
+        """
+        object.__setattr__(
+            self,
+            "headers",
+            {str(key).lower(): str(value) for key, value in self.headers.items()},
+        )
+
+    def header(self, name: str) -> str | None:
+        """One header, case-insensitively, or None when it is absent."""
+        return self.headers.get(name.lower())
+
+    def backend(self) -> str | None:
+        """The backend the edge stamped on the answer, if it stamped one."""
+        return self.header(BACKEND_HEADER)
+
+    def freshness(self) -> str | None:
+        """The freshness verdict the edge stamped on the answer."""
+        return self.header(FRESHNESS_HEADER)
+
+    def upstream_answered(self) -> bool:
+        """Whether the stand-in Rails answered this request."""
+        return self.header(front.MARKER_HEADER.lower()) == front.MARKER_VALUE
+
+    def body_shape(self) -> str:
+        """The shape of the body: `array`, `object`, `scalar` or `unparseable`."""
+        try:
+            parsed = json.loads(self.body)
+        except ValueError:
+            return "unparseable"
+        if isinstance(parsed, list):
+            return "array"
+        if isinstance(parsed, dict):
+            return "object"
+        return "scalar"
+
+    def listing_length(self) -> int | None:
+        """How many records the body lists, or None when it is not a list."""
+        try:
+            parsed = json.loads(self.body)
+        except ValueError:
+            return None
+        return len(parsed) if isinstance(parsed, list) else None
+
+
+@dataclasses.dataclass(frozen=True)
+class Finding:
+    """What one request-level assertion found.
+
+    `observable` is False when the answer could not express the verdict
+    at all — the pilot posture carried no freshness stamp — which is a
+    blocked proof and not a failed one: the interface cannot express the
+    proof, and a blocked proof is never a pass.
+    """
+
+    reasons: tuple[str, ...] = ()
+    observable: bool = True
+
+    @property
+    def ok(self) -> bool:
+        """Whether the assertion held."""
+        return not self.reasons
+
+
+@dataclasses.dataclass(frozen=True)
+class Proof:
+    """One proof's verdict and the evidence behind it.
+
+    The verdict is PASS, FAIL or BLOCKED. BLOCKED means the interface
+    could not express the proof at all — the binary carries no freshness
+    stamp, the refresh does not run, the database has no generation
+    table — and it is never a pass.
+    """
+
+    name: str
+    verdict: str
+    detail: str
+
+
+PASS = "PASS"
+FAIL = "FAIL"
+BLOCKED = "BLOCKED"
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_BLOCKED = 2
+
+
+def answered_by_rails(answer: Answer) -> list[str]:
+    """Why the answer is not an answer the stand-in Rails gave.
+
+    An empty list means the routing held. The rules are strict on
+    purpose: an answer with no backend stamp is not a pass, because a
+    proof that cannot tell which backend answered has proved nothing.
+    """
+    reasons: list[str] = []
+    backend = answer.backend()
+    if backend is None:
+        reasons.append("the answer carries no backend stamp")
+    elif backend != "canvas":
+        reasons.append(f"the answer was stamped for the {backend!r} backend, not canvas")
+    if not answer.upstream_answered():
+        reasons.append("the stand-in Rails did not answer")
+    if answer.upstream_hits_after != answer.upstream_hits_before + 1:
+        reasons.append(
+            "the stand-in Rails was not consulted exactly once "
+            f"({answer.upstream_hits_after - answer.upstream_hits_before:+d})"
+        )
+    if answer.body_shape() != "object":
+        reasons.append(f"the body is a {answer.body_shape()}, not the stand-in's object")
+    return reasons
+
+
+def answered_by_rust(answer: Answer) -> list[str]:
+    """Why the answer is not an answer the port's read model gave.
+
+    The listing is a bare JSON array in Canvas and in the port, so an
+    array is what the read model answers with. A request that reaches
+    the port and is refused there was still decided for Rust, but it did
+    not consult the read model, so it does not pass.
+    """
+    reasons: list[str] = []
+    backend = answer.backend()
+    if backend is None:
+        reasons.append("the answer carries no backend stamp")
+    elif backend != "rust":
+        reasons.append(f"the answer was stamped for the {backend!r} backend, not rust")
+    if answer.upstream_answered():
+        reasons.append("the stand-in Rails answered a request decided for Rust")
+    if answer.upstream_hits_after != answer.upstream_hits_before:
+        reasons.append(
+            "the stand-in Rails was consulted for a request decided for Rust "
+            f"({answer.upstream_hits_after - answer.upstream_hits_before:+d})"
+        )
+    if answer.status != 200:
+        reasons.append(f"the port answered with status {answer.status}, not 200")
+    if answer.body_shape() != "array":
+        reasons.append(f"the body is a {answer.body_shape()}, not the listing's array")
+    elif answer.listing_length() == 0:
+        # An empty listing is still an answer from the read model, but it
+        # says nothing about the permission the listing depends on: the
+        # fixture is not seeded.
+        reasons.append("the port's listing was empty")
+    return reasons
+
+
+def rails_finding(answer: Answer, expected_verdict: str) -> Finding:
+    """The routing and the verdict of one answer decided for Rails."""
+    reasons = answered_by_rails(answer)
+    verdict = answer.freshness()
+    observable = verdict is not None
+    if verdict is None:
+        reasons.append("the answer carries no freshness stamp")
+    elif verdict != expected_verdict:
+        reasons.append(f"the freshness verdict is {verdict!r}, not {expected_verdict!r}")
+    return Finding(tuple(reasons), observable)
+
+
+def rust_finding(answer: Answer, expected_verdict: str) -> Finding:
+    """The routing and the verdict of one answer decided for Rust."""
+    reasons = answered_by_rust(answer)
+    verdict = answer.freshness()
+    observable = verdict is not None
+    if verdict is None:
+        reasons.append("the answer carries no freshness stamp")
+    elif verdict != expected_verdict:
+        reasons.append(f"the freshness verdict is {verdict!r}, not {expected_verdict!r}")
+    return Finding(tuple(reasons), observable)
+
+
+def verdict_of(finding: Finding) -> str:
+    """The verdict a finding earns: PASS, FAIL or BLOCKED.
+
+    A finding whose reasons are empty passed. A finding that could not
+    observe the verdict at all is blocked, because the interface cannot
+    express the proof. Anything else failed.
+    """
+    if finding.ok:
+        return PASS
+    if not finding.observable:
+        return BLOCKED
+    return FAIL
+
+
+def exit_code(proofs: list[Proof]) -> int:
+    """The exit code of a run: zero only when every proof passed.
+
+    A failed proof and a blocked proof both exit non-zero: a run that
+    could not prove the guard must never be mistaken for a run that did.
+    An empty run exits non-zero as well: it proved nothing at all, and
+    it must not look like a run that proved everything.
+    """
+    if proofs and all(proof.verdict == PASS for proof in proofs):
+        return EXIT_OK
+    if any(proof.verdict == FAIL for proof in proofs):
+        return EXIT_FAILED
+    return EXIT_BLOCKED
+
+
+def redact(text: str, secrets: tuple[str, ...] = ()) -> str:
+    """Remove credentials, DSNs and bearer tokens from text bound for a log.
+
+    The check prints statuses, counts, categorical verdicts and field
+    names. The paths that could carry something else — the refresh's
+    output, a failure message, an error log — are redacted before they
+    are printed, so a mistake in one of them cannot leak a credential
+    into a CI log.
+    """
+    out = text
+    for secret in sorted((value for value in secrets if value), key=len, reverse=True):
+        out = out.replace(secret, "<redacted>")
+    out = _DSN_RE.sub("<redacted-dsn>", out)
+    out = _USERINFO_RE.sub("<redacted-url>", out)
+    out = _BEARER_RE.sub(r"\1<redacted-token>", out)
+    out = _ASSIGNED_SECRET_RE.sub(r"\1<redacted>", out)
+    return out
+
+
+def database_name(url: str) -> str:
+    """The database a URL names, without the host, the role or the password."""
+    return url.rstrip("/").rsplit("/", 1)[-1]
+
+
+def same_database(first: str, second: str) -> bool:
+    """Whether two URLs name the same database.
+
+    The port's copy and the source it mirrors must be two databases. One
+    database would make the whole guard vacuous: a copy of itself is
+    never stale.
+    """
+    return first.rstrip("/") == second.rstrip("/")
+
+
+def disposable_refusal(
+    url: str, environ: dict[str, str] | None = None
+) -> str | None:
+    """Why the check must not run against this database, or None when it may.
+
+    The check revokes a permission at the source, marks a generation
+    failed and waits out a bound: it mutates both databases. It runs
+    therefore only against databases that look disposable — the name
+    says so — and only when the operator says so as well. The URL is
+    never echoed: it carries credentials, and so does a query string,
+    which libpq would read as a redirect to another host.
+    """
+    env = os.environ if environ is None else environ
+    if not url:
+        return "no database URL was given"
+    if "?" in url or "#" in url:
+        return (
+            "the database URL carries a query string or a fragment; libpq "
+            "would read it as another host"
+        )
+    name = database_name(url)
+    if not name:
+        return "the database URL names no database"
+    lowered = name.lower()
+    if not any(marker in lowered for marker in DISPOSABLE_NAME_MARKERS):
+        return (
+            f"the database name {name!r} does not look disposable: one of "
+            f"{', '.join(DISPOSABLE_NAME_MARKERS)} must be in it"
+        )
+    ack = env.get(DISPOSABLE_ACK_ENV, "").strip().lower()
+    if ack not in {"1", "true", "yes"}:
+        return (
+            f"{DISPOSABLE_ACK_ENV} is not set: the database must be "
+            "acknowledged disposable"
+        )
+    return None
+
+
+def parse_refresh_summary(stdout: str) -> dict | None:
+    """The one summary line the refresh prints, or None when it printed none.
+
+    The line carries a scope, a generation, a row count and a source id:
+    counts and names, nothing the check has to keep quiet about.
+    """
+    for line in stdout.splitlines():
+        match = REFRESH_SUMMARY.match(line.strip())
+        if match:
+            return match.groupdict()
+    return None
+
+
+# ---------------------------------------------------------------------------
+# The databases, the binary and the requests
+# ---------------------------------------------------------------------------
+
+
+class Database:
+    """One throwaway PostgreSQL database, opened for the check.
+
+    Every statement the check runs is one it can undo: it reads the
+    generation row, it marks a generation failed, and it revokes an
+    enrollment at the source. Nothing else is touched.
+    """
+
+    def __init__(self, url: str, label: str) -> None:
+        """Open the database and keep the connection for the whole run."""
+        self.url = url
+        self.label = label
+        self.connection = psycopg.connect(url)
+        self.connection.autocommit = True
+
+    def close(self) -> None:
+        """Close the connection, whatever the database said on the way out."""
+        with contextlib.suppress(Exception):
+            self.connection.close()
+
+    def has_generation_table(self) -> bool:
+        """Whether the database carries the generation table the contract names."""
+        with self.connection.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.sync_generations') IS NOT NULL")
+            row = cur.fetchone()
+        return bool(row and row[0])
+
+    def generation(self, scope: str) -> dict | None:
+        """The generation row of a scope, with its age on the database's clock.
+
+        The age comes from the database's own `now()`, the same clock the
+        binary compares against the bound with, so the check and the port
+        cannot disagree because the runner's clock is elsewhere.
+        """
+        with self.connection.cursor() as cur:
+            cur.execute(
+                "SELECT scope, generation, state, applied_at, "
+                "EXTRACT(EPOCH FROM (now() - applied_at)) AS age_seconds "
+                "FROM sync_generations WHERE scope = %s",
+                (scope,),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "scope": row[0],
+            "generation": row[1],
+            "state": row[2],
+            "applied_at": row[3],
+            "age_seconds": float(row[4]),
+        }
+
+    def delete_generation(self, scope: str) -> None:
+        """Remove the scope's generation row, so the scope reads as absent."""
+        with self.connection.cursor() as cur:
+            cur.execute("DELETE FROM sync_generations WHERE scope = %s", (scope,))
+
+    def mark_generation_failed(self, scope: str) -> bool:
+        """Mark the scope's generation failed, and keep it fresh.
+
+        The row is kept fresh on purpose: the verdict is then
+        `refresh_failed` because of the state and because of nothing
+        else, so the proof does not depend on the order the two
+        conditions are read in.
+        """
+        with self.connection.cursor() as cur:
+            cur.execute(
+                "UPDATE sync_generations SET state = 'failed', applied_at = now() "
+                "WHERE scope = %s",
+                (scope,),
+            )
+            return cur.rowcount > 0
+
+    def enrollment_states(self, pairs: list[tuple[int, int]]) -> dict:
+        """The workflow_state of every enrollment of the given pairs."""
+        states: dict[tuple[int, int], str | None] = {}
+        with self.connection.cursor() as cur:
+            for user_id, course_id in pairs:
+                cur.execute(
+                    "SELECT workflow_state FROM enrollments "
+                    "WHERE user_id = %s AND course_id = %s ORDER BY id",
+                    (user_id, course_id),
+                )
+                rows = cur.fetchall()
+                states[(user_id, course_id)] = rows[0][0] if rows else None
+        return states
+
+    def active_enrollment_count(self, pairs: list[tuple[int, int]]) -> int:
+        """How many of the pairs hold an enrollment that is not deleted."""
+        total = 0
+        with self.connection.cursor() as cur:
+            for user_id, course_id in pairs:
+                cur.execute(
+                    "SELECT count(*) FROM enrollments "
+                    "WHERE user_id = %s AND course_id = %s "
+                    "AND workflow_state <> 'deleted'",
+                    (user_id, course_id),
+                )
+                total += int(cur.fetchone()[0])
+        return total
+
+    def revoke_enrollments(self, pairs: list[tuple[int, int]]) -> int:
+        """Revoke the enrollment of every pair, the way a source revokes one.
+
+        Revoking is deleting the enrollment, not hiding it: the row's
+        workflow_state becomes `deleted`, which is what the listing's
+        query filters on.
+        """
+        revoked = 0
+        with self.connection.cursor() as cur:
+            for user_id, course_id in pairs:
+                cur.execute(
+                    "UPDATE enrollments SET workflow_state = 'deleted' "
+                    "WHERE user_id = %s AND course_id = %s "
+                    "AND workflow_state <> 'deleted'",
+                    (user_id, course_id),
+                )
+                revoked += cur.rowcount
+        return revoked
+
+    def restore_enrollments(
+        self, pairs: list[tuple[int, int]], states: dict
+    ) -> list[str]:
+        """Put every revoked enrollment back the way the check found it."""
+        problems: list[str] = []
+        with self.connection.cursor() as cur:
+            for user_id, course_id in pairs:
+                original = states.get((user_id, course_id))
+                if original is None:
+                    continue
+                cur.execute(
+                    "UPDATE enrollments SET workflow_state = %s "
+                    "WHERE user_id = %s AND course_id = %s",
+                    (original, user_id, course_id),
+                )
+                if cur.rowcount == 0:
+                    problems.append(
+                        "an enrollment could not be restored at the source"
+                    )
+        return problems
+
+
+class PilotRun:
+    """The real star-http binary in the pilot posture.
+
+    `STAR_EDGE_MODE=rails-default` with the one pilot pair enabled, the
+    Rails origin pointed at the stand-in, and the freshness scope and
+    bound the check chose. The binary connects and migrates before it
+    listens, so a run that answers /health has already applied its
+    migrations to the port database.
+    """
+
+    def __init__(
+        self,
+        binary: str,
+        database_url: str,
+        jwt_secret: str,
+        origin: str,
+        scope: str,
+        bound_seconds: int,
+        listing_path: str = LISTING_PATH,
+    ) -> None:
+        """Start the binary in the pilot posture, on a port of its own."""
+        env = dict(os.environ)
+        env["DATABASE_URL"] = database_url
+        env["STAR_JWT_SECRET"] = jwt_secret
+        env["STAR_EDGE_MODE"] = "rails-default"
+        env["STAR_EDGE_RUST_ROUTES"] = f"GET {listing_path}"
+        env["STAR_CANVAS_ORIGIN"] = origin
+        env[SCOPE_ENV] = scope
+        env[BOUND_ENV] = str(bound_seconds)
+        env["STAR_PORT"] = str(front.free_port())
+        self.port = env["STAR_PORT"]
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.process = subprocess.Popen(
+            [binary], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+
+    def start(self) -> "PilotRun":
+        """Wait for the binary to answer its own probe."""
+        if not front.wait_for(f"{self.url}/health"):
+            raise RuntimeError("star-http did not start in the pilot posture")
+        return self
+
+    def stop(self) -> None:
+        """Stop the binary and wait for its port to close."""
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=10)
+        if not front.wait_for_port_closed(int(self.port)):
+            raise RuntimeError("star-http did not stop")
+
+
+def fetch(
+    url: str, headers: dict[str, str] | None = None
+) -> tuple[int, dict[str, str], str]:
+    """Fetch a URL and return its status, its headers and its body.
+
+    The headers come back lowercased: HTTP header names are
+    case-insensitive and the answers write them lowercased.
+    """
+    request = urllib.request.Request(url, headers=headers or {}, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return (
+                response.status,
+                {key.lower(): value for key, value in response.headers.items()},
+                response.read().decode("utf-8", "replace"),
+            )
+    except urllib.error.HTTPError as error:
+        return (
+            error.code,
+            {key.lower(): value for key, value in error.headers.items()},
+            error.read().decode("utf-8", "replace"),
+        )
+    except urllib.error.URLError:
+        return 0, {}, ""
+
+
+def ask(url: str, headers: dict[str, str] | None = None) -> Answer:
+    """Ask a URL and record which side answered.
+
+    The stand-in Rails counts its own answers, so the difference between
+    the count before and after the request says whether Rails was
+    consulted: the evidence that a request decided for Rust never
+    reached Rails, and that one decided for Rails did.
+    """
+    before = front.hits()
+    status, response_headers, body = fetch(url, headers)
+    return Answer(
+        status=status,
+        headers=response_headers,
+        body=body,
+        upstream_hits_before=before,
+        upstream_hits_after=front.hits(),
+    )
+
+
+def describe(answer: Answer) -> str:
+    """The observable facts of one answer, in words.
+
+    The status, the backend stamp, the freshness stamp, how many times
+    the stand-in Rails was consulted and the shape of the body: enough
+    to judge a routing proof, and nothing that could carry a credential
+    or a payload.
+    """
+    return (
+        f"status {answer.status}, backend {answer.backend()!r}, "
+        f"freshness {answer.freshness()!r}, "
+        f"upstream_hits "
+        f"{answer.upstream_hits_after - answer.upstream_hits_before:+d}, "
+        f"body {answer.body_shape()}"
+    )
+
+
+def run_refresh(
+    binary: str,
+    port_database_url: str,
+    source_database_url: str,
+    scope: str,
+    jwt_secret: str,
+    source_id: str | None = None,
+) -> tuple[int, str, str]:
+    """Run the producer: `star-http refresh --source-database-url ...`.
+
+    The refresh is a one-shot mode of the binary: it mirrors the covered
+    rows from the source into the port database and advances the
+    generation row in the same transaction as the final commit. The
+    check reads its summary line and never its rows.
+    """
+    argv = [
+        binary,
+        "refresh",
+        "--source-database-url",
+        source_database_url,
+        "--scope",
+        scope,
+    ]
+    if source_id:
+        argv += ["--source-id", source_id]
+    env = dict(os.environ)
+    env["DATABASE_URL"] = port_database_url
+    env["STAR_JWT_SECRET"] = jwt_secret
+    env[SCOPE_ENV] = scope
+    completed = subprocess.run(
+        argv, env=env, capture_output=True, text=True, timeout=300
+    )
+    return completed.returncode, completed.stdout, completed.stderr
+
+
+@contextlib.contextmanager
+def without_freshness_variables():
+    """Run a block with the freshness variables out of the environment.
+
+    The front edge cannot read a database, so a star-http behind it must
+    not carry the freshness configuration: the check would be proving a
+    posture that does not exist.
+    """
+    saved = {name: os.environ.pop(name) for name in FRESHNESS_ENV_VARS if name in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+def seeded_enrollments() -> list[tuple[int, int]]:
+    """The (user, course) pairs the committed fixture enrolls.
+
+    The check revokes the permission the listing depends on, and it must
+    revoke the row the listing actually reads, so the ids come from the
+    committed fixture rather than from a guess.
+    """
+    fixture = _PARITY_DIR / "replay-seed.json"
+    if not fixture.is_file():
+        return []
+    seed = json.loads(fixture.read_text())
+    spec = seed.get("enrollments") or {}
+    pairs: list[tuple[int, int]] = []
+    for row in spec.get("rows") or []:
+        user_id = row.get("user_id")
+        course_id = row.get("course_id")
+        if user_id is not None and course_id is not None:
+            pairs.append((int(user_id), int(course_id)))
+    return pairs
+
+
+# ---------------------------------------------------------------------------
+# The proofs
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class Context:
+    """Everything the proofs share: the binary, the databases, the request."""
+
+    binary: str
+    port_database: Database
+    source_database: Database
+    port_url: str
+    token: str | None
+    scope: str
+    bound_seconds: int
+    jwt_secret: str = ""
+    source_id: str | None = None
+    nginx: str = "/usr/sbin/nginx"
+    listing_path: str = LISTING_PATH
+    enrollment_pairs: list[tuple[int, int]] = dataclasses.field(default_factory=list)
+    refresh_state: str = "not run"
+    refresh_summary: dict | None = None
+    revoked_states: dict = dataclasses.field(default_factory=dict)
+
+    def request_headers(self) -> dict[str, str]:
+        """The headers the listing request carries.
+
+        The port resolves its caller from the access token row the seed
+        created, so the request has to present the token the seed hashed.
+        """
+        if not self.token:
+            return {}
+        return {"Authorization": f"Bearer {self.token}"}
+
+    def listing_url(self) -> str:
+        """The URL of the listing the proofs drive."""
+        return f"{self.port_url}{self.listing_path}"
+
+    def secrets(self) -> tuple[str, ...]:
+        """The values that must never appear in what the check prints."""
+        return tuple(value for value in (self.token, self.jwt_secret) if value)
+
+    def stale_timeout(self) -> float:
+        """How long the check waits for the bound to lapse.
+
+        The wait has to outlast the bound, and it has to leave room for a
+        loaded machine to be late, or the proof would fail on the
+        runner's speed rather than on the guard.
+        """
+        return max(30.0, float(self.bound_seconds) + 20.0)
+
+    def restore(self) -> list[str]:
+        """Undo what the check changed, and report what it could not undo."""
+        problems: list[str] = []
+        if self.revoked_states:
+            problems.extend(
+                self.source_database.restore_enrollments(
+                    self.enrollment_pairs, self.revoked_states
+                )
+            )
+            self.revoked_states = {}
+        try:
+            self.port_database.delete_generation(self.scope)
+        except Exception as error:  # noqa: BLE001 - reported, not raised
+            problems.append(f"the generation row could not be removed: {error}")
+        return problems
+
+
+def prove_missing_generation_goes_to_rails(ctx: Context) -> Proof:
+    """A scope with no generation row is decided for Rails.
+
+    The setup is a scope the port's own database has never heard of: no
+    generation row at all. The proof is that the request reaches Rails
+    and that the port's read model was not consulted — the port's copy
+    is not merely out of date, it has no standing at all, and the edge
+    must not answer from it.
+    """
+    name = "missing-generation-goes-to-rails"
+    if not ctx.port_database.has_generation_table():
+        return Proof(
+            name,
+            BLOCKED,
+            "the port's database has no sync_generations table: the "
+            "generation cannot be absent in the sense the contract means",
+        )
+    ctx.port_database.delete_generation(ctx.scope)
+    row = ctx.port_database.generation(ctx.scope)
+    if row is not None:
+        return Proof(
+            name,
+            BLOCKED,
+            "the generation row for the scope could not be removed",
+        )
+    answer = ask(ctx.listing_url(), ctx.request_headers())
+    finding = rails_finding(answer, VERDICT_MISSING)
+    verdict = verdict_of(finding)
+    detail = "; ".join(finding.reasons) if finding.reasons else describe(answer)
+    return Proof(name, verdict, detail)
+
+
+def prove_fresh_generation_goes_to_rust(ctx: Context) -> Proof:
+    """A fresh generation is decided for Rust, and Rails is not consulted.
+
+    The setup is the producer: the refresh runs against the source and
+    advances the generation row. The proof is that the request then
+    reaches the port, that the port serves the listing from its read
+    model, and that the stand-in Rails was never asked.
+    """
+    name = "fresh-generation-goes-to-rust"
+    before = ctx.port_database.generation(ctx.scope)
+    status, stdout, stderr = run_refresh(
+        ctx.binary,
+        ctx.port_database.url,
+        ctx.source_database.url,
+        ctx.scope,
+        ctx.jwt_secret,
+        ctx.source_id,
+    )
+    summary = parse_refresh_summary(stdout)
+    ctx.refresh_state = "ran"
+    ctx.refresh_summary = summary
+    if status != 0:
+        ctx.refresh_state = "failed"
+        return Proof(
+            name,
+            BLOCKED,
+            f"the refresh exited {status}: the producer cannot express the "
+            "proof. "
+            + redact(stderr.strip() or stdout.strip(), ctx.secrets()),
+        )
+    if summary is None:
+        ctx.refresh_state = "no summary"
+        return Proof(
+            name,
+            BLOCKED,
+            "the refresh printed no summary line: the producer cannot be "
+            "read. " + redact(stdout.strip(), ctx.secrets()),
+        )
+    row = ctx.port_database.generation(ctx.scope)
+    if row is None:
+        return Proof(
+            name,
+            BLOCKED,
+            "the refresh advanced no generation row in the port's database",
+        )
+    if before is not None and row["generation"] <= before["generation"]:
+        return Proof(
+            name,
+            BLOCKED,
+            "the refresh did not advance the generation",
+        )
+    if before is None and row["generation"] < 1:
+        return Proof(
+            name,
+            BLOCKED,
+            "the refresh wrote a generation of zero for a scope that had "
+            "none: it did not advance anything",
+        )
+    expected = classify_verdict(row, ctx.bound_seconds)
+    if expected != VERDICT_FRESH:
+        return Proof(
+            name,
+            BLOCKED,
+            f"the generation row is {expected!r} straight after the refresh, "
+            "so a fresh generation cannot be shown",
+        )
+    answer = ask(ctx.listing_url(), ctx.request_headers())
+    finding = rust_finding(answer, VERDICT_FRESH)
+    verdict = verdict_of(finding)
+    detail = "; ".join(finding.reasons) if finding.reasons else describe(answer)
+    return Proof(name, verdict, detail)
+
+
+def prove_stale_read_model_goes_to_rails(ctx: Context) -> Proof:
+    """A stale read model is decided for Rails, even though the port
+    would still answer from it.
+
+    This is the owner's requirement and the centre of the check. The
+    permission is revoked *at the source*: the enrollment the listing
+    depends on is deleted there, and the refresh is deliberately not run.
+    The port's copy therefore still holds the revoked enrollment — the
+    over-grant is real and is shown to be real — and the bound lapses
+    while the copy stays stale. The request must then reach Rails.
+
+    The proof that the copy is stale is separate from the proof that
+    the guard held: the copy still holds the enrollment (counted in the
+    port's own database), and the answer came from Rails with the
+    `stale` verdict. Neither fact alone would do.
+    """
+    name = "stale-read-model-goes-to-rails"
+    if ctx.refresh_state != "ran":
+        return Proof(
+            name,
+            BLOCKED,
+            "the refresh never ran, so there is no generation to age out",
+        )
+    row = ctx.port_database.generation(ctx.scope)
+    if row is None:
+        return Proof(
+            name,
+            BLOCKED,
+            "the port's database holds no generation row to age out",
+        )
+    if not ctx.enrollment_pairs:
+        return Proof(
+            name,
+            BLOCKED,
+            "the committed fixture names no enrollment to revoke",
+        )
+    original_states = ctx.source_database.enrollment_states(ctx.enrollment_pairs)
+    revoked = ctx.source_database.revoke_enrollments(ctx.enrollment_pairs)
+    if revoked == 0:
+        return Proof(
+            name,
+            BLOCKED,
+            "the source held no enrollment to revoke: the fixture is not "
+            "seeded",
+        )
+    ctx.revoked_states = original_states
+    still_held = ctx.port_database.active_enrollment_count(ctx.enrollment_pairs)
+    if still_held == 0:
+        return Proof(
+            name,
+            BLOCKED,
+            "the port's copy does not hold the revoked enrollment, so there "
+            "is no over-grant for the guard to stop",
+        )
+    if not wait_until_stale(
+        ctx.port_database, ctx.scope, ctx.bound_seconds, ctx.stale_timeout()
+    ):
+        return Proof(
+            name,
+            BLOCKED,
+            f"the generation did not age past the bound of "
+            f"{ctx.bound_seconds}s within the window the check allowed",
+        )
+    aged = ctx.port_database.generation(ctx.scope)
+    expected = classify_verdict(aged, ctx.bound_seconds)
+    if expected != VERDICT_STALE:
+        return Proof(
+            name,
+            BLOCKED,
+            f"the aged generation row reads as {expected!r}, not stale",
+        )
+    answer = ask(ctx.listing_url(), ctx.request_headers())
+    finding = rails_finding(answer, VERDICT_STALE)
+    verdict = verdict_of(finding)
+    detail = "; ".join(finding.reasons) if finding.reasons else describe(answer)
+    if verdict == PASS:
+        detail = (
+            f"{detail}; the source revoked {revoked} enrollment(s) and the "
+            f"port's copy still holds {still_held}"
+        )
+    return Proof(name, verdict, detail)
+
+
+def prove_failed_refresh_goes_to_rails(ctx: Context) -> Proof:
+    """A generation that says the refresh failed is decided for Rails.
+
+    The setup is a generation row whose state is not `ok`: the producer
+    told the port it could not mirror the source, and the port must not
+    answer from a copy nobody vouches for.
+    """
+    name = "failed-refresh-goes-to-rails"
+    if ctx.refresh_state != "ran":
+        return Proof(
+            name,
+            BLOCKED,
+            "the refresh never ran, so there is no generation to fail",
+        )
+    if not ctx.port_database.mark_generation_failed(ctx.scope):
+        return Proof(
+            name,
+            BLOCKED,
+            "the generation row could not be marked failed",
+        )
+    row = ctx.port_database.generation(ctx.scope)
+    expected = classify_verdict(row, ctx.bound_seconds)
+    if expected != VERDICT_REFRESH_FAILED:
+        return Proof(
+            name,
+            BLOCKED,
+            f"the failed generation row reads as {expected!r}, not "
+            "refresh_failed",
+        )
+    answer = ask(ctx.listing_url(), ctx.request_headers())
+    finding = rails_finding(answer, VERDICT_REFRESH_FAILED)
+    verdict = verdict_of(finding)
+    detail = "; ".join(finding.reasons) if finding.reasons else describe(answer)
+    return Proof(name, verdict, detail)
+
+
+def prove_rollback_with_rust_stopped(ctx: Context) -> Proof:
+    """The shipped rollback, driven as shipped, while star-http is down.
+
+    The front edge (infra/star-edge/nginx.conf) is the posture that
+    survives star-http being down: nginx answers with Rails unless the
+    pair is enabled, and the rollback empties the allowlist and reloads
+    the edge — nothing star-http owns. The check renders the shipped
+    configuration with its own addresses, enables the pilot pair, stops
+    star-http, and runs the shipped rollback script as shipped.
+
+    The freshness guard is not part of this proof and cannot be: nginx
+    cannot read a database. The two edges are alternatives, and this is
+    the one that answers when the binary cannot.
+    """
+    name = "rollback-with-rust-stopped-goes-to-rails"
+    prefix = Path(tempfile.mkdtemp(prefix="star-edge-freshness."))
+    edge = None
+    rust = None
+    upstream = None
+    try:
+        upstream_port = front.free_port()
+        upstream = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", upstream_port), front.MockRails
+        )
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+        with without_freshness_variables():
+            rust = front.RustRun(
+                ctx.binary, ctx.port_database.url, ctx.jwt_secret
+            ).start()
+
+        edge_port = front.free_port()
+        conf = render_front_edge(prefix, edge_port, upstream_port, int(rust.port))
+        allowlist = prefix / "enabled.map"
+        allowlist.write_text(f'"~^GET {ctx.listing_path}$" star_edge_rust;\n')
+        edge = front.Edge(ctx.nginx, prefix, conf, edge_port)
+
+        rust.stop()
+        if front.port_is_open(int(rust.port)):
+            return Proof(
+                name,
+                BLOCKED,
+                "star-http did not stop: the proof needs it to be down",
+            )
+
+        # With the pair enabled and star-http down, the edge fails with
+        # its own 502. That is the evidence the pair was really enabled:
+        # a silent answer from Rails here would mean the rollback had
+        # already happened.
+        dead = ask(f"{edge.url}{ctx.listing_path}")
+        if dead.status != 502 or dead.backend() != "rust":
+            return Proof(
+                name,
+                BLOCKED,
+                "the enabled pair did not fail with the edge's own 502 while "
+                f"star-http was down: {describe(dead)}",
+            )
+
+        edge.run_the_shipped_switch()
+
+        # A reload is asynchronous: wait until the pair's answer changes
+        # before judging the switch, so the assertion is about the switch
+        # and not about worker timing.
+        answer = ask(f"{edge.url}{ctx.listing_path}")
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            answer = ask(f"{edge.url}{ctx.listing_path}")
+            if answer.upstream_answered():
+                break
+            time.sleep(0.25)
+        reasons = answered_by_rails(answer)
+        if front.port_is_open(int(rust.port)):
+            reasons.append("star-http was still listening")
+        if reasons:
+            return Proof(name, FAIL, "; ".join(reasons))
+        return Proof(
+            name,
+            PASS,
+            f"{describe(answer)}; star-http stayed down on port {rust.port}",
+        )
+    except SystemExit as error:
+        # render_conf refuses to substitute a literal that has drifted,
+        # and a refusal is not a crash: the shipped configuration and the
+        # check have drifted apart, and the check cannot be trusted.
+        return Proof(
+            name,
+            BLOCKED,
+            "the shipped front edge configuration drifted from the check: "
+            f"{error}",
+        )
+    except Exception as error:  # noqa: BLE001 - the check reports, not crashes
+        return Proof(name, BLOCKED, f"the front edge could not be run: {error}")
+    finally:
+        if edge is not None:
+            edge.stop()
+        if rust is not None and rust.process.poll() is None:
+            rust.process.kill()
+            rust.process.wait(timeout=10)
+        if upstream is not None:
+            upstream.shutdown()
+        shutil.rmtree(prefix, ignore_errors=True)
+
+
+def prove_the_check_restores_what_it_mutated(ctx: Context) -> Proof:
+    """The check leaves the two databases the way it found them.
+
+    The check revokes an enrollment at the source and writes generation
+    rows in the port's database. Both are undone: the databases are
+    disposable, but a check that leaves state behind makes the next run
+    prove something else.
+    """
+    name = "the-check-restores-what-it-mutated"
+    problems = ctx.restore()
+    if problems:
+        return Proof(name, FAIL, "; ".join(problems))
+    return Proof(name, PASS, "the revoked enrollment was restored and the generation rows were removed")
+
+
+def render_front_edge(
+    prefix: Path, edge_port: int, upstream_port: int, rust_port: int
+) -> Path:
+    """The shipped nginx configuration, rendered for this run.
+
+    Every environment-specific directive in the shipped file carries a
+    value that appears exactly once, and `render_conf` refuses to
+    substitute anything else: a check that silently rendered something
+    other than what staging runs proves nothing.
+    """
+    conf = prefix / "nginx.conf"
+    conf.write_text(
+        front.render_conf(
+            front.SHIPPED_CONF.read_text(),
+            {
+                "listen 8081;": f"listen {edge_port};",
+                "server canvas.internal:3000;": f"server 127.0.0.1:{upstream_port};",
+                "server 127.0.0.1:8080;": f"server 127.0.0.1:{rust_port};",
+                "include /etc/star-edge/enabled.map;": f"include {prefix}/enabled.map;",
+                "pid /run/star-edge/nginx.pid;": f"pid {prefix}/nginx.pid;",
+                "error_log /var/log/star-edge/error.log;": f"error_log {prefix}/error.log;",
+                "access_log /var/log/star-edge/access.log;": f"access_log {prefix}/access.log;",
+                "client_body_temp_path /var/lib/star-edge/body;": (
+                    f"client_body_temp_path {prefix}/body;"
+                ),
+                "proxy_temp_path /var/lib/star-edge/proxy;": (
+                    f"proxy_temp_path {prefix}/proxy;"
+                ),
+                "fastcgi_temp_path /var/lib/star-edge/fastcgi;": (
+                    f"fastcgi_temp_path {prefix}/fastcgi;"
+                ),
+                "uwsgi_temp_path /var/lib/star-edge/uwsgi;": (
+                    f"uwsgi_temp_path {prefix}/uwsgi;"
+                ),
+                "scgi_temp_path /var/lib/star-edge/scgi;": (
+                    f"scgi_temp_path {prefix}/scgi;"
+                ),
+            },
+            front.SHIPPED_CONF,
+        )
+    )
+    return conf
+
+
+def wait_until_stale(
+    database: Database, scope: str, bound_seconds: int, timeout: float
+) -> bool:
+    """Wait until the generation row is older than the bound.
+
+    The age comes from the database's own clock, the same clock the
+    binary compares against the bound with, so the check waits for
+    exactly the staleness the port will see.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        row = database.generation(scope)
+        if row is not None and row["age_seconds"] > bound_seconds:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+# ---------------------------------------------------------------------------
+# The run
+# ---------------------------------------------------------------------------
+
+
+def render_report(proofs: list[Proof]) -> str:
+    """The report the check prints: one line per proof, then a summary."""
+    lines = [
+        f"freshness: {proof.verdict}  {proof.name} — {proof.detail}"
+        for proof in proofs
+    ]
+    passed = sum(1 for proof in proofs if proof.verdict == PASS)
+    failed = sum(1 for proof in proofs if proof.verdict == FAIL)
+    blocked = sum(1 for proof in proofs if proof.verdict == BLOCKED)
+    lines.append(f"freshness: {passed} passed, {failed} failed, {blocked} blocked")
+    return "\n".join(lines)
+
+
+def verdict_payload(proofs: list[Proof], code: int) -> dict:
+    """The verdict file the CI archives: the proofs and the exit code.
+
+    It carries the verdicts and the evidence strings and nothing else —
+    no DSN, no token, no response body.
+    """
+    return {
+        "check": "star_edge_freshness",
+        "exit_code": code,
+        "proofs": [
+            {"name": proof.name, "verdict": proof.verdict, "detail": proof.detail}
+            for proof in proofs
+        ],
+        "summary": {
+            "passed": sum(1 for proof in proofs if proof.verdict == PASS),
+            "failed": sum(1 for proof in proofs if proof.verdict == FAIL),
+            "blocked": sum(1 for proof in proofs if proof.verdict == BLOCKED),
+        },
+    }
+
+
+def database_state(database: Database, pairs: list[tuple[int, int]]) -> dict:
+    """The relevant state of one database: its generations and enrollments.
+
+    The state is what the CI archives next to the verdict, so a reader
+    can see what the two databases held. It carries the database's name
+    and its rows, never its URL.
+    """
+    generations: list[dict] = []
+    with database.connection.cursor() as cur:
+        cur.execute(
+            "SELECT scope, generation, state, applied_at, "
+            "EXTRACT(EPOCH FROM (now() - applied_at)) AS age_seconds "
+            "FROM sync_generations ORDER BY scope"
+        )
+        for row in cur.fetchall():
+            generations.append(
+                {
+                    "scope": row[0],
+                    "generation": row[1],
+                    "state": row[2],
+                    "applied_at": str(row[3]),
+                    "age_seconds": round(float(row[4]), 3),
+                }
+            )
+        cur.execute(
+            "SELECT user_id, course_id, workflow_state FROM enrollments "
+            "ORDER BY user_id, course_id, id"
+        )
+        enrollments = [
+            {"user_id": row[0], "course_id": row[1], "workflow_state": row[2]}
+            for row in cur.fetchall()
+            if not pairs or (row[0], row[1]) in pairs
+        ]
+    return {
+        "database": database_name(database.url),
+        "generations": generations,
+        "enrollments": enrollments,
+    }
+
+
+def write_state_file(path: str, ctx: Context) -> None:
+    """Write the two databases' relevant state as JSON.
+
+    The file is written after the check has restored what it mutated, so
+    it shows what the databases were left holding.
+    """
+    payload = {
+        "check": "star_edge_freshness",
+        "port": database_state(ctx.port_database, ctx.enrollment_pairs),
+        "source": database_state(ctx.source_database, ctx.enrollment_pairs),
+    }
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """The command line: the binary, the two databases and the rule."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--binary", required=True)
+    parser.add_argument(
+        "--port-database-url",
+        required=True,
+        help="the port's own database: the copy the read model reads",
+    )
+    parser.add_argument(
+        "--source-database-url",
+        required=True,
+        help="the source the refresh mirrors: the copy of the Rails data",
+    )
+    parser.add_argument(
+        "--jwt-secret",
+        default=None,
+        help="the secret the port keys the access-token hash with "
+        "(default: the STAR_JWT_SECRET environment variable)",
+    )
+    parser.add_argument("--scope", default=DEFAULT_SCOPE)
+    parser.add_argument(
+        "--max-age-seconds", type=int, default=DEFAULT_MAX_AGE_SECONDS
+    )
+    parser.add_argument("--source-id", default="edge-freshness-check")
+    parser.add_argument(
+        "--nginx",
+        default="/usr/sbin/nginx",
+        help="the nginx binary the front edge runs under",
+    )
+    parser.add_argument(
+        "--verdict-file",
+        default=None,
+        help="where the verdict is written as JSON, for the CI artifact",
+    )
+    parser.add_argument(
+        "--state-file",
+        default=None,
+        help="where the two databases' relevant state is written as JSON",
+    )
+    return parser.parse_args(argv)
+
+
+def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
+    """Run every proof and report what each of them found."""
+    proofs: list[Proof] = []
+
+    refusal = disposable_refusal(args.port_database_url) or disposable_refusal(
+        args.source_database_url
+    )
+    if refusal:
+        return (
+            [
+                Proof(
+                    "the-check-may-run",
+                    BLOCKED,
+                    refusal,
+                )
+            ],
+            EXIT_BLOCKED,
+        )
+    if same_database(args.port_database_url, args.source_database_url):
+        return (
+            [
+                Proof(
+                    "the-check-may-run",
+                    BLOCKED,
+                    "the port's database and the source must be two different "
+                    "databases: a copy of itself is never stale",
+                )
+            ],
+            EXIT_BLOCKED,
+        )
+    if psycopg is None:
+        return (
+            [
+                Proof(
+                    "the-check-may-run",
+                    BLOCKED,
+                    "psycopg is not installed; the check needs it to read the "
+                    "generation row and revoke the enrollment",
+                )
+            ],
+            EXIT_BLOCKED,
+        )
+
+    jwt_secret = args.jwt_secret or os.environ.get("STAR_JWT_SECRET", "")
+    token = os.environ.get("STAR_REPLAY_TOKEN", "").strip()
+
+    port_database = None
+    source_database = None
+    upstream = None
+    pilot = None
+    ctx = None
+    try:
+        port_database = Database(args.port_database_url, "port")
+        source_database = Database(args.source_database_url, "source")
+        upstream_port = front.free_port()
+        upstream = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", upstream_port), front.MockRails
+        )
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+        pilot = PilotRun(
+            args.binary,
+            args.port_database_url,
+            jwt_secret,
+            f"http://127.0.0.1:{upstream_port}",
+            args.scope,
+            args.max_age_seconds,
+        ).start()
+
+        ctx = Context(
+            binary=args.binary,
+            port_database=port_database,
+            source_database=source_database,
+            port_url=pilot.url,
+            token=token,
+            scope=args.scope,
+            bound_seconds=args.max_age_seconds,
+            jwt_secret=jwt_secret,
+            source_id=args.source_id,
+            nginx=args.nginx,
+            enrollment_pairs=seeded_enrollments(),
+        )
+
+        proofs.append(prove_missing_generation_goes_to_rails(ctx))
+        proofs.append(prove_fresh_generation_goes_to_rust(ctx))
+        proofs.append(prove_stale_read_model_goes_to_rails(ctx))
+        proofs.append(prove_failed_refresh_goes_to_rails(ctx))
+        proofs.append(prove_rollback_with_rust_stopped(ctx))
+        proofs.append(prove_the_check_restores_what_it_mutated(ctx))
+    except Exception as error:  # noqa: BLE001 - the check reports, not crashes
+        proofs.append(
+            Proof(
+                "the-check-may-run",
+                BLOCKED,
+                f"the check could not run: {error}",
+            )
+        )
+    finally:
+        # The restore runs here too: a check that died half way through
+        # must not leave a revoked enrollment behind for the next run.
+        if ctx is not None:
+            with contextlib.suppress(Exception):
+                ctx.restore()
+            if args.state_file:
+                with contextlib.suppress(Exception):
+                    write_state_file(args.state_file, ctx)
+        if pilot is not None:
+            with contextlib.suppress(Exception):
+                pilot.stop()
+        if upstream is not None:
+            upstream.shutdown()
+        if port_database is not None:
+            port_database.close()
+        if source_database is not None:
+            source_database.close()
+
+    return proofs, exit_code(proofs)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the check, print the verdicts and exit with the run's code."""
+    args = parse_args(argv)
+    proofs, code = run(args)
+    secrets = tuple(
+        value
+        for value in (
+            os.environ.get("STAR_REPLAY_TOKEN", ""),
+            args.jwt_secret or os.environ.get("STAR_JWT_SECRET", ""),
+        )
+        if value
+    )
+    report = redact(render_report(proofs), secrets)
+    print(report)
+    for proof in proofs:
+        if proof.verdict != PASS:
+            print(
+                f"freshness: {proof.verdict.lower()} — {proof.name}: "
+                f"{redact(proof.detail, secrets)}",
+                file=sys.stderr,
+            )
+    if args.verdict_file:
+        payload = verdict_payload(proofs, code)
+        path = Path(args.verdict_file)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

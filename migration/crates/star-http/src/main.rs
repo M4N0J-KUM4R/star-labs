@@ -10,6 +10,8 @@ use tower_http::trace::TraceLayer;
 use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
+mod refresh;
+
 // ---------------------------------------------------------------------------
 // Health endpoint
 // ---------------------------------------------------------------------------
@@ -52,6 +54,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .init();
 
     // -------------------------------------------------------------------------
+    // The one-shot mode: `star-http refresh ...`
+    // -------------------------------------------------------------------------
+    // The refresh is a MODE of this binary, not a second binary: the release
+    // upload stages `star-http` and `star-worker` from one SHA, and a third
+    // artifact is a bigger change than the pilot needs. The form is the
+    // subcommand `star-http refresh --source-database-url <url> ...`; there
+    // is no `--refresh` flag, and the server mode refuses an argument it
+    // does not recognise, so the two can never be confused. The refresh
+    // short-circuits here, before the server binds a port.
+    let arguments: Vec<String> = env::args().collect();
+    match arguments.get(1).map(String::as_str) {
+        Some("refresh") => {
+            let refresh_arguments = refresh::RefreshArgs::parse(&arguments[2..])?;
+            let database_url = env::var("DATABASE_URL")
+                .map_err(|_| "DATABASE_URL must be set (PostgreSQL connection string)")?;
+            if database_url.trim().is_empty() {
+                return Err("DATABASE_URL is set but empty".into());
+            }
+            let pool = PgPoolOptions::new()
+                .max_connections(5)
+                .acquire_timeout(std::time::Duration::from_secs(10))
+                .connect(&database_url)
+                .await?;
+            // The ledger the refresh writes lives in the port's own schema,
+            // so the port is migrated first.
+            star_db::run_migrations(&pool).await?;
+            let outcome = refresh::run(&refresh_arguments, &pool).await?;
+            println!("{}", outcome.summary());
+            return Ok(());
+        }
+        Some(other) => {
+            return Err(format!(
+                "unknown argument `{other}`; the only subcommand is `refresh` \
+                 (star-http refresh --source-database-url <url> [--scope <name>] \
+                 [--source-id <id>])"
+            )
+            .into());
+        }
+        None => {}
+    }
+
+    // -------------------------------------------------------------------------
     // Required configuration - fail fast at startup, never echo secret values
     // -------------------------------------------------------------------------
     let database_url = env::var("DATABASE_URL")
@@ -65,6 +109,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if jwt_secret.trim().is_empty() {
         return Err("STAR_JWT_SECRET is set but empty".into());
     }
+
+    // -------------------------------------------------------------------------
+    // The freshness configuration - fail closed, never fall back silently
+    // -------------------------------------------------------------------------
+    // A bound that cannot be read is a startup error: a pilot must not start
+    // on a freshness rule it cannot state, and a bound that quietly became
+    // the default would be a bound nobody chose.
+    let freshness_scope = freshness_scope_from_env();
+    let freshness_max_age_seconds = freshness_max_age_from_env().map_err(
+        |message| -> Box<dyn std::error::Error + Send + Sync> {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, message).into()
+        },
+    )?;
 
     // The port: STAR_PORT is the deployment's own setting, PORT is the
     // conventional 12-factor name and is what the parity replay harness sets
@@ -128,6 +185,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(policy) => policy,
         Err(error) => return Err(Box::new(error) as Box<dyn std::error::Error + Send + Sync>),
     };
+    // The freshness probe: the port's OWN generation row, read with the pool
+    // the binary already has. The pilot posture cannot answer from the
+    // port's copy of the covered rows unless that copy is fresh — the copy
+    // is a separate database with no replication, so a copy that has fallen
+    // behind over-grants. The other postures never answer from the port's
+    // copy at all, so they get the probe that always says "fresh" and
+    // behave exactly as they did before the rule existed.
+    let freshness_probe: std::sync::Arc<dyn star_proxy::edge::FreshnessProbe> =
+        if edge_policy.mode() == star_proxy::edge::EdgeMode::RailsDefault {
+            info!(
+                scope = %freshness_scope,
+                max_age_seconds = freshness_max_age_seconds,
+                "the pilot edge gates the port's copy on its freshness"
+            );
+            std::sync::Arc::new(GenerationProbe {
+                pool: state.db.clone(),
+                scope: freshness_scope.clone(),
+                max_age_seconds: freshness_max_age_seconds,
+            })
+        } else {
+            std::sync::Arc::new(star_proxy::edge::AlwaysFresh)
+        };
+    let edge_policy = edge_policy.with_probe(freshness_probe);
     // In a pilot mode the inner front door must not delegate too: a
     // request the edge hands to Rust is answered by Rust — a 404 included
     // — or a mis-enabled pair would be answered by Canvas without anyone
@@ -254,6 +334,118 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 
 // ---------------------------------------------------------------------------
+// The freshness probe
+// ---------------------------------------------------------------------------
+
+/// How old the port's copy of the covered rows may be, in seconds, when
+/// `STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS` says nothing.
+const DEFAULT_FRESHNESS_MAX_AGE_SECONDS: i64 = 30;
+
+/// The freshness scope, from `STAR_EDGE_FRESHNESS_SCOPE`.
+///
+/// Unset or empty is `default`: one scope per deployment until a pilot
+/// needs more.
+fn freshness_scope_from_env() -> String {
+    freshness_scope_from_value(
+        env::var(star_proxy::edge::FRESHNESS_SCOPE_ENV)
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// The scope a raw value names.
+fn freshness_scope_from_value(value: Option<&str>) -> String {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("default")
+        .to_string()
+}
+
+/// The freshness bound, from `STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS`.
+///
+/// Unset or empty is the default. A value that is not a whole number of
+/// seconds, or a negative one, is a startup error: the bound decides how
+/// long a revoked permission may still be honoured by the port, so a bound
+/// nobody chose is worse than a refusal to start.
+fn freshness_max_age_from_env() -> Result<i64, String> {
+    match env::var(star_proxy::edge::FRESHNESS_MAX_AGE_ENV) {
+        Ok(value) => freshness_max_age_from_value(Some(&value)),
+        Err(env::VarError::NotPresent) => Ok(DEFAULT_FRESHNESS_MAX_AGE_SECONDS),
+        Err(env::VarError::NotUnicode(_)) => Err(format!(
+            "{} is not valid UTF-8",
+            star_proxy::edge::FRESHNESS_MAX_AGE_ENV
+        )),
+    }
+}
+
+/// The bound a raw value names.
+fn freshness_max_age_from_value(value: Option<&str>) -> Result<i64, String> {
+    let Some(trimmed) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(DEFAULT_FRESHNESS_MAX_AGE_SECONDS);
+    };
+    match trimmed.parse::<i64>() {
+        Ok(seconds) if seconds >= 0 => Ok(seconds),
+        _ => Err(format!(
+            "{} must be a whole number of seconds that is not negative, got `{trimmed}`",
+            star_proxy::edge::FRESHNESS_MAX_AGE_ENV
+        )),
+    }
+}
+
+/// The probe that reads the port's own generation row.
+///
+/// The row is the only thing the refresh writes when it commits its rows,
+/// so the verdict is the port's own statement about the age of its copy.
+/// The age is measured by the DATABASE's clock — the row is read with
+/// `now() - applied_at` — so the verdict does not depend on the clocks of
+/// two machines agreeing.
+struct GenerationProbe {
+    /// The pool the port already has.
+    pool: sqlx::PgPool,
+    /// The scope the refresh writes.
+    scope: String,
+    /// How old the copy may be, in seconds.
+    max_age_seconds: i64,
+}
+
+impl star_proxy::edge::FreshnessProbe for GenerationProbe {
+    fn verdict(&self) -> star_proxy::edge::BoxFuture<'_, star_proxy::edge::FreshnessVerdict> {
+        Box::pin(async move {
+            let observation = observe_generation(&self.pool, &self.scope).await;
+            star_proxy::edge::FreshnessVerdict::from_observation(&observation, self.max_age_seconds)
+        })
+    }
+}
+
+/// What the probe could learn about the generation row.
+async fn observe_generation(
+    pool: &sqlx::PgPool,
+    scope: &str,
+) -> star_proxy::edge::GenerationObservation {
+    let row = sqlx::query_as::<_, (String, f64)>(
+        "SELECT state, EXTRACT(EPOCH FROM (now() - applied_at))::float8 \
+         FROM sync_generations WHERE scope = $1",
+    )
+    .bind(scope)
+    .fetch_optional(pool)
+    .await;
+
+    match row {
+        Ok(Some((state, age_seconds))) => {
+            star_proxy::edge::GenerationObservation::Present { state, age_seconds }
+        }
+        Ok(None) => star_proxy::edge::GenerationObservation::Absent,
+        Err(error) => {
+            // A row that cannot be read is a row that cannot be trusted:
+            // the request goes to Rails.
+            tracing::warn!(error = %error, scope = %scope, "the freshness row could not be read");
+            star_proxy::edge::GenerationObservation::Unreadable
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Assemble all domain routers under /api/v1
 // ---------------------------------------------------------------------------
 
@@ -311,4 +503,74 @@ fn build_api_router(origin: Option<std::sync::Arc<star_proxy::CanvasOrigin>>) ->
     // here — star-content/src/lib.rs already merges their routers (lines
     // 56-58). Merging them here as well panics axum at startup with
     // "Overlapping method route" (e.g. GET /pages/{id} registered twice).
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bound_defaults_to_thirty_seconds() {
+        assert_eq!(
+            freshness_max_age_from_value(None).unwrap(),
+            DEFAULT_FRESHNESS_MAX_AGE_SECONDS
+        );
+        assert_eq!(DEFAULT_FRESHNESS_MAX_AGE_SECONDS, 30);
+    }
+
+    #[test]
+    fn an_empty_bound_is_the_default() {
+        assert_eq!(
+            freshness_max_age_from_value(Some("")).unwrap(),
+            DEFAULT_FRESHNESS_MAX_AGE_SECONDS
+        );
+        assert_eq!(
+            freshness_max_age_from_value(Some("   ")).unwrap(),
+            DEFAULT_FRESHNESS_MAX_AGE_SECONDS
+        );
+    }
+
+    #[test]
+    fn a_bound_is_read_in_seconds() {
+        assert_eq!(freshness_max_age_from_value(Some("90")).unwrap(), 90);
+        assert_eq!(freshness_max_age_from_value(Some(" 5 ")).unwrap(), 5);
+        assert_eq!(freshness_max_age_from_value(Some("0")).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_bound_that_is_not_a_number_is_a_startup_error() {
+        for broken in ["soon", "30.5", "30s", "1e3"] {
+            let error = freshness_max_age_from_value(Some(broken)).unwrap_err();
+            assert!(
+                error.contains(star_proxy::edge::FRESHNESS_MAX_AGE_ENV),
+                "the error must name the variable, got: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_negative_bound_is_a_startup_error() {
+        let error = freshness_max_age_from_value(Some("-1")).unwrap_err();
+        assert!(
+            error.contains(star_proxy::edge::FRESHNESS_MAX_AGE_ENV),
+            "the error must name the variable, got: {error}"
+        );
+    }
+
+    #[test]
+    fn the_scope_defaults_to_default() {
+        assert_eq!(freshness_scope_from_value(None), "default");
+        assert_eq!(freshness_scope_from_value(Some("")), "default");
+        assert_eq!(freshness_scope_from_value(Some("   ")), "default");
+    }
+
+    #[test]
+    fn the_scope_is_read_from_the_environment() {
+        assert_eq!(freshness_scope_from_value(Some("pilot-a")), "pilot-a");
+        assert_eq!(freshness_scope_from_value(Some(" pilot-a ")), "pilot-a");
+    }
 }
