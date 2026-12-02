@@ -41,11 +41,13 @@ fail() {
   # container exits with this script. A failure that says only "the
   # evidence could not be written" is a failure that says nothing, so the
   # output is printed with it.
-  if [ -f "$ORACLE_DIR/evidence.log" ]; then
-    log "----- probe output -----"
-    tail -n 25 "$ORACLE_DIR/evidence.log" 2>&1 | sed 's/^/[oracle] /'
-    log "----- end of probe output -----"
-  fi
+  for log_file in evidence.log body-verdict.log; do
+    if [ -f "$ORACLE_DIR/$log_file" ]; then
+      log "----- $log_file -----"
+      tail -n 25 "$ORACLE_DIR/$log_file" 2>&1 | sed 's/^/[oracle] /'
+      log "----- end of $log_file -----"
+    fi
+  done
   exit 1
 }
 
@@ -76,6 +78,7 @@ ruby /oracle/compare_recorded_body.rb --case "$CASE_FILE" \
   --body "$ORACLE_DIR/actor_courses.json" \
   --out "$ORACLE_DIR/body-verdict.json" > "$ORACLE_DIR/body-verdict.log" 2>&1
 body_verdict_status=$?
+printf '%s\n' "$body_verdict_status" > "$ORACLE_DIR/body-verdict.status"
 
 # The evidence: status codes, counts, booleans and the fixture ids.
 ruby -rjson -e '
@@ -83,7 +86,11 @@ ruby -rjson -e '
   dir = ARGV[0]
   statuses = File.read(File.join(dir, "statuses.txt")).split.map(&:to_i)
   fixture = JSON.parse(File.read(File.join(dir, "fixture.json")))
-  verdict = JSON.parse(File.read(File.join(dir, "body-verdict.json")))
+  verdict_path = File.join(dir, "body-verdict.json")
+  # The comparison writes its verdict only when it ran to the end. A
+  # missing verdict is a finding, not a reason to lose the evidence that
+  # IS there -- the statuses and the counts still have to be reported.
+  verdict = File.exist?(verdict_path) ? JSON.parse(File.read(verdict_path)) : nil
 
   def courses_of(path)
     return nil unless File.exist?(path)
@@ -109,10 +116,11 @@ ruby -rjson -e '
     "denied_course_count" => denied_courses.is_a?(Array) ? denied_courses.length : nil,
     "actor_saw_seeded_course" => saw_course,
     "denied_saw_seeded_course" => denied_saw_course,
-    "actor_body_matches_recorded" => verdict["matches"],
-    "actor_body_difference_count" => verdict["difference_count"],
-    "actor_body_differences" => verdict["differences"],
-    "recorded_status" => verdict["recorded_status"],
+    "actor_body_matches_recorded" => verdict && verdict["matches"],
+    "actor_body_difference_count" => verdict && verdict["difference_count"],
+    "actor_body_differences" => verdict && verdict["differences"],
+    "recorded_status" => verdict && verdict["recorded_status"],
+    "body_verdict_present" => !verdict.nil?,
     "fixture" => fixture,
   }
   File.write(File.join(dir, "evidence.json"), JSON.pretty_generate(evidence) + "\n")
