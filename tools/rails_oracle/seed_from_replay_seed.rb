@@ -253,6 +253,21 @@ end
 # 401, whatever the token says. The fixture's users carry the email the
 # recording's pseudonym had, so the pseudonym is created with that
 # unique_id.
+# Whether the fixture's value is an address Canvas will accept as an
+# email channel.
+#
+# Canvas validates an email channel's path with `EmailAddressValidator`
+# (`app/models/communication_channel.rb:190-200`). The fixture's users
+# carry the value their pseudonym had, and for some rows that value is
+# the pseudonym's unique_id rather than an address -- the recorded
+# corpus has users whose login is a hash, not an address. An email
+# channel with such a path is refused by Canvas, so the channel is only
+# created when the value is an address; the pseudonym carries the value
+# either way, and the pseudonym is what authenticates.
+def email_address?(value)
+  !!(value.to_s =~ /\A[^@\s]+@[^@\s]+\z/)
+end
+
 def ensure_user(id:, name:, sortable_name:, email:)
   user = User.find_by(id: id)
   if user.nil?
@@ -267,10 +282,12 @@ def ensure_user(id:, name:, sortable_name:, email:)
     user.save!
   end
 
-  channel = user.communication_channels.where(path: email).first_or_initialize
-  channel.path_type = "email"
-  channel.workflow_state = "active"
-  channel.save!
+  if email_address?(email)
+    channel = user.communication_channels.where(path: email).first_or_initialize
+    channel.path_type = "email"
+    channel.workflow_state = "active"
+    channel.save!
+  end
 
   user
 end
