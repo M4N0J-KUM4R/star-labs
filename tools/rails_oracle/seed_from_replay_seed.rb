@@ -548,6 +548,16 @@ end
 # hold a pinned id are removed first, the way the built-in roles are
 # rewritten above. A deviation is recorded when a row is removed.
 def free_the_pinned_ids(key_ids, token_ids)
+  # The inventory first: a disposable oracle's own developer keys are
+  # disposable, and the recorded headers pin the key and token ids. The
+  # inventory goes to the log so a failure says what was actually there.
+  puts "[seed] developer keys before: " +
+       DeveloperKey.order(:id).map { |k| "#{k.id}(user #{k.user_id}, #{k.workflow_state})" }.join(", ")
+  puts "[seed] access tokens before: " +
+       AccessToken.order(:id).map { |t| "#{t.id}(key #{t.developer_key_id}, #{t.workflow_state})" }.join(", ")
+  puts "[seed] users before: " +
+       User.order(:id).map { |u| "#{u.id}(#{u.name})" }.join(", ")
+
   key_ids.each do |key_id|
     key = DeveloperKey.find_by(id: key_id)
     next if key.nil?
@@ -571,6 +581,11 @@ def free_the_pinned_ids(key_ids, token_ids)
     note_deviation("access token #{token_id}",
                    "a token already held the id the recording pins; it was removed")
   end
+
+  puts "[seed] developer keys after: " +
+       DeveloperKey.order(:id).map { |k| "#{k.id}(user #{k.user_id}, #{k.workflow_state})" }.join(", ")
+  puts "[seed] access tokens after: " +
+       AccessToken.order(:id).map { |t| "#{t.id}(key #{t.developer_key_id}, #{t.workflow_state})" }.join(", ")
 end
 
 free_the_pinned_ids(
