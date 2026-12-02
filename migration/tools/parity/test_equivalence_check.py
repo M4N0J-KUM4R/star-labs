@@ -84,6 +84,27 @@ def live(body=None, status=200, headers=None) -> tuple[int, list, str]:
     return status, hdrs, body_text
 
 
+class AbsoluteUrlTests(unittest.TestCase):
+    """A server reports its own address; that address is not a behaviour."""
+
+    def test_two_absolute_urls_with_the_same_path_match(self):
+        self.assertTrue(eq.wildcard_match(
+            "http://127.0.0.1:[..]/feeds/calendars/course_X.ics",
+            "http://172.19.0.4:8080/feeds/calendars/course_X.ics",
+        ))
+
+    def test_two_absolute_urls_with_different_paths_do_not_match(self):
+        self.assertFalse(eq.wildcard_match(
+            "http://127.0.0.1:[..]/feeds/calendars/course_X.ics",
+            "http://172.19.0.4:8080/feeds/calendars/course_Y.ics",
+        ))
+
+    def test_a_plain_value_is_not_treated_as_an_absolute_url(self):
+        self.assertFalse(eq.wildcard_match(
+            "http://127.0.0.1:[..]/a", "http://127.0.0.1:[..]/b"))
+        self.assertTrue(eq.wildcard_match("Parity Course", "Parity Course"))
+
+
 class StrictReleaseTests(unittest.TestCase):
     def test_strict_release_requires_rails_evidence(self):
         with mock.patch.dict(os.environ, {"RAILS_BASE_URL": "", "RAILS_TOKEN": ""}):

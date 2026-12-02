@@ -242,12 +242,40 @@ def strict_request_case(case: dict, url: str, token: str, timeout: float = 10.0)
                 error.read().decode("utf-8", "replace"))
 
 
+def absolute_url_path(value: str) -> str | None:
+    """The path and query of an absolute URL, or None when it is not one.
+
+    A server reports its OWN address in the absolute URLs it returns. The
+    candidate and the Rails instance it is compared against are on
+    different hosts -- a container and a runner, or a staging host and
+    whatever is next to it -- and they report different addresses for the
+    same resource. That is not a behavioural difference.
+
+    The corpus wildcards the PORT in the one absolute URL it carries
+    (`http://127.0.0.1:[..]/feeds/calendars/...`), for exactly this
+    reason: the recording's own port was not a fact about Canvas.
+    """
+    for scheme in ("http://", "https://"):
+        if value.startswith(scheme):
+            without_scheme = value[len(scheme):]
+            slash = without_scheme.find("/")
+            return without_scheme[slash:] if slash >= 0 else ""
+    return None
+
+
 def wildcard_match(recorded: str, actual: str) -> bool:
     """True when `actual` equals `recorded`, honouring `[..]` wildcards.
 
     `[..]` matches any run of characters, including none. A recording with
     no wildcard must match exactly.
+
+    Two absolute URLs are compared by their path and query, so that the
+    address a server reports about itself is not compared.
     """
+    recorded_path = absolute_url_path(recorded)
+    actual_path = absolute_url_path(actual)
+    if recorded_path is not None and actual_path is not None:
+        return wildcard_match(recorded_path, actual_path)
     if WILDCARD not in recorded:
         return recorded == actual
     parts = recorded.split(WILDCARD)
