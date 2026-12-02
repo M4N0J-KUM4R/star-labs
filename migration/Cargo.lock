@@ -2965,6 +2965,7 @@ dependencies = [
  "star-auth",
  "star-common",
  "star-db",
+ "star-jobs",
  "star-modules",
  "star-pages",
  "tokio",
@@ -3607,10 +3608,18 @@ dependencies = [
 name = "star-worker"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "axum-test",
  "chrono",
  "serde_json",
  "sqlx",
+ "star-auth",
+ "star-common",
+ "star-content",
  "star-db",
+ "star-files",
+ "star-jobs",
+ "star-storage",
  "tokio",
  "tracing",
  "tracing-subscriber",

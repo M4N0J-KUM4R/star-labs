@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 star-common = { path = "../star-common" }
 star-auth = { path = "../star-auth" }
+star-jobs = { path = "../star-jobs" }
 star-pages = { path = "../star-pages" }
 star-announcements = { path = "../star-announcements" }
 star-modules = { path = "../star-modules" }

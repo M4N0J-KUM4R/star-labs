@@ -1,0 +1,115 @@
+name: worker-effects
+
+# The worker must do real work: a request queues a job, the worker runs it and
+# the run leaves an effect behind (the archive), not only a queue row.
+#
+# This workflow is the gate for that claim. It runs the export slice's suite
+# against a real PostgreSQL and a real byte store, and it runs the worker
+# binary that the release ships, so the worker that runs the jobs is the
+# worker that is released.
+#
+# The suites here are the ones that prove the operational properties:
+# - a request queues a job, the worker produces an archive, an authorized
+#   download opens it and it contains the course's content, and an unrelated
+#   tenant cannot see it;
+# - two competing workers produce one archive;
+# - a job claimed by a killed worker is recovered after the lease;
+# - a failing job stops at its limit and is kept for inspection, and a job
+#   whose export is gone is destroyed (Canvas' `on_max_failures`);
+# - an interrupted export is retried without a second artifact;
+# - a repeated request does not duplicate the archive.
+
+on:
+  pull_request:
+    paths:
+      - "migration/crates/star-worker/**"
+      - "migration/crates/star-jobs/**"
+      - "migration/crates/star-storage/**"
+      - "migration/crates/star-files/**"
+      - "migration/crates/star-content/**"
+      - ".github/workflows/worker-effects.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "migration/crates/star-worker/**"
+      - "migration/crates/star-jobs/**"
+      - "migration/crates/star-storage/**"
+      - "migration/crates/star-files/**"
+      - "migration/crates/star-content/**"
+      - ".github/workflows/worker-effects.yml"
+
+concurrency:
+  group: worker-effects-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # The effect: the queue -> run -> archive -> download path, against a real
+  # PostgreSQL and a real byte store.
+  # ---------------------------------------------------------------------------
+  export-effects:
+    name: Course export effects
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: star
+          POSTGRES_PASSWORD: star-test-only
+          POSTGRES_DB: star_lms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U star -d star_lms_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://star:star-test-only@localhost:5432/star_lms_test
+      STAR_JWT_SECRET: github-actions-test-secret
+      # The byte store the export writes its archive into. The suites clean
+      # up after themselves, so a scratch directory is enough.
+      STAR_STORAGE_BACKEND: local
+      STAR_STORAGE_DIR: ${{ runner.temp }}/star-worker-effects
+    defaults:
+      run:
+        working-directory: migration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: migration -> target
+          shared-key: worker-effects
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --locked -p star-worker -p star-jobs -p star-storage -p star-files -p star-content --all-targets -- -D warnings
+
+      - name: The export effect suite
+        # The suite proves the operational properties; it skips itself when
+        # DATABASE_URL is unset, which is why the step greps the output.
+        run: |
+          cargo test --locked -p star-worker --test course_export_integration -- --test-threads=1 --nocapture 2>&1 | tee /tmp/export-effects.log
+          grep -q "a_request_queues_a_job_and_the_worker_produces_a_downloadable_archive" /tmp/export-effects.log
+          grep -q "test result: ok" /tmp/export-effects.log
+
+      - name: The queue suite
+        run: cargo test --locked -p star-jobs -- --test-threads=1
+
+      - name: Build the worker and the server from one source
+        # The release ships both binaries from one commit
+        # (`.github/workflows/production-build.yml`); this is the same build.
+        run: cargo build --locked --bin star-worker --bin star-http
+
+      - name: The worker binary runs against the queue
+        # The worker process claims the due rows and stops on SIGTERM.
+        run: |
+          timeout --signal=TERM 8 ./target/debug/star-worker 2>&1 | tee /tmp/worker.log || true
+          grep -q "worker started" /tmp/worker.log

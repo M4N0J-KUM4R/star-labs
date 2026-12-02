@@ -10,41 +10,29 @@
 //! the work as **not implemented** — a job that silently succeeds is a lie
 //! the Jobs API then shows as a completed export.
 //!
-//! # The next producer seam: the course content export
+//! # The course content export
 //!
-//! `ContentExport#export_content` is the first handler a course export
-//! needs, and it is still unimplemented on purpose. The three pieces it
-//! depends on are separated on purpose as well, so the next slice can be
-//! one small, reviewable step:
+//! The course content export runs for real now. The three pieces the seam
+//! needed are in place:
 //!
 //! 1. **Producer (star-content).** `POST /courses/{courseId}/content_exports`
 //!    writes a `content_exports` row with `workflow_state = 'created'`
-//!    (`crates/star-content/src/content_exports.rs:525`) and enqueues
-//!    nothing. Canvas runs the export through delayed job
+//!    (`crates/star-content/src/content_exports.rs`) and enqueues the export
+//!    job through `star_jobs::enqueue_content_export` — the one canonical
+//!    enqueue entry point. Canvas runs the export through delayed job
 //!    (`canvas-src/app/models/content_export.rb:172`:
 //!    `handle_asynchronously :export, priority: Delayed::LOW_PRIORITY,
-//!    max_attempts: 1, on_permanent_failure: :fail_with_error!`), so the
-//!    port has to enqueue a `delayed_jobs` row whose tag names the export.
-//!    Note that Canvas' tag is `ContentExport#export` (the method
-//!    `:export`), while the registry below lists `ContentExport#export_content`;
-//!    the producer and the handler have to agree on one string.
-//! 2. **Archive writer.** Canvas' `export_zip` calls
-//!    `Exporters::ZipExporter.create_zip_export` and its `export_course`
-//!    calls `CC::CCExporter`
-//!    (`canvas-src/app/models/content_export.rb:258` and `:212`). The port
-//!    has neither, and the workspace has no zip writer at all, so the bytes
-//!    of a real Canvas archive cannot be produced yet.
-//! 3. **Artifact target.** Canvas stores the archive as an attachment
-//!    (`self.attachment = attachment`, `:263`). The port's byte store
-//!    already exists — `star_storage::ObjectStore` with the local adapter
-//!    and the `files.storage_key` column (`crates/star-db/migrations/
-//!    0268_file_storage_bytes.sql`) — but `content_exports` has no
-//!    `attachment_id` column, so linking the archive back to the export
-//!    needs either that column or a `files` row in the course context.
-//!
-//! Until the archive writer and the artifact link exist, the honest
-//! behaviour is the one below: the job fails permanently with a message
-//! that names what is missing.
+//!    max_attempts: 1, on_permanent_failure: :fail_with_error!`), so the tag
+//!    is `ContentExport#export` (the method `:export`) and the handler payload
+//!    names the export row.
+//! 2. **Archive writer.** `crate::course_export` builds the archive — a ZIP
+//!    holding the course's content and the cartridge manifest
+//!    `imsmanifest.xml` (`canvas-src/lib/cc/cc_helper.rb:90`) — and stores it
+//!    through `star-storage`.
+//! 3. **Artifact target.** The archive is a file in the course's context, so
+//!    the download goes through the authorized path of every other course
+//!    file (`star-files`: `GET /api/v1/files/{id}/download`) and the export
+//!    row records the artifact in its `settings`.
 
 use serde_json::Value;
 use sqlx::PgPool;
@@ -56,13 +44,20 @@ pub enum JobError {
     Retryable(String),
     /// The work can never succeed as it was requested.
     Permanent(String),
+    /// The record the work was on is gone, so the work can never succeed and
+    /// the job row is destroyed instead of being kept for inspection.
+    ///
+    /// Canvas destroys such a row: `Delayed::Worker.on_max_failures` returns
+    /// true when the failure is a `Delayed::Backend::RecordNotFound`
+    /// (`canvas-src/config/initializers/delayed_job.rb:113-118`).
+    Discard(String),
 }
 
 impl JobError {
     /// The message recorded in `last_error`.
     pub fn message(&self) -> &str {
         match self {
-            Self::Retryable(message) | Self::Permanent(message) => message,
+            Self::Retryable(message) | Self::Permanent(message) | Self::Discard(message) => message,
         }
     }
 }
@@ -104,6 +99,10 @@ pub async fn dispatch(ctx: &JobCtx<'_>) -> Result<(), JobError> {
     match ctx.tag.as_str() {
         "AccountReport#delete_account_report_rows" => delete_account_report_rows(ctx).await,
         "OutcomeImport::run" => outcome_import_run(ctx).await,
+        // Canvas' tag for the course content export:
+        // `handle_asynchronously :export`
+        // (`canvas-src/app/models/content_export.rb:172`).
+        "ContentExport#export" => crate::course_export::export_content(ctx).await,
         other => Err(not_implemented(other)),
     }
 }
@@ -121,7 +120,7 @@ pub fn not_implemented(tag: &str) -> JobError {
             "star-lms has no course copy worker (Canvas runs Canvas::Migration::Worker)"
         }
         "ContentExport#export_content" => {
-            "star-lms has no export archive writer (Canvas runs ContentMigration)"
+            "the port runs the course content export under Canvas' tag ContentExport#export"
         }
         "SisBatch#process_instructure_csv_zip" => {
             "star-lms has no SIS CSV importer and no file byte storage"
