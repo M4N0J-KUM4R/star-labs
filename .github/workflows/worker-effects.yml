@@ -48,6 +48,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The repo's other gate workflows accept `merge_group` so the gate keeps
+  # working if a merge queue is enabled later
+  # (`orchestration/CI-THROUGHPUT.md`, wave 3). A required check that does
+  # not report on a merge queue event leaves the merge without its check.
+  merge_group:
 
 permissions:
   contents: read
