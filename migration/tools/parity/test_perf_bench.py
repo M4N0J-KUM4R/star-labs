@@ -1161,6 +1161,29 @@ class ComparisonFairness(unittest.TestCase):
             self.assertTrue(any("parity" in reason
                                 for reason in payload["not_comparable_reasons"]))
 
+    def test_two_tiers_with_one_address_are_refused(self):
+        # Two tiers with one address are one backend: the edge would route
+        # both of them to it, and the run would measure one application
+        # twice.
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8099")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, stderr = self._run(opener, out_dir, "http://127.0.0.1:8099")
+            self.assertEqual(code, 4)
+            self.assertIn("same backend address", stderr)
+
+    def test_a_rails_tier_on_the_shipped_candidate_address_is_refused(self):
+        # The shipped configuration names 127.0.0.1:8080 as the candidate's
+        # own upstream. A Rails tier on that address would be substituted
+        # into the configuration twice, and the two tiers would end up
+        # pointing at one backend: the run refuses before it renders.
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8080")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, stderr = self._run(opener, out_dir, "http://127.0.0.1:8080")
+            self.assertEqual(code, 4)
+            self.assertIn("drifted", stderr)
+
     def test_a_parity_report_that_is_not_a_verdict_is_refused(self):
         opener = RoutingOpener(rails_url="http://127.0.0.1:8100")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1986,11 +2009,20 @@ class WorkflowWiring(unittest.TestCase):
         # runner's loopback. Two loopback paths are the same shape; a
         # tunnel and a loopback are not.
         block = self._compare_block()
-        self.assertIn('-p "127.0.0.1:${ORACLE_PORT}:${ORACLE_PORT}"', block)
+        self.assertIn('-p "127.0.0.1:${ORACLE_HOST_PORT}:${ORACLE_PORT}"', block)
         script = self._run_script(self._step(block, "Compare the Rails tier"))
-        self.assertIn('--rails-upstream "http://127.0.0.1:${ORACLE_PORT}"',
+        self.assertIn('--rails-upstream "http://127.0.0.1:${ORACLE_HOST_PORT}"',
                       script)
         self.assertIn('--rust-upstream "http://127.0.0.1:${STAR_PORT}"', script)
+
+    def test_the_two_tiers_are_not_given_the_same_address(self):
+        # The shipped edge configuration names 127.0.0.1:8080 as the
+        # candidate's own upstream, so the Rails tier is published on
+        # another loopback port: two tiers with one address are one
+        # backend.
+        block = self._compare_block()
+        self.assertIn('ORACLE_HOST_PORT: "18080"', block)
+        self.assertIn('ORACLE_PORT: "8080"', block)
 
     def test_the_measurement_names_the_processes_of_both_tiers(self):
         # The CPU and the memory of a tier that runs in a container are

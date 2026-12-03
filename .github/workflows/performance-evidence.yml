@@ -317,10 +317,14 @@ jobs:
       RUBY_BASE_IMAGE: instructure/ruby:3.4-jammy@sha256:813116b66c5e65cc2aa0cada6be3fe51c012dfa8b4ba37f837652f50c8dce340
       POSTGRES_IMAGE: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
       REDIS_IMAGE: redis:alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
-      # The port the pinned Canvas answers on, inside its container and on
-      # the runner's loopback. The recording was made against a server on
-      # a non-default port, so the absolute URLs in a course carry one.
+      # The port the pinned Canvas answers on inside its container, and the
+      # port it is reached on from the runner's loopback. They are
+      # different on purpose: the shipped edge configuration names
+      # 127.0.0.1:8080 as the candidate's address, and the two tiers must
+      # not be given the same address -- the edge would route both of them
+      # to one backend.
       ORACLE_PORT: "8080"
+      ORACLE_HOST_PORT: "18080"
       STAR_PORT: "8099"
       DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
       STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
@@ -434,7 +438,7 @@ jobs:
           # The boot takes minutes; the Rust build runs next, so the two
           # overlap instead of waiting for each other.
           docker run -d --name canvas-oracle --network "$NETWORK" --user root \
-            -p "127.0.0.1:${ORACLE_PORT}:${ORACLE_PORT}" \
+            -p "127.0.0.1:${ORACLE_HOST_PORT}:${ORACLE_PORT}" \
             -e RAILS_ENV=production -e DISABLE_DATABASE_ENVIRONMENT_CHECK=1 \
             -e REDIS_URL="redis://${REDIS_HOST}:6379" -e USE_LOCAL_CACHE=true -e SKIP_TEST_CACHE=true \
             -e ORACLE_PORT="$ORACLE_PORT" -e REPLAY_SEED_PATH=/corpus/tools/parity/replay-seed.json \
@@ -529,7 +533,7 @@ jobs:
           python3 tools/parity/oracle_equivalence.py \
             --case rust/app-cases/http/courses-get-courses.toml \
             --url "http://127.0.0.1:${STAR_PORT}" --token "$STAR_REPLAY_TOKEN" \
-            --oracle-url "http://127.0.0.1:${ORACLE_PORT}" \
+            --oracle-url "http://127.0.0.1:${ORACLE_HOST_PORT}" \
             --oracle-token-file "$RUNNER_TEMP/oracle.token" \
             --timeout 30 --out perf/compare/parity.json
 
@@ -548,7 +552,7 @@ jobs:
         run: |
           set +e
           python3 tools/parity/perf_bench.py compare \
-            --rails-upstream "http://127.0.0.1:${ORACLE_PORT}" \
+            --rails-upstream "http://127.0.0.1:${ORACLE_HOST_PORT}" \
             --rust-upstream "http://127.0.0.1:${STAR_PORT}" \
             --rails-token-file "$RUNNER_TEMP/oracle.token" \
             --rust-token-file "$RUNNER_TEMP/candidate.token" \

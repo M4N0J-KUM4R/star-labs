@@ -2627,6 +2627,16 @@ def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    if rails_address and rust_address and rails_address == rust_address:
+        # Two tiers with one address are one backend: the edge would route
+        # both of them to it, and the comparison would measure one
+        # application twice. The shipped configuration names the
+        # candidate's own address, so a Rails tier on that same address is
+        # refused here rather than measured.
+        print("compare refused: both tiers name the same backend address; "
+              "the two tiers would answer from one backend", file=sys.stderr)
+        return 4
+
     try:
         shipped_map = SHIPPED_MAP.read_text(encoding="utf-8")
     except OSError:
