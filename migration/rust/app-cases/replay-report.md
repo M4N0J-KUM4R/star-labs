@@ -2,7 +2,7 @@
 
 Build: `target/release/star-http`
 
-Passed: 184/460
+Passed: 195/471
 
 Fallback rate: not reported by this build
 
