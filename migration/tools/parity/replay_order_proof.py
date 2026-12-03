@@ -232,8 +232,13 @@ def build_scratch(
     return mapping
 
 
-def read_report(path: pathlib.Path, output: str = "") -> tuple[set[str], int, int]:
-    """The failing cases and the pass/total counts of a replay report."""
+def read_report(path: pathlib.Path, output: str = "") -> tuple[set[str], int, int, dict[str, str]]:
+    """The failing cases, the pass/total counts and the diffs of a report.
+
+    The diff is what names the mechanism: it says what the port answered
+    where the recording says something else, so a moved case is not just
+    counted but explained.
+    """
     if not path.is_file():
         raise ProofError(f"the replay wrote no report at {path}\n{output}")
     text = path.read_text(encoding="utf-8")
@@ -243,7 +248,11 @@ def read_report(path: pathlib.Path, output: str = "") -> tuple[set[str], int, in
         raise ProofError(f"{path}: expected one Passed: N/M line")
     passed, total = map(int, counts[0])
     failures = {strip_prefix(name) for name in compare_replay.FAILING.findall(details)}
-    return failures, passed, total
+    diffs: dict[str, str] = {}
+    for block in re.split(r"^### ", details, flags=re.MULTILINE)[1:]:
+        name, _, body = block.partition("\n")
+        diffs[strip_prefix(name.strip())] = body.strip()
+    return failures, passed, total, diffs
 
 
 def tool(*args: str) -> None:
@@ -330,7 +339,7 @@ def run_condition(
                 scratch, binary, condition_env, cwd,
                 case=mapping.get(case, case) if case else None,
             )
-            failures, passed, total = read_report(report, output)
+            failures, passed, total, diffs = read_report(report, output)
         finally:
             drop_database(admin, copy)
     finally:
@@ -344,6 +353,7 @@ def run_condition(
         "passed": passed,
         "total": total,
         "failing": sorted(failures),
+        "diffs": diffs,
     }
 
 
@@ -502,6 +512,16 @@ def main(argv: list[str] | None = None) -> int:
         "cases": named,
         "verdicts": verdicts,
         "order_dependent_cases": moved,
+        "diffs": {
+            # What the port answered, in the order where the case moved:
+            # the mechanism, not just the count.
+            case: {
+                order: results[order]["diffs"].get(case, "")
+                for order in orders
+                if case in results[order]["diffs"]
+            }
+            for case in sorted(set(named) | set(moved))
+        },
         "suites": {
             order: {
                 "passed": results[order]["passed"],
@@ -515,6 +535,7 @@ def main(argv: list[str] | None = None) -> int:
                 "passed": alone[name]["passed"],
                 "total": alone[name]["total"],
                 "failing": alone[name]["failing"],
+                "diff": alone[name]["diffs"].get(name, ""),
             }
             for name in named
         },

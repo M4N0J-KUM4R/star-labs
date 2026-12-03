@@ -120,16 +120,18 @@ class ReportTests(unittest.TestCase):
         report.write_text(
             "# App replay\n\nPassed: 2/3\n\n## Failing cases\n\n### 0001-beta\n\nbody\n"
         )
-        failures, passed, total = proof.read_report(report)
+        failures, passed, total, diffs = proof.read_report(report)
         self.assertEqual(failures, {"beta"})
         self.assertEqual((passed, total), (2, 3))
+        self.assertIn("body", diffs["beta"])
 
     def test_a_report_without_failures_is_all_passing(self):
         report = self.root / "replay-report.md"
         report.write_text("# App replay\n\nPassed: 3/3\n\nEvery case matches.\n")
-        failures, passed, total = proof.read_report(report)
+        failures, passed, total, diffs = proof.read_report(report)
         self.assertEqual(failures, set())
         self.assertEqual((passed, total), (3, 3))
+        self.assertEqual(diffs, {})
 
     def test_a_missing_report_blocks_the_proof(self):
         with self.assertRaises(proof.ProofError):
