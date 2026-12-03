@@ -1,0 +1,98 @@
+[
+  {
+    "operation": "GetAssignmentGroupsQuery",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useAssignmentGroups.ts"
+  },
+  {
+    "operation": "GetCourseName",
+    "frontend_file": "ui/features/discussion_topics_index/react/components/ManageThreadedReplies/ManageThreadedReplies.tsx"
+  },
+  {
+    "operation": "GetGroupQuery",
+    "frontend_file": "ui/features/discussion_topic_edit_v2/graphql/Queries.js"
+  },
+  {
+    "operation": "GetInternalSettings",
+    "frontend_file": "ui/features/account_settings/react/internal_settings/graphql/Queries.ts"
+  },
+  {
+    "operation": "GetAssignments",
+    "frontend_file": "ui/features/grade_summary/graphql/Assignments.ts"
+  },
+  {
+    "operation": "GetAssignmentsQuery",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts"
+  },
+  {
+    "operation": "GetQuizzesQuery",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts"
+  },
+  {
+    "operation": "GetFilesQuery",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts"
+  },
+  {
+    "operation": "GetPagesQuery",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts"
+  },
+  {
+    "operation": "GetCourseFolders",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useCourseFolders.ts"
+  },
+  {
+    "operation": "GetCourseQuery",
+    "frontend_file": "ui/features/discussion_topic_edit_v2/graphql/Queries.js"
+  },
+  {
+    "operation": "GetCourseUserQuery",
+    "frontend_file": "ui/features/discussion_topics_post/graphql/Queries.js"
+  },
+  {
+    "operation": "GetCourseProficiencyRatings",
+    "frontend_file": "ui/shared/assignments/graphql/student/Queries.js"
+  },
+  {
+    "operation": "GetAccountOutcomeProficiency",
+    "frontend_file": "ui/shared/outcomes/graphql/MasteryScale.js"
+  },
+  {
+    "operation": "LearningOutcomesGroupQuery",
+    "frontend_file": "ui/shared/outcomes/graphql/Outcomes.js"
+  },
+  {
+    "operation": "SearchOutcomeAlignmentsQuery",
+    "frontend_file": "ui/shared/outcomes/graphql/Management.js"
+  },
+  {
+    "operation": "SaveAssignment",
+    "frontend_file": "ui/features/assignments_show_teacher_deprecated/react/assignmentData.js"
+  },
+  {
+    "operation": "CreateSubmission",
+    "frontend_file": "ui/shared/assignments/graphql/student/Mutations.js"
+  },
+  {
+    "operation": "PostAssignmentGrades",
+    "frontend_file": "ui/shared/post-assignment-grades-tray/react/Api.js"
+  },
+  {
+    "operation": "GetConversationsQuery",
+    "frontend_file": "ui/features/inbox/graphql/Queries.js"
+  },
+  {
+    "operation": "GetStudentAssignment",
+    "frontend_file": "ui/shared/assignments/graphql/student/Queries.js"
+  },
+  {
+    "operation": "GetSubmissionByAssignmentQuery",
+    "frontend_file": "ui/features/discussion_topics_post/graphql/Queries.js"
+  },
+  {
+    "operation": "GetDiscussionsQuery",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts"
+  },
+  {
+    "operation": "getCoursePeopleQuery",
+    "frontend_file": "ui/features/course_people_new/graphql/Queries.tsx"
+  }
+]

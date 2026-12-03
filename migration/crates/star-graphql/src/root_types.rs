@@ -23,7 +23,7 @@
 //! - `app/graphql/types/audit_logs_type.rb`
 //! - `app/graphql/types/instructor_connection_type.rb`
 
-use async_graphql::{Context, InputObject, Object, SimpleObject, Union, ID};
+use async_graphql::{ComplexObject, Context, InputObject, Object, SimpleObject, Union, ID};
 use chrono::{DateTime, Utc};
 
 use crate::PageInfo;
@@ -459,9 +459,28 @@ pub struct InstitutionalTagEdge {
 
 /// Canvas `InstitutionalTagConnection` — edges + page info.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct InstitutionalTagConnection {
     pub edges: Vec<InstitutionalTagEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl InstitutionalTagConnection {
+    /// Canvas `InstitutionalTagConnection.nodes` — `nodes: [InstitutionalTag]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [InstitutionalTagEdge]`, `nodes: [InstitutionalTag]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<InstitutionalTag>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -965,7 +984,7 @@ pub struct GradesEdge {
 #[derive(Debug, Clone, SimpleObject)]
 pub struct GradesConnection {
     pub edges: Vec<GradesEdge>,
-    pub nodes: Vec<Grades>,
+    pub nodes: Option<Vec<Option<Grades>>>,
     pub page_info: PageInfo,
 }
 
@@ -1078,7 +1097,7 @@ pub struct ContentTag {
 #[derive(Debug, Clone, SimpleObject)]
 pub struct ContentTagConnection {
     pub edges: Vec<ContentTag>,
-    pub nodes: Vec<ContentTagContent>,
+    pub nodes: Option<Vec<Option<ContentTagContent>>>,
     pub page_info: PageInfo,
 }
 
@@ -1253,9 +1272,28 @@ pub struct ProficiencyRatingEdge {
 
 /// Canvas `ProficiencyRatingConnection`.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct ProficiencyRatingConnection {
     pub edges: Vec<ProficiencyRatingEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl ProficiencyRatingConnection {
+    /// Canvas `ProficiencyRatingConnection.nodes` — `nodes: [ProficiencyRating]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [ProficiencyRatingEdge]`, `nodes: [ProficiencyRating]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<ProficiencyRating>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1684,11 +1722,8 @@ impl AuditLogs {
         let _ = asset_string;
         MutationLogConnection {
             edges: Vec::new(),
-            nodes: Vec::new(),
-            page_info: PageInfo {
-                has_next_page: false,
-                end_cursor: None,
-            },
+            nodes: Some(Vec::new()),
+            page_info: PageInfo::new(false, false, None, None),
         }
     }
 }
@@ -1714,7 +1749,7 @@ pub struct MutationLogEdge {
 #[derive(Debug, Clone, SimpleObject)]
 pub struct MutationLogConnection {
     pub edges: Vec<MutationLogEdge>,
-    pub nodes: Vec<MutationLog>,
+    pub nodes: Option<Vec<Option<MutationLog>>>,
     pub page_info: PageInfo,
 }
 
@@ -1818,7 +1853,7 @@ pub struct InstructorWithEnrollmentsEdge {
 #[derive(Debug, Clone, SimpleObject)]
 pub struct InstructorWithEnrollmentsConnection {
     pub edges: Vec<InstructorWithEnrollmentsEdge>,
-    pub nodes: Vec<InstructorWithEnrollments>,
+    pub nodes: Option<Vec<Option<InstructorWithEnrollments>>>,
     pub page_info: TotalCountPageInfo,
 }
 

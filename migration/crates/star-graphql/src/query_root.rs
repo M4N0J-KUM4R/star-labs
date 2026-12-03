@@ -638,22 +638,43 @@ impl Query {
             (None, Some(assignment_id), Some(user_id), None) => {
                 let assignment_id = parse_relay_or_legacy_id(&assignment_id.0, "Assignment")?;
                 let user_id = parse_relay_or_legacy_id(&user_id.0, "User")?;
-                crate::submission::fetch_submission_by_assignment_and_user(
+                let submission = crate::submission::fetch_submission_by_assignment_and_user(
                     &gctx.pool,
                     assignment_id,
                     user_id,
                 )
-                .await
+                .await?;
+                // Canvas routes every branch of `Query.submission` through
+                // `GraphQLNodeLoader.load`
+                // (`app/graphql/types/query_type.rb:152-162`), and the
+                // loader applies the submission's read permission
+                // (`app/graphql/graphql_node_loader.rb:213-220`). A
+                // permission miss is a null submission, not an error.
+                match submission {
+                    Some(submission) if can_read_submission(gctx, &submission).await? => {
+                        Ok(Some(submission))
+                    }
+                    _ => Ok(None),
+                }
             }
             (None, Some(assignment_id), None, Some(_anonymous_id)) => {
                 let assignment_id = parse_relay_or_legacy_id(&assignment_id.0, "Assignment")?;
                 let anonymous = anonymous_id.map(|id| id.0).unwrap_or_default();
-                root_data::fetch_submission_by_assignment_and_anonymous_id(
+                let submission = root_data::fetch_submission_by_assignment_and_anonymous_id(
                     &gctx.pool,
                     assignment_id,
                     &anonymous,
                 )
-                .await
+                .await?;
+                // The same loader rule as the branch above: the submission's
+                // read permission decides
+                // (`app/graphql/graphql_node_loader.rb:221-223`).
+                match submission {
+                    Some(submission) if can_read_submission(gctx, &submission).await? => {
+                        Ok(Some(submission))
+                    }
+                    _ => Ok(None),
+                }
             }
             _ => Err(async_graphql::Error::new(
                 "Must specify an id or an assignment_id and user_id or an assignment_id and an anonymous_id",

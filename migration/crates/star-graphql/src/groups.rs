@@ -32,7 +32,7 @@
 //! `AuthUser` extractor (HTTP 401), so every resolver here can assume an
 //! authenticated caller.
 
-use async_graphql::{Context, Enum, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Enum, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -388,9 +388,28 @@ pub struct GroupEdge {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct GroupConnection {
     pub edges: Vec<GroupEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl GroupConnection {
+    /// Canvas `GroupConnection.nodes` — `nodes: [Group]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [GroupEdge]`, `nodes: [Group]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<Group>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -400,9 +419,28 @@ pub struct GroupMembershipEdge {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct GroupMembershipConnection {
     pub edges: Vec<GroupMembershipEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl GroupMembershipConnection {
+    /// Canvas `GroupMembershipConnection.nodes` — `nodes: [GroupMembership]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [GroupMembershipEdge]`, `nodes: [GroupMembership]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<GroupMembership>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -412,9 +450,28 @@ pub struct GroupSetEdge {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct GroupSetConnection {
     pub edges: Vec<GroupSetEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl GroupSetConnection {
+    /// Canvas `GroupSetConnection.nodes` — `nodes: [GroupSet]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [GroupSetEdge]`, `nodes: [GroupSet]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<GroupSet>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -497,13 +554,11 @@ pub(crate) async fn fetch_group_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(GroupConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -561,13 +616,11 @@ async fn fetch_membership_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(GroupMembershipConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -619,13 +672,11 @@ pub(crate) async fn fetch_group_set_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(GroupSetConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

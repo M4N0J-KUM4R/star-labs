@@ -23,7 +23,7 @@
 //! in star-lms anyone enrolled can list rubrics). Deleted rubrics are
 //! filtered (Canvas `Rubric.active`).
 
-use async_graphql::SimpleObject;
+use async_graphql::{ComplexObject, SimpleObject};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -79,9 +79,28 @@ pub struct RubricEdge {
 
 /// Relay connection for rubrics.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct RubricConnection {
     pub edges: Vec<RubricEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl RubricConnection {
+    /// Canvas `RubricConnection.nodes` — `nodes: [crate::root_types::Rubric]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [RubricEdge]`, `nodes: [crate::root_types::Rubric]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<crate::root_types::Rubric>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -200,12 +219,10 @@ pub(crate) async fn fetch_rubric_page(
         });
     }
 
+    let start_cursor = edges.first().map(|e| e.cursor.clone());
     let end_cursor = edges.last().map(|e| e.cursor.clone());
     Ok(RubricConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }

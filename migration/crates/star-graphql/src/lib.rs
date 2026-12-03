@@ -28,7 +28,9 @@
 //! backing resolvers and the documented omissions (fields with no backing
 //! column in star-db).
 
-use async_graphql::{Context, EmptySubscription, MergedObject, Object, Schema, SimpleObject, ID};
+use async_graphql::{
+    ComplexObject, Context, EmptySubscription, MergedObject, Object, Schema, SimpleObject, ID,
+};
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::{
     extract::State,
@@ -70,6 +72,7 @@ mod mutations_batch_g1;
 mod mutations_batch_g2;
 mod mutations_batch_g3;
 mod node;
+mod node_authz;
 mod outcomes_media;
 mod pages;
 mod query_root;
@@ -221,6 +224,25 @@ pub struct Course {
 #[Object]
 impl Course {
     async fn id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+
+    /// Canvas `Course._id` — the legacy canvas id.
+    ///
+    /// Canvas declares it on `Types::CourseType` through
+    /// `Interfaces::LegacyIDInterface` (`app/graphql/types/course_type.rb:145`),
+    /// which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+    /// (`app/graphql/interfaces/legacy_id_interface.rb:22`) — so it is the
+    /// plain local id, not the global relay id, and it is non-null
+    /// (`schema.graphql`: `type Course implements ... LegacyIDInterface ...
+    /// { _id: ID! }`).
+    ///
+    /// The port renders the plain local id on `Course.id` too (the documented
+    /// id deviation, `src/node.rs`), so `_id` and `id` carry the same value
+    /// here: the legacy id Canvas' frontend passes back to
+    /// `legacyNode(_id:, type: Course)`.
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
         ID(self.id.to_string())
     }
 
@@ -550,6 +572,20 @@ impl User {
         ID(self.id.to_string())
     }
 
+    /// Canvas `User._id` — the legacy canvas id.
+    ///
+    /// Canvas declares it on `Types::UserType` through
+    /// `Interfaces::LegacyIDInterface` (`app/graphql/types/user_type.rb:82`),
+    /// which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+    /// (`app/graphql/interfaces/legacy_id_interface.rb:22`) — the plain local
+    /// id, non-null (`schema.graphql`: `type User implements ...
+    /// LegacyIDInterface ... { _id: ID! }`). The port renders the plain local
+    /// id on `User.id` as well (the documented id deviation, `src/node.rs`).
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+
     async fn name(&self) -> &str {
         &self.name
     }
@@ -692,18 +728,89 @@ pub struct EnrollmentEdge {
     pub node: Enrollment,
 }
 
-/// Relay page info: `pageInfo { hasNextPage endCursor }`.
+/// Relay page info: `pageInfo { hasNextPage hasPreviousPage endCursor
+/// startCursor }`.
+///
+/// Canvas declares exactly these four fields
+/// (`schema.graphql:8224-8244`, the `PageInfo` type of
+/// `GraphQL::Types::Relay::PageInfo`):
+///
+/// ```graphql
+/// type PageInfo {
+///   endCursor: String
+///   hasNextPage: Boolean!
+///   hasPreviousPage: Boolean!
+///   startCursor: String
+/// }
+/// ```
 #[derive(Debug, Clone, SimpleObject)]
 pub struct PageInfo {
     pub has_next_page: bool,
+    pub has_previous_page: bool,
     pub end_cursor: Option<String>,
+    pub start_cursor: Option<String>,
+}
+
+impl PageInfo {
+    /// The `PageInfo` of one page of a relay connection.
+    ///
+    /// `has_previous_page` follows Canvas and is **not** the negation of
+    /// `has_next_page`: a connection the client entered with an `after` cursor
+    /// may have items before the current window, so it answers `true`; a
+    /// connection entered without one starts at the head of the collection and
+    /// answers `false`. A last page that was reached with `after` therefore
+    /// answers `hasNextPage: false` **and** `hasPreviousPage: true`.
+    ///
+    /// This is Canvas' own rule in both places it is spelled out:
+    /// `GraphQL::Pagination::RelationConnection#has_previous_page` answers
+    /// `after_offset && after_offset > 0` (graphql-ruby 2.5.23,
+    /// `lib/graphql/pagination/relation_connection.rb:19-31`) — and the
+    /// cursor Canvas hands out for the first item of a collection decodes to
+    /// `1`, so a resumed connection is always past the head — and
+    /// `CollectionConnection#has_previous_page` answers `!!after`
+    /// (`app/graphql/collection_connection.rb:45-47`).
+    ///
+    /// `start_cursor` is the cursor of the first edge and is null when the
+    /// page is empty, like Canvas'
+    /// `GraphQL::Pagination::Connection#start_cursor`
+    /// (`nodes.first && cursor_for(nodes.first)`).
+    pub(crate) fn new(
+        has_next_page: bool,
+        resumed: bool,
+        start_cursor: Option<String>,
+        end_cursor: Option<String>,
+    ) -> Self {
+        Self {
+            has_next_page,
+            has_previous_page: resumed,
+            end_cursor,
+            start_cursor,
+        }
+    }
 }
 
 /// Relay connection for enrollments.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct EnrollmentConnection {
     pub edges: Vec<EnrollmentEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl EnrollmentConnection {
+    /// Canvas `EnrollmentConnection.nodes` — `nodes: [Enrollment]`
+    /// (`schema.graphql`: `edges: [EnrollmentEdge]`, `nodes: [Enrollment]`,
+    /// `pageInfo: PageInfo!`). Canvas' `nodes` is the same list as `edges`,
+    /// so the port derives it from the edges and the two can never disagree.
+    async fn nodes(&self) -> Option<Vec<Option<Enrollment>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -911,13 +1018,11 @@ async fn fetch_enrollment_page(
         })
         .collect();
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
 
     Ok(EnrollmentConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 

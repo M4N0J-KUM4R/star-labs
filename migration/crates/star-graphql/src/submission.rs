@@ -1,22 +1,23 @@
 //! Submission object type + `Assignment.submissionsConnection` (issue #48).
 //!
 //! Mirrors the conventions of the merged foundation slice in `lib.rs` and the
-//! assignment slice in `assignment.rs`: camelCase field names via the
-//! SimpleObject derive (`assignmentId`, `userId`, `submittedAt`, `gradedAt`,
-//! `latePolicyStatus`, `deductedPoints`), relay-style connection with
-//! `edges { cursor node }` + `pageInfo { hasNextPage endCursor }`, opaque
-//! cursors, `LIMIT first+1` ordered by id.
+//! assignment slice in `assignment.rs`: camelCase field names, relay-style
+//! connection with `edges { cursor node }` + `pageInfo { hasNextPage
+//! endCursor }`, opaque cursors, `LIMIT first+1` ordered by id.
 //!
 //! Canvas shape reference: `app/graphql/types/submission_type.rb` +
 //! `interfaces/submission_interface.rb`. Omitted for missing columns and
-//! documented in `specs/gql/submissions-discussions.md`: `grade` /
-//! `enteredScore` / `enteredGrade` (no columns; `score` is the grade),
-//! `posted` / `postedAt`, `url` / `externalToolUrl` / `previewUrl` (no `url`
-//! column), `readState` (needs a `submission_reads` join), Canvas-computed
-//! fields (`late`, `missing`, `secondsLate`, …), object refs (`user`,
-//! `assignment`) and the comment/history connections (later slices).
-//! `submissions.grader_id` exists but Canvas's Submission type has no
-//! `graderId` field, so it is not exposed.
+//! documented in `specs/gql/submissions-discussions.md`: `enteredScore` /
+//! `enteredGrade` (no columns), Canvas-computed fields (`late`, `missing`,
+//! `secondsLate`, …), the object ref `assignment` and the comment/history
+//! connections (later slices). `submissions.grader_id` exists but Canvas's
+//! Submission type has no `graderId` field, so it is not exposed.
+//!
+//! `grade` and `user` are here now: `submissions.grade` is Canvas' own column
+//! (migration 0231) and `submissions.user_id` points at the `users` row.
+//! Both carry Canvas' guards — `Submission.grade` and `Submission.score` go
+//! through `protect_submission_grades` (so a caller who may not read the grade
+//! gets null), and `Submission.user` is hidden for an anonymised assignment.
 //!
 //! Authorization: the connection is only reachable through
 //! `course(id) → assignmentsConnection` (enrolled users of any role, or
@@ -25,17 +26,28 @@
 //! (enrolled students, TAs) sees only their own. A student with no submission
 //! gets empty edges — star-lms has no unsubmitted placeholder rows.
 
-use async_graphql::{SimpleObject, ID};
-use chrono::{DateTime, Utc};
+use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::PgPool;
 
-use crate::{db_err, decode_cursor, encode_cursor, PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
+use crate::{
+    db_err, decode_cursor, encode_cursor, GraphQLContext, PageInfo, User, DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+};
 
 // ---------------------------------------------------------------------------
 // Database row (runtime sqlx::query_as + FromRow, like every other crate)
 // ---------------------------------------------------------------------------
 
-/// Row of the `submissions` table (migrations 0001 + 0060).
+/// The `submissions` columns the port reads, in the order `SubmissionRow`
+/// declares them. Every read of a submission row goes through this list, so
+/// the row struct and the SQL cannot drift apart.
+pub(crate) const SUBMISSION_COLUMNS: &str = "id, assignment_id, user_id, attempt, body, \
+     score::float8 AS score, grade, submission_type, workflow_state, submitted_at, \
+     graded_at, excused, late_policy_status, points_deducted::float8 AS points_deducted, \
+     posted_at, grade_matches_current_submission, created_at, updated_at";
+
+/// Row of the `submissions` table (migrations 0001 + 0060 + 0231).
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct SubmissionRow {
     pub(crate) id: i64,
@@ -44,6 +56,9 @@ pub(crate) struct SubmissionRow {
     pub(crate) attempt: i32,
     pub(crate) body: Option<String>,
     pub(crate) score: Option<f64>,
+    /// Canvas' `submissions.grade` column (migration 0231) — the grade text,
+    /// a string in Canvas too ("88", "A", "complete").
+    pub(crate) grade: Option<String>,
     pub(crate) submission_type: Option<String>,
     pub(crate) workflow_state: String,
     pub(crate) submitted_at: DateTime<Utc>,
@@ -53,6 +68,14 @@ pub(crate) struct SubmissionRow {
     pub(crate) excused: Option<bool>,
     pub(crate) late_policy_status: Option<String>,
     pub(crate) points_deducted: Option<f64>,
+    /// Canvas' `submissions.posted_at` (migration 0231) — when the grade was
+    /// released to the student (`Submission#posted?`,
+    /// `app/models/submission.rb:3271-3273`). The column is a naive
+    /// `timestamp`, like Canvas' own column.
+    pub(crate) posted_at: Option<NaiveDateTime>,
+    /// Canvas' `submissions.grade_matches_current_submission` (migration
+    /// 0231) — false when the shown grade belongs to an earlier attempt.
+    pub(crate) grade_matches_current_submission: Option<bool>,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) updated_at: DateTime<Utc>,
 }
@@ -62,23 +85,29 @@ pub(crate) struct SubmissionRow {
 // ---------------------------------------------------------------------------
 
 /// Canvas GraphQL `Submission` (subset of `submission_type.rb` /
-/// `submission_interface.rb`). Field names are camelCased by the SimpleObject
-/// derive: `id`, `assignmentId`, `userId`, `attempt`, `body`, `score`,
-/// `state`, `submissionType`, `submittedAt`, `gradedAt`, `excused`,
-/// `latePolicyStatus`, `deductedPoints`, `createdAt`, `updatedAt`.
-#[derive(Debug, Clone, SimpleObject)]
+/// `submission_interface.rb`). Field names are camelCased: `id`,
+/// `assignmentId`, `userId`, `attempt`, `body`, `score`, `grade`, `state`,
+/// `submissionType`, `submittedAt`, `gradedAt`, `excused`, `latePolicyStatus`,
+/// `deductedPoints`, `createdAt`, `updatedAt`, `user`.
+///
+/// The type is an `Object` impl rather than a `SimpleObject` derive because
+/// `grade`, `score` and `user` are resolved against the caller's rights, not
+/// against the row alone.
+#[derive(Debug, Clone)]
 pub struct Submission {
     pub id: ID,
     /// Canvas `Submission._id` — the legacy canvas id.
-    #[graphql(name = "_id")]
     pub _id: ID,
     pub assignment_id: ID,
     pub user_id: ID,
     pub attempt: i32,
     pub body: Option<String>,
-    /// Canvas exposes the grade separately; star-lms has only `score`
-    /// (NUMERIC → float8), which doubles as the grade like the REST handlers.
+    /// The raw score. `score` is only rendered when the caller may read the
+    /// grade; see [`Submission::viewer_may_read_grade`].
     pub score: Option<f64>,
+    /// The raw grade text. `grade` is only rendered when the caller may read
+    /// the grade; see [`Submission::viewer_may_read_grade`].
+    pub grade: Option<String>,
     /// Canvas renames the DB `workflow_state` to `state`
     /// (Canvas `SubmissionStateType`: submitted | pending_review | graded).
     pub state: String,
@@ -89,8 +118,291 @@ pub struct Submission {
     pub late_policy_status: Option<String>,
     /// Canvas `deductedPoints` — the DB `points_deducted` late-policy column.
     pub deducted_points: Option<f64>,
+    /// Canvas `submissions.posted_at` — when the grade was released. Canvas'
+    /// Submission type has no `postedAt` field of its own, so this stays
+    /// internal.
+    pub posted_at: Option<NaiveDateTime>,
+    /// Canvas `submissions.grade_matches_current_submission`. Internal, like
+    /// `posted_at`.
+    pub grade_matches_current_submission: Option<bool>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[Object]
+impl Submission {
+    async fn id(&self) -> ID {
+        self.id.clone()
+    }
+
+    /// Canvas `Submission._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        self._id.clone()
+    }
+
+    async fn assignment_id(&self) -> ID {
+        self.assignment_id.clone()
+    }
+
+    async fn user_id(&self) -> ID {
+        self.user_id.clone()
+    }
+
+    async fn attempt(&self) -> i32 {
+        self.attempt
+    }
+
+    async fn body(&self) -> Option<&str> {
+        self.body.as_deref()
+    }
+
+    /// Canvas `Submission.score` — `field :score, Float, null: true`
+    /// (`app/graphql/interfaces/submission_interface.rb:256-259`).
+    ///
+    /// Canvas reads the score through `protect_submission_grades`
+    /// (`app/graphql/interfaces/submission_interface.rb:116-121`), so a
+    /// caller who may not read the grade gets null instead of the score.
+    async fn score(&self, ctx: &Context<'_>) -> Result<Option<f64>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        if !self.viewer_may_read_grade(gctx).await? {
+            return Ok(None);
+        }
+        Ok(self.score)
+    }
+
+    /// Canvas `Submission.grade` — `field :grade, String, null: true`
+    /// (`app/graphql/interfaces/submission_interface.rb:261-264`).
+    ///
+    /// The value is Canvas' own `submissions.grade` column: the grade text a
+    /// string in Canvas too ("88", "A", "complete"), written by the grade
+    /// handler as the score in its text form
+    /// (`app/models/abstract_assignment.rb:1793-1834`, `score_to_grade`).
+    /// Canvas reads it through `protect_submission_grades`, so a caller who
+    /// may not read the grade gets null.
+    async fn grade(&self, ctx: &Context<'_>) -> Result<Option<String>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        if !self.viewer_may_read_grade(gctx).await? {
+            return Ok(None);
+        }
+        Ok(self.grade.clone())
+    }
+
+    async fn state(&self) -> &str {
+        &self.state
+    }
+
+    async fn submission_type(&self) -> Option<&str> {
+        self.submission_type.as_deref()
+    }
+
+    async fn submitted_at(&self) -> DateTime<Utc> {
+        self.submitted_at
+    }
+
+    async fn graded_at(&self) -> Option<DateTime<Utc>> {
+        self.graded_at
+    }
+
+    async fn excused(&self) -> Option<bool> {
+        self.excused
+    }
+
+    async fn late_policy_status(&self) -> Option<&str> {
+        self.late_policy_status.as_deref()
+    }
+
+    async fn deducted_points(&self) -> Option<f64> {
+        self.deducted_points
+    }
+
+    async fn created_at(&self) -> DateTime<Utc> {
+        self.created_at
+    }
+
+    async fn updated_at(&self) -> DateTime<Utc> {
+        self.updated_at
+    }
+
+    /// Canvas `Submission.user` — `field :user, Types::UserType, null: true`
+    /// (`app/graphql/interfaces/submission_interface.rb:159-162`).
+    ///
+    /// Canvas resolves the submitter through `load_association(:user)` and
+    /// hides them when the assignment anonymises its students and the caller
+    /// is not the submitter (`Submission#can_read_submission_user_name?`,
+    /// `app/models/submission.rb:761-769`). The port reads the same
+    /// `assignments.anonymize_students` column; Canvas' two other anonymity
+    /// switches (`new_quizzes_anonymous_participants` and
+    /// `anonymous_peer_reviews`) have no column in star-lms.
+    async fn user(&self, ctx: &Context<'_>) -> Result<Option<User>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let assignment_id = self.assignment_id_num()?;
+        let owner_id = self.user_id_num()?;
+        let facts =
+            fetch_assignment_guard_facts(&gctx.pool, assignment_id, gctx.auth_user.id).await?;
+        let Some(facts) = facts else {
+            return Ok(None);
+        };
+        if owner_id != gctx.auth_user.id && facts.anonymize_students {
+            return Ok(None);
+        }
+        crate::fetch_user(&gctx.pool, owner_id).await
+    }
+}
+
+impl Submission {
+    /// The numeric assignment id, or a GraphQL error when the id is not one.
+    fn assignment_id_num(&self) -> Result<i64, async_graphql::Error> {
+        self.assignment_id
+            .0
+            .parse()
+            .map_err(|_| async_graphql::Error::new("invalid assignment id"))
+    }
+
+    /// The numeric submitter id, or a GraphQL error when the id is not one.
+    fn user_id_num(&self) -> Result<i64, async_graphql::Error> {
+        self.user_id
+            .0
+            .parse()
+            .map_err(|_| async_graphql::Error::new("invalid user id"))
+    }
+
+    /// Canvas `Submission#user_can_read_grade?`
+    /// (`app/models/submission.rb:744-752`).
+    ///
+    /// ```ruby
+    /// return true if assignment.user_can_read_grades?(user, session)
+    /// return false if hide_grade_from_student?(for_plagiarism:)
+    /// return true if user && user.id == user_id
+    /// grants_right?(user, session, :read_grade)
+    /// ```
+    ///
+    /// The last line is the submission's own `:read_grade` policy
+    /// (`app/models/submission.rb:602-623`): its arms are the submitter who
+    /// may not have the grade hidden, a caller who may manage grades, and
+    /// `assignment.user_can_read_grades?`. The first two arms are covered
+    /// above, so the port answers false there.
+    async fn viewer_may_read_grade(
+        &self,
+        gctx: &GraphQLContext,
+    ) -> Result<bool, async_graphql::Error> {
+        let assignment_id = self.assignment_id_num()?;
+        let facts =
+            fetch_assignment_guard_facts(&gctx.pool, assignment_id, gctx.auth_user.id).await?;
+        let Some(facts) = facts else {
+            return Ok(false);
+        };
+
+        // Canvas `assignment.user_can_read_grades?(user, session)`
+        // (`app/models/abstract_assignment.rb:2230-2235`): `view_all_grades`,
+        // or `manage_grades` on a published assignment. The port reads both
+        // course rights from the course role — `view_all_grades` and
+        // `manage_grades` are the teacher role and the administrator
+        // (`migration/crates/star-courses/src/lib.rs:2881-2882`) — so the
+        // administrator and the course teacher answer true and every other
+        // enrolled role answers false.
+        if gctx.is_admin() || facts.viewer_teaches_course {
+            return Ok(true);
+        }
+
+        // Canvas `hide_grade_from_student?`
+        // (`app/models/submission.rb:3246-3254`).
+        if self.hide_grade_from_student(facts.post_manually) {
+            return Ok(false);
+        }
+
+        // Canvas: `return true if user && user.id == user_id`.
+        Ok(self.user_id_num()? == gctx.auth_user.id)
+    }
+
+    /// Canvas `Submission#hide_grade_from_student?`
+    /// (`app/models/submission.rb:3246-3254`).
+    ///
+    /// ```ruby
+    /// if assignment.post_manually?
+    ///   posted_at.blank?
+    /// else
+    ///   graded_or_resubmitted_without_posting?
+    /// end
+    /// ```
+    ///
+    /// `posted_at` is the submission's own column
+    /// (`app/models/submission.rb:3271-3273`), and
+    /// `graded_or_resubmitted_without_posting?` is `(graded? || resubmitted?)
+    /// && !posted?`.
+    fn hide_grade_from_student(&self, post_manually: bool) -> bool {
+        let posted = self.posted_at.is_some();
+        if post_manually {
+            // `posted_at.blank?`
+            return !posted;
+        }
+        // `(graded? || resubmitted?) && !posted?`
+        let graded =
+            self.excused.unwrap_or(false) || (self.score.is_some() && self.state == "graded");
+        let resubmitted =
+            self.needs_grading() && self.grade_matches_current_submission == Some(false);
+        (graded || resubmitted) && !posted
+    }
+
+    /// Canvas `Submission#needs_grading?` (`app/models/submission.rb:412-420`).
+    fn needs_grading(&self) -> bool {
+        self.submission_type.is_some()
+            && (self.state == "pending_review"
+                || ((self.state == "submitted" || self.state == "graded")
+                    && (self.score.is_none()
+                        || self.grade_matches_current_submission != Some(true))))
+    }
+}
+
+/// The assignment facts the grade and user guards read.
+struct AssignmentGuardFacts {
+    /// Canvas `Assignment.post_manually?` — the assignment releases its
+    /// grades by hand, so an unposted grade stays hidden.
+    post_manually: bool,
+    /// Canvas `Assignment.anonymize_students?` — the assignment hides the
+    /// names of its students.
+    anonymize_students: bool,
+    /// Whether the caller teaches the assignment's course: the port's
+    /// stand-in for Canvas' `view_all_grades` / `manage_grades`.
+    viewer_teaches_course: bool,
+}
+
+/// Read the assignment facts the grade and user guards need.
+///
+/// `post_manually` and `anonymize_students` are Canvas columns that
+/// migration 0231 brought in as nullable, so they are coalesced to false —
+/// the same value a Canvas row carries.
+async fn fetch_assignment_guard_facts(
+    pool: &PgPool,
+    assignment_id: i64,
+    viewer_id: i64,
+) -> Result<Option<AssignmentGuardFacts>, async_graphql::Error> {
+    let row: Option<(bool, bool, bool)> = sqlx::query_as(
+        r#"
+        SELECT COALESCE(a.post_manually, false),
+               COALESCE(a.anonymize_students, false),
+               EXISTS (
+                   SELECT 1 FROM enrollments e
+                   WHERE e.user_id = $2 AND e.course_id = a.course_id
+                     AND e.role = 'teacher' AND e.workflow_state <> 'deleted'
+               )
+        FROM assignments a
+        WHERE a.id = $1
+        "#,
+    )
+    .bind(assignment_id)
+    .bind(viewer_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(row.map(
+        |(post_manually, anonymize_students, viewer_teaches_course)| AssignmentGuardFacts {
+            post_manually,
+            anonymize_students,
+            viewer_teaches_course,
+        },
+    ))
 }
 
 impl From<SubmissionRow> for Submission {
@@ -103,6 +415,7 @@ impl From<SubmissionRow> for Submission {
             attempt: row.attempt,
             body: row.body,
             score: row.score,
+            grade: row.grade,
             state: row.workflow_state,
             submission_type: row.submission_type,
             submitted_at: row.submitted_at,
@@ -110,6 +423,8 @@ impl From<SubmissionRow> for Submission {
             excused: row.excused,
             late_policy_status: row.late_policy_status,
             deducted_points: row.points_deducted,
+            posted_at: row.posted_at,
+            grade_matches_current_submission: row.grade_matches_current_submission,
             created_at: row.created_at,
             updated_at: row.updated_at,
         }
@@ -125,9 +440,28 @@ pub struct SubmissionEdge {
 
 /// Relay connection for submissions.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct SubmissionConnection {
     pub edges: Vec<SubmissionEdge>,
     pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl SubmissionConnection {
+    /// Canvas `SubmissionConnection.nodes` — `nodes: [Submission]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection
+    /// (`schema.graphql`: `edges: [SubmissionEdge]`, `nodes: [Submission]`,
+    /// `pageInfo: PageInfo!`) and its `nodes` is the same list as
+    /// `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<Submission>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -177,27 +511,22 @@ pub(crate) async fn fetch_submission_page(
         }
     };
 
-    let mut rows: Vec<SubmissionRow> = sqlx::query_as(
-        r#"
-        SELECT id, assignment_id, user_id, attempt, body, score::float8 AS score,
-               submission_type, workflow_state, submitted_at, graded_at, excused,
-               late_policy_status, points_deducted::float8 AS points_deducted,
-               created_at, updated_at
-        FROM submissions
-        WHERE assignment_id = $1
-          AND ($2::bigint IS NULL OR user_id = $2)
-          AND ($3::bigint IS NULL OR id > $3)
-        ORDER BY id
-        LIMIT $4
-        "#,
-    )
-    .bind(assignment_id)
-    .bind(user_id)
-    .bind(after_id)
-    .bind((page_size + 1) as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
+    let sql = format!(
+        "SELECT {SUBMISSION_COLUMNS} FROM submissions \
+         WHERE assignment_id = $1 \
+           AND ($2::bigint IS NULL OR user_id = $2) \
+           AND ($3::bigint IS NULL OR id > $3) \
+         ORDER BY id \
+         LIMIT $4"
+    );
+    let mut rows: Vec<SubmissionRow> = sqlx::query_as(&sql)
+        .bind(assignment_id)
+        .bind(user_id)
+        .bind(after_id)
+        .bind((page_size + 1) as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
 
     let has_next_page = rows.len() > page_size;
     rows.truncate(page_size);
@@ -212,14 +541,12 @@ pub(crate) async fn fetch_submission_page(
             }
         })
         .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(SubmissionConnection {
         edges,
-        page_info: PageInfo {
-            has_next_page,
-            end_cursor,
-        },
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -258,20 +585,12 @@ pub(crate) async fn fetch_submission(
     pool: &PgPool,
     id: i64,
 ) -> Result<Option<Submission>, async_graphql::Error> {
-    let row: Option<SubmissionRow> = sqlx::query_as(
-        r#"
-        SELECT id, assignment_id, user_id, attempt, body, score::float8 AS score,
-               submission_type, workflow_state, submitted_at, graded_at, excused,
-               late_policy_status, points_deducted::float8 AS points_deducted,
-               created_at, updated_at
-        FROM submissions
-        WHERE id = $1
-        "#,
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
+    let sql = format!("SELECT {SUBMISSION_COLUMNS} FROM submissions WHERE id = $1");
+    let row: Option<SubmissionRow> = sqlx::query_as(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
 
     Ok(row.map(Into::into))
 }
@@ -283,23 +602,18 @@ pub(crate) async fn fetch_submission_by_assignment_and_user(
     assignment_id: i64,
     user_id: i64,
 ) -> Result<Option<Submission>, async_graphql::Error> {
-    let row: Option<SubmissionRow> = sqlx::query_as(
-        r#"
-        SELECT id, assignment_id, user_id, attempt, body, score::float8 AS score,
-               submission_type, workflow_state, submitted_at, graded_at, excused,
-               late_policy_status, points_deducted::float8 AS points_deducted,
-               created_at, updated_at
-        FROM submissions
-        WHERE assignment_id = $1 AND user_id = $2
-        ORDER BY attempt DESC, id DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(assignment_id)
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
+    let sql = format!(
+        "SELECT {SUBMISSION_COLUMNS} FROM submissions \
+         WHERE assignment_id = $1 AND user_id = $2 \
+         ORDER BY attempt DESC, id DESC \
+         LIMIT 1"
+    );
+    let row: Option<SubmissionRow> = sqlx::query_as(&sql)
+        .bind(assignment_id)
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
 
     Ok(row.map(Into::into))
 }
