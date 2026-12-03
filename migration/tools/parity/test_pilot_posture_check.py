@@ -407,6 +407,65 @@ class TheUnitTheCheckRendersForSystemd(unittest.TestCase):
         self.assertNotIn("Environment=STAR_PORT=8080", rendered)
 
 
+class TheGuardsAreProvisioned(unittest.TestCase):
+    """Every variable the unit's guards require is provisioned.
+
+    A guard reads the unit's own environment: the `Environment=`
+    assignments plus the protected EnvironmentFile. A guard that names a
+    variable NOTHING carries refuses the unit at start, so the deployment
+    the check is about cannot come up at all. That is the failure the
+    owner saw in CI when the pilot key's guard shipped without the file
+    that carries the key's id.
+    """
+
+    def test_the_unit_requires_the_pilot_key_id(self) -> None:
+        self.assertIn(
+            check.PILOT_KEY_VAR, check.guard_variables(UNIT_PATH.read_text())
+        )
+
+    def test_the_protected_file_carries_the_pilot_key_id(self) -> None:
+        values = check.deployment_environment("dsn", "secret", "1")
+        self.assertEqual(values[check.PILOT_KEY_VAR], "1")
+        self.assertIn("DATABASE_URL", values)
+        self.assertIn("STAR_JWT_SECRET", values)
+
+    def test_no_guard_names_a_variable_nothing_provisions(self) -> None:
+        text = UNIT_PATH.read_text()
+        values = check.deployment_environment("dsn", "secret", "1")
+        self.assertEqual(check.unprovisioned_requirements(text, values), [])
+
+    def test_a_guard_naming_an_unprovisioned_variable_is_reported(self) -> None:
+        # The negative control for the rule itself: a guard that names a
+        # variable nothing carries has to be REPORTED, or the check would
+        # install a unit systemd refuses to start.
+        text = UNIT_PATH.read_text() + (
+            "\nExecStartPre=/bin/sh -c 'test -n \"$$STAR_EDGE_MISSING\"'\n"
+        )
+        values = check.deployment_environment("dsn", "secret", "1")
+        self.assertEqual(
+            check.unprovisioned_requirements(text, values), ["STAR_EDGE_MISSING"]
+        )
+
+    def test_the_check_refuses_a_unit_whose_guard_is_not_provisioned(self) -> None:
+        text = UNIT_PATH.read_text() + (
+            "\nExecStartPre=/bin/sh -c 'test -n \"$$STAR_EDGE_MISSING\"'\n"
+        )
+        service = check.SystemdService(
+            "/opt/star-labs/target/release/star-http",
+            "postgres://canvas:canvas@localhost:5432/canvas_replay",
+            "a-disposable-secret",
+            check.posture_from_unit(UNIT_PATH.read_text(), UNIT_PATH),
+            "http://127.0.0.1:34567",
+            34568,
+            REPO_ROOT / "migration" / "tools" / "parity",
+            text,
+            UNIT_PATH,
+        )
+        with self.assertRaises(RuntimeError) as caught:
+            service.check_the_guards_can_be_satisfied()
+        self.assertIn("STAR_EDGE_MISSING", str(caught.exception))
+
+
 class TheNegativeControl(unittest.TestCase):
     """The control reproduces the defect the owner found.
 

@@ -150,6 +150,11 @@ SECRET_VARS = ("DATABASE_URL", "STAR_JWT_SECRET")
 # whose assignment systemd splits unless the unit quotes it.
 ROUTES_VAR = "STAR_EDGE_RUST_ROUTES"
 
+# The id of the developer key the pilot credential is issued under. It is
+# not a secret, but the deployment provisions it with the key, so it lives
+# in the EnvironmentFile and not in the unit.
+PILOT_KEY_VAR = "STAR_EDGE_PILOT_DEVELOPER_KEY_ID"
+
 # The acknowledgement the operator gives before the check may mutate a
 # database, and the markers a database name must carry to look disposable.
 # The same rule the freshness check follows, for the same reason.
@@ -362,6 +367,56 @@ def unit_environment(text: str) -> dict[str, str]:
         for name, value in systemd_assignments(stripped[len("Environment=") :]):
             values[name] = value
     return values
+
+
+GUARD_VARIABLE = re.compile(r"\$\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def guard_variables(text: str) -> set[str]:
+    """The variables the unit's ExecStartPre guards require.
+
+    A guard reads a variable out of the unit's own environment: the
+    `Environment=` assignments plus the `EnvironmentFile=`. A guard that
+    names a variable NOTHING provisions refuses the unit at start, so the
+    deployment cannot come up at all — which is exactly what happened when
+    the pilot key's guard shipped without the file that carries the key's
+    id.
+    """
+    names: set[str] = set()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("ExecStartPre="):
+            continue
+        names.update(GUARD_VARIABLE.findall(stripped))
+    return names
+
+
+def deployment_environment(
+    database_url: str, jwt_secret: str, pilot_key_id: str
+) -> dict[str, str]:
+    """The environment the deployment's protected file carries.
+
+    The same names the deployment provisions: the two secrets and the id
+    of the developer key the pilot credential is issued under. The id is
+    not a secret, but it is provisioned with the key, so it belongs here
+    rather than in the unit.
+    """
+    return {
+        "DATABASE_URL": database_url,
+        "STAR_JWT_SECRET": jwt_secret,
+        PILOT_KEY_VAR: pilot_key_id,
+    }
+
+
+def unprovisioned_requirements(unit_text: str, file_values: dict[str, str]) -> list[str]:
+    """The variables a guard requires that nothing provisions.
+
+    Empty is the only acceptable answer: a name in it is a variable the
+    unit's own guards require and neither the unit nor the protected file
+    carries, so systemd refuses the unit at start.
+    """
+    provided = set(unit_environment(unit_text)) | set(file_values)
+    return sorted(name for name in guard_variables(unit_text) if name not in provided)
 
 
 def posture_from_unit(text: str, unit_path: Path) -> Posture:
@@ -782,14 +837,45 @@ class SystemdService:
 
         The unit names the protected file the deployment provisions
         (`/etc/star-lms/star-lms.env`); the runner has no such file, so
-        the check writes one with the same two names and nothing else.
+        the check writes one with the same names and nothing else.
         The file is disposable and lives in the run's own prefix.
+
+        The pilot key's id is in it too: the unit refuses to start without
+        it, so a check that omitted it would prove a deployment that
+        cannot come up — and would learn that only from a CI log.
         """
+        values = deployment_environment(
+            self.database_url, self.jwt_secret, str(ACTOR_KEY_ID)
+        )
         self.env_file.write_text(
-            f'DATABASE_URL="{self.database_url}"\n'
-            f'STAR_JWT_SECRET="{self.jwt_secret}"\n'
+            "".join(f'{name}="{value}"\n' for name, value in values.items())
         )
         self.env_file.chmod(0o600)
+
+    def check_the_guards_can_be_satisfied(self) -> None:
+        """Refuse a unit whose own guards nothing provisions.
+
+        The guards read the unit's environment: the `Environment=`
+        assignments and the EnvironmentFile. A guard that names a
+        variable neither of them carries refuses the unit at start, so
+        the deployment this check is about cannot come up. That is a
+        defect in the deployment, and the check refuses to install it
+        rather than reporting a start failure nobody can read.
+        """
+        missing = unprovisioned_requirements(self.unit_text, self.environment_file())
+        if missing:
+            raise RuntimeError(
+                f"the shipped unit {self.unit_path} requires "
+                f"{', '.join(missing)} and neither the unit nor the "
+                "protected file carries it: systemd would refuse the unit "
+                "at start"
+            )
+
+    def environment_file(self) -> dict[str, str]:
+        """The environment the protected file carries."""
+        return deployment_environment(
+            self.database_url, self.jwt_secret, str(ACTOR_KEY_ID)
+        )
 
     # -- systemd ----------------------------------------------------------
 
@@ -810,6 +896,7 @@ class SystemdService:
 
     def install(self) -> "SystemdService":
         """Install the rendered unit and let systemd read it."""
+        self.check_the_guards_can_be_satisfied()
         self.rendered.write_text(self.render())
         self.write_environment_file()
         subprocess.run(
