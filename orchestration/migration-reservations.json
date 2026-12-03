@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0277",
- "next_available": "0278",
+ "max_merged": "0278",
+ "next_available": "0279",
  "reservations": {
   "0001": {
    "issue": null,
@@ -969,6 +969,11 @@
   "0277": {
    "issue": null,
    "note": "Canvas courses SIS batch field used by the enrollment-backed course listing",
+   "status": "merged"
+  },
+  "0278": {
+   "issue": null,
+   "note": "the freshness ledger: one row per scope, written only by the refresh that mirrors the covered rows",
    "status": "merged"
   }
  }

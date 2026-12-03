@@ -358,3 +358,162 @@ jobs:
             --cases rust/app-cases/http \
             --exit-code "${{ steps.replay.outputs.exit_code }}" \
             --summary "$GITHUB_STEP_SUMMARY"
+
+  edge-freshness:
+    name: Edge freshness guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      # The two databases the check needs: the port's own copy, and the
+      # source it mirrors. They are separate databases on purpose. The
+      # port's copy is what goes stale, and a copy of itself never does.
+      PORT_DATABASE_NAME: canvas_replay
+      SOURCE_DATABASE_NAME: canvas_freshness_source
+      ADMIN_DATABASE_URL: postgres://canvas:canvas@localhost:5432/postgres
+      PORT_DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+      SOURCE_DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_freshness_source
+      # The port keys the access-token hash with its one app secret, the
+      # way Canvas keys `crypted_token` with its encryption key. The
+      # seed and the check have to use the same pair, so both read it
+      # from here. These are CI constants, not credentials, and nothing
+      # is ever committed.
+      STAR_JWT_SECRET: ci-freshness-secret-not-a-real-key
+      STAR_REPLAY_TOKEN: ci-freshness-access-token-not-a-real-token
+      # The check mutates both databases, so it refuses to run against
+      # anything that does not look disposable.
+      STAR_EDGE_FRESHNESS_DISPOSABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Gate the freshness check's own logic
+        # The verdict classification, the request-level assertions, the
+        # redaction and the exit codes: the parts that decide what a run
+        # means. No network, no nginx, no binary, no database.
+        run: python3 -m unittest discover -s tools/parity -p 'test_star_edge_freshness_check.py'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the migration binary
+        run: cargo build --locked --release --bin star-http
+
+      - name: Install the check's database driver
+        # The seed and the check talk to PostgreSQL through psycopg,
+        # which the runner does not have.
+        run: python3 -m pip install --quiet "psycopg[binary]"
+
+      - name: Prepare the port database and the source database
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_PORT: "8098"
+        run: |
+          # The schema comes from the binary itself: it runs
+          # star_db::MIGRATOR on start. Start it once against the port's
+          # own database so the migrations are applied, wait for it to
+          # answer, and stop it again — the template copy below needs
+          # the database to have no connections open.
+          ./target/release/star-http &
+          server_pid=$!
+          for _ in $(seq 1 180); do
+            if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          kill "$server_pid" || true
+          wait "$server_pid" 2>/dev/null || true
+          # The port's own database: the copy the read model reads. The
+          # read-only listing variant seeds account 6 the way Canvas'
+          # boot seed created it, so the port resolves the same rights
+          # the recording captured. The variant refuses to run anywhere
+          # but this dedicated database, and only with the
+          # acknowledgement.
+          STAR_REPLAY_SEED_DISPOSABLE=1 python3 tools/parity/seed_replay_db.py --profile root-account-sis
+          # The source: the copy of the Rails data the refresh mirrors.
+          # It is a template copy of the seeded port database, so the two
+          # hold exactly the same rows and the only difference between
+          # them is what the check does to them.
+          python3 - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["ADMIN_DATABASE_URL"], autocommit=True) as conn:
+              conn.execute("DROP DATABASE IF EXISTS " + os.environ["SOURCE_DATABASE_NAME"])
+              conn.execute(
+                  "CREATE DATABASE " + os.environ["SOURCE_DATABASE_NAME"]
+                  + " TEMPLATE " + os.environ["PORT_DATABASE_NAME"]
+              )
+          PY
+
+      - name: Prove the freshness guard
+        # The check starts the real binary against the two real databases
+        # and drives real requests: a missing generation goes to Rails, a
+        # fresh one goes to Rust, a generation that aged out goes to
+        # Rails, a failed refresh goes to Rails, and the shipped rollback
+        # answers while Rust is down.
+        #
+        # Two more: a refresh that reconciles the revoked grant, and the
+        # revocation delay MEASURED against the schedule that produces it
+        # -- the revocation is placed right after a scheduled refresh, so
+        # the measured delay is the worst case for that schedule, and it
+        # is a measured interval plus a measured refresh, not the time the
+        # check spent waiting. And ONE topology -- the shipped front edge
+        # in front of the real binary -- that proves the freshness
+        # fallback (both with a missing and with an EXPIRED generation)
+        # and the rollback together, naming the backend that actually
+        # served each request rather than the upstream nginx chose.
+        #
+        # It exits non-zero when a proof fails AND when a proof is
+        # blocked: a run that could not prove the guard fails this job
+        # like a run that disproved it.
+        #
+        # The front edge proof needs nginx, the package the staging
+        # rehearsal installs.
+        #
+        # --refresh-samples is how many refreshes the check TIMES, with a
+        # clock, to measure how long a refresh takes -- the measured part
+        # of the exposure window. --refresh-interval-seconds is the
+        # interval the pilot ASSUMES: what the operator schedules, not
+        # something the check can measure. Both are published in the
+        # artifacts, and the revocation proof measures the delay against
+        # that same interval.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx-light
+          python3 tools/parity/star_edge_freshness_check.py \
+            --binary target/release/star-http \
+            --port-database-url "$PORT_DATABASE_URL" \
+            --source-database-url "$SOURCE_DATABASE_URL" \
+            --refresh-samples 12 \
+            --refresh-interval-seconds 30 \
+            --verdict-file freshness-verdict.json \
+            --state-file freshness-state.json
+
+      - name: Archive the freshness verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: edge-freshness-verdict
+          path: migration/freshness-verdict.json
+          if-no-files-found: warn
+
+      - name: Archive the two databases' state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: edge-freshness-state
+          path: migration/freshness-state.json
+          if-no-files-found: warn

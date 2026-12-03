@@ -28,7 +28,10 @@ use axum::{
     Extension, Router,
 };
 use serde_json::{json, Value};
-use star_proxy::edge::{EdgeMode, EdgePolicy, BACKEND_HEADER};
+use star_proxy::edge::{
+    AlwaysFresh, BoxFuture, EdgeMode, EdgePolicy, FreshnessProbe, FreshnessVerdict, BACKEND_HEADER,
+    FRESHNESS_HEADER,
+};
 use star_proxy::CanvasOrigin;
 use tokio::net::TcpListener;
 
@@ -107,8 +110,38 @@ fn edge_app(inner_origin: Option<Arc<CanvasOrigin>>, policy: Option<EdgePolicy>)
 }
 
 /// A pilot policy against the mock Rails, or without one.
+///
+/// The policy carries the default probe — the one that answers "fresh" —
+/// because this suite has no database: the port's copy of the covered rows
+/// is fresh by construction here. A policy with no probe at all cannot
+/// establish the freshness of the port's copy, so it sends the requests
+/// that would have been answered by the port to Rails instead; that case
+/// has its own test below.
 fn policy(mode: EdgeMode, origin: Option<CanvasOrigin>, entries: &[&str]) -> EdgePolicy {
-    EdgePolicy::new(mode, origin.map(Arc::new), entries).unwrap()
+    EdgePolicy::new(mode, origin.map(Arc::new), entries)
+        .unwrap()
+        .with_probe(Arc::new(AlwaysFresh))
+}
+
+/// A pilot policy whose probe answers a fixed verdict.
+fn policy_with_verdict(
+    mode: EdgeMode,
+    origin: Option<CanvasOrigin>,
+    entries: &[&str],
+    verdict: FreshnessVerdict,
+) -> EdgePolicy {
+    EdgePolicy::new(mode, origin.map(Arc::new), entries)
+        .unwrap()
+        .with_probe(Arc::new(FixedVerdict(verdict)))
+}
+
+/// A probe that answers one fixed verdict.
+struct FixedVerdict(FreshnessVerdict);
+
+impl FreshnessProbe for FixedVerdict {
+    fn verdict(&self) -> BoxFuture<'_, FreshnessVerdict> {
+        Box::pin(async move { self.0 })
+    }
 }
 
 /// Serve an app and return its address.
@@ -403,4 +436,130 @@ async fn rust_first_installs_no_edge_and_answers_its_own() {
         "rust-first must not change a single response header"
     );
     assert_eq!(response.text().await.unwrap(), "owned");
+}
+
+// ---------------------------------------------------------------------------
+// The freshness rule
+// ---------------------------------------------------------------------------
+
+/// The freshness verdict the edge stamped on an answer.
+fn freshness_of(response: &reqwest::Response) -> &str {
+    response
+        .headers()
+        .get(FRESHNESS_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("(none)")
+}
+
+#[tokio::test]
+async fn a_stale_copy_sends_the_enabled_pair_to_rails_before_rust_is_contacted() {
+    let (rails, seen) = start_rails().await;
+    let origin = CanvasOrigin::new(&format!("http://{rails}")).unwrap();
+    // The port's copy of the covered rows is stale: the pair is enabled,
+    // but the edge must not answer it from a copy it cannot verify.
+    let edge = serve(edge_app(
+        None,
+        Some(policy_with_verdict(
+            EdgeMode::RailsDefault,
+            Some(origin),
+            &["GET /api/v1/owned"],
+            FreshnessVerdict::NotFresh { reason: "stale" },
+        )),
+    ))
+    .await;
+
+    let response = reqwest::get(format!("http://{edge}/api/v1/owned"))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        backend_of(&response),
+        "canvas",
+        "a stale copy must not answer the request"
+    );
+    assert_eq!(freshness_of(&response), "stale");
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        1,
+        "the request must reach Rails, and Rails must answer it"
+    );
+}
+
+#[tokio::test]
+async fn a_fresh_copy_answers_the_enabled_pair_from_rust_and_says_so() {
+    let (rails, seen) = start_rails().await;
+    let origin = CanvasOrigin::new(&format!("http://{rails}")).unwrap();
+    let edge = serve(edge_app(
+        None,
+        Some(policy_with_verdict(
+            EdgeMode::RailsDefault,
+            Some(origin),
+            &["GET /api/v1/owned"],
+            FreshnessVerdict::Fresh,
+        )),
+    ))
+    .await;
+
+    let response = reqwest::get(format!("http://{edge}/api/v1/owned"))
+        .await
+        .unwrap();
+
+    assert_eq!(backend_of(&response), "rust");
+    assert_eq!(freshness_of(&response), "fresh");
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_pilot_without_a_probe_answers_nothing_from_the_port() {
+    let (rails, seen) = start_rails().await;
+    let origin = CanvasOrigin::new(&format!("http://{rails}")).unwrap();
+    // No probe: the freshness of the port's copy cannot be established, and
+    // "unknown" is not "fresh".
+    let edge = serve(edge_app(
+        None,
+        Some(
+            EdgePolicy::new(
+                EdgeMode::RailsDefault,
+                Some(Arc::new(origin)),
+                ["GET /api/v1/owned"],
+            )
+            .unwrap(),
+        ),
+    ))
+    .await;
+
+    let response = reqwest::get(format!("http://{edge}/api/v1/owned"))
+        .await
+        .unwrap();
+
+    assert_eq!(backend_of(&response), "canvas");
+    assert_eq!(freshness_of(&response), "unverifiable");
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn health_is_never_gated_by_the_freshness_rule() {
+    let (rails, seen) = start_rails().await;
+    let origin = CanvasOrigin::new(&format!("http://{rails}")).unwrap();
+    let edge = serve(edge_app(
+        None,
+        Some(policy_with_verdict(
+            EdgeMode::RailsDefault,
+            Some(origin),
+            &["GET /api/v1/owned"],
+            FreshnessVerdict::NotFresh { reason: "stale" },
+        )),
+    ))
+    .await;
+
+    let response = reqwest::get(format!("http://{edge}/health")).await.unwrap();
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(backend_of(&response), "rust");
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        0,
+        "the liveness probe must not depend on the upstream"
+    );
 }

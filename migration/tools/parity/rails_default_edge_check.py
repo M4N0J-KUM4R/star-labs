@@ -17,6 +17,14 @@ Canvas instance — and checks, run by run:
 * **Enabled GET** — with `GET /api/v1/courses` enabled, the pair is answered
   by the port (the upstream is never consulted), and a **non-enabled method
   on the same path** (`POST`) is still answered by the upstream.
+* **The copy the port answers from** — the port's database is a separate
+  copy of Canvas' own, so the edge asks it whether the copy can be
+  vouched for before it lets the port answer. A copy with no freshness
+  generation, or one older than the bound, is sent to the upstream
+  instead: an unverified copy is not a fresh copy. This check writes the
+  generation row before the enabled GET, because the point of the case is
+  the ROUTING, not the freshness rule — `star_edge_freshness_check.py`
+  proves that rule on its own.
 * **The one switch** — `STAR_EDGE_MODE=rails-all` sends the enabled pair
   back to the upstream too; `/health` stays the edge's own.
 * **No origin** — with `STAR_CANVAS_ORIGIN` unset, forwarding is *disabled*,
@@ -117,6 +125,34 @@ def request(url: str, data: bytes | None = None):
         return error.code, error.headers, error.read().decode()
 
 
+def trust_the_copy(database_url: str) -> None:
+    """Record that the port's copy of Canvas' database is fresh.
+
+    The edge reads one row per scope from the port's own database to decide
+    whether the copy can be vouched for. Writing it here is what lets the
+    port answer an enabled pair; without it the pair goes to the upstream.
+    """
+    import psycopg
+
+    with psycopg.connect(database_url) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO sync_generations (scope, generation, applied_at, state, source_id) "
+                "VALUES ('default', 1, now(), 'ok', 'rails_default_edge_check') "
+                "ON CONFLICT (scope) DO UPDATE SET generation = sync_generations.generation + 1, "
+                "applied_at = now(), state = 'ok', source_id = EXCLUDED.source_id"
+            )
+
+
+def doubt_the_copy(database_url: str) -> None:
+    """Take the freshness generation away, so the copy cannot be vouched for."""
+    import psycopg
+
+    with psycopg.connect(database_url) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM sync_generations WHERE scope = 'default'")
+
+
 def hits() -> int:
     with HITS_LOCK:
         return len(HITS)
@@ -207,6 +243,24 @@ def main() -> int:
             "rails-default",
             ENABLED_PAIR,
         ) as run:
+            # 2a. The port's copy cannot be vouched for, so the pair goes to
+            #     the upstream even though the allowlist enables it. The
+            #     upstream is consulted, and the answer says so.
+            doubt_the_copy(args.database_url)
+            before = hits()
+            status, headers, body = request(f"{run.url}{PROBE_PATH}")
+            check(
+                "an enabled GET whose copy cannot be vouched for goes to the upstream",
+                headers.get(MARKER_HEADER) == MARKER_VALUE
+                and headers.get(BACKEND_HEADER) == "canvas"
+                and hits() == before + 1,
+                f"status {status}, backend {headers.get(BACKEND_HEADER)!r}, "
+                f"marker {headers.get(MARKER_HEADER)!r}, body {body[:120]!r}",
+            )
+
+            # 2b. The copy is fresh, so the port answers the enabled pair and
+            #     the upstream is never consulted.
+            trust_the_copy(args.database_url)
             before = hits()
             status, headers, body = request(f"{run.url}{PROBE_PATH}")
             check(
