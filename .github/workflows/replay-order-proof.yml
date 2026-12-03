@@ -27,6 +27,11 @@ on:
       - 'migration/tools/parity/**'
       - '.github/workflows/replay-order-proof.yml'
   workflow_dispatch:
+    inputs:
+      orders:
+        description: "The orders to walk the corpus in (comma separated)"
+        required: false
+        default: "default,reverse,shuffle"
 
 permissions:
   contents: read
@@ -129,7 +134,7 @@ jobs:
           python3 tools/parity/replay_order_proof.py \
             --binary target/release/star-http \
             --database-url "$DATABASE_URL" \
-            --orders default,reverse,shuffle \
+            --orders "${{ inputs.orders || 'default,reverse,shuffle' }}" \
             --cases rubrics-api-post-courses-rubrics-download-rubrics,users-post-users-split \
             --work replay-order-proof \
             --out replay-order-proof.json \

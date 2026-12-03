@@ -33,6 +33,11 @@ def flaky_cases(path: Path) -> set[str]:
     deleted, and its answer moves with the order they ran in. Those cases
     cannot be compared exactly, so they are listed here and excluded from
     the gate; they are still reported.
+
+    The list is a boundary, not a licence: every entry is a recorded case
+    (`check_flaky_list`), and the order proof
+    (`tools/parity/replay_order_proof.py`) is what says whether an entry
+    is still needed.
     """
     if not path.is_file():
         return set()
@@ -43,6 +48,21 @@ def flaky_cases(path: Path) -> set[str]:
             continue
         out.add(line.split()[0])
     return out
+
+
+def check_flaky_list(flaky: set[str], cases: set[str]) -> None:
+    """Every exemption must name a recorded case.
+
+    An exemption for a case the corpus does not hold silences nothing and
+    hides the fact that the list was not maintained, so the gate refuses
+    to run on one.
+    """
+    unknown = flaky - cases
+    if unknown:
+        raise ValueError(
+            "the exemption list names case(s) the corpus does not hold: "
+            + ", ".join(sorted(unknown))
+        )
 
 
 def read(path: Path, cases: set[str]) -> set[str]:
@@ -78,6 +98,8 @@ def main() -> int:
     corpus = args.cases or args.fresh.parent / "http"
     try:
         cases = {p.stem for p in corpus.glob("*.toml")}
+        flaky = flaky_cases(FLAKY_LIST)
+        check_flaky_list(flaky, cases)
         committed = read(args.committed, cases)
         fresh = read(args.fresh, cases)
         if args.exit_code is not None and args.exit_code != int(bool(fresh)):
@@ -103,8 +125,11 @@ def main() -> int:
                   "registered routes or overall migration completion. "
                   "Green means the known failure set was reproduced. "
                   "See the replay-report artifact for case details.", file=summary)
+            if flaky:
+                print(f"\n{len(flaky)} case(s) are exempt from the gate "
+                      f"(their answer depends on the session's order): "
+                      f"{', '.join(sorted(flaky))}.", file=summary)
 
-    flaky = flaky_cases(FLAKY_LIST)
     newly_failing = sorted((fresh - committed) - flaky)
     newly_passing = sorted((committed - fresh) - flaky)
     moved = sorted(((fresh - committed) | (committed - fresh)) & flaky)
