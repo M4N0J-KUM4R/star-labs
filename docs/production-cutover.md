@@ -179,6 +179,20 @@ in the repository. `STAR_JWT_SECRET` is the secret the port keys the access
 token hash with; the refresh mirrors the access-token state, so the port's
 copy knows which Canvas credentials it accepts.
 
+`STAR_EDGE_PILOT_DEVELOPER_KEY_ID` comes from that file too. It is the id of
+the **dedicated developer key the pilot credential is issued under**, in the
+port's own `developer_keys` table. The id is not a secret, but it is
+provisioned with the key itself, so it is deployment-specific.
+
+It is the gate that says **who** may be answered from the port's copy. The
+edge's rule says which request *shape* may reach the port and says nothing
+about who is asking, so without this gate an ordinary caller with a valid
+Canvas token reaches the Rust tier exactly as the pilot actor does. With it,
+the port answers only the caller whose credential resolves to that key, and
+hands every other caller to Rails **with the caller's own bearer** — so
+Canvas decides what they see. The unit refuses to start when the variable is
+missing or is not a number.
+
 The unit binds `STAR_PORT=8080`, the port the shipped edge's Rust upstream
 names. Only one star-lms unit may hold it: stop `star-lms.service` before
 starting `star-lms-pilot.service`.
@@ -285,6 +299,7 @@ answered.
 | `STAR_EDGE_RUST_ROUTES` | the pilot allowlist: the `METHOD /path` pairs the port answers; unset or empty is an empty allowlist |
 | `STAR_EDGE_FRESHNESS_SCOPE` | the scope the freshness gate reads; `default` |
 | `STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS` | how old that scope's copy may be before the port stops answering from it; `30` |
+| `STAR_EDGE_PILOT_DEVELOPER_KEY_ID` | the id of the developer key the pilot credential is issued under; the gate that decides **who** the port may answer from its own copy. Unset means no gate is installed and every caller is answered from the port's copy — the unit refuses to start without it |
 
 The port applies its own migrations on start. Do not point the pilot at
 the live Rails database. Boot the exact release artifact against a
@@ -311,17 +326,19 @@ deployment a fact rather than a plan.
    `pilot_posture_check.py`. A run on another SHA proves another binary.
    *What it proves:* the artifact in place is the one that was measured.
 2. **Write the pilot env file.** `/etc/star-lms/star-lms.env`, mode 0640,
-   root-owned, holding `DATABASE_URL` (the port's own copy) and
-   `STAR_JWT_SECRET`. Nothing else, and nothing in the repository. The
-   posture is not here: it is in the unit.
-   *What it proves:* the port can read its copy and can resolve the
-   caller's bearer.
+   root-owned, holding `DATABASE_URL` (the port's own copy),
+   `STAR_JWT_SECRET` and `STAR_EDGE_PILOT_DEVELOPER_KEY_ID` (the id of the
+   dedicated developer key the pilot credential is issued under). Nothing
+   else, and nothing in the repository. The posture is not here: it is in
+   the unit.
+   *What it proves:* the port can read its copy, can resolve the caller's
+   bearer, and knows which one caller it may answer from its own copy.
 3. **Start the pilot unit.** `sudo systemctl stop star-lms` (it holds the
    same port) and `sudo systemctl start star-lms-pilot`. The unit refuses
-   to start when the posture is incomplete, and the port's own migrations
-   run on start.
+   to start when the posture is incomplete **or when the identity gate is
+   not configured**, and the port's own migrations run on start.
    *What it proves:* the port is up in the pilot posture, with the
-   freshness probe installed.
+   freshness probe and the identity gate installed.
 4. **Enable the pair in the deployed allowlist.** In
    `/etc/star-edge/enabled.map`:
 
