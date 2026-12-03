@@ -14,6 +14,7 @@ Run:
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import pathlib
 import tempfile
@@ -202,6 +203,47 @@ class InventoryTests(unittest.TestCase):
                 root, [{"id": 1, "object_key": None, "tenant": "tenant-a"}], out)
             self.assertEqual(manifest["attachments"], [])
             self.assertEqual(len(missing), 1)
+
+    def test_bytes_are_found_by_the_digest_canvas_recorded(self):
+        # Canvas lays its store out by its own rules -- its local store
+        # puts an attachment under <namespace>/<padded id>/ -- and the
+        # attachment's key is not a path in it. The digest Canvas recorded
+        # for the bytes is what identifies them.
+        with tempfile.TemporaryDirectory() as workdir:
+            root = pathlib.Path(workdir)
+            (root / "0000" / "0039").mkdir(parents=True)
+            payload = b"the real bytes of a real upload\n"
+            (root / "0000" / "0039" / "rehearsal-upload.txt").write_bytes(payload)
+            digest = hashlib.md5(payload, usedforsecurity=False).hexdigest()
+            rows = [{"id": 39, "object_key": "the-object-key",
+                     "tenant": "tenant-a", "context_type": "Submission",
+                     "context_id": 14, "md5": digest}]
+            out = root / "out"
+            out.mkdir()
+            manifest, missing = extractor.build_object_inventory(root, rows, out)
+            self.assertEqual(len(missing), 0)
+            entry = manifest["attachments"][0]
+            self.assertEqual(entry["id"], "the-object-key")
+            self.assertEqual((out / entry["path"]).read_bytes(), payload)
+
+    def test_bytes_with_another_digest_are_not_invented(self):
+        with tempfile.TemporaryDirectory() as workdir:
+            root = pathlib.Path(workdir)
+            (root / "0000").mkdir()
+            (root / "0000" / "other.txt").write_bytes(b"something else")
+            rows = [{"id": 39, "object_key": "key-1", "tenant": "tenant-a",
+                     "context_type": "Submission", "context_id": 14,
+                     "md5": "0" * 32}]
+            out = root / "out"
+            out.mkdir()
+            manifest, missing = extractor.build_object_inventory(root, rows, out)
+            self.assertEqual(manifest["attachments"], [])
+            self.assertEqual(len(missing), 1)
+            self.assertIn("no readable bytes", missing[0]["reason"])
+
+    def test_the_digest_index_ignores_a_store_that_is_not_there(self):
+        self.assertEqual(extractor.digest_index(None), {})
+        self.assertEqual(extractor.digest_index(pathlib.Path("/no/such/store")), {})
 
     def test_the_manifest_holds_the_reconciler_schema(self):
         self.assertEqual(extractor.MANIFEST_SCHEMA, "attachments/v1")
