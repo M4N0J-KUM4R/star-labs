@@ -122,6 +122,14 @@ PILOT_KEY_NAME = "Pilot identity key"
 SCOPE = "default"
 BOUND_SECONDS = 300
 
+# The api_key of each seeded key. `developer_keys.api_key` carries a UNIQUE
+# index (idx_developer_keys_api_key), so two keys cannot share one value —
+# not even for a disposable fixture: the second insert is refused by the
+# database before the check can prove anything. Each key gets its own.
+PILOT_API_KEY = "pilot-identity-pilot-key"
+STUDENT_API_KEY = "pilot-identity-student-key"
+OBSERVER_API_KEY = "pilot-identity-observer-key"
+
 # The source id the check writes into the generation row. It names the
 # check, not a source: the row is a fixture, and says so.
 CHECK_SOURCE_ID = "pilot-identity-check"
@@ -439,6 +447,10 @@ class Ledger:
         self.connection.autocommit = True
         self._token_rows: dict[int, tuple | None] = {}
         self._key_rows: dict[int, tuple | None] = {}
+        # Rows the check DISPLACED: an api_key that a unique index ties to
+        # one row, so seeding a key under a new id means taking the row
+        # that held the value away. The check puts it back afterwards.
+        self._displaced_key_rows: dict[int, tuple | None] = {}
         self._generation_row: tuple | None = None
         self._generation_remembered = False
 
@@ -493,7 +505,15 @@ class Ledger:
             return cur.rowcount > 0
 
     def seed_key(self, key_id: int, name: str, api_key: str) -> None:
-        """Seed one developer key."""
+        """Seed one developer key.
+
+        `developer_keys.api_key` carries a UNIQUE index, so a row that
+        already holds this api_key under a DIFFERENT id refuses this
+        insert. That happens when an earlier run was interrupted and left
+        its key behind, and it happens by construction if two keys are
+        given one api_key. Either way the leftover row is disposable: the
+        check takes it away and puts it back when it is done.
+        """
         with self.connection.cursor() as cur:
             cur.execute(
                 f"SELECT {', '.join(DEVELOPER_KEY_COLUMNS)} FROM developer_keys WHERE id = %s",
@@ -501,6 +521,18 @@ class Ledger:
             )
             if key_id not in self._key_rows:
                 self._key_rows[key_id] = cur.fetchone()
+            cur.execute(
+                "SELECT id FROM developer_keys WHERE api_key = %s AND id <> %s",
+                (api_key, key_id),
+            )
+            for (holder,) in cur.fetchall():
+                cur.execute(
+                    f"SELECT {', '.join(DEVELOPER_KEY_COLUMNS)} FROM developer_keys "
+                    "WHERE id = %s",
+                    (holder,),
+                )
+                self._displaced_key_rows[holder] = cur.fetchone()
+                cur.execute("DELETE FROM developer_keys WHERE id = %s", (holder,))
             cur.execute(
                 "INSERT INTO developer_keys "
                 f"({', '.join(DEVELOPER_KEY_COLUMNS)}) "
@@ -580,6 +612,21 @@ class Ledger:
                     row,
                 )
             for key_id, row in self._key_rows.items():
+                if row is None:
+                    cur.execute("DELETE FROM developer_keys WHERE id = %s", (key_id,))
+                    continue
+                cur.execute(
+                    "INSERT INTO developer_keys "
+                    f"({', '.join(DEVELOPER_KEY_COLUMNS)}) "
+                    f"VALUES ({', '.join(['%s'] * len(DEVELOPER_KEY_COLUMNS))}) "
+                    "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, "
+                    "workflow_state = EXCLUDED.workflow_state, "
+                    "api_key = EXCLUDED.api_key, scopes = EXCLUDED.scopes",
+                    row,
+                )
+            # The rows the check took away to seed its own keys go back,
+            # so a run leaves the table the way it found it.
+            for key_id, row in self._displaced_key_rows.items():
                 if row is None:
                     cur.execute("DELETE FROM developer_keys WHERE id = %s", (key_id,))
                     continue
@@ -878,9 +925,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"the port's database does not know the callers {missing}: the "
                 "fixture must be seeded before the gate can be proved"
             )
-        ledger.seed_key(PILOT_KEY_ID, PILOT_KEY_NAME, "pilot-identity-key")
-        ledger.seed_key(STUDENT_KEY_ID, "Ordinary key 902", "pilot-identity-ordinary-key")
-        ledger.seed_key(OBSERVER_KEY_ID, "Ordinary key 903", "pilot-identity-ordinary-key")
+        ledger.seed_key(PILOT_KEY_ID, PILOT_KEY_NAME, PILOT_API_KEY)
+        ledger.seed_key(STUDENT_KEY_ID, "Ordinary key 902", STUDENT_API_KEY)
+        ledger.seed_key(OBSERVER_KEY_ID, "Ordinary key 903", OBSERVER_API_KEY)
         ledger.seed_credential(
             PILOT_TOKEN_ID, PILOT_USER_ID, PILOT_KEY_ID, args.pilot_token, args.jwt_secret
         )
@@ -958,7 +1005,7 @@ def main(argv: list[str] | None = None) -> int:
         # every request, so no restart is needed.
         ledger.revoke_key(PILOT_KEY_ID)
         proofs.append(prove_revoked_pilot_key_is_refused(edge_url, args.pilot_token))
-        ledger.seed_key(PILOT_KEY_ID, PILOT_KEY_NAME, "pilot-identity-key")
+        ledger.seed_key(PILOT_KEY_ID, PILOT_KEY_NAME, PILOT_API_KEY)
 
         # A deployment with no pilot credential configured says so.
         edge.stop()

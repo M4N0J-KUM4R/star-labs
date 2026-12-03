@@ -195,6 +195,33 @@ class AllowlistEntryTests(unittest.TestCase):
         self.assertNotIn("star_edge_rails", entry)
 
 
+class SeededKeyTests(unittest.TestCase):
+    """The keys the check seeds can be seeded at all.
+
+    `developer_keys.api_key` carries a UNIQUE index, so two keys cannot
+    share one api_key: the second insert is refused by the database
+    before the check can prove anything, and the proof reports itself as
+    blocked rather than as a defect in the gate. Each key gets its own.
+    """
+
+    def test_the_seeded_keys_have_distinct_api_keys(self):
+        api_keys = [
+            check.PILOT_API_KEY,
+            check.STUDENT_API_KEY,
+            check.OBSERVER_API_KEY,
+        ]
+        self.assertEqual(len(set(api_keys)), len(api_keys))
+
+    def test_no_api_key_carries_a_credential(self):
+        for api_key in (
+            check.PILOT_API_KEY,
+            check.STUDENT_API_KEY,
+            check.OBSERVER_API_KEY,
+        ):
+            self.assertNotIn("token", api_key)
+            self.assertNotIn("secret", api_key)
+
+
 class DisposableDatabaseGuardTests(unittest.TestCase):
     def test_accepts_a_database_that_looks_disposable(self):
         url = "postgres://canvas:canvas@127.0.0.1:5432/canvas_replay"
