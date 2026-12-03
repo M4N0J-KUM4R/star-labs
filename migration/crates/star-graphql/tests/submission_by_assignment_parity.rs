@@ -383,14 +383,20 @@ async fn the_same_query_never_exposes_another_students_submission() {
         !strings.contains(&"StudentB".to_string()),
         "the other student's name must not appear: {body}"
     );
-    assert!(
-        !strings.contains(&sub_b.to_string()),
-        "the other student's submission must not appear: {body}"
-    );
-    assert!(
-        !strings.contains(&student_b.to_string()),
-        "the other student's id must not appear: {body}"
-    );
+    // Every submission in the answer is the caller's own: the submitter's id
+    // and name travel together, so this cannot be fooled by an id that
+    // happens to equal another row's id.
+    for node in &nodes {
+        assert_eq!(
+            node["user"]["id"],
+            student_a.to_string(),
+            "every submission in the answer must be the caller's own: {body}"
+        );
+        assert_eq!(
+            node["user"]["name"], "StudentA",
+            "every submission in the answer must be the caller's own: {body}"
+        );
+    }
 
     // Student B, the same other way round.
     let body = gql_post(
@@ -744,10 +750,11 @@ async fn the_mounted_schema_carries_the_canvas_submission_fields() {
         })
         .collect::<Vec<_>>();
 
-    let find = |name: &str| {
+    let find = |name: &str| -> (String, String, String) {
         fields
             .iter()
             .find(|(n, _, _)| n == name)
+            .cloned()
             .unwrap_or_else(|| panic!("Submission has no {name} field: {fields:?}"))
     };
 
