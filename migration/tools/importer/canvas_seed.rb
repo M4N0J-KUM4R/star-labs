@@ -105,8 +105,16 @@ def build_tenant(spec)
   assignment = course.assignments.create!(title: "Recovery Assignment #{spec['label']}",
                                           points_possible: 100.0)
   submission = assignment.submissions.create!(user: student)
-  submission.update!(workflow_state: "graded", submitted_at: Time.now.utc,
-                     posted_at: Time.now.utc, score: 80.0, grade: "80")
+  # The grade needs a GRADER: Canvas refuses a grade change whose grader
+  # cannot manage grades in the course ("Grade cannot be changed at this
+  # time: You don't have permission to manage grades for this course",
+  # `canvas-src/app/models/submission.rb:1933-1951`). The grader is the
+  # teacher, who holds the permission through the TeacherEnrollment. The
+  # same grader is what makes the LATER grade change (the mutation the
+  # lane performs) legal.
+  submission.update!(grader: teacher, workflow_state: "graded",
+                     submitted_at: Time.now.utc, posted_at: Time.now.utc,
+                     score: 80.0, grade: "80")
 
   bytes = attachment_bytes(spec["key"], spec["label"])
   filename = "recovery-#{spec['key']}.txt"
