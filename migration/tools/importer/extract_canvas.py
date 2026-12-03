@@ -114,6 +114,7 @@ fixture's.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import pathlib
 import shutil
@@ -758,7 +759,7 @@ def extract_attachments(conn, tenants: list[dict[str, Any]],
         SELECT aa.id AS association_id, aa.context_id AS submission_id,
                aa.context_type, a.id AS attachment_id, a.filename,
                a.content_type, a.uuid, a.user_id, a.workflow_state,
-               a.size
+               a.size, a.md5
         FROM attachment_associations aa
         JOIN attachments a ON a.id = aa.attachment_id
         WHERE aa.context_type = 'Submission'
@@ -800,6 +801,12 @@ def extract_attachments(conn, tenants: list[dict[str, Any]],
             "uploader_id": row.get("user_id"),
             "association_id": row["association_id"],
             "workflow_state": row.get("workflow_state") or "processed",
+            # The digest Canvas itself recorded for these bytes. It is how
+            # the bytes are found in a store that lays them out by its own
+            # rules, and how a reader can tell that the file it found is
+            # the file the row describes.
+            "md5": row.get("md5"),
+            "size": row.get("size"),
             "tenant": tenant,
         })
     return out
@@ -877,6 +884,35 @@ def object_candidates(root: pathlib.Path, object_key: str,
     return candidates
 
 
+def digest_index(root: pathlib.Path | None) -> dict[str, pathlib.Path]:
+    """The files under a store, by the digest of their bytes.
+
+    A store lays its objects out by its own rules, and Canvas' rules are
+    not the port's: Canvas' local store puts an attachment under
+    `<namespace>/<padded id>/`, and the attachment's own key (its uuid) is
+    not a path in it. What every layout agrees on is the CONTENT: Canvas
+    records the MD5 of every attachment it stores, so the bytes can be
+    found by the digest the row carries.
+
+    The index is built once per extraction, and only when a direct lookup
+    has failed: a store with no attachments never pays for it.
+    """
+    index: dict[str, pathlib.Path] = {}
+    if root is None or not root.is_dir():
+        return index
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        digest = hashlib.md5(data, usedforsecurity=False).hexdigest()
+        index.setdefault(digest, path)
+    return index
+
+
+
 def build_object_inventory(root: pathlib.Path | None,
                             attachment_rows: list[dict[str, Any]],
                             out_root: pathlib.Path) -> tuple[dict, list[dict]]:
@@ -889,6 +925,7 @@ def build_object_inventory(root: pathlib.Path | None,
     """
     entries = []
     missing = []
+    index: dict[str, pathlib.Path] | None = None
     for row in attachment_rows:
         key = row.get("object_key")
         tenant = row.get("tenant")
@@ -905,6 +942,13 @@ def build_object_inventory(root: pathlib.Path | None,
                 if candidate.is_file():
                     source = candidate
                     break
+        if source is None and row.get("md5"):
+            # The store lays its objects out by its own rules. The digest
+            # Canvas recorded for this attachment says which bytes are
+            # its own, wherever the store put them.
+            if index is None:
+                index = digest_index(root)
+            source = index.get(row["md5"])
         if source is None:
             missing.append({
                 "table": "attachments",
