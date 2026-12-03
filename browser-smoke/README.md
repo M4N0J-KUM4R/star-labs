@@ -40,13 +40,13 @@ route interception anywhere in it.
 | # | Step | Actor | Backend attribution | Authorization | Stored result |
 | --- | --- | --- | --- | --- | --- |
 | 1 | The teacher creates an assignment through the real form (`#assignment_edit_form`) | teacher | every response of the step carries `x-star-edge-backend: rust` | the teacher is the actor who may create an assignment | the `assignments` row holds the title, `points_possible`, `workflow_state = published` and the group the page rendered |
-| 2 | The student opens the assignment, uploads the file through the API from the browser's own session, and the page flips to "Submitted" | student | the upload answer and the reload carry `rust` | the student gets `#submit_assignment` and **not** the teacher's `#submissions_table` | `submission_files` holds the filename, content type and size; `submissions.submission_type = online_upload` and `workflow_state = submitted` |
+| 2 | The student opens the assignment, uploads the file through the page's own multipart form (`#submission_file`), and the page flips to "Submitted" | student | the upload answer and the reload carry `rust` | the student gets `#submit_assignment` and **not** the teacher's `#submissions_table` | `submission_files` holds the filename, content type and size, plus the storage key, the digest of the bytes and `file_state = available`; `submissions.submission_type = online_upload` and `workflow_state = submitted` |
 | 3 | The teacher posts the grade in the SpeedGrader | teacher | the grade answer and the reload carry `rust` | the student is in the grading queue with a submitted pill | `submissions.score`, `workflow_state = graded` and `grader_id` = the teacher |
 | 4 | The student reloads `/grades` and sees the grade | student | the page carries `rust` | no teacher chrome: `#view_gradebook_link` is absent | the `score` the page rendered is the `score` in the database |
 | 5 | The student reaches for the teacher's grading controls | student | every answer carries `rust` | SpeedGrader, gradebook grid and gradebook CSV each answer **403** with the error page and none of the controls; no course name and no comment leak | — |
 | 6 | A user from another tenant looks at the course | outsider (tenant B) | every answer carries `rust` | the course, the assignments index and the submission API each answer **403**; no course name, assignment title, score, attachment or comment leaks | — |
 | 7 | Backend attribution itself | student | `/health` carries `rust`; a path deliberately **not** on the allowlist is decided for Canvas, comes back stamped `canvas`, and reaches the fallback exactly once | — | the fallback's hit log holds **no** entry for any journey path |
-| 8 | The gaps the port does not close yet | student + teacher | — | — | the failing assertions of this step (see below) |
+| 8 | The upload control and the attachment are on every page of the journey | student + teacher | — | — | the assignment page offers a file picker and a multipart form; the student's page, the teacher's page and the SpeedGrader all render the uploaded file; `submission_files` names the bytes |
 
 Step 7 is the control that makes the attribution meaningful: without it,
 "everything says `rust`" could be a constant header. The control proves the
@@ -73,6 +73,35 @@ STAR_EDGE_RUST_ROUTES="GET /dashboard, GET /login, …"
 
 `STAR_EDGE_RUST_ROUTES` is the allowlist of the pairs the port answers.
 Everything else is decided for Canvas and forwarded to the fallback.
+
+The posture also **gates the port's copy on its freshness**
+(`docs/edge-freshness.md`): the port may answer from its own copy only while
+that copy is vouched for, and the voucher is one row per scope in the port's
+own database — the generation row the refresh writes when it commits the
+covered rows. A scope with no row, a row whose state is not `ok`, or a row
+older than the bound is **not** vouched for, and then the edge decides
+*every* enabled pair for Rails: the posture that answers the whole journey
+from the fallback. So an instance that is meant to answer from the port needs
+that row, and the bound it is judged by:
+
+```sh
+STAR_EDGE_FRESHNESS_SCOPE=default
+STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=3600
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO sync_generations (scope, generation, applied_at, state, source_id)
+   VALUES ('default', 1, now(), 'ok', 'browser_smoke')
+   ON CONFLICT (scope) DO UPDATE
+     SET generation = sync_generations.generation + 1,
+         applied_at = now(), state = 'ok', source_id = EXCLUDED.source_id"
+```
+
+This is the same row the repo's own edge check writes
+(`migration/tools/parity/rails_default_edge_check.py`), and the workflow
+checks that an enabled path is answered by the port before the journey
+starts, so a copy that is not vouched for fails as a plain message instead of
+a confusing assertion. The bound is an hour because nothing refreshes the
+copy in this job — the fixture wrote the rows, so the copy is as fresh as it
+can be — and a bound shorter than the run would lapse it mid-journey.
 
 ### The stub fallback (`edge/stub_canvas.py`)
 
@@ -122,24 +151,31 @@ posture can promise — the posture forwards every path the allowlist does not
 name. The rule is about journey paths and about what the port owns, not
 about the fallback answering nothing at all.
 
-### Honest verdicts: a blocked step is a failure
+### Honest verdicts: a blocked step was a failure
 
-Step 8 is **expected to fail on the first CI run**, and that is the point. It
-records the gaps the port does not close yet, and it fails rather than
-skipping, so CI cannot present the gap as a pass:
+Step 8 used to **fail on the first CI run**, and that was the point. It
+recorded the gaps the port did not close yet, and it failed rather than
+skipping, so CI could not present the gap as a pass:
 
-1. the assignment page has no file-upload control (no `input[type="file"]`,
-   no multipart form) — the upload can only be driven through the API;
-2. the uploaded attachment is not rendered on the student's assignment page;
+1. the assignment page had no file-upload control (no `input[type="file"]`,
+   no multipart form) — the upload could only be driven through the API;
+2. the uploaded attachment was not rendered on the student's assignment page;
 3. nor on the teacher's assignment page;
 4. nor in the SpeedGrader;
-5. the attachment is metadata only — `submission_files` has no storage key and
-   no byte column, so the bytes were never received and cannot be downloaded
-   back.
+5. the attachment was metadata only — `submission_files` had no storage key
+   and no byte column, so the bytes were never received and could not be
+   downloaded back.
 
-The failure message names every gap and what would unblock it, and the spec
-also writes `test-results/journey-verdicts.json` — the per-step verdict list,
-`PASS` or `BLOCKED`, written without a timestamp so two runs can be compared.
+The port now does all five, so the same checks are **assertions**: the page
+offers the file picker and the multipart form, the student's page, the
+teacher's page and the SpeedGrader all render the uploaded file, and the row
+names the bytes (a storage key, the digest of what arrived, the state of the
+bytes) so they can be read back — the teacher downloads exactly the bytes the
+student uploaded, and an unrelated user is refused the file.
+
+The spec still writes `test-results/journey-verdicts.json` — the per-step
+verdict list, `PASS` or `BLOCKED`, written without a timestamp so two runs can
+be compared.
 
 Step 8 is the **last** test in the file on purpose: a failure in a serial
 group skips the rest of the group, so nothing that can be proven is hidden
@@ -151,9 +187,11 @@ behind a known gap.
   CI, so the suite proves the port's own behaviour, not that it matches
   Rails' answers for the same input. The comparison against the pinned Rails
   oracle stays with the corpus replay.
-- **It does not prove the upload is at parity.** The port accepts the upload
-  and stores the metadata; the bytes are not received and no page shows the
-  attachment. That is what step 8 records.
+- **It does not prove the upload is at parity with Canvas.** The port
+  receives the bytes the browser sent, stores them, shows the attachment on
+  the pages of the journey and serves the same bytes back to a grader — but
+  there is no Canvas instance in CI to compare those answers with, so the
+  comparison stays with the corpus replay.
 - **It does not cover the accessibility and localization families**
   (keyboard navigation, labels/focus, localization, high-contrast
   rendering), the session-expiry family beyond the logout the existing
@@ -199,16 +237,30 @@ python3 browser-smoke/edge/stub_canvas.py \
   --port 18091 --hits browser-smoke/edge/hits.jsonl &
 
 # 6. The same binary again, in the pilot posture, on 18090. The allowlist is
-#    the set of pairs the port answers; everything else goes to the stub.
+#    the set of pairs the port answers; everything else goes to the stub. The
+#    freshness scope and bound are the ones the CI job uses: the port may
+#    answer from its own copy only while that copy is vouched for.
 cd migration
 STAR_EDGE_MODE=rails-default \
 STAR_CANVAS_ORIGIN=http://127.0.0.1:18091 \
 STAR_EDGE_RUST_ROUTES="GET /dashboard, GET /login, POST /login/canvas, …" \
+STAR_EDGE_FRESHNESS_SCOPE=default \
+STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=3600 \
 DATABASE_URL=postgres://localhost/star_lms_smoke \
 STAR_JWT_SECRET=dev-secret STAR_PORT=18090 \
   ./target/debug/star-http &
 
-# 7. Run the journey against it. The spec reads the SAME allowlist the edge
+# 7. Vouch for the port's copy. Without this row the edge decides EVERY
+#    enabled pair for Rails, and the journey runs on the stub's answers — the
+#    same row the CI job writes (see "The pilot posture" above).
+psql "postgres://localhost/star_lms_smoke" -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO sync_generations (scope, generation, applied_at, state, source_id)
+   VALUES ('default', 1, now(), 'ok', 'browser_smoke')
+   ON CONFLICT (scope) DO UPDATE
+     SET generation = sync_generations.generation + 1,
+         applied_at = now(), state = 'ok', source_id = EXCLUDED.source_id"
+
+# 8. Run the journey against it. The spec reads the SAME allowlist the edge
 #    reads (STAR_EDGE_RUST_ROUTES) to decide what the port owns, so it has to
 #    be in the test process's environment too — the workflow inherits it from
 #    the job env.

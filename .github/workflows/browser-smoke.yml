@@ -181,7 +181,12 @@ jobs:
             STAR_CANVAS_ORIGIN="http://127.0.0.1:${STAR_STUB_PORT}" \
             STAR_EDGE_RUST_ROUTES="$STAR_EDGE_RUST_ROUTES" \
             STAR_EDGE_FRESHNESS_SCOPE=default \
-            STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=600 \
+            # The bound the port's copy is judged by. It has to cover the whole
+            # job: the generation row is written when the fixture is applied,
+            # and a run slower than the bound would lapse the copy mid-journey
+            # and send the rest of the traffic to the fallback. The job times
+            # out at 15 minutes, so an hour is never reached.
+            STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=3600 \
             ./target/debug/star-http > pilot-server.log 2>&1 &
           echo "pilot star-http started, pid $!"
 
