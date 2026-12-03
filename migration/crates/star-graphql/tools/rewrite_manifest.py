@@ -13,7 +13,6 @@ from pathlib import Path
 
 PROBE = Path(sys.argv[1])
 MANIFEST = Path(sys.argv[2])
-
 FIELD_RE = re.compile(r'Unknown field "(?P<f>[^"]+)" on type "(?P<t>[^"]+)"')
 ARG_RE = re.compile(
     r'Unknown argument "(?P<a>[^"]+)" on field "(?P<f>[^"]+)" of type "(?P<t>[^"]+)"'
@@ -23,6 +22,36 @@ INPUT_RE = re.compile(
     r'Invalid value for argument "(?P<a>[^"]+)", unknown field "(?P<f>[^"]+)" of type "(?P<t>[^"]+)"'
 )
 SPREAD_RE = re.compile(r'Fragment "(?P<frag>[^"]+)" cannot be spread here')
+
+# The reason for an operation the probe answered and that has no reason of
+# its own yet. It states the evidence and nothing more.
+GENERIC_PASS_REASON = (
+    "Run against the mounted schema and answered. The mounted schema accepts "
+    "every field and every argument the Canvas frontend operation selects, and "
+    "the operation returns data for the actor it was run as."
+)
+
+# The reason for an operation that the probe answered. The verdict always
+# comes from the probe; the prose names what the port answers and where Canvas
+# answers it. An operation that was already PASS keeps the reason it has, so a
+# re-run does not rewrite prose that is still true.
+PASS_REASONS = {
+    "GetSubmissionByAssignmentQuery": (
+        "Run against the mounted schema and answered. The gap was the two "
+        "fields the Canvas frontend selects on the Submission — `grade` and "
+        "`user` (ui/features/discussion_topics_post/graphql/Queries.js:213-233). "
+        "The port now carries both: `grade` is Canvas' own submissions.grade "
+        "column, read through Canvas' protect_submission_grades guard "
+        "(app/graphql/interfaces/submission_interface.rb:116-121 and :261-264), "
+        "and `user` is the submitter, hidden for an anonymised assignment "
+        "(app/graphql/interfaces/submission_interface.rb:159-162 and "
+        "app/models/submission.rb:761-769). The connection keeps Canvas' roster "
+        "rule, so a student sees only their own submission. Covered by "
+        "tests/submission_by_assignment_parity.rs::frontend_submission_by_assignment_query_returns_the_canvas_result_for_an_authorized_user, "
+        "::the_same_query_never_exposes_another_students_submission and "
+        "::an_actor_outside_the_course_gets_a_null_node."
+    ),
+}
 
 blocks = {}
 current = None
@@ -101,8 +130,15 @@ for entry in manifest["operations"]:
     if block is None:
         print(f"!! no probe block for {entry['operation']} (probe name {name})")
         continue
+    was = entry["verdict"]
     if block["verdict"] == "ANSWERED":
         entry["verdict"] = "PASS"
+        if was != "PASS":
+            # The entry moves from FAIL to PASS, so the reason that described
+            # the gap no longer holds: it is replaced with the reason for the
+            # operation that is answered now. An entry that was already PASS
+            # keeps the reason it has.
+            entry["reason"] = PASS_REASONS.get(name, GENERIC_PASS_REASON)
     else:
         entry["verdict"] = "FAIL"
         entry["reason"] = "Run against the mounted schema and rejected. " + describe(block["errors"]) + "."

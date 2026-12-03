@@ -12,6 +12,10 @@
 //! verdicts and FAIL reasons from it. The manifest itself is re-checked
 //! against the mounted schema by `tests/operations_manifest_integration.rs`,
 //! so the probe is a diagnostic, not the gate.
+//!
+//! `cargo test` swallows the stdout of a passing test, so the probe also
+//! appends its report to `$GITHUB_STEP_SUMMARY` when that variable is set.
+//! That is the channel the manifest is regenerated from in CI.
 
 use axum_test::TestServer;
 use serde_json::{json, Value};
@@ -230,7 +234,8 @@ async fn probe_prints_every_manifest_outcome() {
     ];
 
     let manifest: Value = serde_json::from_str(MANIFEST).expect("manifest");
-    println!("\n=== PROBE RESULTS ===");
+    let mut report = String::new();
+    report.push_str("\n=== PROBE RESULTS ===\n");
     for (operation, document, variables) in cases {
         let resp = server
             .post("/api/graphql")
@@ -259,10 +264,30 @@ async fn probe_prints_every_manifest_outcome() {
         } else {
             "REJECTED"
         };
-        println!("--- {operation}: recorded={recorded} actual={actual}");
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            report,
+            "--- {operation}: recorded={recorded} actual={actual}"
+        );
         for e in errors.iter() {
-            println!("      err: {e}");
+            let _ = writeln!(report, "      err: {e}");
         }
     }
-    println!("=== END PROBE ===\n");
+    report.push_str("=== END PROBE ===\n");
+
+    println!("{report}");
+
+    // `cargo test` swallows the stdout of a passing test, so the report also
+    // goes to the job summary when the test runs in GitHub Actions. That is
+    // the channel `tools/rewrite_manifest.py` is fed from in CI.
+    if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(summary.as_str())
+        {
+            use std::io::Write as _;
+            let _ = file.write_all(report.as_bytes());
+        }
+    }
 }

@@ -1748,22 +1748,18 @@ pub(crate) async fn fetch_submission_by_assignment_and_anonymous_id(
     assignment_id: i64,
     anonymous_id: &str,
 ) -> Result<Option<crate::submission::Submission>, async_graphql::Error> {
-    let row: Option<crate::submission::SubmissionRow> = sqlx::query_as(
-        r#"
-        SELECT id, assignment_id, user_id, attempt, body, score::float8 AS score,
-               submission_type, workflow_state, submitted_at, graded_at, excused,
-               late_policy_status, points_deducted::float8 AS points_deducted,
-               created_at, updated_at
-        FROM submissions
-        WHERE assignment_id = $1 AND anonymous_id = $2
-        LIMIT 1
-        "#,
-    )
-    .bind(assignment_id)
-    .bind(anonymous_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
+    let columns = crate::submission::SUBMISSION_COLUMNS;
+    let sql = format!(
+        "SELECT {columns} FROM submissions \
+         WHERE assignment_id = $1 AND anonymous_id = $2 \
+         LIMIT 1"
+    );
+    let row: Option<crate::submission::SubmissionRow> = sqlx::query_as(&sql)
+        .bind(assignment_id)
+        .bind(anonymous_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
 
     Ok(row.map(Into::into))
 }
