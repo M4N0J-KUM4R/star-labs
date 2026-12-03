@@ -378,7 +378,11 @@ async fn folders_files_and_root_folder_query() {
     assert_eq!(node["filesCount"], json!(1));
     let file = &node["files"][0];
     assert_eq!(file["title"], json!(format!("{prefix}-syllabus.pdf")));
-    assert_eq!(file["size"], json!("1234"));
+    // Canvas renders `File.size` with
+    // `ActiveSupport::NumberHelper.number_to_human_size`
+    // (`app/graphql/types/file_type.rb:60-63`): 1234 bytes are "1.21 KB".
+    // The raw byte count is what `sizeBytes` carries.
+    assert_eq!(file["size"], json!("1.21 KB"));
     assert_eq!(file["sizeBytes"], json!(1234));
     assert_eq!(file["mimeClass"], json!("pdf"));
 
