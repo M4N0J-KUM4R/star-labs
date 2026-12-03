@@ -20,7 +20,7 @@ Measured, deterministic output. Canvas source is not committed; refresh the mani
 | Canvas schema tables | 302 | 305 | 99.0% |
 
 Missing Canvas schema tables (3): `assignment_embeddings`, `discussion_topic_embeddings`, `wiki_page_embeddings`.
-Star-only tables: 102 (star-db `CREATE TABLE` names with no Canvas `create_table` counterpart; includes the 7 `aua_logs_0..6` partitions Canvas creates in a Ruby loop).
+Star-only tables: 103 (star-db `CREATE TABLE` names with no Canvas `create_table` counterpart; includes the 7 `aua_logs_0..6` partitions Canvas creates in a Ruby loop).
 Route shape contracts are the golden request/response pairs under `parity/behavior/golden/canvas/`, compared by `tools/parity/golden_differ.py`.
 
 Implemented REST route count: **1405 / 1405** (100.0%).

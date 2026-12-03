@@ -12970,7 +12970,7 @@
       "discussion_topic_embeddings",
       "wiki_page_embeddings"
     ],
-    "schema_star_only": 102,
+    "schema_star_only": 103,
     "schema_tables_implemented": 302,
     "star_extras": 167,
     "star_extras_by_class": {
@@ -12986,7 +12986,7 @@
     },
     "star_route_calls": 1174,
     "star_route_registrations": 1586,
-    "star_tables": 397,
+    "star_tables": 398,
     "star_test_calls_excluded": 3,
     "star_unparsed_calls": 0,
     "star_unreachable_calls_excluded": 0,
