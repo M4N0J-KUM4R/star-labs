@@ -180,6 +180,8 @@ jobs:
             STAR_EDGE_MODE=rails-default \
             STAR_CANVAS_ORIGIN="http://127.0.0.1:${STAR_STUB_PORT}" \
             STAR_EDGE_RUST_ROUTES="$STAR_EDGE_RUST_ROUTES" \
+            STAR_EDGE_FRESHNESS_SCOPE=default \
+            STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=600 \
             ./target/debug/star-http > pilot-server.log 2>&1 &
           echo "pilot star-http started, pid $!"
 
@@ -219,6 +221,38 @@ jobs:
             echo "applying $f"
             psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
           done
+          # The pilot edge lets the port answer from its own copy only when
+          # that copy is vouched for: the freshness generation row the refresh
+          # writes when it commits the covered rows
+          # (migration/crates/star-proxy/src/edge.rs:59-70 — "the verdict is
+          # read from a row in the port's OWN database"). The journey drives
+          # the pilot posture, so the job states that the seeded copy is
+          # fresh — the same row the parity check writes
+          # (migration/tools/parity/rails_default_edge_check.py:140).
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c \
+            "INSERT INTO sync_generations (scope, generation, applied_at, state, source_id)
+             VALUES ('default', 1, now(), 'ok', 'browser_smoke')
+             ON CONFLICT (scope) DO UPDATE
+               SET generation = sync_generations.generation + 1,
+                   applied_at = now(), state = 'ok', source_id = EXCLUDED.source_id"
+
+      # The pilot instance gates the port's copy on its freshness, so a copy
+      # that is not vouched for sends every enabled pair to the fallback. The
+      # journey would then fail on a confusing assertion, so the job says it
+      # plainly here instead: an enabled path must be answered by the port.
+      - name: Check the pilot instance answers the enabled paths
+        run: |
+          set -euo pipefail
+          backend="$(curl -sD - -o /dev/null --max-time 5 \
+            "http://localhost:${STAR_PILOT_PORT}/dashboard" \
+            | tr -d '\r' | awk -F': ' 'tolower($1)=="x-star-edge-backend" {print $2}')"
+          if [ "$backend" != "rust" ]; then
+            echo "::error::the pilot instance answered GET /dashboard with '${backend:-nothing}', not 'rust'."
+            echo "::error::the freshness generation row is missing or stale, so the edge sent the request to the fallback."
+            psql "$DATABASE_URL" -c "SELECT scope, state, applied_at FROM sync_generations" || true
+            exit 1
+          fi
+          echo "the pilot instance answers the enabled paths"
 
       - name: Run Playwright
         working-directory: browser-smoke
