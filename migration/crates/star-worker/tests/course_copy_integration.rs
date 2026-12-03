@@ -62,7 +62,7 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
     // The store reads its root out of the environment when it is first used.
     std::env::set_var("STAR_STORAGE_DIR", storage_dir());
 
-    let pool = sqlx::pool::PgPoolOptions::new()
+    let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(5)
         .acquire_timeout(Duration::from_secs(10))
         .connect(&db_url)
@@ -468,7 +468,7 @@ async fn a_teacher_imports_the_delivered_archive_into_a_second_course() {
           ORDER BY id",
     )
     .bind(source)
-    .fetch_one(&pool)
+    .fetch_optional(&pool)
     .await
     .expect("the archive of the export");
     let (archive_file_id, archive_name) = archive_file.expect("the export wrote an archive");
@@ -525,7 +525,7 @@ async fn a_teacher_imports_the_delivered_archive_into_a_second_course() {
     )
     .await;
     assert!(
-        claimed.iter().any(|job| job.id == job.0),
+        claimed.iter().any(|claimed_job| claimed_job.id == job.0),
         "the worker claimed the copy job"
     );
     assert_eq!(
