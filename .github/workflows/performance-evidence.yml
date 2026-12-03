@@ -345,12 +345,14 @@ jobs:
           fetch-depth: 1
 
       - name: Move the checkout out of the repository tree
+        # The checkout lands beside the repository, not inside it.
+        working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
           # The generated config carries a per-run test password, so the
           # checkout lives outside the repository working tree: it is never
           # committed, uploaded, or part of any artifact.
-          mv canvas-src "$RUNNER_TEMP/canvas-src"
+          mv "$GITHUB_WORKSPACE/canvas-src" "$RUNNER_TEMP/canvas-src"
 
       - name: Verify the pin and the source fingerprints
         run: |
@@ -368,6 +370,8 @@ jobs:
           sha256sum -c "$GITHUB_WORKSPACE/tools/rails_oracle/pin.sha256"
 
       - name: Generate the runner-only Rails config
+        # The generator lives beside the repository, not inside it.
+        working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
           umask 077
