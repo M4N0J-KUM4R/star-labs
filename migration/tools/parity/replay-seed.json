@@ -157,7 +157,8 @@
    "public_syllabus_to_auth",
    "is_public_to_auth_users",
    "time_zone",
-   "storage_quota"
+   "storage_quota",
+   "workflow_state"
   ],
   "rows": [
    {
@@ -177,7 +178,8 @@
     "start_at": null,
     "storage_quota": 500000000,
     "time_zone": "America/Denver",
-    "uuid": "vjyH5dTcmA5kYHx39sliWmwHoWQjDUPZxcwwNz8f"
+    "uuid": "vjyH5dTcmA5kYHx39sliWmwHoWQjDUPZxcwwNz8f",
+    "workflow_state": "available"
    },
    {
     "account_id": 6,
@@ -196,7 +198,8 @@
     "start_at": null,
     "storage_quota": 500000000,
     "time_zone": "America/Denver",
-    "uuid": "bjxRGTcr4B9Gakcf2bsbxbuQNA2a8J7pncDrBA5N"
+    "uuid": "bjxRGTcr4B9Gakcf2bsbxbuQNA2a8J7pncDrBA5N",
+    "workflow_state": "created"
    },
    {
     "account_id": 6,
@@ -215,7 +218,8 @@
     "start_at": null,
     "storage_quota": 500000000,
     "time_zone": "America/Denver",
-    "uuid": "siFkZ1IsT2YIiTYP4OfL1vsLOkXRCJkNyIJNDxSu"
+    "uuid": "siFkZ1IsT2YIiTYP4OfL1vsLOkXRCJkNyIJNDxSu",
+    "workflow_state": "created"
    },
    {
     "account_id": 6,
@@ -234,7 +238,8 @@
     "start_at": null,
     "storage_quota": 500000000,
     "time_zone": "America/Denver",
-    "uuid": "0OHrZs0HmlbB5F01p2eloKEUtFe4qTic2XI6sYmp"
+    "uuid": "0OHrZs0HmlbB5F01p2eloKEUtFe4qTic2XI6sYmp",
+    "workflow_state": "created"
    },
    {
     "account_id": 6,
@@ -253,7 +258,108 @@
     "start_at": null,
     "storage_quota": 500000000,
     "time_zone": "America/Denver",
-    "uuid": "grO4sZ8FJ9Bw82uN068khrtoXZtoL5yxZyjSqnSp"
+    "uuid": "grO4sZ8FJ9Bw82uN068khrtoXZtoL5yxZyjSqnSp",
+    "workflow_state": "created"
+   },
+   {
+    "account_id": 6,
+    "course_code": "Unnamed",
+    "created_at": "2026-11-27T13:51:41Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
+    "id": 6,
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Unnamed Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "TAkAWseflnip2RHO740G9g3USFBSDGhqITxQED5d",
+    "workflow_state": "created"
+   },
+   {
+    "account_id": 6,
+    "course_code": "Unnamed",
+    "created_at": "2026-11-27T14:12:02Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
+    "id": 7,
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Unnamed Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "q9i2Qq6YtHpBI0S5UegH7xQKP3rqbkmdDWZRbmVS",
+    "workflow_state": "created"
+   },
+   {
+    "account_id": 6,
+    "course_code": "Unnamed",
+    "created_at": "2026-11-27T14:12:28Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
+    "id": 8,
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Unnamed Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "YhRgRUEbv9s13dX9a27U5wIkF6YcwYc5E17OqanU",
+    "workflow_state": "created"
+   },
+   {
+    "account_id": 6,
+    "course_code": "Unnamed",
+    "created_at": "2026-11-27T14:53:24Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
+    "id": 9,
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Unnamed Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "qM2tD6oh3iWIds5dMGqhl7LMtaca8PvFAdfEEOda",
+    "workflow_state": "created"
+   },
+   {
+    "account_id": 6,
+    "course_code": "Unnamed",
+    "created_at": "2026-11-27T14:53:57Z",
+    "default_view": "modules",
+    "end_at": null,
+    "enrollment_term_id": 6,
+    "id": 10,
+    "is_public": null,
+    "is_public_to_auth_users": false,
+    "name": "Unnamed Course",
+    "public_syllabus": false,
+    "public_syllabus_to_auth": false,
+    "root_account_id": 6,
+    "start_at": null,
+    "storage_quota": 500000000,
+    "time_zone": "America/Denver",
+    "uuid": "PPJkHfVrNIDqS7TQhH81roVwX3awpIi1HfD48Yos",
+    "workflow_state": "created"
    }
   ]
  },
