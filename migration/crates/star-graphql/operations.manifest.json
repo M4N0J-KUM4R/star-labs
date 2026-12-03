@@ -23,10 +23,10 @@
   },
   "summary": {
     "total": 24,
-    "PASS": 5,
-    "FAIL": 19,
+    "PASS": 6,
+    "FAIL": 18,
     "UNVERIFIED": 0,
-    "note": "The three schema gaps behind the previous 19 FAIL entries are closed: every relay connection now exposes `nodes` with Canvas' shape (`nodes: [X]`, `schema.graphql`), PageInfo now exposes `hasPreviousPage` and `startCursor` (`schema.graphql:8224-8244`), and Course, Assignment, Account, User and Quiz now carry `_id` with Canvas' shape (`_id: ID!`, the legacy canvas id, `app/graphql/interfaces/legacy_id_interface.rb:22`). GetCourseName and GetCourseUserQuery moved to PASS because of that. The 19 remaining FAIL entries each name the exact remaining gap — the field, argument or type the frontend asks for that the mounted schema still does not have — and the two former UNVERIFIED entries have been run and resolved to FAIL. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
+    "note": "Of the 19 entries that were FAIL, exactly one has changed: GetSubmissionByAssignmentQuery is now PASS — the Submission type carries `grade` and `user` with Canvas' shape (`app/graphql/interfaces/submission_interface.rb:261-264` and `:159-162`), the operation resolves the assignment through legacyNode(type: Assignment, _id:) and the port answers it verbatim, with Canvas' roster, posting, anonymity and read gates intact (`lib/submission_search.rb:96-106`, `app/models/submission.rb:3246-3254`, `app/models/submission.rb:761-769`, `app/graphql/graphql_node_loader.rb:356-360`); it is covered by tests/submission_by_assignment_parity.rs and re-checked by tests/operations_manifest_integration.rs. The other 18 FAIL entries are unchanged and each still names the exact remaining gap — the field, argument or type the frontend asks for that the mounted schema still does not have. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
   },
   "operations": [
     {
@@ -224,8 +224,8 @@
       "frontend_file": "ui/features/discussion_topics_post/graphql/Queries.js",
       "journey": "student/reloads-and-sees-grade",
       "backend": "canvas-rails",
-      "verdict": "FAIL",
-      "reason": "Run against the mounted schema and rejected. Submission has no grade, user fields."
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema and answered. The gap was two fields on the Submission: `grade` and `user`. The port's Submission now carries both with Canvas' exact shape — `grade: String` (`app/graphql/interfaces/submission_interface.rb:261-264`) and `user: User` (`app/graphql/interfaces/submission_interface.rb:159-162`) — and the operation resolves the assignment through `legacyNode(type: Assignment, _id: $assignmentId)` and the port answers `... on Assignment { id name _id submissionsConnection { nodes { _id id grade score state user { id _id name } } } }` verbatim (`ui/features/discussion_topics_post/graphql/Queries.js:213-233`). Canvas' guards hold on the port as well: a reader who may view the grades sees every submission of the assignment while a reader who may only read their own sees that one alone (`lib/submission_search.rb:96-106`), a grade Canvas has not posted stays null for the student (`app/graphql/interfaces/submission_interface.rb:116-121`, `app/models/submission.rb:3246-3254`), an anonymised assignment hides the submitter (`app/models/submission.rb:761-769`), and an actor outside the course gets a null node rather than an error (`app/graphql/graphql_node_loader.rb:23` and `:356-360`). Covered by tests/submission_by_assignment_parity.rs::frontend_submission_by_assignment_query_returns_the_canvas_result_for_an_authorized_user and ::the_same_query_never_exposes_another_students_submission, and re-checked by tests/operations_manifest_integration.rs."
     },
     {
       "operation": "GetDiscussionsQuery",

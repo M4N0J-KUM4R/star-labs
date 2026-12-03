@@ -100,6 +100,45 @@ async fn seed_enrollment(pool: &PgPool, user_id: i64, course_id: i64, role: &str
     .expect("seed enrollment")
 }
 
+/// An assignment in the course, the way Canvas leaves one behind.
+async fn seed_assignment(pool: &PgPool, course_id: i64, title: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO assignments (course_id, title, description, points_possible, \
+                                 due_at, anonymize_students) \
+         VALUES ($1, $2, NULL, 10, now() + interval '7 days', false) RETURNING id",
+    )
+    .bind(course_id)
+    .bind(title)
+    .fetch_one(pool)
+    .await
+    .expect("seed assignment")
+}
+
+/// A graded submission with its grade released, shaped the way Canvas leaves
+/// one behind: the grade in Canvas' own text form (`submissions.grade`) and
+/// `posted_at` stamped, so the grade is out.
+async fn seed_submission(
+    pool: &PgPool,
+    assignment_id: i64,
+    user_id: i64,
+    score: f64,
+    grade: &str,
+) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO submissions (assignment_id, user_id, body, score, grade, \
+                                 submission_type, workflow_state, graded_at, posted_at) \
+         VALUES ($1, $2, 'answer', $3, $4, 'online_text_entry', 'graded', now(), now()) \
+         RETURNING id",
+    )
+    .bind(assignment_id)
+    .bind(user_id)
+    .bind(score)
+    .bind(grade)
+    .fetch_one(pool)
+    .await
+    .expect("seed submission")
+}
+
 fn auth(user_id: i64, role: &str) -> String {
     let token = star_auth::create_token(user_id, role, "test-jwt-secret").expect("mint token");
     format!("Bearer {token}")
@@ -221,7 +260,8 @@ fn recorded_verdict(manifest: &Value, operation: &str) -> Option<String> {
 }
 
 /// Run one operation against the mounted schema and compare the outcome with
-/// the verdict the manifest records.
+/// the verdict the manifest records. The answer is returned, so a caller can
+/// assert on the shape of a PASS beyond "it was answered".
 async fn assert_verdict(
     server: &TestServer,
     manifest: &Value,
@@ -230,7 +270,7 @@ async fn assert_verdict(
     document: &str,
     variables: Value,
     expected: Outcome,
-) {
+) -> Value {
     let verdict = recorded_verdict(manifest, operation)
         .unwrap_or_else(|| panic!("{operation} is not in the manifest"));
     let body = gql_post(server, token, document, variables).await;
@@ -269,6 +309,7 @@ async fn assert_verdict(
         verdict == "PASS" || verdict == "FAIL",
         "{operation}: only a PASS or FAIL entry is exercised here, got {verdict}"
     );
+    body
 }
 
 /// The operations the manifest records as PASS, run against the mounted
@@ -337,6 +378,46 @@ async fn manifest_pass_operations_are_answered() {
         Outcome::Answered,
     )
     .await;
+
+    // GetSubmissionByAssignmentQuery: the grade and the submitter.
+    //
+    // The operation reads the submissions of one assignment, so the fixture
+    // needs an assignment and a graded submission: a student of the course
+    // submitted it, and the teacher may view the grades. The answer must
+    // carry the grade and the submitter, the two fields the manifest's PASS
+    // rests on (`app/graphql/interfaces/submission_interface.rb:159-162` and
+    // `:261-264`). The negative half — that an unrelated actor never sees
+    // another student's submission — is proved in
+    // tests/submission_by_assignment_parity.rs.
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Manifest Assignment").await;
+    let submission = seed_submission(&pool, assignment, student, 88.0, "88").await;
+
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GetSubmissionByAssignmentQuery",
+        GETSUBMISSIONBYASSIGNMENTQUERY_DOCUMENT,
+        json!({ "assignmentId": assignment.to_string() }),
+        Outcome::Answered,
+    )
+    .await;
+
+    let nodes = body["data"]["legacyNode"]["submissionsConnection"]["nodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the submission nodes must be there: {body}"));
+    assert_eq!(
+        nodes.len(),
+        1,
+        "the teacher sees the one submission: {body}"
+    );
+    assert_eq!(nodes[0]["_id"], submission.to_string(), "{body}");
+    assert_eq!(nodes[0]["grade"], "88", "{body}");
+    assert_eq!(nodes[0]["score"], 88.0, "{body}");
+    assert_eq!(nodes[0]["user"]["id"], student.to_string(), "{body}");
+    assert_eq!(nodes[0]["user"]["name"], "Student", "{body}");
 
     cleanup(&pool, &prefix).await;
 }
@@ -475,11 +556,6 @@ async fn manifest_fail_operations_are_rejected() {
             "GetStudentAssignment",
             GETSTUDENTASSIGNMENT_DOCUMENT,
             json!({ "assignmentLid": "1", "submissionID": "1" }),
-        ),
-        (
-            "GetSubmissionByAssignmentQuery",
-            GETSUBMISSIONBYASSIGNMENTQUERY_DOCUMENT,
-            json!({ "assignmentId": "1" }),
         ),
         (
             "GetDiscussionsQuery",
@@ -728,6 +804,7 @@ async fn every_manifest_entry_is_exercised() {
         "GetInternalSettings",
         "GetCourseName",
         "GetCourseUserQuery",
+        "GetSubmissionByAssignmentQuery",
         // FAIL
         "GetAssignments",
         "GetAssignmentsQuery",
@@ -745,7 +822,6 @@ async fn every_manifest_entry_is_exercised() {
         "PostAssignmentGrades",
         "GetConversationsQuery",
         "GetStudentAssignment",
-        "GetSubmissionByAssignmentQuery",
         "GetDiscussionsQuery",
         "getCoursePeopleQuery",
     ];
