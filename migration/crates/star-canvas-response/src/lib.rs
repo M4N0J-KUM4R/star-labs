@@ -139,22 +139,21 @@ pub async fn canvas_response(State(state): State<AppState>, req: Request, next: 
     // Canvas answers JSON with `application/json; charset=utf-8`.
     // ------------------------------------------------------------------
     let content_type = header_value(response.headers(), header::CONTENT_TYPE);
-    // An error answer that carries no content type of its own is not an API
-    // answer: it is Canvas' HTML error page — the answer to a path its
-    // router cannot route (`app/controllers/application_controller.rb:2192`,
+    // A 404 that carries no content type of its own is not an API answer: it
+    // is Canvas' HTML error page — the answer to a path its router cannot
+    // route (`app/controllers/application_controller.rb:2192`,
     // `rescue_action_in_public`). That page has an empty body and is
     // `text/html`; the recorded answers say so
     // (`migration/rust/app-cases/http/groups-patch-groups.toml`).
     //
-    // A controller that renders its own error page carries a content type, so
-    // it never lands here.
-    //
-    // A 404 is the one status that means "Canvas' router cannot route this":
-    // the port's front door answers 404 for a path it does not own, and
-    // Canvas answers the same path with its HTML error page. Any other error
-    // status is a port answer that stands on its own — a 503 says "this
-    // endpoint is not served here", which is not something Canvas answers a
-    // path it cannot route with.
+    // Two things tell it apart. A controller that renders its own error
+    // carries a content type, so it never lands here. And a 404 is the only
+    // status that means "Canvas' router cannot route this": the port's front
+    // door answers 404 for a path it does not own, and Canvas answers the
+    // same path with its HTML error page. Any other error status is a port
+    // answer that stands on its own — a 503 says "this endpoint is not
+    // served here", which is not something Canvas answers a path it cannot
+    // route with.
     let html_error_page = is_html_error_page(response.status(), content_type.as_deref());
     if let Some(content_type) = canvas_content_type(response.status(), content_type.as_deref()) {
         response
