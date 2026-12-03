@@ -139,11 +139,18 @@ proof cannot drift apart:
 
 ```ini
 Environment=STAR_EDGE_MODE=rails-default
-Environment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses
+Environment="STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"
 Environment=STAR_CANVAS_ORIGIN=http://canvas.internal:3000
 Environment=STAR_EDGE_FRESHNESS_SCOPE=default
 Environment=STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=30
 ```
+
+**The route value is quoted, and the quotes are part of the value.** systemd splits an
+unquoted `Environment=` assignment at whitespace, so `STAR_EDGE_RUST_ROUTES=GET
+/api/v1/courses` would reach the service as two words: the pair would arrive as `GET`, and
+`/api/v1/courses` would be refused as an invalid environment assignment and ignored —
+the port would then answer none of the pairs the unit states. Inside the quotes the value
+is one assignment, and the service receives `GET /api/v1/courses` whole.
 
 * `STAR_EDGE_MODE=rails-default` installs the edge middleware **and** the
   freshness probe. Without it the mode is `rust-first`, no middleware is
