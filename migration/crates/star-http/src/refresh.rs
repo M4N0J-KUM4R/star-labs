@@ -82,6 +82,14 @@
 //! | `access_tokens` | softly (`AccessToken#destroy`, app/models/access_token.rb:144-149) | the row stays and is marked: the row is the PORT's own credential, and the port's auth reads the token's state (star-auth/src/access_token.rs:148) |
 //! | `developer_keys` | softly (`DeveloperKey#destroy`, app/models/developer_key.rb:141-147) | the row stays and is marked: the key is the port's own, and the port's auth reads its state (star-auth/src/access_token.rs:158) |
 //!
+//! The developer key carries a second piece of state the port's auth reads:
+//! `auto_expire_tokens`. A token whose key auto-expires is refused once its
+//! `expires_at` has passed (star-auth/src/access_token.rs:161-166), and
+//! Canvas refuses it the same way (`AccessToken#expired?`,
+//! app/models/access_token.rb:304-310). The flag is copied as it stands,
+//! because Canvas wants it respected the moment it is switched off
+//! (app/models/access_token.rb:306-308).
+//!
 //! The rule behind the table: a row the port's authorization can see a
 //! marker on is MARKED, and a row it cannot is REMOVED. Removing is never
 //! the wrong choice for a grant — a row the port does not hold grants
@@ -344,9 +352,22 @@ const MIRRORED: &[Mirror] = &[
     // own api_key, and a key the source revoked has to stop working here
     // too. The key is not created -- the port owns its keys -- so the row
     // is only updated, and only where the port already has it.
+    //
+    // `auto_expire_tokens` travels with it, because the port's own
+    // authentication READS it: a token whose key auto-expires is refused
+    // once its `expires_at` has passed (star-auth/src/access_token.rs:
+    // 161-166), and Canvas refuses it the same way
+    // (`AccessToken#expired?`, app/models/access_token.rb:304-310). A key
+    // that auto-expires in the source and does not in the port is a token
+    // the source refuses and the port still honours.
+    //
+    // The flag is copied as it stands, the way Canvas reads it: Canvas
+    // wants the flag being switched OFF to be respected at once
+    // (app/models/access_token.rb:306-308), so a sticky copy would be a
+    // behaviour the source does not have.
     Mirror {
         table: "developer_keys",
-        columns: &["id", "workflow_state", "visible"],
+        columns: &["id", "workflow_state", "visible", "auto_expire_tokens"],
         expressions: &[(
             "workflow_state",
             "CASE WHEN {target}.workflow_state = 'deleted' THEN 'deleted' \
@@ -1113,6 +1134,11 @@ mod tests {
         // The revocation state: the session marker and the tokens.
         assert!(columns("users").contains(&"last_logged_out"));
         assert!(columns("access_tokens").contains(&"workflow_state"));
+        // The developer key's state, and the flag that makes a token
+        // expire: the port's auth reads both
+        // (star-auth/src/access_token.rs:156-166).
+        assert!(columns("developer_keys").contains(&"workflow_state"));
+        assert!(columns("developer_keys").contains(&"auto_expire_tokens"));
         // The section a course is taught in.
         assert!(columns("course_sections").contains(&"workflow_state"));
     }

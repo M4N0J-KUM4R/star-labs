@@ -20,6 +20,7 @@
 //! - Run with: DATABASE_URL=postgres://star@127.0.0.1:5432/star_lms_test
 //!   cargo test -p star-http
 
+use std::io::Read;
 use std::process::Command;
 
 use sqlx::{PgPool, Row};
@@ -94,9 +95,10 @@ CREATE TABLE access_tokens (
     last_used_at         timestamptz
 );
 CREATE TABLE developer_keys (
-    id             bigint PRIMARY KEY,
-    workflow_state text,
-    visible        boolean
+    id                 bigint PRIMARY KEY,
+    workflow_state     text,
+    visible            boolean,
+    auto_expire_tokens boolean NOT NULL DEFAULT FALSE
 );
 "#;
 
@@ -210,6 +212,61 @@ fn run_refresh(source: &str, scope: &str) -> RefreshRun {
     }
 }
 
+/// Start a refresh WITHOUT waiting for it.
+///
+/// The late-refresh test needs a refresh that is still running while the
+/// test looks at the ledger, so the child is started and polled rather
+/// than waited for. Its output is piped, so the test can report it when
+/// the child fails.
+fn spawn_refresh(source: &str, scope: &str) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_star-http"))
+        .arg("refresh")
+        .arg("--source-database-url")
+        .arg(source)
+        .arg("--scope")
+        .arg(scope)
+        .arg("--source-id")
+        .arg("refresh-integration-source")
+        .env(
+            "DATABASE_URL",
+            std::env::var("DATABASE_URL").expect("DATABASE_URL"),
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start star-http refresh")
+}
+
+/// Wait for a child that was started with `spawn_refresh`.
+///
+/// The wait is not on the runtime's thread: the child is a process, and
+/// the test's runtime has other work to do while it runs.
+async fn wait_for_refresh(mut child: std::process::Child) -> RefreshRun {
+    let (status, stdout, stderr) = tokio::task::spawn_blocking(move || {
+        let status = child.wait().expect("wait for the refresh");
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        if let Some(mut out) = child.stdout.take() {
+            let mut buffer = Vec::new();
+            let _ = out.read_to_end(&mut buffer);
+            stdout = String::from_utf8_lossy(&buffer).to_string();
+        }
+        if let Some(mut err) = child.stderr.take() {
+            let mut buffer = Vec::new();
+            let _ = err.read_to_end(&mut buffer);
+            stderr = String::from_utf8_lossy(&buffer).to_string();
+        }
+        (status, stdout, stderr)
+    })
+    .await
+    .expect("the waiter must not panic");
+    RefreshRun {
+        success: status.success(),
+        stdout,
+        stderr,
+    }
+}
+
 /// The generation row of a scope, if there is one.
 async fn generation(pool: &PgPool, scope: &str) -> Option<(i64, String, String)> {
     let row =
@@ -298,8 +355,8 @@ async fn seed_source(pool: &PgPool, fixture: &Fixture) {
     .await
     .expect("seed the source section");
     sqlx::query(&format!(
-        "INSERT INTO {schema}.developer_keys (id, workflow_state, visible) \
-         VALUES ($1, 'active', true)",
+        "INSERT INTO {schema}.developer_keys (id, workflow_state, visible, auto_expire_tokens) \
+         VALUES ($1, 'active', true, true)",
         schema = fixture.schema
     ))
     .bind(fixture.key_id)
@@ -1101,6 +1158,238 @@ async fn a_failed_refresh_advances_nothing() {
         "a failed refresh must not advance the generation"
     );
     assert_eq!(after.1, "failed", "the ledger must say the refresh failed");
+
+    clean_port(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn a_revoked_token_and_key_stop_working_in_the_port() {
+    // The port's own authentication reads the STATE of a credential, not
+    // the credential itself: the token has to be `active`
+    // (star-auth/src/access_token.rs:148) and the developer key it belongs
+    // to has to be `active` too (star-auth/src/access_token.rs:156-159).
+    // Canvas writes that state when it revokes a credential
+    // (`AccessToken#destroy`, app/models/access_token.rb:144-149;
+    // `DeveloperKey#destroy`, app/models/developer_key.rb:141-147), so
+    // the refresh has to carry it over.
+    //
+    // The key carries a second piece of state the auth reads as well:
+    // `auto_expire_tokens` (star-auth/src/access_token.rs:161-166). A key
+    // that auto-expires in the source and does not in the port is a token
+    // the source refuses and the port still honours.
+    let Some(pool) = port_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    star_db::run_migrations(&pool)
+        .await
+        .expect("migrate the port");
+
+    let fixture = Fixture::new("revoked-credential");
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
+
+    // The port's own credential: the token the port mints, hashed the way
+    // the port hashes it (`hashed_token`, star-auth/src/access_token.rs:40).
+    let secret = "refresh-integration-secret";
+    let token = format!("refresh-fixture-live-token-{}", fixture.token_id);
+    let crypted = star_auth::hashed_token(&token, secret);
+    sqlx::query("UPDATE access_tokens SET developer_key_id = $2, crypted_token = $3 WHERE id = $1")
+        .bind(fixture.token_id)
+        .bind(fixture.key_id)
+        .bind(&crypted)
+        .execute(&pool)
+        .await
+        .expect("bind the port's token to its key");
+    sqlx::query(
+        "UPDATE developer_keys SET workflow_state = 'active', auto_expire_tokens = false \
+         WHERE id = $1",
+    )
+    .bind(fixture.key_id)
+    .execute(&pool)
+    .await
+    .expect("activate the port's own key");
+
+    // Before the revocation the port's own token works.
+    let before = star_auth::access_token::authenticate(&pool, secret, &token)
+        .await
+        .expect("authenticate before the revocation");
+    assert!(
+        before.is_some(),
+        "the port's own token must work before the source revokes it"
+    );
+
+    // The source revokes the token and the key, the way Canvas does, and
+    // its key auto-expires its tokens.
+    sqlx::query(&format!(
+        "UPDATE {schema}.access_tokens SET workflow_state = 'deleted' WHERE id = $1",
+        schema = fixture.schema
+    ))
+    .bind(fixture.token_id)
+    .execute(&pool)
+    .await
+    .expect("revoke the token at the source");
+    sqlx::query(&format!(
+        "UPDATE {schema}.developer_keys SET workflow_state = 'deleted', auto_expire_tokens = true \
+         WHERE id = $1",
+        schema = fixture.schema
+    ))
+    .bind(fixture.key_id)
+    .execute(&pool)
+    .await
+    .expect("revoke the key at the source");
+
+    let run = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        run.success,
+        "the refresh must succeed, stdout: {}, stderr: {}",
+        run.stdout, run.stderr
+    );
+
+    // The port's copy carries the revocation.
+    let token_state: (String,) =
+        sqlx::query_as("SELECT workflow_state FROM access_tokens WHERE id = $1")
+            .bind(fixture.token_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the port's token");
+    assert_eq!(
+        token_state.0, "deleted",
+        "the revoked token must be marked in the port"
+    );
+
+    let key_state: (String, bool) = sqlx::query_as(
+        "SELECT workflow_state, auto_expire_tokens FROM developer_keys WHERE id = $1",
+    )
+    .bind(fixture.key_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read the port's key");
+    assert_eq!(
+        key_state.0, "deleted",
+        "the revoked key must be marked in the port"
+    );
+    assert!(
+        key_state.1,
+        "the key's auto_expire_tokens must be carried over: the port's \
+         authentication reads it (star-auth/src/access_token.rs:161-166)"
+    );
+
+    // And the token does not work in the port any more.
+    let after = star_auth::access_token::authenticate(&pool, secret, &token)
+        .await
+        .expect("authenticate after the revocation");
+    assert!(
+        after.is_none(),
+        "a token the source revoked must not authenticate in the port"
+    );
+
+    clean_port(&pool, &fixture).await;
+}
+
+#[tokio::test]
+async fn a_late_refresh_publishes_nothing_until_it_commits() {
+    // A refresh that takes longer than the bound must not publish a
+    // generation before it commits. The generation advances in the SAME
+    // transaction as the mirrored rows, so a refresh that is still in
+    // flight has published nothing at all: the ledger still shows the
+    // previous generation, and the edge keeps deciding against a copy it
+    // cannot vouch for.
+    //
+    // The refresh takes the scope's advisory lock before it reads
+    // anything (refresh.rs), so holding that lock makes a refresh late
+    // on purpose.
+    let Some(pool) = port_pool().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    star_db::run_migrations(&pool)
+        .await
+        .expect("migrate the port");
+
+    let fixture = Fixture::new("late");
+    clean_port(&pool, &fixture).await;
+    seed_source(&pool, &fixture).await;
+    seed_port(&pool, &fixture).await;
+
+    // The first refresh establishes the ledger.
+    let first = run_refresh(&source_url(&fixture.schema), &fixture.scope);
+    assert!(
+        first.success,
+        "the first refresh must succeed, stdout: {}, stderr: {}",
+        first.stdout, first.stderr
+    );
+    let before = generation(&pool, &fixture.scope)
+        .await
+        .expect("the generation row must exist");
+    assert_eq!(
+        before.0, 1,
+        "the first refresh advanced the generation once"
+    );
+
+    // Hold the scope's lock: a refresh started now cannot commit.
+    let mut holder = pool.begin().await.expect("begin the holder");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+        .bind(&fixture.scope)
+        .execute(&mut *holder)
+        .await
+        .expect("take the scope's lock");
+
+    // The refresh starts and waits for the lock.
+    let mut child = spawn_refresh(&source_url(&fixture.schema), &fixture.scope);
+    let mut waiting = false;
+    for _ in 0..200 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let blocked: (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks \
+             WHERE locktype = 'advisory' AND NOT granted)",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read the lock table");
+        if blocked.0 {
+            waiting = true;
+            break;
+        }
+        if let Some(status) = child.try_wait().expect("poll the refresh") {
+            panic!("the refresh finished before it could wait for the lock: {status}");
+        }
+    }
+    assert!(waiting, "the refresh must be waiting for the scope's lock");
+
+    // The ledger still shows the PREVIOUS generation: the refresh in
+    // flight has published nothing.
+    let during = generation(&pool, &fixture.scope)
+        .await
+        .expect("the generation row must exist");
+    assert_eq!(
+        during.0, before.0,
+        "a refresh that is still in flight must not advance the generation"
+    );
+    assert_eq!(
+        during.1, "ok",
+        "the ledger must still carry the last successful refresh"
+    );
+
+    // Release the lock: the refresh commits.
+    holder.rollback().await.expect("release the scope's lock");
+    let run = wait_for_refresh(child).await;
+    assert!(
+        run.success,
+        "the late refresh must succeed, stdout: {}, stderr: {}",
+        run.stdout, run.stderr
+    );
+
+    let after = generation(&pool, &fixture.scope)
+        .await
+        .expect("the generation row must exist");
+    assert_eq!(
+        after.0,
+        before.0 + 1,
+        "the late refresh advances the generation exactly once, when it commits"
+    );
+    assert_eq!(after.1, "ok");
 
     clean_port(&pool, &fixture).await;
 }
