@@ -12949,9 +12949,9 @@
     ],
     "schema_star_only": 103,
     "schema_tables_implemented": 302,
-    "star_extras": 167,
+    "star_extras": 168,
     "star_extras_by_class": {
-      "absent": 60,
+      "absent": 61,
       "api_alias": 0,
       "api_extra_nested": 0,
       "api_extra_verb": 0,
@@ -12961,8 +12961,8 @@
       "web_nested": 26,
       "web_verb_mismatch": 11
     },
-    "star_route_calls": 1174,
-    "star_route_registrations": 1586,
+    "star_route_calls": 1176,
+    "star_route_registrations": 1588,
     "star_tables": 398,
     "star_test_calls_excluded": 3,
     "star_unparsed_calls": 0,
@@ -13535,6 +13535,17 @@
       "path": "/courses/{courseId}/assignments/{assignmentId}/submissions/{userId}/comments/{commentId}",
       "router_fn": "router",
       "source": "crates/star-submission-comments/src/lib.rs",
+      "verb": "GET"
+    },
+    {
+      "canvas_closest": [],
+      "classification": "absent",
+      "crate": "star-files",
+      "mount": "web",
+      "normalized_path": "courses/{}/assignments/{}/submissions/{}/files/{}/download",
+      "path": "/courses/{courseId}/assignments/{assignmentId}/submissions/{userId}/files/{fileId}/download",
+      "router_fn": "router",
+      "source": "crates/star-files/src/lib.rs",
       "verb": "GET"
     },
     {
