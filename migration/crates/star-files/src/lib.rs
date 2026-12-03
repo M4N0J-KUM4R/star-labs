@@ -81,8 +81,13 @@ use star_permissions::{can as can_permission, PermissionContext};
 mod content;
 mod file_gaps;
 mod folders_api;
+pub mod submission_attachments;
 pub mod ui;
-mod upload;
+pub mod upload;
+
+/// The body of an upload: the metadata plus, when the client sent bytes, the
+/// bytes themselves.
+pub use upload::UploadRequest;
 
 /// Mint an attachment JWT, the one Canvas sends to `files/update_word_count`.
 ///
@@ -1083,6 +1088,11 @@ pub fn router() -> axum::Router<AppState> {
             post(content::mint_attachment_jwt),
         )
         .route("/files/{id}/public_url", get(get_file_public_url))
+        // The bytes of a submission upload (the submission's own file).
+        .route(
+            "/courses/{courseId}/assignments/{assignmentId}/submissions/{userId}/files/{fileId}/download",
+            get(submission_attachments::download_submission_attachment),
+        )
         .route("/files/{id}/create_success", get(create_success_get))
         .route("/files/{id}/create_success", post(create_success_post))
         .route(

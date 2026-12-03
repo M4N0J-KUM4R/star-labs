@@ -46,8 +46,11 @@ const ASSIGNMENT_POINTS = 25;
 const GRADE_SCORE = 21.5;
 const GRADE_COMMENT = 'Journey grade comment for the upload.';
 const UPLOAD_FILENAME = 'journey-upload.txt';
-const UPLOAD_DISPLAY_NAME = 'Journey Upload';
-const UPLOAD_SIZE = 42;
+// The bytes the student uploads. The size is the length of these bytes, not
+// a number the request claims: the browser sends the file, and the port has
+// to store exactly what arrived.
+const UPLOAD_CONTENT = 'journey upload bytes for the browser path\n';
+const UPLOAD_SIZE = UPLOAD_CONTENT.length;
 
 // The pilot instance: the same real binary, started in the pilot posture so
 // every answer carries the attribution header. The spec REFUSES to run
@@ -202,9 +205,14 @@ function isJourneyPath(path: string): boolean {
   }
   if (new RegExp(`^${course}/assignments/\\d+$`).test(path)) return true;
   if (new RegExp(`^${course}/assignments/\\d+/submissions$`).test(path)) return true;
+  // The student's file upload: the page posts the bytes to this path.
+  if (new RegExp(`^${course}/assignments/\\d+/submissions/\\d+/files$`).test(path)) return true;
   if (new RegExp(`^${api}/assignments(/\\d+)?$`).test(path)) return true;
   if (new RegExp(`^${api}/assignments/\\d+/submissions(/997012)?$`).test(path)) return true;
   if (new RegExp(`^${api}/assignments/\\d+/submissions/997012/files$`).test(path)) return true;
+  // The bytes of the uploaded file: the download the teacher follows.
+  if (new RegExp(`^${api}/assignments/\\d+/submissions/997012/files/\\d+/download$`).test(path))
+    return true;
   return false;
 }
 
@@ -346,19 +354,15 @@ function stubHits(): StubHit[] {
 }
 
 // ---------------------------------------------------------------------------
-// Verdicts — what passed, what is blocked, and why
+// Verdicts — what passed, and why
 // ---------------------------------------------------------------------------
 
-type Verdict = { step: string; verdict: 'PASS' | 'BLOCKED'; detail: string };
+type Verdict = { step: string; verdict: 'PASS'; detail: string };
 
 const verdicts: Verdict[] = [];
 
 function pass(step: string, detail: string): void {
   verdicts.push({ step, verdict: 'PASS', detail });
-}
-
-function blocked(step: string, detail: string): void {
-  verdicts.push({ step, verdict: 'BLOCKED', detail });
 }
 
 /**
@@ -396,46 +400,50 @@ async function login(page: Page, email: string): Promise<void> {
   await expect(page).toHaveURL(/\/dashboard$/);
 }
 
-/** The CSRF cookie the port's session bridge demands on an unsafe API call. */
-async function csrfToken(page: Page): Promise<string> {
-  const cookies = await page.context().cookies();
-  const csrf = cookies.find((cookie) => cookie.name === 'star_csrf');
-  if (!csrf) {
-    throw new Error(
-      'the star_csrf cookie is missing: the port requires the CSRF ' +
-        'double-submit on an unsafe API request made with a session cookie',
-    );
-  }
-  return csrf.value;
-}
-
 /**
- * The student's upload, driven the way the browser's own code drives the API:
- * the session cookie, the CSRF double-submit and the same-origin claim, all
- * from the page's own session. No route interception, no mocked API.
+ * The student's upload, driven through the browser's own form.
+ *
+ * The file goes in through the page's file input, so the bytes travel in the
+ * multipart body the page posts — the same body Canvas' upload preflight
+ * receives (`app/controllers/submissions_api_controller.rb:694-720`). No
+ * route interception, no mocked API, no request built by hand: the browser
+ * sends the file and the port has to store what arrived.
  */
 async function uploadSubmissionAttachment(
   page: Page,
   assignmentId: number,
-): Promise<APIResponse> {
-  const token = await csrfToken(page);
-  return page.request.post(
-    `/api/v1/courses/${COURSE_ID}/assignments/${assignmentId}/submissions/${STUDENT_ID}/files`,
-    {
-      headers: {
-        'x-csrf-token': token,
-        // The session bridge only accepts a cookie-authenticated API request
-        // that claims this host (star-ui/src/session_bridge.rs).
-        origin: PILOT_BASE_URL!,
-      },
-      data: {
-        filename: UPLOAD_FILENAME,
-        display_name: UPLOAD_DISPLAY_NAME,
-        content_type: 'text/plain',
-        size: UPLOAD_SIZE,
-        submit_assignment: true,
-      },
-    },
+): Promise<void> {
+  await page.locator('#submission_file').setInputFiles({
+    name: UPLOAD_FILENAME,
+    mimeType: 'text/plain',
+    buffer: Buffer.from(UPLOAD_CONTENT, 'utf8'),
+  });
+  await page.locator('#submit_assignment_file_button').click();
+  await expect(page).toHaveURL(
+    new RegExp(`/courses/${COURSE_ID}/assignments/${assignmentId}\\?uploaded=1$`),
+  );
+}
+
+/** The id of the file the student uploaded, read out of the database. */
+function uploadedFileId(assignmentId: number): string {
+  const id = sql(
+    `SELECT id FROM submission_files WHERE submission_id = ` +
+      `(SELECT id FROM submissions WHERE assignment_id = ${assignmentId} ` +
+      `AND user_id = ${STUDENT_ID})`,
+  );
+  if (!id) {
+    throw new Error(
+      'the uploaded file is not in the database: the upload step did not store it',
+    );
+  }
+  return id;
+}
+
+/** The URL the bytes of the uploaded file are served from. */
+function uploadDownloadUrl(assignmentId: number, fileId: string): string {
+  return (
+    `/api/v1/courses/${COURSE_ID}/assignments/${assignmentId}` +
+    `/submissions/${STUDENT_ID}/files/${fileId}/download`
   );
 }
 
@@ -512,39 +520,59 @@ test.describe('journey: teacher creates -> student uploads and submits -> teache
     await expect(page.locator('#submit_assignment')).toBeVisible();
     await expect(page.locator('#submissions_table')).toHaveCount(0);
 
-    // The upload, from the browser's own session.
-    const upload = await uploadSubmissionAttachment(page, assignmentId);
-    expectRust(upload, 'the submission upload');
-    expect(upload.status(), 'the upload must be created').toBe(201);
-    const uploaded = (await upload.json()) as { filename?: string };
-    expect(uploaded.filename).toBe(UPLOAD_FILENAME);
+    // THE UPLOAD CONTROL: the assignment page offers a file picker and a
+    // multipart form, so the upload can be driven from the browser.
+    await expect(page.locator('input[type="file"]')).toHaveCount(1);
+    await expect(page.locator('form[enctype="multipart/form-data"]')).toHaveCount(1);
 
-    // The write is visible in the browser: reload and the pill flips.
-    await page.reload();
+    // The upload, through the browser's own form.
+    await uploadSubmissionAttachment(page, assignmentId);
+
+    // The page the student lands on shows the file they uploaded.
+    await expect(page.locator('#submission_attachments')).toContainText(UPLOAD_FILENAME);
+
+    // The write is visible in the browser: the pill flipped to Submitted.
     await expect(page.locator('.submission-pill')).toContainText('Submitted');
 
-    // STORED RESULT: the attachment and the submission are in the database.
+    // STORED RESULT: the attachment and the submission are in the database,
+    // and the row NAMES the bytes — a storage key, the digest of what arrived
+    // and the state of the bytes — so they can be read back.
     const stored = sql(
       `SELECT sf.filename || '|' || sf.content_type || '|' || sf.size || '|' || ` +
-        `s.submission_type || '|' || s.workflow_state ` +
+        `s.submission_type || '|' || s.workflow_state || '|' || ` +
+        `CASE WHEN sf.storage_key IS NULL THEN 'no-key' ELSE 'has-key' END || '|' || ` +
+        `CASE WHEN sf.md5 IS NULL THEN 'no-md5' ELSE 'has-md5' END || '|' || ` +
+        `sf.file_state ` +
         `FROM submission_files sf ` +
         `JOIN submissions s ON s.id = sf.submission_id ` +
         `WHERE sf.submission_id = (SELECT id FROM submissions ` +
         `WHERE assignment_id = ${assignmentId} AND user_id = ${STUDENT_ID})`,
     );
     expect(stored, 'the attachment is not in the database').not.toBe('');
-    const [filename, contentType, size, submissionType, workflowState] = stored.split('|');
+    const [
+      filename,
+      contentType,
+      size,
+      submissionType,
+      workflowState,
+      storageKey,
+      md5,
+      fileState,
+    ] = stored.split('|');
     expect(filename).toBe(UPLOAD_FILENAME);
     expect(contentType).toBe('text/plain');
     expect(Number(size)).toBe(UPLOAD_SIZE);
     expect(submissionType).toBe('online_upload');
     expect(workflowState).toBe('submitted');
+    expect(storageKey, 'the row must name the bytes it stored').toBe('has-key');
+    expect(md5, 'the row must carry the digest of the bytes').toBe('has-md5');
+    expect(fileState).toBe('available');
 
     attribution.expectAllRust('student uploads and submits');
 
     pass(
       'student uploads and submits',
-      `attachment ${filename} (${contentType}, ${size} bytes) stored; submission ${submissionType}/${workflowState}`,
+      `attachment ${filename} (${contentType}, ${size} bytes) stored under a key; submission ${submissionType}/${workflowState}`,
     );
   });
 
@@ -566,6 +594,26 @@ test.describe('journey: teacher creates -> student uploads and submits -> teache
     await expect(row).toBeVisible();
     await expect(row.locator('.pill-submitted')).toHaveText('Submitted');
     await expect(page.locator('#speedgrader_current_score')).toHaveText('–');
+
+    // The SpeedGrader shows the file the student uploaded, with the link the
+    // teacher downloads it through.
+    await expect(page.locator('#speedgrader_attachments')).toContainText(UPLOAD_FILENAME);
+    const href = await page
+      .locator('#speedgrader_attachments a.attachment-name')
+      .first()
+      .getAttribute('href');
+    expect(href, 'the attachment must be downloadable from the SpeedGrader').toBeTruthy();
+
+    // THE SAME BYTES: the teacher downloads the file and gets back exactly
+    // what the student uploaded — byte for byte, not a description of it.
+    const download = await page.request.get(href!);
+    expectRust(download, 'the submission file download');
+    expect(download.status(), 'the download must be served').toBe(200);
+    const downloaded = (await download.body()).toString('utf8');
+    expect(
+      downloaded,
+      'the teacher must download the bytes the student uploaded',
+    ).toBe(UPLOAD_CONTENT);
 
     await page.locator('#speedgrader_score').fill(String(GRADE_SCORE));
     await page.locator('#speedgrader_comment').fill(GRADE_COMMENT);
@@ -600,7 +648,7 @@ test.describe('journey: teacher creates -> student uploads and submits -> teache
 
     pass(
       'teacher posts the grade',
-      `score ${score} stored, workflow_state ${workflowState}, grader ${graderId}`,
+      `the downloaded bytes are the uploaded bytes; score ${score} stored, workflow_state ${workflowState}, grader ${graderId}`,
     );
   });
 
@@ -706,6 +754,19 @@ test.describe('journey: teacher creates -> student uploads and submits -> teache
     expect(apiBody).not.toContain(GRADE_COMMENT);
     expect(apiBody).not.toContain(String(GRADE_SCORE));
 
+    // And the bytes themselves are out of reach: the upload belongs to the
+    // student and the graders of the assignment
+    // (app/models/attachment.rb:1445-1450), so an unrelated user is refused
+    // the file itself, not only the page that lists it.
+    const fileId = uploadedFileId(assignmentId);
+    const file = await page.request.get(uploadDownloadUrl(assignmentId, fileId));
+    expect(file.status(), 'the uploaded file must be forbidden for the other-tenant user').toBe(
+      403,
+    );
+    const fileBody = await file.text();
+    expect(fileBody).not.toContain(UPLOAD_CONTENT);
+    expect(fileBody).not.toContain(UPLOAD_FILENAME);
+
     // Nothing about the course leaks through the denial pages either.
     const body = await page.content();
     expect(body).not.toContain(COURSE_NAME);
@@ -715,7 +776,7 @@ test.describe('journey: teacher creates -> student uploads and submits -> teache
 
     pass(
       'a user from another tenant cannot see the course or its submissions',
-      'course, assignments index and the submission API all answer 403; no course name, assignment title, score, attachment or comment leaks',
+      'course, assignments index, the submission API and the uploaded file all answer 403; no course name, assignment title, score, attachment or comment leaks',
     );
   });
 
@@ -771,111 +832,62 @@ test.describe('journey: teacher creates -> student uploads and submits -> teache
   });
 
   // -------------------------------------------------------------------------
-  // The gaps. This test is expected to FAIL on the first CI run: it records
-  // what the port does not do yet, so the gap is loud instead of hidden
-  // behind a skip. It is LAST on purpose — a failure in a serial group skips
-  // the rest of the group, and nothing above may be hidden behind it.
+  // The gap list, closed. This test used to RECORD what the port could not
+  // do (it failed on purpose, so the gap was loud instead of hidden behind a
+  // skip). The port now does all of it, so the same five checks are
+  // ASSERTIONS: the upload control, the attachment on the student's page, on
+  // the teacher's page and in the SpeedGrader, and the bytes behind the row.
   // -------------------------------------------------------------------------
-  test('8. BLOCKED: the browser cannot upload a file, and the attachment never reaches a page', async ({
+  test('8. the upload control and the attachment are on every page of the journey', async ({
     page,
     browser,
-  }, testInfo) => {
+  }) => {
     const assignmentId = currentAssignmentId();
     await login(page, STUDENT_EMAIL);
     await page.goto(`/courses/${COURSE_ID}/assignments/${assignmentId}`);
 
-    // Gap 1: the assignment page offers no upload control at all.
-    const fileInputs = await page.locator('input[type="file"]').count();
-    const multipartForms = await page
-      .locator('form[enctype="multipart/form-data"]')
-      .count();
+    // The upload control: the browser can upload, not only the API.
+    await expect(page.locator('input[type="file"]')).toHaveCount(1);
+    await expect(page.locator('form[enctype="multipart/form-data"]')).toHaveCount(1);
 
-    // Gap 2: the uploaded attachment is not on the student's page.
-    const studentPage = await page.content();
-    const studentSeesAttachment = studentPage.includes(UPLOAD_FILENAME);
+    // The student's own page shows the file they uploaded.
+    await expect(page.locator('#submission_attachments')).toContainText(UPLOAD_FILENAME);
 
-    // Gap 3: nor on the teacher's page, nor in the SpeedGrader. The teacher
-    // needs their own session, so they get their own context.
+    // The teacher's page shows it too. The teacher needs their own session,
+    // so they get their own context.
     const teacherContext = await browser.newContext({ baseURL: PILOT_BASE_URL });
     const teacherPage = await teacherContext.newPage();
     try {
       await login(teacherPage, TEACHER_EMAIL);
       await teacherPage.goto(`/courses/${COURSE_ID}/assignments/${assignmentId}`);
-      const teacherSeesAttachment = (await teacherPage.content()).includes(
-        UPLOAD_FILENAME,
-      );
+      await expect(teacherPage.locator('#submissions_table')).toContainText(UPLOAD_FILENAME);
+
+      // And so does the SpeedGrader.
       await teacherPage.goto(
         `/courses/${COURSE_ID}/gradebook/speed_grader?assignment_id=${assignmentId}`,
       );
-      const speedgraderSeesAttachment = (
-        await teacherPage.content()
-      ).includes(UPLOAD_FILENAME);
-
-      // Gap 4: the bytes were never received. `submission_files` carries no
-      // storage key and no byte column, so there is nothing to download back.
-      const byteColumns = sql(
-        `SELECT count(*) FROM information_schema.columns ` +
-          `WHERE table_name = 'submission_files' AND column_name IN ` +
-          `('storage_key', 'md5', 'file_state', 'byte_size', 'data')`,
+      await expect(teacherPage.locator('#speedgrader_attachments')).toContainText(
+        UPLOAD_FILENAME,
       );
-      const hasByteStorage = Number(byteColumns) > 0;
-
-      const gaps: string[] = [];
-      if (fileInputs === 0 && multipartForms === 0) {
-        gaps.push(
-          'the assignment page has no file-upload control (no input[type="file"], ' +
-            'no multipart form): Canvas offers one, so the upload can only be ' +
-            'driven through the API, not the browser',
-        );
-      }
-      if (!studentSeesAttachment) {
-        gaps.push(
-          `the student's assignment page does not show the uploaded attachment ` +
-            `(${UPLOAD_FILENAME}); the port stores it and the API returns it, but ` +
-            `the page never renders it`,
-        );
-      }
-      if (!teacherSeesAttachment) {
-        gaps.push(
-          `the teacher's assignment page does not show the uploaded attachment ` +
-            `(${UPLOAD_FILENAME}) either`,
-        );
-      }
-      if (!speedgraderSeesAttachment) {
-        gaps.push(
-          `the SpeedGrader does not show the uploaded attachment ` +
-            `(${UPLOAD_FILENAME})`,
-        );
-      }
-      if (!hasByteStorage) {
-        gaps.push(
-          'the attachment is metadata only: submission_files has no storage key ' +
-            'and no byte column, so the uploaded bytes were never received and ' +
-            'cannot be downloaded back',
-        );
-      }
-
-      const detail =
-        'the port accepts the upload through the API and stores the attachment ' +
-        'metadata, but the browser cannot upload and no page shows the ' +
-        'attachment';
-      blocked('student uploads a file in the browser and sees it', detail);
-      writeVerdicts();
-      testInfo.annotations.push({
-        type: 'BLOCKED',
-        description: `${detail}: ${gaps.join('; ')}`,
-      });
-
-      // Failing, not skipping: CI must not present this as a pass.
-      expect(
-        gaps,
-        'BLOCKED — the port is not at parity for the file upload in the browser. ' +
-          'Unblocked by: a file-upload control on the assignment page, the ' +
-          'attachment rendered on the student and teacher pages and in the ' +
-          'SpeedGrader, and a byte store behind submission_files.',
-      ).toEqual([]);
     } finally {
       await teacherContext.close();
     }
+
+    // The bytes are really stored: the row names them, so a read can find
+    // them again.
+    const byteColumns = sql(
+      `SELECT count(*) FROM information_schema.columns ` +
+        `WHERE table_name = 'submission_files' AND column_name IN ` +
+        `('storage_key', 'md5', 'file_state', 'byte_size', 'data')`,
+    );
+    expect(
+      Number(byteColumns),
+      'submission_files must carry the bytes of the upload, not only its metadata',
+    ).toBeGreaterThan(0);
+
+    pass(
+      'the upload control and the attachment are on every page of the journey',
+      'the assignment page offers a file picker and a multipart form; the student page, the teacher page and the SpeedGrader all render the uploaded file; submission_files names the bytes',
+    );
   });
 });

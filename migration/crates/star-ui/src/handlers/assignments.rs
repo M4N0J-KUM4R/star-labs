@@ -274,6 +274,50 @@ pub struct SubmissionRowView {
     pub score_label: String,
     /// First 80 chars of the text body, or "–".
     pub body_preview: String,
+    /// The files the student uploaded.
+    pub attachments: Vec<AttachmentView>,
+}
+
+/// Presentation-ready view of one uploaded file.
+pub struct AttachmentView {
+    /// The id of the upload.
+    pub id: i64,
+    /// The name the user sees.
+    pub display_name: String,
+    /// The size of the bytes, e.g. "1.2 KB".
+    pub size_label: String,
+    /// The URL the bytes are served from.
+    pub download_url: String,
+}
+
+/// The URL the bytes of a submission upload are served from.
+pub fn attachment_download_url(
+    course_id: i64,
+    assignment_id: i64,
+    user_id: i64,
+    file_id: i64,
+) -> String {
+    format!(
+        "/api/v1/courses/{course_id}/assignments/{assignment_id}/submissions/{user_id}/files/{file_id}/download"
+    )
+}
+
+/// The presentation view of the uploads of one student.
+pub fn attachment_views(
+    course_id: i64,
+    assignment_id: i64,
+    user_id: i64,
+    uploads: &[star_files::submission_attachments::SubmissionAttachment],
+) -> Vec<AttachmentView> {
+    uploads
+        .iter()
+        .map(|upload| AttachmentView {
+            id: upload.id,
+            display_name: upload.display_name.clone(),
+            size_label: format!("{} bytes", upload.size),
+            download_url: attachment_download_url(course_id, assignment_id, user_id, upload.id),
+        })
+        .collect()
 }
 
 /// The assignment show template context (Canvas assignments#show).
@@ -308,6 +352,10 @@ pub struct AssignmentShowPage {
     pub points_label: String,
     pub submissions: Vec<SubmissionRowView>,
     pub submissions_count: usize,
+    /// The files the viewer uploaded for this assignment (the student's own).
+    pub attachments: Vec<AttachmentView>,
+    /// Where the upload form posts.
+    pub upload_url: String,
 }
 
 impl IntoResponse for AssignmentShowPage {
@@ -363,6 +411,16 @@ pub async fn assignment_show(
     }
 
     // Teachers get the read-only submissions table (grading UI is #108).
+    let uploads = match star_files::submission_attachments::list_assignment_attachments(
+        &app.db,
+        assignment_id,
+    )
+    .await
+    {
+        Ok(uploads) => uploads,
+        Err(e) => return from_api_error(&e, &origin).into_response(),
+    };
+
     let submissions: Vec<SubmissionRowView> = if ctx.is_teacher {
         let rows = match load_assignment_submissions(&app.db, assignment_id).await {
             Ok(rows) => rows,
@@ -396,12 +454,34 @@ pub async fn assignment_show(
                         }
                     })
                     .unwrap_or_else(|| "–".to_string()),
+                attachments: attachment_views(
+                    course_id,
+                    assignment_id,
+                    s.user_id,
+                    &uploads
+                        .iter()
+                        .filter(|upload| upload.user_id == s.user_id)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                ),
             })
             .collect()
     } else {
         Vec::new()
     };
     let submissions_count = submissions.len();
+
+    // The student sees the files they uploaded themselves.
+    let attachments = if ctx.is_student {
+        let own = uploads
+            .iter()
+            .filter(|upload| upload.user_id == user.id)
+            .cloned()
+            .collect::<Vec<_>>();
+        attachment_views(course_id, assignment_id, user.id, &own)
+    } else {
+        Vec::new()
+    };
 
     let (pill_class, pill_label) = pill(&assignment.submission_state);
     let due_label = assignment
@@ -470,6 +550,11 @@ pub async fn assignment_show(
         points_label,
         submissions,
         submissions_count,
+        attachments,
+        upload_url: format!(
+            "/courses/{course_id}/assignments/{assignment_id}/submissions/{}/files",
+            user.id
+        ),
     };
     (jar, page).into_response()
 }
@@ -1102,4 +1187,160 @@ pub async fn assignment_submit(
         }
         Err(e) => from_api_error(&e, &origin).into_response(),
     }
+}
+
+/// POST /courses/{id}/assignments/{aid}/submissions/{uid}/files — a student's
+/// file upload.
+///
+/// Canvas uploads the bytes of a submission file in a multipart body
+/// (`SubmissionsApiController#create_file`,
+/// `app/controllers/submissions_api_controller.rb:694-720`): the preflight
+/// stores the upload as an attachment and submits the assignment by default
+/// (`app/controllers/submissions_api_controller.rb:704`). The port's browser
+/// form posts the same multipart body — the file part is named `file`, the
+/// name Canvas' preflight reads (`lib/api/v1/attachment.rb:301-490`) — and the
+/// bytes are written to the store, not only described in a row.
+///
+/// The student uploads for themselves; a teacher may upload on behalf of a
+/// student, which is the one case Canvas allows with the grading right
+/// (`app/controllers/submissions_api_controller.rb:709-710`).
+pub async fn assignment_upload(
+    State(app): State<AppState>,
+    Path((course_id, assignment_id, user_id)): Path<(i64, i64, i64)>,
+    user: SessionUser,
+    jar: CookieJar,
+    upload: star_files::UploadRequest,
+) -> Response {
+    let origin = crate::request_origin();
+
+    let ctx = match course_context(&app, &user, course_id, &origin).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return *resp,
+    };
+
+    // Every form of the shell carries the CSRF token in `_csrf`.
+    let csrf = upload.field("_csrf").unwrap_or_default();
+    if !check_csrf(&jar, csrf) {
+        return from_api_error(&ApiError::Forbidden, &origin).into_response();
+    }
+
+    // The assignment must be a published member of the course.
+    let open: Option<i32> = sqlx::query_scalar(
+        r#"SELECT 1 FROM assignments
+           WHERE id = $1 AND course_id = $2 AND workflow_state = 'published'"#,
+    )
+    .bind(assignment_id)
+    .bind(course_id)
+    .fetch_optional(&app.db)
+    .await
+    .unwrap_or(None);
+    if open.is_none() {
+        return from_api_error(&ApiError::NotFound, &origin).into_response();
+    }
+
+    if user_id != user.id && !ctx.is_teacher {
+        // Canvas allows a teacher to upload on behalf of a student with the
+        // grading right (`app/controllers/submissions_api_controller.rb:709`);
+        // nobody else may upload for somebody else.
+        return from_api_error(&ApiError::Forbidden, &origin).into_response();
+    }
+
+    // The student the upload is for must be enrolled in the course — the
+    // same rule the REST upload applies
+    // (`app/controllers/submissions_api_controller.rb:696`).
+    let enrolled: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM enrollments
+            WHERE user_id = $1 AND course_id = $2 AND role = 'student'
+              AND workflow_state <> 'deleted'
+        )",
+    )
+    .bind(user_id)
+    .bind(course_id)
+    .fetch_one(&app.db)
+    .await
+    .unwrap_or(false);
+    if !enrolled {
+        return from_api_error(&ApiError::NotFound, &origin).into_response();
+    }
+
+    let Some(bytes) = upload.data.as_deref() else {
+        return from_api_error(&ApiError::Validation("A file is required.".into()), &origin)
+            .into_response();
+    };
+    let Some(filename) = upload
+        .file_name()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return from_api_error(
+            &ApiError::Validation("A file name is required.".into()),
+            &origin,
+        )
+        .into_response();
+    };
+    let content_type = upload
+        .file_content_type()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+
+    // The submission the upload belongs to (the same upsert the REST upload
+    // does: one submission per assignment and student).
+    let submission_id: i64 = match sqlx::query_scalar(
+        r#"
+        INSERT INTO submissions (assignment_id, user_id)
+        VALUES ($1, $2)
+        ON CONFLICT (assignment_id, user_id)
+        DO UPDATE SET updated_at = submissions.updated_at
+        RETURNING id
+        "#,
+    )
+    .bind(assignment_id)
+    .bind(user_id)
+    .fetch_one(&app.db)
+    .await
+    {
+        Ok(id) => id,
+        Err(e) => {
+            return from_api_error(&ApiError::Db(e.to_string()), &origin).into_response();
+        }
+    };
+
+    if let Err(e) = star_files::submission_attachments::store_submission_attachment(
+        &app.db,
+        submission_id,
+        user_id,
+        filename,
+        filename,
+        &content_type,
+        bytes,
+    )
+    .await
+    {
+        return from_api_error(&e, &origin).into_response();
+    }
+
+    // Canvas' upload preflight submits the assignment by default
+    // (`app/controllers/submissions_api_controller.rb:704`).
+    if let Err(e) = sqlx::query(
+        r#"
+        UPDATE submissions
+        SET submission_type = 'online_upload',
+            submitted_at = now(),
+            workflow_state = CASE WHEN score IS NULL THEN 'submitted' ELSE 'graded' END,
+            updated_at = now()
+        WHERE id = $1
+        "#,
+    )
+    .bind(submission_id)
+    .execute(&app.db)
+    .await
+    {
+        return from_api_error(&ApiError::Db(e.to_string()), &origin).into_response();
+    }
+
+    let location = format!("/courses/{course_id}/assignments/{assignment_id}?uploaded=1");
+    (StatusCode::SEE_OTHER, [("location", location.as_str())]).into_response()
 }

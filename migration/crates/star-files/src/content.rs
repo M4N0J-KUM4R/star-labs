@@ -239,7 +239,7 @@ pub async fn mint_attachment_jwt(
 }
 
 /// The bearer token of a request.
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())

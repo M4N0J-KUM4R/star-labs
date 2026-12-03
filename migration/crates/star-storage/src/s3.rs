@@ -14,7 +14,7 @@ use chrono::Utc;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
-use crate::key::canvas_s3_key;
+use crate::key::{canvas_s3_key, canvas_s3_submission_key};
 use crate::{to_hex, BoxFuture, ObjectStore, StorageError, StoredObject};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -215,6 +215,13 @@ impl S3Store {
 impl ObjectStore for S3Store {
     fn attachment_key(&self, attachment_id: i64, filename: &str) -> String {
         canvas_s3_key(attachment_id, filename, self.config.namespace.as_deref())
+    }
+
+    /// The submission uploads keep the tenant namespace first, the way
+    /// Canvas' S3 backend keeps it for an attachment
+    /// (`gems/attachment_fu/lib/attachment_fu/backends/s3_backend.rb:206`).
+    fn submission_attachment_key(&self, attachment_id: i64, filename: &str) -> String {
+        canvas_s3_submission_key(attachment_id, filename, self.config.namespace.as_deref())
     }
 
     fn put<'a>(

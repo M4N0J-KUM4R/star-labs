@@ -48,6 +48,16 @@
         <span class="submission-score">Score: {{ submission_score_label }}</span>
         {% endif %}
       </p>
+      {% if !attachments.is_empty() %}
+      <ul id="submission_attachments" class="submission-attachments">
+        {% for a in attachments %}
+        <li class="submission-attachment" data-file-id="{{ a.id }}">
+          <a class="attachment-name" href="{{ a.download_url }}" download>{{ a.display_name }}</a>
+          <span class="attachment-size">{{ a.size_label }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
       <form id="submit_assignment" class="submit-assignment-form" method="post" action="/courses/{{ course_id }}/assignments/{{ assignment_id }}/submissions">
         <input type="hidden" name="_csrf" value="{{ csrf_token }}">
         <div class="ic-Form-control">
@@ -55,6 +65,14 @@
           <textarea class="ic-Input" id="submission_body" name="body" rows="6" required placeholder="Type or paste your submission here"></textarea>
         </div>
         <button type="submit" class="btn btn-primary" id="submit_assignment_button">Submit Assignment</button>
+      </form>
+      <form id="submit_assignment_file" class="submit-assignment-file-form" method="post" enctype="multipart/form-data" action="{{ upload_url }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <div class="ic-Form-control">
+          <label class="ic-Label" for="submission_file">File Upload</label>
+          <input class="ic-Input" type="file" id="submission_file" name="file" required>
+        </div>
+        <button type="submit" class="btn btn-primary" id="submit_assignment_file_button">Submit File</button>
       </form>
     </div>
     {% endif %}
@@ -74,6 +92,7 @@
               <th scope="col">Submitted</th>
               <th scope="col">Score</th>
               <th scope="col">Text</th>
+              <th scope="col">Files</th>
             </tr>
           </thead>
           <tbody>
@@ -84,6 +103,11 @@
               <td class="submission-submitted-at">{{ s.submitted_label }}</td>
               <td class="submission-score">{{ s.score_label }}</td>
               <td class="submission-body">{{ s.body_preview }}</td>
+              <td class="submission-attachments-cell">
+                {% for a in s.attachments %}
+                <a class="attachment-name" href="{{ a.download_url }}" download>{{ a.display_name }}</a>
+                {% endfor %}
+              </td>
             </tr>
             {% endfor %}
           </tbody>

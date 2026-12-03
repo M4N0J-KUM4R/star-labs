@@ -38,6 +38,7 @@ use serde_json::json;
 use star_common::{ApiError, AppState};
 
 use crate::assets;
+use crate::handlers::assignments::{attachment_views, AttachmentView};
 use crate::handlers::course_context::{course_breadcrumb, course_context, course_env, ensure_csrf};
 use crate::handlers::error::from_api_error;
 use crate::session::{check_csrf, SessionUser};
@@ -127,6 +128,8 @@ pub struct SpeedGraderPage {
     pub attempt_label: String,
     /// The submission text body (empty when none).
     pub submission_body: String,
+    /// The files the student uploaded for this assignment.
+    pub attachments: Vec<AttachmentView>,
     /// Current score prefill for the form ("" when ungraded).
     pub score_value: String,
     /// "8 / 10" or "–".
@@ -273,6 +276,18 @@ async fn render_page(
             Err(e) => return from_api_error(&e, &origin).into_response(),
         };
 
+    // ---- The files the student uploaded for this assignment.
+    let attachments = match star_files::submission_attachments::list_student_submission_attachments(
+        &app.db,
+        assignment_id,
+        student_id,
+    )
+    .await
+    {
+        Ok(uploads) => attachment_views(course_id, assignment_id, student_id, &uploads),
+        Err(e) => return from_api_error(&e, &origin).into_response(),
+    };
+
     // ---- Comment feed.
     let feed = submission
         .as_ref()
@@ -412,6 +427,7 @@ async fn render_page(
         submitted_label,
         attempt_label,
         submission_body,
+        attachments,
         score_value,
         score_label,
         comments,

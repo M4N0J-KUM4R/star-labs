@@ -42,9 +42,22 @@ pub struct UploadRequest {
     pub filename: Option<String>,
     /// The content type of the uploaded file, when it came with the bytes.
     pub content_type: Option<String>,
+    /// The plain (non-file) fields of the body, in the order they arrived.
+    ///
+    /// A browser form carries more than the file — the port's own forms carry
+    /// the CSRF token in one of them — so the fields are kept as they came.
+    pub fields: Vec<(String, String)>,
 }
 
 impl UploadRequest {
+    /// The value of a plain field of the body.
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// The name of the file being uploaded.
     pub fn file_name(&self) -> Option<&str> {
         if let Some(metadata) = &self.metadata {
@@ -117,6 +130,7 @@ impl UploadRequest {
         let mut data = None;
         let mut filename = None;
         let mut content_type = None;
+        let mut fields = Vec::new();
 
         for part in parts {
             match part.name.as_str() {
@@ -125,24 +139,31 @@ impl UploadRequest {
                     filename = part.filename.clone().or(filename);
                     content_type = part.content_type.clone().or(content_type);
                     data = Some(part.data);
+                    continue;
                 }
+                _ => {}
+            }
+
+            let text = text_of(&part.data);
+            fields.push((part.name.clone(), text.clone()));
+            match part.name.as_str() {
                 "filename" | "attachment[filename]" => {
-                    metadata.filename = text_of(&part.data);
+                    metadata.filename = text;
                 }
                 "display_name" | "attachment[display_name]" => {
-                    metadata.display_name = Some(text_of(&part.data));
+                    metadata.display_name = Some(text);
                 }
                 "content_type" | "attachment[content_type]" => {
-                    metadata.content_type = Some(text_of(&part.data));
+                    metadata.content_type = Some(text);
                 }
                 "size" | "attachment[size]" => {
-                    metadata.size = text_of(&part.data).trim().parse::<i64>().ok();
+                    metadata.size = text.trim().parse::<i64>().ok();
                 }
                 "folder" => {
-                    metadata.folder = Some(text_of(&part.data));
+                    metadata.folder = Some(text);
                 }
                 "folder_id" | "attachment[folder_id]" => {
-                    metadata.folder_id = text_of(&part.data).trim().parse::<i64>().ok();
+                    metadata.folder_id = text.trim().parse::<i64>().ok();
                 }
                 _ => {}
             }
@@ -153,6 +174,7 @@ impl UploadRequest {
             data,
             filename,
             content_type,
+            fields,
         }
     }
 }

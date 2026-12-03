@@ -83,6 +83,20 @@
           {% endif %}
         </div>
 
+        {% if !attachments.is_empty() %}
+        <div id="speedgrader_attachments" class="speedgrader-attachments">
+          <h3>Files</h3>
+          <ul class="submission-attachments">
+            {% for a in attachments %}
+            <li class="submission-attachment" data-file-id="{{ a.id }}">
+              <a class="attachment-name" href="{{ a.download_url }}" download>{{ a.display_name }}</a>
+              <span class="attachment-size">{{ a.size_label }}</span>
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+
         {% if let Some(rubric) = rubric.clone() %}
         <div id="speedgrader_rubric" class="speedgrader-rubric">
           <h3 class="rubric-title">{{ rubric.title }} <span class="rubric-points">({{ rubric.points_label }} pts)</span></h3>

@@ -99,9 +99,52 @@ pub fn canvas_s3_key(attachment_id: i64, filename: &str, namespace: Option<&str>
     key
 }
 
+/// The key the port stores a submission upload's bytes under, on the S3
+/// backend.
+///
+/// Canvas keeps every uploaded byte in one `attachments` table, so the
+/// attachment id alone names the bytes (`app/models/attachment.rb:1287`,
+/// `gems/attachment_fu/lib/attachment_fu/backends/s3_backend.rb:206-229`).
+/// The port keeps course files in `files` and submission uploads in
+/// `submission_files` — two id spaces that can hold the same id — so the
+/// submission bytes take their own prefix, the way Canvas' S3 backend uses
+/// the table name as the prefix (`s3_backend.rb:206`):
+/// `account_1/submission_attachments/569/report.pdf`.
+pub fn canvas_s3_submission_key(
+    attachment_id: i64,
+    filename: &str,
+    namespace: Option<&str>,
+) -> String {
+    let mut key = String::new();
+    if let Some(namespace) = namespace.filter(|ns| !ns.is_empty()) {
+        key.push_str(namespace);
+        key.push('/');
+    }
+    key.push_str("submission_attachments");
+    key.push('/');
+    key.push_str(&attachment_id.to_string());
+    key.push('/');
+    key.push_str(&sanitize_filename(filename));
+    key
+}
+
+/// The key the port stores a submission upload's bytes under, on the file
+/// system backend.
+///
+/// The same two id spaces as [`canvas_s3_submission_key`], in the file system
+/// shape Canvas uses (`gems/attachment_fu/lib/attachment_fu/backends/file_system_backend.rb:38-58`):
+/// `submissions/0000/0569/report.pdf`.
+pub fn submission_filesystem_key(submission_file_id: i64, filename: &str) -> String {
+    format!(
+        "submissions/{}",
+        canvas_filesystem_key(submission_file_id, filename)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ObjectStore;
 
     #[test]
     fn filesystem_key_matches_canvas_layout() {
@@ -126,6 +169,32 @@ mod tests {
         assert_eq!(
             canvas_s3_key(569, "report.pdf", None),
             "attachments/569/report.pdf"
+        );
+    }
+
+    #[test]
+    fn submission_bytes_live_in_their_own_namespace() {
+        // Canvas has one attachments table; the port has two id spaces, so
+        // the same id must not name the same bytes twice.
+        assert_eq!(
+            submission_filesystem_key(569, "report.pdf"),
+            "submissions/0000/0569/report.pdf"
+        );
+        assert_eq!(
+            canvas_s3_submission_key(569, "report.pdf", Some("account_1")),
+            "account_1/submission_attachments/569/report.pdf"
+        );
+        assert_ne!(
+            submission_filesystem_key(569, "report.pdf"),
+            canvas_filesystem_key(569, "report.pdf")
+        );
+
+        // The file system backend writes the submission bytes under that
+        // namespace, the S3 backend under its own.
+        let store = crate::local::LocalFileStore::new("/tmp/star-storage-test");
+        assert_eq!(
+            store.submission_attachment_key(569, "report.pdf"),
+            "submissions/0000/0569/report.pdf"
         );
     }
 

@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::key::canvas_filesystem_key;
+use crate::key::{canvas_filesystem_key, submission_filesystem_key};
 use crate::{md5_hex, BoxFuture, ObjectStore, StorageError, StoredObject};
 
 /// A byte store rooted at a directory on disk.
@@ -106,6 +106,12 @@ impl LocalFileStore {
 impl ObjectStore for LocalFileStore {
     fn attachment_key(&self, attachment_id: i64, filename: &str) -> String {
         canvas_filesystem_key(attachment_id, filename)
+    }
+
+    /// The submission uploads live under their own namespace, so their bytes
+    /// can never overwrite a course file's bytes.
+    fn submission_attachment_key(&self, attachment_id: i64, filename: &str) -> String {
+        submission_filesystem_key(attachment_id, filename)
     }
 
     fn put<'a>(
