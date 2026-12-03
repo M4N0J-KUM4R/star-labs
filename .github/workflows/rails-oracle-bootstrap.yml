@@ -18,6 +18,11 @@ name: Rails oracle bootstrap (manual, disposable)
 # Dispatch: Actions -> "Rails oracle bootstrap (manual, disposable)" -> Run.
 on:
   workflow_dispatch:
+    inputs:
+      case:
+        description: The recorded corpus case to compare, live, on both sides
+        type: string
+        default: courses-get-courses.toml
 
 permissions:
   contents: read
@@ -514,13 +519,29 @@ jobs:
         # pass. Only the backend, the case, the status, the number of
         # differences and the field paths that differ are printed or
         # archived.
+        #
+        # The case is the dispatch input, so a second recorded workflow can
+        # be proved the same way -- the account-scoped course listing, for
+        # instance. The name is checked before it is used: it has to be one
+        # bare file name inside the committed corpus, never a path and
+        # never an option.
         env:
           STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          ORACLE_CASE: ${{ inputs.case }}
         working-directory: migration
         run: |
           set -euo pipefail
+          case_file="rust/app-cases/http/$ORACLE_CASE"
+          if [[ ! "$ORACLE_CASE" =~ ^[a-z0-9-]+\.toml$ ]]; then
+            echo "the case name must be one file name inside the corpus" >&2
+            exit 2
+          fi
+          if [ ! -f "$case_file" ]; then
+            echo "the recorded case $case_file is not in the corpus" >&2
+            exit 2
+          fi
           python3 tools/parity/oracle_equivalence.py \
-            --case rust/app-cases/http/courses-get-courses.toml \
+            --case "$case_file" \
             --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
             --oracle-token-file "$RUNNER_TEMP/oracle.token" \
             --timeout 30 --out perf/oracle-equivalence.json
