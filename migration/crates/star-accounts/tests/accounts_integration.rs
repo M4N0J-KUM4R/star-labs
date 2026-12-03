@@ -19,6 +19,12 @@
 //!   at MAX_ACCOUNT_TREE_DEPTH = 10 hops).
 //!   Permission is checked before existence, so a non-admin gets 403 (not
 //!   404) even for a missing account.
+//! - GET /accounts/{id}/courses is the exception to that order: Canvas loads
+//!   the account before it checks the right on this route — `get_context` is
+//!   a `before_action` (`app/controllers/accounts_controller.rb:312`) and it
+//!   finds the account at
+//!   `app/controllers/application_controller.rb:1507-1514` — so a missing
+//!   account is a 404 and only an account that exists can be a 403.
 //! - "Does this row exist" probes are `SELECT 1 ...` decoded into `(i32,)`,
 //!   matching the INT4 type Postgres assigns to the literal `1`, so they
 //!   succeed whenever a row matches. The tests below pin the happy paths of
@@ -36,6 +42,18 @@
 //!   `description`, `created_at`, `updated_at` and `workflow_state`. The
 //!   recorded Canvas body carries the full course serializer, and that field
 //!   difference stays open.
+//! - The course set of that listing is keyed on the root account: Canvas'
+//!   `all_courses` is `has_many :all_courses, foreign_key: "root_account_id"`
+//!   (`app/models/account.rb:44`), so the root account's listing holds every
+//!   course under it, a sub-account's listing holds the courses it owns, and
+//!   the order is the course id, ascending (Canvas' default `order` is
+//!   `"id"`, `app/controllers/accounts_controller.rb:820-899`).
+//! - The `Link` header is absolute — Canvas names the route with
+//!   `api_v1_account_courses_url` (`accounts_controller.rb:1051`) — and it
+//!   carries the relations in the order `current`, `next`, `prev`, `first`,
+//!   `last`. Canvas pages this route without a total
+//!   (`accounts_controller.rb:1042` — `{ total_entries: nil }`), so a full
+//!   page always offers a `next` one and never names a `last` one.
 //! - GET /accounts/{id}/users reads account_users JOIN users only — course
 //!   enrollments are never consulted.
 //! - No handler filters on accounts.workflow_state: 'deleted' accounts are
@@ -136,18 +154,24 @@ async fn seed_account(pool: &PgPool, name: &str, parent: Option<i64>, workflow_s
 
 /// Create a course directly in the DB, tied to the given account. The name is
 /// the plain course name; the unique prefix is carried by course_code.
-/// Returns course id.
+///
+/// `root_account_id` is the root of the course's account chain, the way
+/// Canvas' `Course#root_account_id` is
+/// (`canvas-src/app/models/course.rb:44` — `all_courses` keys on it, so the
+/// account listing of a root account holds every course under it). Returns
+/// course id.
 async fn seed_course(
     pool: &PgPool,
     prefix: &str,
     name: &str,
     account_id: i64,
+    root_account_id: i64,
     description: Option<&str>,
 ) -> i64 {
     sqlx::query_scalar(
         r#"
-        INSERT INTO courses (name, course_code, description, account_id)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO courses (name, course_code, description, account_id, root_account_id)
+        VALUES ($1, $2, $3, $4, $5)
         RETURNING id
         "#,
     )
@@ -155,6 +179,7 @@ async fn seed_course(
     .bind(format!("{prefix}-{name}"))
     .bind(description)
     .bind(account_id)
+    .bind(root_account_id)
     .fetch_one(pool)
     .await
     .expect("seed course")
@@ -168,13 +193,15 @@ async fn seed_course_with_workflow_state(
     prefix: &str,
     name: &str,
     account_id: i64,
+    root_account_id: i64,
     description: Option<&str>,
     workflow_state: &str,
 ) -> i64 {
     sqlx::query_scalar(
         r#"
-        INSERT INTO courses (name, course_code, description, account_id, workflow_state)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO courses
+            (name, course_code, description, account_id, root_account_id, workflow_state)
+        VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING id
         "#,
     )
@@ -182,6 +209,7 @@ async fn seed_course_with_workflow_state(
     .bind(format!("{prefix}-{name}"))
     .bind(description)
     .bind(account_id)
+    .bind(root_account_id)
     .bind(workflow_state)
     .fetch_one(pool)
     .await
@@ -869,7 +897,7 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
     )
     .await;
 
-    seed_course(&pool, &prefix, "Only", account, None).await;
+    seed_course(&pool, &prefix, "Only", account, account, None).await;
 
     let resp = server
         .get(&format!("/accounts/{account}/courses"))
@@ -889,12 +917,11 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
 
     let listed = body.as_array().expect("bare array");
     assert_eq!(listed.len(), 1);
-    // The row carries this route's course fields. `account_id` and
-    // `workflow_state` are course attributes of Canvas' course serializer
-    // (`canvas-src/lib/api/v1/course_json.rb:22-35`, `:81`); the recorded
-    // Canvas answer carries the whole serializer (`uuid`, `sis_course_id`
-    // and more), so the field set still differs from Canvas' — that
-    // difference is open on purpose and is not closed by this envelope slice.
+    // The row carries Canvas' course field set for this route — the 33
+    // fields of the recorded answer
+    // (`migration/rust/app-cases/http/accounts-get-accounts-courses.body`).
+    // `account_id` and `workflow_state` are course attributes of Canvas'
+    // course serializer (`canvas-src/lib/api/v1/course_json.rb:22-35`, `:81`).
     let mut keys: Vec<&str> = listed[0]
         .as_object()
         .expect("course object")
@@ -906,11 +933,37 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
         keys,
         vec![
             "account_id",
+            "apply_assignment_group_weights",
+            "blueprint",
+            "calendar",
             "course_code",
+            "course_color",
             "created_at",
+            "default_view",
+            "end_at",
+            "enrollment_term_id",
+            "friendly_name",
+            "grade_passback_setting",
+            "grading_standard_id",
+            "hide_final_grades",
+            "homeroom_course",
             "id",
+            "integration_id",
+            "is_public",
+            "is_public_to_auth_users",
+            "license",
             "name",
-            "updated_at",
+            "public_syllabus",
+            "public_syllabus_to_auth",
+            "restrict_enrollments_to_course_dates",
+            "root_account_id",
+            "sis_course_id",
+            "sis_import_id",
+            "start_at",
+            "storage_quota_mb",
+            "template",
+            "time_zone",
+            "uuid",
             "workflow_state",
         ],
         "the course fields of this route: {body}"
@@ -929,21 +982,36 @@ async fn list_account_courses_answers_a_bare_array_with_a_link_header() {
         "the course state: {body}"
     );
 
-    // The SIS fields and the calendar feed are still not rendered on this
-    // route: Canvas sends the SIS ones only to a caller with SIS rights
-    // (`course_json.rb:117-130`), and the calendar URL is derived from the
-    // request's host, which this slice does not do.
-    for absent in [
+    // The SIS fields and the calendar feed ARE rendered now. Canvas sends
+    // the SIS ones only to a caller with SIS rights
+    // (`canvas-src/lib/api/v1/course_json.rb:117-130`), and the calendar URL
+    // is derived from the request's host and the course's own uuid. The
+    // actor here is an admin of the root account, so it holds `:manage_sis`
+    // and the fields are there -- the values are null because the course
+    // carries no SIS ids, and a null is a value and not an omission.
+    for present in [
         "sis_course_id",
         "sis_import_id",
         "integration_id",
         "calendar",
     ] {
         assert!(
-            listed[0].get(absent).is_none(),
-            "{absent} must not be rendered on this route: {body}"
+            listed[0].get(present).is_some(),
+            "{present} is rendered on this route: {body}"
         );
     }
+    assert!(
+        listed[0]["sis_course_id"].is_null(),
+        "the course carries no SIS id: {body}"
+    );
+    assert!(
+        listed[0]["sis_import_id"].is_null(),
+        "the course carries no SIS batch: {body}"
+    );
+    assert!(
+        listed[0]["integration_id"].is_null(),
+        "the course carries no integration: {body}"
+    );
 
     // The pagination is in the header, not in the body. Canvas' default page
     // size for an API list is ten (`PER_PAGE`, `lib/api.rb:23`).
@@ -991,6 +1059,7 @@ async fn list_account_courses_reports_the_api_state_of_a_pre_publication_course(
         &prefix,
         "PrePublication",
         account,
+        account,
         Some("a test course"),
         "created",
     )
@@ -1025,38 +1094,51 @@ async fn list_account_courses_reports_the_api_state_of_a_pre_publication_course(
         format!("{prefix}-PrePublication"),
         "the course code: {body}"
     );
-    assert_eq!(
-        row["description"], "a test course",
-        "the description: {body}"
-    );
     assert!(row["created_at"].is_string(), "created_at: {body}");
-    assert!(row["updated_at"].is_string(), "updated_at: {body}");
 
-    // The SIS fields and the calendar feed stay absent on this route: the
-    // SIS ones are only sent to a caller with SIS rights
-    // (`course_json.rb:117-130`), and the calendar URL is derived from the
-    // request's host.
-    for absent in [
-        "sis_course_id",
-        "sis_import_id",
-        "integration_id",
-        "calendar",
-    ] {
+    // Canvas does not carry a `description` on this route: the recorded
+    // answer has none, and the field Canvas has is `public_description`,
+    // which only comes with `include[]=description`
+    // (`canvas-src/lib/api/v1/course_json.rb:42`, `:78-79`). Neither does it
+    // carry an `updated_at` — the recorded answer has none.
+    for absent in ["description", "updated_at"] {
         assert!(
             row.get(absent).is_none(),
             "{absent} must not be rendered on this route: {body}"
         );
     }
 
+    // The SIS fields are carried for a caller who holds the right
+    // (`canvas-src/lib/api/v1/course_json.rb:117-130`), and the calendar
+    // feed is derived from the request's host (`course_json.rb:206`).
+    for present in [
+        "sis_course_id",
+        "sis_import_id",
+        "integration_id",
+        "calendar",
+    ] {
+        assert!(
+            row.get(present).is_some(),
+            "{present} must be rendered on this route: {body}"
+        );
+    }
+    assert!(
+        row["calendar"]["ics"].as_str().is_some(),
+        "the calendar feed: {body}"
+    );
+
     cleanup(&pool, &prefix).await;
 }
 
 #[tokio::test]
 async fn list_account_courses_includes_subaccount_courses() {
-    // The handler walks the sub-account tree with a depth-guarded BFS and
-    // lists courses of the whole subtree (matching Canvas). Courses of
-    // SIBLING accounts are not included. Ordering is created_at DESC,
-    // id DESC.
+    // Canvas' `Account#associated_courses` (`account.rb:918-934`) answers a
+    // root account with `all_courses`, which is `has_many :all_courses,
+    // foreign_key: "root_account_id"` (`account.rb:44`). So the root's
+    // listing holds every course whose root account is that root — the
+    // sub-account's course included — and the courses of a SIBLING account
+    // are not included. The order is the course id, ascending: Canvas'
+    // default `order` is `"id"` (`accounts_controller.rb:820-899`).
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -1067,17 +1149,20 @@ async fn list_account_courses_includes_subaccount_courses() {
     let other = seed_account(&pool, &format!("{prefix}-Other"), None, "active").await;
     let sub = seed_account(&pool, &format!("{prefix}-Sub"), Some(account), "active").await;
 
-    let older = seed_course(&pool, &prefix, "OlderCourse", account, None).await;
+    let older = seed_course(&pool, &prefix, "OlderCourse", account, account, None).await;
     let newer = seed_course(
         &pool,
         &prefix,
         "NewerCourse",
         account,
+        account,
         Some("a test course"),
     )
     .await;
-    let other_course = seed_course(&pool, &prefix, "OtherCourse", other, None).await;
-    let sub_course = seed_course(&pool, &prefix, "SubCourse", sub, None).await;
+    let other_course = seed_course(&pool, &prefix, "OtherCourse", other, other, None).await;
+    // The sub-account's course belongs to the sub-account but its root
+    // account is the root, which is what `all_courses` keys on.
+    let sub_course = seed_course(&pool, &prefix, "SubCourse", sub, account, None).await;
 
     let resp = server
         .get(&format!("/accounts/{account}/courses"))
@@ -1092,25 +1177,37 @@ async fn list_account_courses_includes_subaccount_courses() {
         .unwrap_or_else(|| panic!("bare array body: {body}"));
     assert_eq!(data.len(), 3, "direct + sub-account courses: {body}");
 
-    // Ordering is created_at DESC, id DESC: the later insert comes first.
-    assert_eq!(data[0]["id"], sub_course);
-    assert_eq!(data[0]["name"], "SubCourse");
-    assert_eq!(data[0]["course_code"], format!("{prefix}-SubCourse"));
+    // The order is the course id, ascending.
+    assert_eq!(data[0]["id"], older);
+    assert_eq!(data[0]["name"], "OlderCourse");
+    assert_eq!(data[0]["course_code"], format!("{prefix}-OlderCourse"));
+    // Canvas' course listing carries no `description` and no `updated_at`:
+    // the recorded answer has neither.
+    for absent in ["description", "updated_at"] {
+        assert!(
+            data[0].get(absent).is_none(),
+            "{absent} is not rendered on this route: {}",
+            data[0]
+        );
+    }
+
     assert_eq!(data[1]["id"], newer);
     assert_eq!(data[1]["name"], "NewerCourse");
     assert_eq!(data[1]["course_code"], format!("{prefix}-NewerCourse"));
-    assert_eq!(data[1]["description"], "a test course");
+    // Canvas' course listing carries no `description` field.
+    assert!(data[1].get("description").is_none());
     assert!(data[1]["created_at"].is_string());
-    assert!(data[1]["updated_at"].is_string());
-
-    assert_eq!(data[2]["id"], older);
-    assert_eq!(data[2]["name"], "OlderCourse");
-    assert_eq!(data[2]["course_code"], format!("{prefix}-OlderCourse"));
+    // Canvas' course listing carries no `updated_at`: the recorded answer
+    // has none.
     assert!(
-        data[2].get("description").is_none(),
-        "NULL description is omitted: {}",
-        data[2]
+        data[1].get("updated_at").is_none(),
+        "the listing has no updated_at field: {}",
+        data[1]
     );
+
+    assert_eq!(data[2]["id"], sub_course);
+    assert_eq!(data[2]["name"], "SubCourse");
+    assert_eq!(data[2]["course_code"], format!("{prefix}-SubCourse"));
 
     let listed_ids: Vec<i64> = data.iter().filter_map(|c| c["id"].as_i64()).collect();
     assert!(
@@ -1119,11 +1216,11 @@ async fn list_account_courses_includes_subaccount_courses() {
     );
     assert!(
         listed_ids.contains(&sub_course),
-        "sub-account courses must be listed (BFS over the account tree)"
+        "the sub-account's course is listed under the root account"
     );
 
     // Pagination over the account's own courses: the second page of a
-    // one-row page size is the second-newest course.
+    // one-row page size is the second course by id.
     let resp = server
         .get(&format!("/accounts/{account}/courses?per_page=1&page=2"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
@@ -1165,9 +1262,9 @@ async fn list_account_courses_links_the_next_and_prev_pages() {
     )
     .await;
 
-    seed_course(&pool, &prefix, "First", account, None).await;
-    seed_course(&pool, &prefix, "Second", account, None).await;
-    seed_course(&pool, &prefix, "Third", account, None).await;
+    seed_course(&pool, &prefix, "First", account, account, None).await;
+    seed_course(&pool, &prefix, "Second", account, account, None).await;
+    seed_course(&pool, &prefix, "Third", account, account, None).await;
 
     // First page of three: `current`, `next` and `first`, no `prev`.
     let resp = server
@@ -1193,11 +1290,10 @@ async fn list_account_courses_links_the_next_and_prev_pages() {
     assert!(link.contains("rel=\"first\""), "link: {link}");
     assert!(!link.contains("rel=\"prev\""), "link: {link}");
     assert!(!link.contains("rel=\"last\""), "link: {link}");
-    // The links are root-relative: the path of the request, with no scheme
-    // and no origin taken from the caller.
-    assert!(link.starts_with("</accounts/"), "link: {link}");
-    assert!(!link.contains("http://"), "link: {link}");
-    assert!(!link.contains("https://"), "link: {link}");
+    // Canvas names the route with its own URL (`api_v1_account_courses_url`,
+    // `accounts_controller.rb:1051`), so the links are absolute and carry
+    // the origin the request came in on.
+    assert!(link.starts_with("<http://"), "link: {link}");
     // The `next` page is the second one and the first page is the first one.
     assert!(link.contains("page=2&per_page=1"), "link: {link}");
     assert!(
@@ -1226,7 +1322,10 @@ async fn list_account_courses_links_the_next_and_prev_pages() {
     assert!(link.contains("page=3&per_page=1"), "link: {link}");
     assert!(link.contains("page=1&per_page=1"), "link: {link}");
 
-    // Last page: `prev` only.
+    // The last page still offers a `next` one: Canvas pages this route
+    // without a total (`accounts_controller.rb:1042` — `{ total_entries:
+    // nil }`), so Folio never learns how many rows there are and cannot
+    // know that a full page is the last one (`folio/ordinal/page.rb`).
     let resp = server
         .get(&format!("/accounts/{account}/courses?per_page=1&page=3"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
@@ -1242,7 +1341,9 @@ async fn list_account_courses_links_the_next_and_prev_pages() {
     assert!(link.contains("rel=\"current\""), "link: {link}");
     assert!(link.contains("rel=\"prev\""), "link: {link}");
     assert!(link.contains("rel=\"first\""), "link: {link}");
-    assert!(!link.contains("rel=\"next\""), "link: {link}");
+    // A full page still offers a `next` one: Canvas pages this route
+    // without a total, so it cannot know that this is the last page.
+    assert!(link.contains("rel=\"next\""), "link: {link}");
     assert!(!link.contains("rel=\"last\""), "link: {link}");
 
     // The header carries no query parameter the route did not read, so an
@@ -1287,7 +1388,7 @@ async fn list_account_courses_survives_an_absurd_page_number() {
     )
     .await;
 
-    seed_course(&pool, &prefix, "Only", account, None).await;
+    seed_course(&pool, &prefix, "Only", account, account, None).await;
 
     let resp = server
         .get(&format!(
@@ -1315,17 +1416,23 @@ async fn list_account_courses_survives_an_absurd_page_number() {
     assert!(link.contains("rel=\"current\""), "link: {link}");
     assert!(link.contains("rel=\"prev\""), "link: {link}");
     assert!(link.contains("rel=\"first\""), "link: {link}");
-    assert!(!link.contains("rel=\"next\""), "link: {link}");
+    // An empty page past the end of an unknown total is an empty page, and
+    // the next one is still offered: the total was never counted
+    // (`folio/ordinal/page.rb`).
+    assert!(link.contains("rel=\"next\""), "link: {link}");
     assert!(!link.contains("rel=\"last\""), "link: {link}");
 
     cleanup(&pool, &prefix).await;
 }
 
 #[tokio::test]
-async fn list_account_courses_missing_account_returns_empty_200() {
-    // Documents actual behavior (deviation): unlike list_account_users,
-    // this handler never verifies the account exists, so a missing id
-    // returns 200 with an empty page instead of 404.
+async fn list_account_courses_missing_account_is_404() {
+    // Canvas loads the account before it checks the right: `get_context` is
+    // a `before_action` (`accounts_controller.rb:312`) and it finds the
+    // account with `api_find(Account.active, params[:account_id])`
+    // (`application_controller.rb:1507-1514`), which raises
+    // `ActiveRecord::RecordNotFound` for an account that is not there. So a
+    // missing account is a 404 — not an empty 200.
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -1337,12 +1444,7 @@ async fn list_account_courses_missing_account_returns_empty_200() {
         .get("/accounts/999999999/courses")
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let body: Value = resp.json();
-    let listed = body
-        .as_array()
-        .unwrap_or_else(|| panic!("bare array body: {body}"));
-    assert!(listed.is_empty(), "a missing account lists nothing: {body}");
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
 
     cleanup(&pool, &prefix).await;
 }
@@ -1366,7 +1468,7 @@ async fn list_account_courses_follows_the_account_permission_not_the_global_role
         chrono::Utc::now() - chrono::Duration::seconds(60),
     )
     .await;
-    seed_course(&pool, &prefix, "OwnCourse", own, None).await;
+    seed_course(&pool, &prefix, "OwnCourse", own, own, None).await;
 
     // Canvas gates this route on the account's `:read_course_list` right
     // (`app/controllers/accounts_controller.rb:806`), not on the global admin
@@ -1505,7 +1607,7 @@ async fn list_account_users_with_existing_account_returns_users() {
     let enrolled_only = seed_user(&pool, &prefix, "EnrolledOnly", "student").await;
     let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
     let other = seed_account(&pool, &format!("{prefix}-Other"), None, "active").await;
-    let course = seed_course(&pool, &prefix, "AccountCourse", account, None).await;
+    let course = seed_course(&pool, &prefix, "AccountCourse", account, account, None).await;
 
     seed_account_user(
         &pool,

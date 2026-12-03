@@ -4,7 +4,7 @@
 
 use axum::{
     extract::{OriginalUri, Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, put},
     Json, Router,
@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 pub mod learn_platform;
 
+mod account_courses;
 mod account_gaps;
 mod shared_brand_configs;
 
@@ -132,34 +133,48 @@ pub struct PaginatedAccountUsers {
 
 /// The `courses` row the account course list reads.
 ///
+/// The columns are the ones Canvas' course serializer reads for this route:
+/// the base attributes (`canvas-src/lib/api/v1/course_json.rb:22-35`), the
+/// methods (`:66`) and the values the listing block adds
+/// (`canvas-src/lib/api/v1/course.rb:128`, `:163`, `:206-210`).
+///
 /// `workflow_state` is the stored column value; the API-facing value is
-/// `Course#api_state`, which `AccountCourseRow::into_course` applies.
+/// `Course#api_state`, which `account_courses::course_json` applies.
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct AccountCourseRow {
-    id: i64,
-    name: String,
-    course_code: String,
-    description: Option<String>,
-    account_id: Option<i64>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    workflow_state: String,
-}
-
-impl AccountCourseRow {
-    /// Turn the stored row into the row the route answers with.
-    fn into_course(self) -> AccountCourse {
-        AccountCourse {
-            id: self.id,
-            name: self.name,
-            course_code: self.course_code,
-            description: self.description,
-            account_id: self.account_id,
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-            workflow_state: course_api_state(&self.workflow_state).to_string(),
-        }
-    }
+pub struct AccountCourseRow {
+    pub id: i64,
+    pub name: String,
+    pub course_code: String,
+    pub account_id: Option<i64>,
+    pub created_at: DateTime<Utc>,
+    pub start_at: Option<DateTime<Utc>>,
+    pub default_view: String,
+    pub enrollment_term_id: Option<i64>,
+    pub is_public: Option<bool>,
+    pub grading_standard_id: Option<i64>,
+    pub root_account_id: Option<i64>,
+    pub uuid: Option<String>,
+    pub license: Option<String>,
+    pub grade_passback_setting: Option<String>,
+    pub end_at: Option<DateTime<Utc>>,
+    pub public_syllabus: bool,
+    pub public_syllabus_to_auth: bool,
+    pub storage_quota: Option<i64>,
+    pub account_default_storage_quota_mb: Option<i64>,
+    pub is_public_to_auth_users: bool,
+    pub homeroom_course: bool,
+    pub course_color: Option<String>,
+    pub friendly_name: Option<String>,
+    pub apply_assignment_group_weights: bool,
+    pub time_zone: Option<String>,
+    pub blueprint: bool,
+    pub template: bool,
+    pub sis_source_id: Option<String>,
+    pub sis_batch_id: Option<i64>,
+    pub integration_id: Option<String>,
+    pub hide_final_grades: bool,
+    pub workflow_state: String,
+    pub restrict_enrollments_to_course_dates: bool,
 }
 
 /// Canvas' `Course#api_state` (`canvas-src/app/models/course.rb:1934-1938`):
@@ -172,78 +187,149 @@ fn course_api_state(workflow_state: &str) -> &str {
     }
 }
 
-/// Course summary for account course listing.
+/// The calendar feed Canvas points at for a course.
 ///
-/// `account_id` and `workflow_state` are course attributes Canvas' course
-/// serializer carries (`canvas-src/lib/api/v1/course_json.rb:22-35`, `:81`):
-/// `account_id` is the account the course itself belongs to, and
-/// `workflow_state` is `Course#api_state`, not the stored column value.
+/// `add_helper_dependant_entries` writes `{"ics" => "<feed url>.ics"}`
+/// (`canvas-src/lib/api/v1/course.rb:206`).
 #[derive(Debug, Clone, Serialize)]
+pub struct CourseCalendar {
+    pub ics: String,
+}
+
+/// The rights that decide whether the SIS fields are carried.
+///
+/// Canvas asks the course for the right (`course_json.rb:107-115`):
+/// `sis_course_id` and `integration_id` need `:read_sis` **or** `:manage_sis`,
+/// and `sis_import_id` needs `:manage_sis` (`:117-130`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SisRights {
+    /// `:read_sis` or `:manage_sis`.
+    pub read: bool,
+    /// `:manage_sis`.
+    pub manage: bool,
+}
+
+/// The course row the account course listing answers with.
+///
+/// **Canvas' field set and Canvas' field order.** The fields and the order
+/// come from the course serializer Canvas builds this route's rows with:
+///
+/// - the base attributes, `Api::V1::CourseJson::BASE_ATTRIBUTES`
+///   (`canvas-src/lib/api/v1/course_json.rb:22-35`), and then the methods
+///   (`:66`) — `api_json` writes the `only:` list first and the `methods:`
+///   list after it (`canvas-src/lib/api/v1/course.rb:116`), and Rails keeps
+///   the order of the `only:` list (`activemodel/lib/active_model/
+///   serialization.rb` — `serializable_hash`);
+/// - the listing block then adds `apply_assignment_group_weights`
+///   (`canvas-src/lib/api/v1/course.rb:128`), the `calendar` and `time_zone`
+///   entries (`:156`, `:206-210`), the `blueprint` entry (`:162`, `:251-253`)
+///   and `template` (`:163`);
+/// - and `Api::V1::CourseJson#to_hash` adds the SIS fields, `hide_final_
+///   grades`, `workflow_state` and `restrict_enrollments_to_course_dates`
+///   (`canvas-src/lib/api/v1/course_json.rb:74-93`).
+///
+/// A field Canvas carries as `null` is carried as `null` here: the answer is
+/// not a shortened one.
+///
+/// `serde_json::Map` sorts its keys, so the order cannot come from a map. The
+/// [`Serialize`] implementation writes the fields out one by one, in the order
+/// above.
+#[derive(Debug, Clone)]
 pub struct AccountCourse {
     pub id: i64,
     pub name: String,
     pub course_code: String,
     pub account_id: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
     pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub start_at: Option<DateTime<Utc>>,
+    pub default_view: String,
+    pub enrollment_term_id: Option<i64>,
+    pub is_public: Option<bool>,
+    pub grading_standard_id: Option<i64>,
+    pub root_account_id: Option<i64>,
+    pub uuid: Option<String>,
+    pub license: Option<String>,
+    pub grade_passback_setting: Option<String>,
+    pub end_at: Option<DateTime<Utc>>,
+    pub public_syllabus: bool,
+    pub public_syllabus_to_auth: bool,
+    pub storage_quota_mb: i64,
+    pub is_public_to_auth_users: bool,
+    pub homeroom_course: bool,
+    pub course_color: Option<String>,
+    pub friendly_name: Option<String>,
+    pub apply_assignment_group_weights: bool,
+    pub calendar: CourseCalendar,
+    pub time_zone: Option<String>,
+    pub blueprint: bool,
+    pub template: bool,
+    pub sis_course_id: Option<String>,
+    pub sis_import_id: Option<i64>,
+    pub integration_id: Option<String>,
+    pub hide_final_grades: bool,
     pub workflow_state: String,
+    pub restrict_enrollments_to_course_dates: bool,
+    /// The rights that decide whether the three SIS fields are carried.
+    pub sis: SisRights,
 }
 
-/// Canvas' default page size for an API list (`PER_PAGE`, `lib/api.rb:23`).
-const CANVAS_PER_PAGE: i64 = 10;
+impl Serialize for AccountCourse {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
 
-/// Canvas' maximum page size (`MAX_PER_PAGE`, `lib/api.rb:23`).
-const CANVAS_MAX_PER_PAGE: i64 = 100;
-
-/// The `Link` header Canvas answers the account course list with.
-///
-/// Canvas builds it in `Api.build_links_hash` and `Api.build_links_from_hash`
-/// (`canvas-src/lib/api.rb:497-544`): the request's own URL, and the
-/// relations in the order `current`, `next`, `prev`, `first`, `last` — but
-/// only the ones the collection actually has.
-///
-/// The port answers with root-relative links (see below).
-///
-/// The recorded answer for this route carries `current`, `next` and `first`,
-/// and no `last` one
-/// (`migration/rust/app-cases/http/accounts-get-accounts-courses.toml`), so
-/// the port answers those three. `next` and `prev` come from the number of
-/// rows behind the page, which the generic paginator in `star-canvas-response`
-/// does not have, so this route owns its header.
-///
-/// The request's own query parameters are not carried over: the only ones
-/// this route understands are `page` and `per_page`, and echoing the rest
-/// would reflect credentials (`access_token`) into the header.
-fn account_course_link_header(original_uri: &Uri, page: i64, per_page: i64, total: i64) -> String {
-    // The links are root-relative: the path the request came in on, with the
-    // pagination parameters. An absolute URL would have to name a scheme and
-    // an origin, and the only origin available here is the one the caller
-    // sent in the `Host` header -- advertising that would let a caller point
-    // the links at an arbitrary origin and would downgrade an HTTPS request
-    // to `http`. The parity check reduces the header to the relations and the
-    // pagination parameters (`migration/tools/parity/equivalence_check.py:104-117`),
-    // so the origin is not part of the contract.
-    let path = original_uri.path();
-
-    let link = |relation: &str, page: i64| {
-        format!("<{path}?page={page}&per_page={per_page}>; rel=\"{relation}\"")
-    };
-
-    // The page arithmetic is saturating: `page` comes from the request, so
-    // an absurd value must not overflow the count or the neighbour links.
-    // `page` and `per_page` are positive and `total` is a row count, so the
-    // product cannot overflow.
-    let mut links = vec![link("current", page)];
-    if page.saturating_mul(per_page) < total {
-        links.push(link("next", page.saturating_add(1)));
+        let mut map = serializer.serialize_map(Some(33))?;
+        map.serialize_entry("id", &self.id)?;
+        map.serialize_entry("name", &self.name)?;
+        map.serialize_entry("course_code", &self.course_code)?;
+        map.serialize_entry("account_id", &self.account_id)?;
+        map.serialize_entry("created_at", &self.created_at)?;
+        map.serialize_entry("start_at", &self.start_at)?;
+        map.serialize_entry("default_view", &self.default_view)?;
+        map.serialize_entry("enrollment_term_id", &self.enrollment_term_id)?;
+        map.serialize_entry("is_public", &self.is_public)?;
+        map.serialize_entry("grading_standard_id", &self.grading_standard_id)?;
+        map.serialize_entry("root_account_id", &self.root_account_id)?;
+        map.serialize_entry("uuid", &self.uuid)?;
+        map.serialize_entry("license", &self.license)?;
+        map.serialize_entry("grade_passback_setting", &self.grade_passback_setting)?;
+        map.serialize_entry("end_at", &self.end_at)?;
+        map.serialize_entry("public_syllabus", &self.public_syllabus)?;
+        map.serialize_entry("public_syllabus_to_auth", &self.public_syllabus_to_auth)?;
+        map.serialize_entry("storage_quota_mb", &self.storage_quota_mb)?;
+        map.serialize_entry("is_public_to_auth_users", &self.is_public_to_auth_users)?;
+        map.serialize_entry("homeroom_course", &self.homeroom_course)?;
+        map.serialize_entry("course_color", &self.course_color)?;
+        map.serialize_entry("friendly_name", &self.friendly_name)?;
+        map.serialize_entry(
+            "apply_assignment_group_weights",
+            &self.apply_assignment_group_weights,
+        )?;
+        map.serialize_entry("calendar", &self.calendar)?;
+        map.serialize_entry("time_zone", &self.time_zone)?;
+        map.serialize_entry("blueprint", &self.blueprint)?;
+        map.serialize_entry("template", &self.template)?;
+        // The SIS fields are only carried when the caller may read them
+        // (`canvas-src/lib/api/v1/course_json.rb:117-130`). Canvas leaves the
+        // key out entirely when the right is not held, so the port does the
+        // same — the value is `null` when the column is empty, but the key is
+        // there.
+        if self.sis.read {
+            map.serialize_entry("sis_course_id", &self.sis_course_id)?;
+        }
+        if self.sis.manage {
+            map.serialize_entry("sis_import_id", &self.sis_import_id)?;
+        }
+        if self.sis.read {
+            map.serialize_entry("integration_id", &self.integration_id)?;
+        }
+        map.serialize_entry("hide_final_grades", &self.hide_final_grades)?;
+        map.serialize_entry("workflow_state", &self.workflow_state)?;
+        map.serialize_entry(
+            "restrict_enrollments_to_course_dates",
+            &self.restrict_enrollments_to_course_dates,
+        )?;
+        map.end()
     }
-    if page > 1 {
-        links.push(link("prev", page.saturating_sub(1)));
-    }
-    links.push(link("first", 1));
-    links.join(",")
 }
 
 // --------------------------------------------------------------------------
@@ -2230,130 +2316,114 @@ async fn create_sub_account(
     Ok((StatusCode::CREATED, Json(account.into())))
 }
 
-/// GET /accounts/{id}/courses — list all courses under this account tree.
-/// Iterates all sub-accounts up to MAX_ACCOUNT_TREE_DEPTH.
+/// GET /accounts/{id}/courses — the account-scoped course listing.
 ///
-/// Canvas gates this on the account's `:read_course_list` right
-/// (`authorized_action(@account, @current_user, :read_course_list)`,
-/// `canvas-src/app/controllers/accounts_controller.rb:806`), so the caller is
-/// authorized by the account permission, not by the global admin role on the
-/// user row. The shared permission layer resolves that right the way Canvas
-/// does: an account admin holds it by default, an account membership holds it
-/// only when a role override grants it, and a role override that disables it
-/// takes it away again
+/// Canvas serves this route from `courses_api`
+/// (`canvas-src/app/controllers/accounts_controller.rb:805`) and guards it
+/// with the account's `:read_course_list` right (`:806`), so the caller is
+/// authorized by the account permission and not by the global admin role on
+/// the user row. The shared permission layer resolves that right the way
+/// Canvas does: an account admin holds it by default, an account membership
+/// holds it only when a role override grants it, and a role override that
+/// disables it takes it away again
 /// (`star_permissions/src/registry.rs` — `read_course_list`).
+///
+/// The checks run in Canvas' order, and the order decides the status codes:
+/// `get_context` loads the account before the action runs
+/// (`application_controller.rb:1507-1514`), so an account that does not
+/// exist is a **404**, and only an account that exists can be a **403**.
+/// See [`account_courses`] for the citations.
 ///
 /// The body is a bare JSON array, the way Canvas renders this collection:
 /// `render json: @courses.map { |c| course_json(...) }`
 /// (`canvas-src/app/controllers/accounts_controller.rb:1059-1067`). There is
 /// no envelope: the pagination travels in the `Link` header.
 ///
-/// The rows carry this route's course fields (`id`, `name`, `course_code`,
-/// `account_id`, `description`, `created_at`, `updated_at`, `workflow_state`).
+/// The rows carry Canvas' full course field set for this route — the 33 fields
+/// of the recorded answer
+/// (`migration/rust/app-cases/http/accounts-get-accounts-courses.body`) — in
+/// Canvas' order. See [`AccountCourse`] for where each field comes from and
+/// [`account_courses::course_json`] for how the derived ones are computed.
+///
 /// `account_id` is the account the course itself belongs to and
 /// `workflow_state` is Canvas' `Course#api_state`
 /// (`canvas-src/app/models/course.rb:1934-1938`), so a course stored as
 /// `created` or `claimed` is answered as `unpublished`.
-///
-/// The recorded Canvas answer carries the full course serializer — `uuid`,
-/// `sis_course_id` and more
-/// (`migration/rust/app-cases/http/accounts-get-accounts-courses.body`) — so
-/// the field set still differs from Canvas'. That difference stays open on
-/// purpose: the remaining serializer fields (the SIS ones in particular) and
-/// the request-derived `calendar` feed are their own slices, not part of
-/// this envelope.
 async fn list_account_courses(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     OriginalUri(original_uri): OriginalUri,
+    headers: HeaderMap,
     auth: AuthUser,
-    Query(pag): Query<Pagination>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Response, ApiError> {
-    // Canvas: `@account.grants_right?(@current_user, :read_course_list)`
-    // (`app/controllers/accounts_controller.rb:806`). The permission is
-    // resolved by the shared layer so a configured role override is honoured.
-    star_permissions::check::require(
-        &state.db,
-        auth.id,
-        &star_permissions::PermissionContext::Account { account_id },
-        "read_course_list",
-    )
-    .await?;
+    let query = account_courses::AccountCourseQuery::from_pairs(&pairs);
 
-    // Canvas pages this collection at ten records by default (`PER_PAGE`,
-    // `lib/api.rb:23`), capped at a hundred (`MAX_PER_PAGE`, `lib/api.rb:23`).
-    // The route keeps its own page size; the shared `Pagination` default of
-    // fifty belongs to the other routes.
-    let page = pag.page.unwrap_or(1).max(1);
-    let per_page = pag
-        .per_page
-        .unwrap_or(CANVAS_PER_PAGE)
-        .clamp(1, CANVAS_MAX_PER_PAGE);
-    // `page` is the caller's number, so the offset is saturating: an absurd
-    // page must not overflow into a negative offset.
-    let offset = (page - 1).saturating_mul(per_page);
-
-    // Collect all account IDs in this account tree (BFS, depth-guarded)
-    let mut account_ids = vec![account_id];
-    let mut depth = 0;
-    let mut frontier = vec![account_id];
-
-    while !frontier.is_empty() {
-        if depth >= MAX_ACCOUNT_TREE_DEPTH {
-            // Guard against circular reference attacks
-            break;
-        }
-        depth += 1;
-
-        let placeholders = frontier
-            .iter()
-            .map(|id| id.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let children: Vec<(i64,)> = sqlx::query_as(&format!(
-            r#"SELECT id FROM accounts WHERE parent_account_id IN ({placeholders})"#
-        ))
-        .fetch_all(&state.db)
-        .await
-        .map_err(ApiError::from)?;
-
-        frontier = children.into_iter().map(|(id,)| id).collect();
-        account_ids.extend(frontier.iter().copied());
+    // Canvas' checks, in Canvas' order: the account is loaded first, so a
+    // missing account is a 404 even for a caller who would have been
+    // refused; the right is checked second, so it is a 403 on an account
+    // that exists.
+    match account_courses::authorize(&state.db, auth.id, account_id).await? {
+        account_courses::CourseAuthorization::MissingAccount => return Err(ApiError::NotFound),
+        account_courses::CourseAuthorization::Forbidden => return Err(ApiError::Forbidden),
+        account_courses::CourseAuthorization::Allowed => {}
     }
 
-    let placeholders = account_ids
-        .iter()
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
+    // The SIS course id is only searchable by a caller who may read it
+    // (`accounts_controller.rb:1019-1022`).
+    let sis_context = star_permissions::PermissionContext::Account { account_id };
+    let manage_sis =
+        star_permissions::check::can(&state.db, auth.id, &sis_context, "manage_sis").await?;
+    let sis_granted = manage_sis
+        || star_permissions::check::can(&state.db, auth.id, &sis_context, "read_sis").await?;
 
-    let (total,): (i64,) = sqlx::query_as(&format!(
-        r#"SELECT COUNT(*) FROM courses WHERE account_id IN ({placeholders})"#
-    ))
-    .fetch_one(&state.db)
-    .await
-    .map_err(ApiError::from)?;
+    let scope = account_courses::CourseScope::resolve(&query, sis_granted)?;
 
-    let rows: Vec<AccountCourseRow> = sqlx::query_as(&format!(
-        r#"
-        SELECT id, name, course_code, description, account_id, created_at,
-               updated_at, workflow_state
-        FROM courses
-        WHERE account_id IN ({placeholders})
-        ORDER BY created_at DESC, id DESC
-        LIMIT {per_page} OFFSET {offset}
-        "#,
-    ))
-    .fetch_all(&state.db)
-    .await
-    .map_err(ApiError::from)?;
+    // Canvas pages this collection at ten records by default (`PER_PAGE`,
+    // `lib/api.rb:22`), capped at a hundred (`MAX_PER_PAGE`, `lib/api.rb:23`).
+    let page = query.page();
+    let per_page = query.per_page();
+
+    // The course set: a root account lists every course under it, keyed on
+    // the course's root account (`account.rb:44`, `account.rb:918-920`); a
+    // sub-account lists the courses it owns.
+    let (set, root_account_id) = account_courses::course_set(&state.db, account_id).await?;
+
+    let rows =
+        account_courses::list_courses(&state.db, &set, &scope, root_account_id, page, per_page)
+            .await?;
+
+    // The request's own origin: the `Link` header names it, and the calendar
+    // feed of a course is a URL on it (`canvas-src/lib/api/v1/course.rb:206`).
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
 
     let courses: Vec<AccountCourse> = rows
         .into_iter()
-        .map(AccountCourseRow::into_course)
+        .map(|row| {
+            account_courses::course_json(
+                row,
+                host,
+                SisRights {
+                    read: sis_granted,
+                    manage: manage_sis,
+                },
+            )
+        })
         .collect();
 
-    let link = account_course_link_header(&original_uri, page, per_page, total);
+    // The `Link` header: the request's own origin and path, the relations
+    // Canvas' ordinal page carries (`lib/api.rb:497-544`).
+    let link = account_courses::link_header(
+        host,
+        original_uri.path(),
+        original_uri.query(),
+        page,
+        per_page,
+        courses.len(),
+    );
 
     // Canvas renders the collection itself, so the body is the bare array and
     // the `Link` header carries the pagination.
