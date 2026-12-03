@@ -240,29 +240,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         },
     )?;
     let identity_probe: Option<std::sync::Arc<dyn star_proxy::edge::IdentityProbe>> =
-        match (edge_policy.mode(), pilot_developer_key_id) {
-            (star_proxy::edge::EdgeMode::RailsDefault, Some(key_id)) => {
-                info!(
-                    developer_key_id = key_id,
-                    "the pilot edge gates the port's copy on the caller's identity"
-                );
-                Some(std::sync::Arc::new(PilotKeyProbe {
-                    pool: state.db.clone(),
-                    secret: state.jwt_secret.clone(),
-                    key_id,
-                }))
+        if edge_policy.mode() == star_proxy::edge::EdgeMode::RailsDefault {
+            match pilot_developer_key_id {
+                Some(key_id) => {
+                    info!(
+                        developer_key_id = key_id,
+                        "the pilot edge gates the port's copy on the caller's identity"
+                    );
+                    Some(std::sync::Arc::new(PilotKeyProbe {
+                        pool: state.db.clone(),
+                        secret: state.jwt_secret.clone(),
+                        key_id,
+                    }))
+                }
+                None => {
+                    tracing::warn!(
+                        "the pilot edge has no identity gate: {} is not set, so every \
+                         caller reaches the port's copy",
+                        star_proxy::edge::PILOT_DEVELOPER_KEY_ENV
+                    );
+                    None
+                }
             }
-            (star_proxy::edge::EdgeMode::RailsDefault, None) => {
-                tracing::warn!(
-                    "the pilot edge has no identity gate: {} is not set, so every \
-                     caller reaches the port's copy",
-                    star_proxy::edge::PILOT_DEVELOPER_KEY_ENV
-                );
-                None
-            }
+        } else {
             // The other postures never answer from the port's copy, so the
             // gate cannot change an answer there.
-            (_, _) => None,
+            None
         };
     let edge_policy = match identity_probe {
         Some(probe) => edge_policy.with_identity_probe(probe),
@@ -575,9 +578,7 @@ impl star_proxy::edge::IdentityProbe for PilotKeyProbe {
             let Some(token) = bearer else {
                 return star_proxy::edge::IdentityVerdict::Delegated;
             };
-            match star_auth::access_token::authenticate(&self.pool, &self.secret, &token)
-                .await
-            {
+            match star_auth::access_token::authenticate(&self.pool, &self.secret, &token).await {
                 Ok(Some(auth)) if auth.developer_key_id == Some(self.key_id) => {
                     star_proxy::edge::IdentityVerdict::Pilot
                 }
