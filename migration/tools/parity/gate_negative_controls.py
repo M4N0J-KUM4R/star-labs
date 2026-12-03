@@ -84,8 +84,14 @@ def passing_cases(report: str, cases: Path) -> list[str]:
 
 
 def rewrite_report(text: str, *, passed: int | None = None, drop: str | None = None,
-                   add: str | None = None, skipped: int | None = None) -> str:
-    """A copy of a report with one controlled change."""
+                   add: str | None = None, skipped: int | None = None,
+                   differences: str = "at status (200→404)") -> str:
+    """A copy of a report with one controlled change.
+
+    The pass count follows the change, so the copy is still a well-formed
+    report: a control has to fail for the reason it names, not because
+    the report does not add up.
+    """
     out = text
     if passed is not None:
         out = PASSED.sub(f"Passed: {passed}/{PASSED.search(text).group(2)}", out, count=1)
@@ -99,9 +105,27 @@ def rewrite_report(text: str, *, passed: int | None = None, drop: str | None = N
             out,
             flags=re.MULTILINE,
         )
+        if passed is None:
+            out = PASSED.sub(
+                f"Passed: {int(PASSED.search(out).group(1)) + 1}/{PASSED.search(out).group(2)}",
+                out,
+                count=1,
+            )
     if add is not None:
-        out += f"\n### {add}\n\nArguments: `GET /api/v1/synthetic/probe`\n\nat status (200→404)\n"
+        out += f"\n### {add}\n\nArguments: `GET /api/v1/synthetic/probe`\n\n{differences}\n"
+        if passed is None:
+            out = PASSED.sub(
+                f"Passed: {int(PASSED.search(out).group(1)) - 1}/{PASSED.search(out).group(2)}",
+                out,
+                count=1,
+            )
     return out
+
+
+def add_difference(text: str, case: str, difference: str) -> str:
+    """A copy of a report with one more difference in one failing case."""
+    pattern = re.compile(rf"^(### {re.escape(case)}\n[\s\S]*?)(?=^### |\Z)", re.MULTILINE)
+    return pattern.sub(lambda match: match.group(1) + difference + "\n", text, count=1)
 
 
 def main() -> int:
@@ -142,6 +166,11 @@ def main() -> int:
                 "the baseline has to be updated when a case starts passing"),
         Control("an all-pass run is accepted", True,
                 "a genuinely clean run must be able to go green"),
+        Control("a case that differs only in the volatile cookie is accepted", True,
+                "the CSRF cookie is random per response, so a case whose only "
+                "difference is that header did not lose behaviour"),
+        Control("a case that differs in the cookie and in the status is rejected", False,
+                "a volatile field must not hide a real difference"),
     ]
 
     failures: list[str] = []
@@ -202,6 +231,42 @@ def main() -> int:
         write_fresh(clean)
         verdict = run_gate(baseline, fresh, corpus, 0)
         record(failures, controls[8], verdict)
+
+        # 10 and 11 — the volatile cookie: a case that differs only there
+        # moved without losing behaviour, and a case that differs there
+        # AND in the status did lose behaviour.
+        volatile_case = None
+        baseline.write_text(baseline_text, encoding="utf-8")
+        for name in failing:
+            kinds = compare_replay.differences(baseline).get(name, set())
+            if kinds == compare_replay.VOLATILE_KINDS:
+                volatile_case = name
+                break
+        if volatile_case is None:
+            failures.append(
+                "a case that differs only in the volatile cookie is accepted: "
+                "the baseline has no such case to move"
+            )
+        else:
+            baseline.write_text(baseline_text, encoding="utf-8")
+            passed_now = int(PASSED.search(baseline_text).group(1)) + 1
+            verdict = run(
+                rewrite_report(baseline_text, drop=volatile_case, passed=passed_now), 1
+            )
+            record(failures, controls[9], verdict)
+
+            # The same move, but the case now also differs in the status:
+            # a volatile field must not hide a real difference.
+            verdict = run(
+                rewrite_report(
+                    baseline_text,
+                    add=passing[0],
+                    differences="at header set-cookie, line 1, column 4, char 3: "
+                    "expected \"no-store\", got \"no-cache\"\n\nat status (200→403)",
+                ),
+                1,
+            )
+            record(failures, controls[10], verdict)
 
     for control in controls:
         state = "ok" if control.name not in " ".join(failures) else "FAILED"

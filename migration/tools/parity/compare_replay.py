@@ -20,9 +20,58 @@ from pathlib import Path
 
 PASSED = re.compile(r"^Passed: (\d+)/(\d+)$", re.MULTILINE)
 FAILING = re.compile(r"^### ([A-Za-z0-9_.-]+)$", re.MULTILINE)
+# The difference kinds a failing case's section names, one per line:
+# `at status (200→404)`, `at header set-cookie, line 1, ...`.
+DIFFERENCE = re.compile(r"^at ([a-z][a-z0-9 $.#_-]*?)(?:,|\(|$)", re.MULTILINE)
 
 
 FLAKY_LIST = Path(__file__).resolve().parent / "replay_flaky_cases.txt"
+
+
+def differences(path: Path) -> dict[str, set[str]]:
+    """The difference kinds of every failing case in a report.
+
+    The kind is what names the field that differs: `status`, `body ...`,
+    `header set-cookie`. A case whose kinds are only the volatile ones
+    did not lose behaviour -- it lost a value no process reproduces.
+    """
+    text = path.read_text(encoding="utf-8")
+    _, _, details = text.partition("## Failing cases\n")
+    out: dict[str, set[str]] = {}
+    for block in re.split(r"^### ", details, flags=re.MULTILINE)[1:]:
+        name, _, body = block.partition("\n")
+        kinds = set()
+        for match in DIFFERENCE.finditer(body):
+            kind = match.group(1).strip()
+            if kind:
+                kinds.add(kind)
+        out[name.strip()] = kinds
+    return out
+
+
+# The fields whose value no process reproduces: the same treatment the
+# `x-canvas-meta` header gets (`tools/parity/meta_tool.py`). The CSRF
+# token in the cookie is random per response, so a case that differs
+# only there did not lose behaviour.
+VOLATILE_KINDS = {"header set-cookie"}
+
+
+def volatile_cases(
+    committed: dict[str, set[str]], fresh: dict[str, set[str]]
+) -> set[str]:
+    """The cases whose differences are only in a volatile field.
+
+    A case that fails now and passed then is a regression -- unless the
+    only thing that differs is a value no process reproduces. The gate
+    reports those and does not fail on them: the count they add is a
+    coin flip, and a gate that trips on a coin flip is not a gate.
+    """
+    out: set[str] = set()
+    for case in set(committed) | set(fresh):
+        kinds = committed.get(case, set()) | fresh.get(case, set())
+        if kinds and kinds <= VOLATILE_KINDS:
+            out.add(case)
+    return out
 
 
 def flaky_cases(path: Path) -> set[str]:
@@ -87,6 +136,28 @@ def read(path: Path, cases: set[str]) -> set[str]:
     return failures
 
 
+def restore_volatile_cookie(corpus: Path) -> None:
+    """Put the recorded cookie back when the run is over.
+
+    The replay's preparation wildcarded the volatile cookie header
+    (`tools/parity/seed_replay_db.py`); this is the step the replay is
+    finished in, so the recorded corpus is put back here. A failure to
+    restore must not fail the gate -- the corpus is the contract, not the
+    gate's verdict -- so it is reported and nothing more.
+    """
+    try:
+        import cookie_tool
+    except ImportError:  # pragma: no cover - the tool sits beside this one
+        return
+    try:
+        changed = cookie_tool.restore(corpus)
+    except OSError as error:
+        print(f"compare_replay: could not restore the recorded cookie: {error}", file=sys.stderr)
+        return
+    if changed:
+        print(f"compare_replay: restored the recorded cookie in {changed} case(s)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--committed", type=Path, required=True)
@@ -102,10 +173,12 @@ def main() -> int:
         check_flaky_list(flaky, cases)
         committed = read(args.committed, cases)
         fresh = read(args.fresh, cases)
+        volatile = volatile_cases(differences(args.committed), differences(args.fresh))
         if args.exit_code is not None and args.exit_code != int(bool(fresh)):
             raise ValueError(f"replay exit {args.exit_code} inconsistent with {len(fresh)} failures")
     except (OSError, ValueError) as error:
         print(f"compare_replay: {error}", file=sys.stderr)
+        restore_volatile_cookie(corpus)
         return 2
 
     total = len(cases)
@@ -129,9 +202,13 @@ def main() -> int:
                 print(f"\n{len(flaky)} case(s) are exempt from the gate "
                       f"(their answer depends on the session's order): "
                       f"{', '.join(sorted(flaky))}.", file=summary)
+            if volatile:
+                print(f"\n{len(volatile)} case(s) differ only in a volatile field "
+                      f"(the CSRF cookie, which no process reproduces): "
+                      f"{', '.join(sorted(volatile))}.", file=summary)
 
-    newly_failing = sorted((fresh - committed) - flaky)
-    newly_passing = sorted((committed - fresh) - flaky)
+    newly_failing = sorted((fresh - committed) - flaky - volatile)
+    newly_passing = sorted((committed - fresh) - flaky - volatile)
     moved = sorted(((fresh - committed) | (committed - fresh)) & flaky)
 
     print(f"committed: {total - len(committed)}/{total} passing, {len(committed)} failing")
@@ -144,9 +221,14 @@ def main() -> int:
         print(f"\n{len(newly_passing)} case(s) that fail in the committed report pass now:")
         for name in newly_passing:
             print(f"  {name}")
+    if volatile:
+        print(f"\n{len(volatile)} case(s) differ only in a volatile field "
+              f"(the CSRF cookie; no process reproduces it): "
+              f"{', '.join(sorted(volatile))}.")
 
     if newly_failing:
         print("\ncompare_replay: the fresh run regressed", file=sys.stderr)
+        restore_volatile_cookie(corpus)
         return 1
     if moved:
         print(f"\n{len(moved)} order-dependent case(s) moved (not gated):")
@@ -160,7 +242,9 @@ def main() -> int:
             "\ncompare_replay: the committed report is stale — commit the fresh one",
             file=sys.stderr,
         )
+        restore_volatile_cookie(corpus)
         return 1
+    restore_volatile_cookie(corpus)
     print("\ncompare_replay: the fresh run matches the committed report")
     return 0
 

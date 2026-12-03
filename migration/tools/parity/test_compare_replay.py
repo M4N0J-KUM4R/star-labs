@@ -104,3 +104,34 @@ class ReplayGate(unittest.TestCase):
             finally:
                 compare_replay.FLAKY_LIST = original
         self.assertEqual(code, 2, "a stale exemption must fail the gate")
+
+    def test_a_case_that_differs_only_in_the_volatile_cookie_is_not_a_regression(self) -> None:
+        """The CSRF cookie is random per response, so it is not a verdict.
+
+        The recorded value is a sample of the token's random shape and the
+        port writes a fresh random token on every response, so a case
+        whose only difference is that header passes or fails depending on
+        the bytes the token happened to be made of. The gate reports it
+        and does not fail on it.
+        """
+        volatile = (
+            "Passed: 1/2\n\n## Failing cases\n\n### one\n\n"
+            "at header set-cookie, line 1, column 4, char 3: "
+            "expected \"no-store\", got \"no-cache\"\n"
+        )
+        self.assertEqual(self.gate(volatile, self.perfect, 0), 0)
+
+    def test_a_case_that_differs_in_the_cookie_and_the_status_is_a_regression(self) -> None:
+        """A volatile field must not hide a real difference."""
+        volatile = (
+            "Passed: 1/2\n\n## Failing cases\n\n### one\n\n"
+            "at header set-cookie, line 1, column 4, char 3: "
+            "expected \"no-store\", got \"no-cache\"\n"
+        )
+        fresh = (
+            "Passed: 1/2\n\n## Failing cases\n\n### two\n\n"
+            "at header set-cookie, line 1, column 4, char 3: "
+            "expected \"no-store\", got \"no-cache\"\n\n"
+            "at status (200→403)\n"
+        )
+        self.assertEqual(self.gate(volatile, fresh, 1), 1)

@@ -60,6 +60,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import compare_replay  # noqa: E402
+import cookie_tool  # noqa: E402
 
 try:
     import psycopg
@@ -330,6 +331,12 @@ def run_condition(
     http = scratch / "rust" / "app-cases" / "http"
     tool("token_tool.py", "inject", str(http), token)
     tool("meta_tool.py", "normalize", str(http))
+    # The CSRF cookie is random per response, so the recorded shape it is
+    # compared against is a coin flip. The replay's preparation
+    # wildcarded it; the copy this harness replays has to be treated the
+    # same way, or the harness would measure the coin flip instead of
+    # the order.
+    cookie_tool.normalise(http)
     try:
         database = copy_database(admin, template, copy)
         try:
@@ -345,6 +352,7 @@ def run_condition(
     finally:
         tool("token_tool.py", "restore", str(http))
         tool("meta_tool.py", "restore", str(http))
+        cookie_tool.restore(http)
 
     return {
         "label": label,
@@ -506,6 +514,11 @@ def main(argv: list[str] | None = None) -> int:
     unstable = {
         name: row for name, row in verdicts.items() if len(set(row.values())) > 1
     }
+    # The cases the gate exempts are the known order-dependent ones; a
+    # case that moves and is not exempt is a new finding, and the proof
+    # fails on it.
+    exempt = compare_replay.flaky_cases(compare_replay.FLAKY_LIST)
+    unexpected = [name for name in moved if name not in exempt]
 
     report = {
         "orders": orders,
@@ -552,15 +565,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{len(moved)} case(s) moved with the order:")
         for name in moved:
             print(f"  {name}")
+        if unexpected:
+            print(f"  ({len(unexpected)} of them are not exempt: {', '.join(unexpected)})")
 
     if unstable:
         print("\nreplay_order_proof: the verdict is not order-independent", file=sys.stderr)
         for name, row in sorted(unstable.items()):
             print(f"  {name}: {row}", file=sys.stderr)
-    elif moved and not args.allow_moving_cases:
+    elif unexpected:
         print(
-            f"\nreplay_order_proof: {len(moved)} case(s) moved with the order, so the "
-            "parity count is still order-dependent",
+            f"\nreplay_order_proof: {len(unexpected)} case(s) moved with the order and are "
+            "not exempt, so the parity count is still order-dependent",
             file=sys.stderr,
         )
 
@@ -580,13 +595,14 @@ def main(argv: list[str] | None = None) -> int:
             lines.append(f"- `{name}`: {state} — " + ", ".join(f"{k}={v}" for k, v in sorted(row.items())))
         lines += ["", f"Order-dependent cases: {len(moved)}"]
         for name in moved:
-            lines.append(f"- `{name}`")
+            mark = " (exempt)" if name in exempt else " (NOT EXEMPT)"
+            lines.append(f"- `{name}`{mark}")
         with args.summary.open("a", encoding="utf-8") as summary:
             summary.write("\n".join(lines) + "\n")
 
     if unstable:
         return 1
-    if moved and not args.allow_moving_cases:
+    if unexpected and not args.allow_moving_cases:
         return 1
     print("\nreplay_order_proof: the named cases answer the same in every condition")
     return 0
