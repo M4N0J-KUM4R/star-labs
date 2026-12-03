@@ -401,8 +401,7 @@ async fn graded_only_posts_only_the_postable_submissions() {
     );
     assert!(
         !is_posted(&pool, ungraded_sub).await,
-        "the submission that was never graded is not written: only the "
-            + "postable submissions are posted"
+        "the submission that was never graded is not written: only the postable submissions are posted"
     );
 
     // The progress reports the work that was done, not the whole course.
