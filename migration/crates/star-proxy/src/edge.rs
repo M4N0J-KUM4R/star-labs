@@ -1307,7 +1307,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pair_the_allowlist_does_not_enable_is_not_gated() {
+    async fn a_pair_the_allowlist_does_not_enable_is_not_gated_by_the_identity_rule() {
         let policy = pilot_with_identity(IdentityVerdict::Pilot);
         let decision = policy
             .decide_request(&Method::GET, "/api/v1/owned", Some("the-pilot-bearer"))

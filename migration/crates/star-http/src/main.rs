@@ -567,11 +567,17 @@ impl star_proxy::edge::IdentityProbe for PilotKeyProbe {
         &self,
         token: Option<&str>,
     ) -> star_proxy::edge::BoxFuture<'_, star_proxy::edge::IdentityVerdict> {
+        // The bearer is copied into the future: the future borrows the
+        // probe, and a borrowed token would tie it to a shorter lifetime
+        // than the probe's own.
+        let bearer = token.map(str::to_owned);
         Box::pin(async move {
-            let Some(token) = token else {
+            let Some(token) = bearer else {
                 return star_proxy::edge::IdentityVerdict::Delegated;
             };
-            match star_auth::access_token::authenticate(&self.pool, &self.secret, token).await {
+            match star_auth::access_token::authenticate(&self.pool, &self.secret, &token)
+                .await
+            {
                 Ok(Some(auth)) if auth.developer_key_id == Some(self.key_id) => {
                     star_proxy::edge::IdentityVerdict::Pilot
                 }
