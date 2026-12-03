@@ -890,10 +890,23 @@ async fn list_section_enrollments(
     .await
     .is_ok();
 
+    // Canvas `course_index_enrollments`
+    // (`app/controllers/enrollments_api_controller.rb:1190-1193`): without a
+    // `state` parameter the roster carries the active and pending
+    // memberships — a concluded, rejected or inactive one is not on it. A
+    // caller who may read as admin (`read_as_admin`, the account admins)
+    // also sees the inactive ones (`active_or_pending` vs
+    // `all_active_or_pending`, `app/models/enrollment.rb:1429`).
+    let state_clause = if is_admin(&auth_role) {
+        "e.workflow_state NOT IN ('rejected', 'completed', 'deleted')"
+    } else {
+        "e.workflow_state NOT IN ('rejected', 'completed', 'deleted', 'inactive')"
+    };
+
     let rows: Vec<EnrollmentApiRow> = if can_read_roster {
-        sqlx::query_as(&enrollment_query(
-            "e.course_section_id = $1 AND e.workflow_state != 'deleted'",
-        ))
+        sqlx::query_as(&enrollment_query(&format!(
+            "e.course_section_id = $1 AND {state_clause}",
+        )))
         .bind(section_id)
         .fetch_all(&state.db)
         .await
