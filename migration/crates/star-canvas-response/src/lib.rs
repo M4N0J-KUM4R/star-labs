@@ -148,18 +148,18 @@ pub async fn canvas_response(State(state): State<AppState>, req: Request, next: 
     //
     // A controller that renders its own error page carries a content type, so
     // it never lands here.
-    let html_error_page = content_type.is_none()
-        && (response.status().is_client_error() || response.status().is_server_error());
-    if is_json(content_type.as_deref()) {
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(JSON_CONTENT_TYPE),
-        );
-    } else if html_error_page {
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(HTML_CONTENT_TYPE),
-        );
+    //
+    // A 404 is the one status that means "Canvas' router cannot route this":
+    // the port's front door answers 404 for a path it does not own, and
+    // Canvas answers the same path with its HTML error page. Any other error
+    // status is a port answer that stands on its own — a 503 says "this
+    // endpoint is not served here", which is not something Canvas answers a
+    // path it cannot route with.
+    let html_error_page = is_html_error_page(response.status(), content_type.as_deref());
+    if let Some(content_type) = canvas_content_type(response.status(), content_type.as_deref()) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     }
 
     // ------------------------------------------------------------------
@@ -614,6 +614,42 @@ fn set(headers: &mut axum::http::HeaderMap, name: &'static str, value: &str) {
     }
 }
 
+/// Is this answer Canvas' HTML error page?
+///
+/// Canvas answers a path its router cannot route with an empty HTML page
+/// (`app/controllers/application_controller.rb:2192`,
+/// `rescue_action_in_public`). The port's front door answers such a path
+/// with a 404 that carries no content type of its own — that is what tells
+/// the two apart, because a controller that renders its own error carries a
+/// content type.
+///
+/// The status has to be a 404 as well: Canvas' error page is the answer to a
+/// path it cannot route, and nothing else. A 503 says "this endpoint is not
+/// served here", which is a port answer, not a Canvas one.
+fn is_html_error_page(status: StatusCode, content_type: Option<&str>) -> bool {
+    content_type.is_none() && status == StatusCode::NOT_FOUND
+}
+
+/// The content type Canvas puts on an answer.
+///
+/// * a JSON answer is `application/json; charset=utf-8`;
+/// * Canvas' HTML error page is `text/html`, without a charset;
+/// * every other error answer is JSON, even one that carries no body —
+///   `app/controllers/application_controller.rb` renders the error bodies as
+///   JSON, so a handler that answers a bare `StatusCode` would otherwise
+///   leave the header out entirely.
+fn canvas_content_type(status: StatusCode, content_type: Option<&str>) -> Option<&'static str> {
+    if is_json(content_type) {
+        Some(JSON_CONTENT_TYPE)
+    } else if is_html_error_page(status, content_type) {
+        Some(HTML_CONTENT_TYPE)
+    } else if content_type.is_none() && (status.is_client_error() || status.is_server_error()) {
+        Some(JSON_CONTENT_TYPE)
+    } else {
+        None
+    }
+}
+
 /// Canvas' `set_no_cache_headers` (`app/controllers/application_controller.rb:1944`).
 ///
 /// `render_unauthorized_action` calls it before rendering the 403, so that
@@ -762,5 +798,50 @@ mod tests {
         let headers = rendered_with(ApiError::NotFound, true);
         assert_eq!(headers["cache-control"], "no-store");
         assert_eq!(headers["pragma"], "no-cache");
+    }
+
+    /// A 404 that carries no content type of its own is Canvas' HTML error
+    /// page: `text/html`, and the no-cache headers.
+    ///
+    /// Any other error answer is a port answer that stands on its own and
+    /// keeps the JSON content type — a 503 says "this endpoint is not served
+    /// here", which is not what Canvas answers a path it cannot route with.
+    #[test]
+    fn only_a_bare_404_is_the_html_error_page() {
+        assert!(is_html_error_page(StatusCode::NOT_FOUND, None));
+        assert_eq!(
+            canvas_content_type(StatusCode::NOT_FOUND, None),
+            Some(HTML_CONTENT_TYPE)
+        );
+
+        for status in [
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_REQUEST,
+        ] {
+            assert!(
+                !is_html_error_page(status, None),
+                "status {status} is not Canvas' HTML error page"
+            );
+            assert_eq!(
+                canvas_content_type(status, None),
+                Some(JSON_CONTENT_TYPE),
+                "status {status} keeps the JSON content type"
+            );
+        }
+
+        // A controller that renders its own error carries a content type, so
+        // it is never mistaken for the error page.
+        assert!(!is_html_error_page(
+            StatusCode::NOT_FOUND,
+            Some("application/json; charset=utf-8")
+        ));
+        assert_eq!(
+            canvas_content_type(
+                StatusCode::NOT_FOUND,
+                Some("application/json; charset=utf-8")
+            ),
+            Some(JSON_CONTENT_TYPE)
+        );
     }
 }
