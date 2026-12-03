@@ -309,9 +309,10 @@ async fn frontend_submission_by_assignment_query_returns_the_canvas_result_for_a
     assert_eq!(nodes.len(), 2, "the teacher sees both submissions: {body}");
 
     let find = |sub_id: i64| {
+        let want = sub_id.to_string();
         nodes
             .iter()
-            .find(|n| n["_id"] == sub_id.to_string())
+            .find(|n| n["_id"].as_str() == Some(want.as_str()))
             .unwrap_or_else(|| panic!("no submission node {sub_id}: {body}"))
     };
 

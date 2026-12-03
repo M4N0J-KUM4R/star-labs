@@ -13,9 +13,11 @@
 //! against the mounted schema by `tests/operations_manifest_integration.rs`,
 //! so the probe is a diagnostic, not the gate.
 //!
-//! `cargo test` swallows the stdout of a passing test, so the probe also
-//! appends its report to `$GITHUB_STEP_SUMMARY` when that variable is set.
-//! That is the channel the manifest is regenerated from in CI.
+//! `cargo test` swallows the stdout of a passing test, so the probe writes
+//! its report through a child process (the child inherits the test runner's
+//! real stdout, which libtest does not capture) and to `$GITHUB_STEP_SUMMARY`
+//! when that variable is set. The log is the channel the manifest is
+//! regenerated from in CI.
 
 use axum_test::TestServer;
 use serde_json::{json, Value};
@@ -277,9 +279,14 @@ async fn probe_prints_every_manifest_outcome() {
 
     println!("{report}");
 
-    // `cargo test` swallows the stdout of a passing test, so the report also
-    // goes to the job summary when the test runs in GitHub Actions. That is
-    // the channel `tools/rewrite_manifest.py` is fed from in CI.
+    // `cargo test` swallows the stdout of a passing test, so the report is
+    // written a second way: through a child process. The child inherits the
+    // test runner's real stdout, which libtest does not capture, so the
+    // report is in the CI log on every run. This is the channel
+    // `tools/rewrite_manifest.py` is fed from.
+    print_report(&report);
+
+    // The report also goes to the job summary, where the web UI shows it.
     if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -290,4 +297,29 @@ async fn probe_prints_every_manifest_outcome() {
             let _ = file.write_all(report.as_bytes());
         }
     }
+}
+
+/// Write the report where the CI log keeps it.
+///
+/// libtest captures the stdout of a passing test and the job summary is not
+/// readable from the API, so a child process is the one channel that reaches
+/// the log every time.
+fn print_report(report: &str) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let Ok(mut child) = Command::new("sh")
+        .arg("-c")
+        .arg("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(report.as_bytes());
+    }
+    let _ = child.wait();
 }
