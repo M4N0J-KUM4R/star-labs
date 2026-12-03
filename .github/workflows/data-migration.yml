@@ -1,0 +1,121 @@
+name: Data migration rehearsal
+
+# The MIG-16 data rehearsal: the import path, the file bytes, and the
+# recovery properties, against a real PostgreSQL.
+#
+# This job is the database half of the gate. `canvas-replay.yml` runs the
+# JSON reconciler over the same synthetic fixtures; this job performs the
+# import those fixtures describe and reads the rows back out of PostgreSQL,
+# so the checks are made against persisted rows and the schema's own
+# constraints rather than against a file.
+#
+# What it proves, and what it does not:
+#
+#   * every family the schema demands is imported, in the order the foreign
+#     keys demand, with the deterministic tenant-tagged id mapping the
+#     reconciler uses (`tenant-a = 0`, `tenant-b = 900000`);
+#   * a row that may not be imported is quarantined with a reason, never
+#     dropped silently;
+#   * the four grade states -- an explicit null grade, an explicit zero
+#     grade, an excused submission and a missing grade -- stay four, and a
+#     changed grade with an unchanged row count is rejected;
+#   * the attachment bytes are compared on id, tenant, context, size and a
+#     SHA-256 over the actual bytes, and one download is allowed and one
+#     refused;
+#   * an interrupted import is finished by a restart that skips the
+#     families already done, and a second application of the same input
+#     duplicates nothing;
+#   * an old snapshot is shown to discard the writes that came after it,
+#     and the write-freeze and delta-replay procedure is shown to keep them.
+#
+# The source rows are SYNTHETIC. There is no approved sanitized Rails
+# snapshot and no matching object inventory here, so this job proves the
+# import path on synthetic rows. It is not a historical conversion, and it
+# does not claim to be.
+#
+# The schema is applied by feeding every `crates/star-db/migrations/*.sql`
+# file to PostgreSQL directly. That is a RAW SQL REHEARSAL, not the port's
+# own boot path (`star_db::MIGRATOR`, sqlx), and it proves nothing about
+# sqlx behaviour.
+#
+# The importer is CI-only: it refuses any database that is not exactly the
+# synthetic URL below, it refuses to run at all unless the step acknowledges
+# that the database is disposable, and only a database this run created is
+# dropped.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'migration/tools/importer/**'
+      - 'migration/tools/reconcile/**'
+      - '.github/workflows/data-migration.yml'
+  pull_request:
+    paths:
+      - 'migration/tools/importer/**'
+      - 'migration/tools/reconcile/**'
+      - '.github/workflows/data-migration.yml'
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the importer's guards, mapping and bytes offline
+        # No database, no network: the guards that refuse every other
+        # database, the family mapping, the quarantine paths, the four grade
+        # states and the byte comparison. A weakened guard fails here,
+        # before anything is connected to.
+        run: python3 -m unittest discover -s tools/importer -p 'test_*.py'
+
+      - name: Test the historical-data reconciliation checks
+        # The importer reuses the reconciler's id mapping, its canonical
+        # form of a grade fact and its SHA-256 over the attachment bytes.
+        # If those change, this is where it shows.
+        run: python3 -m unittest discover -s tools/reconcile -p 'test_reconcile.py'
+
+      - name: Import the synthetic two-tenant dataset into a disposable database
+        # The step above compares JSON. This one does the import those
+        # fixtures describe, against a real star-db PostgreSQL: it creates
+        # a uniquely named disposable database on the service this job
+        # already runs, applies the migration files, imports every family,
+        # and then reads the persisted rows back to check the content, the
+        # relationships, the grade states, the bytes and the recovery
+        # properties.
+        #
+        # Nothing outside that disposable database is written to, and it is
+        # dropped again when the run ends.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          MIG16_IMPORT_DISPOSABLE: "1"
+        run: |
+          python3 -m pip install --quiet "psycopg[binary]"
+          python3 tools/importer/import_two_tenants.py

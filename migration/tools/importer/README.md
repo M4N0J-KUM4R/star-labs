@@ -20,30 +20,68 @@ data; see [what this does not prove](#what-this-does-not-prove).
    boot path is `star_db::MIGRATOR` (sqlx), and this does not reproduce it.
    It is not a real data migration either — it proves the import path on
    synthetic rows, nothing more.
-3. Imports the synthetic Rails-shaped **accounts** and **courses** with the
-   same tenant-tagged id mapping the reconciler uses
-   (`tenant-a = 0`, `tenant-b = 900000`), so the ids the database holds are
-   the ids the JSON reconciliation checks call "the deterministic map".
-   One source course is quarantined with a reason, as in the source fixture.
-4. Proves the import is **atomic** (a failure half way through rolls the
-   whole thing back), **idempotent** (a second run changes nothing) and
-   **retryable** (a failed run changes nothing, and the next run lands on the
-   same state).
-5. Verifies the persisted **account/course edges against the schema**: the
+3. Imports every family the schema demands, in the order the foreign keys
+   demand, with the same tenant-tagged id mapping the reconciler uses
+   (`tenant-a = 0`, `tenant-b = 900000`):
+
+   | family | target table | id | the facts that are carried |
+   |---|---|---|---|
+   | accounts | `accounts` | mapped | `parent_account_id` mapped, `null` stays `null`; `workflow_state` verbatim |
+   | users | `users` | **preserved** | `email` derived (`.invalid`), `password_hash` a placeholder, `role` derived from the enrollments, `sortable_name` the schema's own rule |
+   | pseudonyms | `pseudonyms` | mapped | `user_id` preserved, `account_id` mapped, `unique_id` preserved, the token columns filled with placeholders |
+   | terms | `terms` | mapped | `account_id` mapped, `start_at`/`end_at` as instants, a null end stays null |
+   | courses | `courses` | mapped | `account_id` mapped, `course_code` verbatim, `workflow_state` verbatim |
+   | sections | `course_sections` | mapped | `course_id` mapped, `start_at`/`end_at` as instants |
+   | roles | `roles` | mapped | `account_id` mapped, `name`/`label`/`base_role_type` verbatim; the five built-in roles are the schema's seed and are never overwritten |
+   | enrollments | `enrollments` | mapped | `user_id` preserved, `course_id` mapped, `role` **and** `type` both verbatim, `root_account_id` mapped, `course_section_id` mapped, `role_id` resolved from the roles table |
+   | assignments | `assignments` | mapped | `course_id` mapped, `points_possible` as a number (`0` stays `0`) |
+   | submissions | `submissions` | mapped | `grade` verbatim (null stays null), `score` as a number, `excused` a nullable boolean, `submitted_at`/`posted_at` as instants, `workflow_state` verbatim |
+   | attachments | `attachments` + `attachment_associations` | mapped | `context_id` mapped, `uuid` the source object key (preserved), `size` **measured** from the bytes that were written |
+
+   A user is global in this source, so its id is preserved rather than
+   mapped; everything else is tenant-scoped and is mapped with the tenant's
+   base, so two tenants can hold the same source id.
+4. **Quarantines** every row it may not import, with the reason, instead of
+   dropping it: a row the source rejects, a row whose parent was quarantined,
+   a row whose parent is not in the source, a row that is missing a field it
+   must carry, and an attachment whose object is not in the inventory. The
+   quarantine is printed with the reason.
+5. Keeps the **four grade states** apart — an explicit null grade, an
+   explicit zero grade, an excused submission and a missing grade — and
+   compares the **canonical rows** rather than the row counts, so a changed
+   grade with the same number of rows fails. The canonical form is the
+   reconciler's own (`canon_grade`, `canon_number`, `canon_flag`).
+6. Imports the **file bytes** and compares them with the reconciler's own
+   `sha256_and_size` and `reconcile_attachments`: the source and the imported
+   side have to agree on id, tenant, context, size and a SHA-256 over the
+   **actual bytes**. An object-store ETag is not a portable byte digest and
+   is not used. The database row and the object are tied together by
+   `attachments.uuid`, and the crosswalk is checked. One download is allowed
+   (a caller holding `manage_grades` on the submission's course) and one is
+   refused — the refusal carries neither the size nor the digest.
+7. Proves the import is **atomic** (a failed family rolls back whole, rows
+   and progress marker), **resumable** (an interrupted import is finished by
+   a restart that skips the families the progress table marks done) and
+   **idempotent** (a second application changes nothing — no duplicated
+   user, relationship, grade or object).
+8. Shows what an **old snapshot** does to the writes that came after it (it
+   drops them) and shows that the **write-freeze and delta-replay**
+   procedure keeps them: freeze, capture the delta, restore the snapshot,
+   replay the delta, unfreeze.
+9. Verifies the persisted **account/course edges against the schema**: the
    foreign key that makes the edges real is read from the catalog, every
    course resolves to a persisted account, every account resolves to its own
    tenant's root, and no course crosses into the other tenant.
-6. Proves the check can turn **red**: one imported course is pointed at the
-   other tenant's account inside a rolled-back transaction, and the edge
-   check has to report it.
-7. Rejects **one invalid relationship**: a course pointing at an account that
-   does not exist. PostgreSQL itself has to refuse it — SQLSTATE 23503 — and
-   the row count must not change.
-8. Realigns the id sequences past the ids that were written, so the next row
-   the port inserts does not collide with an imported id.
-
-Only accounts and courses are imported. There is no scaffold for the
-entities this slice does not support.
+10. Proves the checks can turn **red**: a course pointed at the other
+    tenant's account, a changed score with an unchanged row count, and a
+    same-size change to an attachment's bytes are each rejected.
+11. Rejects **one invalid relationship**: a course pointing at an account that
+    does not exist. PostgreSQL itself has to refuse it — SQLSTATE 23503 — and
+    the row count must not change.
+12. Realigns the id sequences past the ids that were written, checks them,
+    and then lets the sequence hand out an id for a real new row (in a
+    transaction that is rolled back), so the next row the port inserts does
+    not collide with an imported id.
 
 ## CI-only guardrails
 
@@ -64,12 +102,18 @@ The importer is a CI fixture, not a tool you point anywhere:
 These are covered by `test_importer_guards.py`, which runs offline (no
 database, no psycopg, no network).
 
+The importer creates two bookkeeping tables in the disposable database:
+`mig16_import_progress` (which families are done) and `mig16_import_control`
+(the write-freeze marker). They hold the importer's own bookkeeping, never
+imported data, and they live only in the database this run creates and
+drops.
+
 ## Run it
 
 ```sh
 cd migration
-# the guards, offline
-python3 -m unittest discover -s tools/importer -p 'test_importer_guards.py'
+# the guards, the mapping, the quarantine and the bytes: offline
+python3 -m unittest discover -s tools/importer -p 'test_*.py'
 
 # the import itself (CI-only: the fixed URL and the acknowledgement)
 python3 -m pip install --quiet "psycopg[binary]"
@@ -78,72 +122,90 @@ MIG16_IMPORT_DISPOSABLE=1 \
   python3 tools/importer/import_two_tenants.py
 ```
 
-```
-mig16 two-tenant import (synthetic source, disposable database)
-  database: mig16_import_81361_1796148139577 (disposable, created for this run)
-  schema: 186 migration files applied as raw SQL (a rehearsal, not the sqlx runner)
-  schema seed: 1 account row(s), 0 course row(s)
-  atomicity: a failed import left the database as it was
-  imported: 4 accounts, 4 courses (8 rows written, 1 course(s) quarantined)
-  idempotence: a second run changed nothing
-  retry: a failed run changed nothing
-  retry: the next run landed on the same state
-  foreign key: courses_account_id_fkey FOREIGN KEY (account_id) REFERENCES accounts(id)
-  edges: 4 course(s) resolve to an account in their own tenant
-  control: the edge check rejected a course pointing at the other tenant (course 1001 account_id 900201 != 101)
-  negative control: a course pointing at account 9999999 was refused with SQLSTATE 23503 (...)
-  sequences: courses_id_seq at 902002 (max id 902002)
-  database: mig16_import_81361_1796148139577 dropped
-OK
-```
+The run prints the schema seed, the families that landed before the
+interruption, the restart, the canonical content comparison, the atomicity,
+the idempotence and the retry, the edges, the grade states, the sequences,
+the bytes, the download decision, the write freeze and the delta replay,
+the quarantine with every reason, and one mapping note per family.
 
-`--keep` leaves the disposable database behind for inspection; `--id-base
-tenant-x=N` changes a tenant's id base.
+`--id-base tenant-x=N` changes a tenant's id base; `--source`,
+`--families` and `--attachment-source` point at other inputs.
+
+## The sources
+
+| input | what it is |
+|---|---|
+| `tools/reconcile/fixtures/source_two_tenants.json` | the shared Rails-shaped synthetic source — the rows the JSON reconciler checks |
+| `tools/importer/fixtures/source_families_two_tenants.json` | the families the reconciler does not model (pseudonyms, terms, sections, roles, attachments) plus the rows that exercise the cascade quarantine |
+| `tools/reconcile/fixtures/attachments/source/` | the object side: the attachment bytes and their manifest |
+
+The extension may add rows to a table the shared source holds, but it may
+not redefine one: the merge refuses a row whose id the shared source
+already has, and it refuses a different tenant list. `test_families.py`
+asserts that the shared rows come through unchanged.
+
+The reconciler's own modules are **imported, not copied**: the id mapping
+(`map_id`), the canonical form of a grade fact (`canon_grade`,
+`canon_number`, `canon_flag`), the byte digest (`sha256_and_size`), the
+path safety (`resolve_inside`) and the finding vocabulary all come from
+`tools/reconcile`. A second notion of any of them would let the two halves
+of MIG-16 drift apart.
 
 ## CI insertion point
 
-`.github/workflows/canvas-replay.yml`, job `replay`, step **"Import the
-synthetic two-tenant courses into a disposable database"**, directly after
-**"Test the historical-data reconciliation checks"**.
-
-The step adds no job, service, action, secret, permission or path trigger:
-the `replay` job already runs from the `migration` working directory, already
-has a PostgreSQL 16 service, and the workflow's existing `migration/**` path
-filter already covers `tools/importer/`.
-
-The step sets `DATABASE_URL` to the synthetic replay database the job already
-uses and `MIG16_IMPORT_DISPOSABLE: "1"`, the acknowledgement the importer
-requires. It runs `test_importer_guards.py` first — offline, no database — so
-a weakened guard fails the step before anything is connected to.
+`.github/workflows/data-migration.yml`, job `rehearsal`. It runs the offline
+suite first, then the reconciler's own suite, then the import against a
+PostgreSQL 16 service. `.github/workflows/canvas-replay.yml` also runs the
+importer, in its `replay` job.
 
 ## What this does not prove
 
 - **No historical conversion.** The source rows are synthetic. There is no
-  approved sanitized historical snapshot, so nothing here says that real
-  Rails data converts — only that this import path works on synthetic rows.
+  approved sanitized historical snapshot and no matching object inventory,
+  so nothing here says that real Rails data converts — only that this
+  import path works on synthetic rows.
 - **Not the production runner.** The schema is applied by feeding the
   migration files to PostgreSQL directly. The port's own boot path is
   `star_db::MIGRATOR` (sqlx); this is a raw SQL rehearsal and proves nothing
   about sqlx behaviour.
-- **Not a real data migration.** Nothing here moves production data, and no
-  importer for the entities outside accounts and courses exists.
-- **No snapshot credential is used, and none is needed.** The script needs a
-  PostgreSQL URL and nothing else.
-- **Only accounts and courses.** Users, enrollments, assignments and
-  submissions are out of scope for this slice; the JSON reconciler still
-  covers them.
-- **No file or attachment checks.** The reconciliation gate's file row
-  (SHA-256 over actual bytes) needs byte-level inputs that do not exist yet.
-- **No recovery, resume or write-freeze rehearsal.** Those need the snapshot
-  and the staging target described in the handoff.
+- **Not a real data migration.** Nothing here moves production data, and the
+  importer is a CI fixture that refuses every database but one.
+- **The port's authorization is not exercised.** The download decision here
+  is Canvas' own rule — `app/models/submission.rb` grants `:download` on a
+  submission's files to a caller holding `manage_grades` on the assignment's
+  context — applied to the imported rows. The port's own path
+  (`attachment_download_allowed` in `migration/crates/star-files`) is proven
+  by the port's Rust tests, not by this tool. Canvas also requires the
+  assignment to be published, and the synthetic source carries no
+  publication state, so that condition is not checked.
+- **The write freeze is a marker, not a barrier.** The freeze is a row in
+  the disposable database; nothing stops a write from arriving in the middle
+  of the procedure. What is proven is the order of the steps and what each
+  of them keeps. An enforced barrier is a property of the Rails write path.
+- **No change log is captured.** The delta is computed as the difference
+  between the snapshot and the live table. A real run would read the Rails
+  change log or a CDC stream.
+- **The object inventory is the fixture's.** The bytes compared are the
+  synthetic fixture bytes; no real object store is involved.
+- **No credential is imported and none is produced.** The password and token
+  columns the schema declares NOT NULL are filled with deterministic
+  placeholders, and the derived user addresses are in the reserved
+  `.invalid` domain.
 
 ## Ground truth
 
-- The source rows: `tools/reconcile/fixtures/source_two_tenants.json` — the
-  same synthetic Rails-shaped source the JSON reconciler uses, so the two
-  halves of MIG-16 agree on the mapping.
+- The source rows: `tools/reconcile/fixtures/source_two_tenants.json` and
+  `tools/importer/fixtures/source_families_two_tenants.json`.
+- The object side: `tools/reconcile/fixtures/attachments/source/`.
 - The schema: `crates/star-db/migrations/` — `0001_core_schema.sql`
-  (`courses`), `0024_accounts.sql` (`accounts`, and the `courses.account_id`
-  foreign key), `0028_accounts_sequence_sync.sql` (the id sequences).
-- The id mapping: `tools/reconcile/reconcile.py` (`map_id`, `build_target`).
+  (`users`, `courses`, `enrollments`, `assignments`, `submissions`),
+  `0024_accounts.sql` (`accounts`, and the `courses.account_id` foreign
+  key), `0034_terms_sections.sql` (`terms`, `course_sections`),
+  `0099_roles_list.sql` (the five built-in roles), `0223_canvas_schema_tables_a.sql`
+  (`attachments`, `attachment_associations`), `0225_canvas_schema_tables_c.sql`
+  (`pseudonyms`), `0231_canvas_authored_column_parity.sql` (`submissions.grade`,
+  `submissions.posted_at`), `0274_submissions_excused_nullable.sql`
+  (`submissions.excused` is nullable).
+- The id mapping and the canonical form: `tools/reconcile/reconcile.py`.
+- The byte digest: `tools/reconcile/attachments.py`.
 - Acceptance criteria: [handoff §3](../../../docs/migration-completion-handoff.md).
