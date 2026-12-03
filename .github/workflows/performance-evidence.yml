@@ -30,37 +30,47 @@ name: Performance evidence
 # Timings are Rust-only diagnostics, not comparative speed evidence. No
 # second branch or independently built binary is used for comparison.
 #
-# 3. The comparison: `perf_bench.py compare-protected` measures the same
-#    listing twice through the SAME front edge -- once with the shipped
-#    allowlist (the listing goes to Rails) and once with the pilot pair
-#    enabled (the listing goes to star-http). One nginx process, one
-#    listening port, the identical request mix at the identical budget
-#    against the identical edge URL. A tier whose answers cannot be
-#    attributed to its backend is unavailable or failed, never a pass,
-#    and a comparison needs both tiers: one usable tier is published as
-#    an incomplete comparison, never as a comparison.
+# 3. The comparison: `perf_bench.py compare` measures the same listing
+#    twice through the SAME front edge -- once with the shipped allowlist
+#    (the listing goes to Rails) and once with the pilot pair enabled
+#    (the listing goes to star-http). One nginx process, one listening
+#    port, the identical request mix at the identical budget against the
+#    identical edge URL. A tier whose answers cannot be attributed to its
+#    backend is unavailable or failed, never a pass, and a comparison
+#    needs both tiers: one usable tier is published as an incomplete
+#    comparison, never as a comparison.
 #
 #    The comparison job is a manual, protected one: it runs only on
 #    workflow_dispatch and it runs in the `performance-staging`
-#    environment, so the endpoint, the Rails credential, the one host the
-#    owner approves and the candidate's own credential are that
-#    environment's settings. The two tiers carry SEPARATE credentials:
-#    the Rails tier carries RAILS_TOKEN and the Rust tier carries the
-#    candidate's own token, and the lane refuses to run when the two are
-#    the same value.
+#    environment, so the owner's approval gate stands in front of it. It
+#    reads none of that environment's settings: it builds both tiers in
+#    the job. The Rails tier is the pinned Canvas booted in the job from
+#    the same committed fixture the candidate is seeded from; the Rust
+#    tier is the binary built in the job. Both answer over the runner's
+#    own loopback, so the two tiers' paths are of the same shape, and the
+#    driver checks that before it publishes anything.
 #
-#    Live parity comes first: the candidate and the owner's Rails
-#    instance both answer the recorded case, live, and the measurement
-#    does not start without that verdict.
+#    The measurement that reached the owner's instance over a public
+#    tunnel while the candidate answered on loopback was not a
+#    comparison: the difference between the two numbers was the tunnel's
+#    latency and the tunnel's throughput ceiling, not the two
+#    applications'. The driver now describes each tier's path and
+#    publishes no comparison when the two descriptions differ, so that
+#    shape cannot be published at all.
 #
-#    The approved instance is HTTPS and the shipped edge proxies plain
-#    HTTP upstreams, so the edge reaches the approved instance through a
-#    runner-local bridge that opens a verified TLS session to it. The
-#    edge configuration is the shipped one either way.
+#    Live parity comes first: the candidate and the pinned Canvas both
+#    answer the recorded case, live, and the measurement does not start
+#    without that verdict. The two tiers carry SEPARATE credentials --
+#    each tier's credential is minted in the job and read from a file --
+#    and the lane refuses to run when the two are the same value.
 #
-#    The job fails when it measures nothing. A tier that could not be
-#    measured exits non-zero, and the job fails with it: an `incomplete`
-#    comparison is never published as a green run.
+#    Both tiers are measured for CPU and for memory: the candidate's
+#    process, and the whole process set of the container the pinned
+#    Canvas runs in.
+#
+#    The job fails when it measures nothing, and it fails when it cannot
+#    publish a comparison. An `incomplete` or a `not-comparable` run is
+#    never published as a green run.
 
 on:
   push:
@@ -246,22 +256,37 @@ jobs:
 
 
   compare:
-    # The protected comparison: the owner's own Rails instance and this
-    # branch's candidate, measured through the shipped edge.
+    # The fair comparison: the pinned Canvas and this branch's candidate,
+    # measured through the shipped edge, in this job, over paths of the
+    # same shape.
     #
-    # It is a manual, protected job. It runs only on workflow_dispatch,
-    # and it runs in the `performance-staging` environment, so the
-    # endpoint, the Rails credential, the one host the owner approves
-    # and the candidate's own credential come from that environment's
-    # secrets and variables -- never from this file and never from this
-    # job's own env.
+    # The two tiers are here on purpose. The Rails tier is the pinned
+    # Canvas booted in this job from the same committed fixture the
+    # candidate is seeded from, and the Rust tier is the binary built in
+    # this job. Both answer over the runner's own loopback, through the
+    # same shipped edge, at the same concurrency, with the same request
+    # mix, against data that a live parity verdict proves to be the same
+    # data.
     #
-    # It fails when it measures nothing. A tier that could not be
-    # measured exits non-zero and the job fails with it: an `incomplete`
-    # comparison is never published as a green run.
+    # The measurement that reached the owner's instance over a public
+    # tunnel while the candidate answered on loopback was not a
+    # comparison: the difference between the two numbers was the
+    # tunnel's. The driver now refuses to publish a comparison whose two
+    # tiers' paths are not of the same shape, so that shape cannot be
+    # published at all.
+    #
+    # It is a manual, protected job: it runs only on workflow_dispatch and
+    # it runs in the `performance-staging` environment, so the owner's
+    # approval gate still stands in front of it. It reads none of that
+    # environment's settings: everything it measures it builds itself,
+    # and the credential it uses for each tier is minted here.
+    #
+    # It fails when it measures nothing, and it fails when it cannot
+    # publish a comparison: an `incomplete` or a `not-comparable` run is
+    # never published as a green run.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     environment: performance-staging
     defaults:
       run:
@@ -277,57 +302,152 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U canvas -d canvas_replay"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 30
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      # The one verified commit of the official public Canvas source. It
+      # is a constant, not an input: the fingerprints in
+      # tools/rails_oracle/pin.sha256 hold at exactly this commit.
+      CANVAS_SHA: "1c9f0bb8013ed69c4f2efe11fd483025469b7e6c"
+      NETWORK: canvas-oracle-net
+      # Test-only values, matched exactly between the disposable
+      # containers and the generated Rails config.
+      PG_USER: canvas_smoke
+      PG_DATABASE: canvas_oracle_smoke
+      REDIS_HOST: redis
+      RUBY_BASE_IMAGE: instructure/ruby:3.4-jammy@sha256:813116b66c5e65cc2aa0cada6be3fe51c012dfa8b4ba37f837652f50c8dce340
+      POSTGRES_IMAGE: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+      REDIS_IMAGE: redis:alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+      # The port the pinned Canvas answers on inside its container, and the
+      # port it is reached on from the runner's loopback. They are
+      # different on purpose: the shipped edge configuration names
+      # 127.0.0.1:8080 as the candidate's address, and the two tiers must
+      # not be given the same address -- the edge would route both of them
+      # to one backend.
+      ORACLE_PORT: "8080"
+      ORACLE_HOST_PORT: "18080"
+      STAR_PORT: "8099"
+      DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+      STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+      STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+      STAR_REPLAY_SEED_DISPOSABLE: "1"
     steps:
       - uses: actions/checkout@v4
 
       - name: Gate the measurement core
         # the benchmark's own regression tests: correct-only counting,
         # percentile math, backend attribution, error bucketing, the two
-        # compare tiers, the protected lane's refusals and the redaction
-        # rules
+        # compare tiers, the path-equivalence rule and the redaction rules
         run: python3 -m unittest discover -s tools/parity -p 'test_perf_bench.py'
 
-      - name: Mint the candidate's own credential
-        # The Rust candidate's credential is its own. The protected
-        # environment may supply one; otherwise this job mints a fixture
-        # token for its own throwaway candidate. It is never the Rails
-        # credential, and the driver refuses to run when the two are the
-        # same value.
-        env:
-          PROTECTED_CANDIDATE_TOKEN: ${{ secrets.RUST_CANDIDATE_TOKEN }}
+      - name: Checkout the official public Canvas source at the verified commit
+        uses: actions/checkout@v4
+        with:
+          repository: instructure/canvas-lms
+          ref: 1c9f0bb8013ed69c4f2efe11fd483025469b7e6c
+          path: canvas-src
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Move the checkout out of the repository tree
+        # The checkout lands beside the repository, not inside it.
+        working-directory: ${{ github.workspace }}
         run: |
-          if [ -n "$PROTECTED_CANDIDATE_TOKEN" ]; then
-            echo "the candidate's credential comes from the protected environment"
-            echo "RUST_CANDIDATE_TOKEN=$PROTECTED_CANDIDATE_TOKEN" >> "$GITHUB_ENV"
-          else
-            # A fixture token for this job's own throwaway candidate. It is
-            # minted as hex so it is never empty and never a word.
-            echo "RUST_CANDIDATE_TOKEN=ci-replay-$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | head -c 32)" >> "$GITHUB_ENV"
-            echo "the candidate's credential is this job's own fixture token"
+          set -euo pipefail
+          # The generated config carries a per-run test password, so the
+          # checkout lives outside the repository working tree: it is never
+          # committed, uploaded, or part of any artifact.
+          mv "$GITHUB_WORKSPACE/canvas-src" "$RUNNER_TEMP/canvas-src"
+
+      - name: Verify the pin and the source fingerprints
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/canvas-src"
+          head_sha="$(git rev-parse HEAD)"
+          if [ "$head_sha" != "$CANVAS_SHA" ]; then
+            echo "::error::checkout is $head_sha, expected $CANVAS_SHA"
+            exit 1
           fi
+          if [ "$(git cat-file -t HEAD)" != "commit" ]; then
+            echo "::error::the pinned ref is not a commit"
+            exit 1
+          fi
+          sha256sum -c "$GITHUB_WORKSPACE/tools/rails_oracle/pin.sha256"
 
-      - name: Preflight the protected settings
-        # Offline, and first: the endpoint, the Rails credential, the
-        # approved host and the candidate's own credential are checked
-        # before anything is built or asked for. A setting the protected
-        # environment does not have is named, together with the exact
-        # command that sets it.
-        env:
-          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
-          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
-          RAILS_STAGING_HOST: ${{ vars.RAILS_STAGING_HOST || secrets.RAILS_STAGING_HOST }}
-          RUST_CANDIDATE_TOKEN: ${{ env.RUST_CANDIDATE_TOKEN }}
+      - name: Generate the runner-only Rails config
+        # The generator lives beside the repository, not inside it.
+        working-directory: ${{ github.workspace }}
         run: |
-          python3 tools/parity/perf_bench.py compare-protected --preflight \
-            --out-dir perf/compare
+          set -euo pipefail
+          umask 077
+          pg_env="$RUNNER_TEMP/oracle-pg.env"
+          password="$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')"
+          printf 'POSTGRES_USER=%s\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=%s\n' \
+            "$PG_USER" "$password" "$PG_DATABASE" > "$pg_env"
+          chmod 600 "$pg_env"
+          python3 tools/rails_oracle/gen_rails_config.py \
+            --source "$RUNNER_TEMP/canvas-src" \
+            --password-file "$pg_env" \
+            --host postgres \
+            --database "$PG_DATABASE" \
+            --username "$PG_USER" \
+            --redis-host "$REDIS_HOST"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Pull the pinned images and build the Canvas image
+        run: |
+          set -euo pipefail
+          docker pull "$RUBY_BASE_IMAGE"
+          docker pull "$POSTGRES_IMAGE"
+          docker pull "$REDIS_IMAGE"
+          docker tag "$RUBY_BASE_IMAGE" instructure/ruby:3.4-jammy
+          docker build --pull=false -f "$RUNNER_TEMP/canvas-src/Dockerfile.puma" \
+            --build-arg RUBY=3.4 -t "canvas-oracle:${CANVAS_SHA}" "$RUNNER_TEMP/canvas-src"
 
-      - name: Build the migration binary
-        run: cargo build --locked --release --bin star-http
+      - name: Start the disposable PostgreSQL and Redis
+        run: |
+          set -euo pipefail
+          # The Canvas containers address the hosts "postgres" and "redis"
+          # by name, so the containers are named that way on a private
+          # network. No port is published for either of them: the database
+          # and the cache are reachable only from inside this job's
+          # network, and the candidate's own replay database is the
+          # service above.
+          docker network create "$NETWORK"
+          docker run -d --name postgres --network "$NETWORK" \
+            --env-file "$RUNNER_TEMP/oracle-pg.env" "$POSTGRES_IMAGE"
+          docker run -d --name redis --network "$NETWORK" "$REDIS_IMAGE"
+          for attempt in $(seq 1 60); do
+            if docker exec postgres pg_isready -U "$PG_USER" -d "$PG_DATABASE" >/dev/null 2>&1; then
+              echo "postgres is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::postgres never became ready"
+          docker logs postgres | tail -30
+          exit 1
+
+      - name: Boot the pinned Canvas app in the background
+        run: |
+          set -euo pipefail
+          # The app's port is published on the runner's LOOPBACK and on
+          # nothing else. That is what makes the two tiers' paths the
+          # same shape: the edge reaches the Rails tier and the candidate
+          # over the runner's own loopback, with the same number of hops
+          # and the same transport.
+          #
+          # The boot takes minutes; the Rust build runs next, so the two
+          # overlap instead of waiting for each other.
+          docker run -d --name canvas-oracle --network "$NETWORK" --user root \
+            -p "127.0.0.1:${ORACLE_HOST_PORT}:${ORACLE_PORT}" \
+            -e RAILS_ENV=production -e DISABLE_DATABASE_ENVIRONMENT_CHECK=1 \
+            -e REDIS_URL="redis://${REDIS_HOST}:6379" -e USE_LOCAL_CACHE=true -e SKIP_TEST_CACHE=true \
+            -e ORACLE_PORT="$ORACLE_PORT" -e REPLAY_SEED_PATH=/corpus/tools/parity/replay-seed.json \
+            -e CORPUS_DIR=/corpus/rust/app-cases/http \
+            -v "$RUNNER_TEMP/canvas-src:/usr/src/app" \
+            -v "$GITHUB_WORKSPACE/tools/rails_oracle:/oracle:ro" \
+            -v "$GITHUB_WORKSPACE/migration:/corpus:ro" \
+            "canvas-oracle:${CANVAS_SHA}" /bin/bash /oracle/boot.sh
+          echo "the pinned Canvas is booting"
 
       - name: Install nginx
         # the shipped front edge, run by the real nginx binary
@@ -335,91 +455,125 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx-light
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the migration binary
+        run: cargo build --locked --release --bin star-http
+
       - name: Start the port and seed the replay database
-        env:
-          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
-          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
-          # The candidate accepts its own credential, never the Rails one.
-          STAR_REPLAY_TOKEN: ${{ env.RUST_CANDIDATE_TOKEN }}
-          STAR_PORT: "8099"
-          STAR_REPLAY_SEED_DISPOSABLE: "1"
         run: |
+          set -euo pipefail
           ./target/release/star-http &
           echo "$!" > /tmp/star-http.pid
           for _ in $(seq 1 180); do
-            if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
+            if curl -sf "http://127.0.0.1:${STAR_PORT}/health" > /dev/null; then break; fi
             sleep 1
           done
+          curl -sf "http://127.0.0.1:${STAR_PORT}/health" > /dev/null || {
+            echo "::error::the candidate did not become healthy"; exit 1; }
           python3 -m pip install --quiet "psycopg[binary]"
           # The same read-only profile the diagnostic lane uses: the
           # listing has to have the courses the token may read, or the
-          # tiers would measure an empty list.
+          # tiers would measure an empty list. The pinned Canvas is
+          # seeded from the same committed fixture.
           python3 tools/parity/seed_replay_db.py --profile root-account-sis
 
-      - name: Require live parity before anything is measured
-        # The candidate and the owner's Rails instance both answer the
-        # recorded GET /api/v1/courses case, live. A measurement taken
-        # against two backends that do not agree is not a comparison, so
-        # this runs before the measurement and its verdict is what the
-        # comparison step requires.
-        env:
-          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
-          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
-          RAILS_STAGING_HOST: ${{ vars.RAILS_STAGING_HOST || secrets.RAILS_STAGING_HOST }}
-          RUST_CANDIDATE_TOKEN: ${{ env.RUST_CANDIDATE_TOKEN }}
+      - name: Wait for the pinned Canvas to finish booting
         run: |
+          set -euo pipefail
+          for _ in $(seq 1 150); do
+            if docker exec canvas-oracle test -f /tmp/oracle/boot.done 2>/dev/null; then
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' canvas-oracle)" != "true" ]; then
+              echo "::error::the Canvas container exited during boot"
+              docker logs canvas-oracle | tail -60
+              docker exec canvas-oracle cat /tmp/oracle/steps.log || true
+              exit 1
+            fi
+            sleep 20
+          done
+          docker exec canvas-oracle cat /tmp/oracle/steps.log || true
+          if ! docker exec canvas-oracle test -f /tmp/oracle/boot.done 2>/dev/null; then
+            echo "::error::the Canvas boot did not finish inside the job timeout"
+            docker logs canvas-oracle | tail -60
+            exit 1
+          fi
+
+      - name: Hand each tier its own credential and its own processes
+        run: |
+          set -euo pipefail
+          # Each tier carries its own credential, and neither value is
+          # ever on a command line or in a log. The Rails tier's
+          # credential is minted inside the container; the candidate's is
+          # this job's own fixture token.
+          docker exec canvas-oracle cat /tmp/oracle/token_actor > "$RUNNER_TEMP/oracle.token"
+          chmod 600 "$RUNNER_TEMP/oracle.token"
+          printf '%s' "$STAR_REPLAY_TOKEN" > "$RUNNER_TEMP/candidate.token"
+          chmod 600 "$RUNNER_TEMP/candidate.token"
+          # The Rails tier is a container, so its CPU and its memory are
+          # the CPU and the memory of that container's whole process set:
+          # the init process `docker inspect` reports and everything below
+          # it on this host.
+          container_pid="$(docker inspect -f '{{.State.Pid}}' canvas-oracle)"
+          [ -n "$container_pid" ] || { echo "::error::the Rails container has no pid"; exit 1; }
+          echo "RAILS_CONTAINER_PID=$container_pid" >> "$GITHUB_ENV"
+          echo "the two tiers' credentials and process sets are ready"
+
+      - name: Require live parity before anything is measured
+        # The candidate and the pinned Canvas both answer the recorded
+        # GET /api/v1/courses case, live, and the two live answers are
+        # compared against each other. A measurement taken against two
+        # backends that do not agree is not a comparison, so this runs
+        # before the measurement and its verdict is what the comparison
+        # step requires.
+        run: |
+          set -euo pipefail
           mkdir -p perf/compare
-          python3 tools/parity/equivalence_check.py --cases rust/app-cases/http \
-            --url http://127.0.0.1:8099 --token "$RUST_CANDIDATE_TOKEN" \
-            --strict-release --timeout 30 \
-            --out perf/compare/parity.json
+          python3 tools/parity/oracle_equivalence.py \
+            --case rust/app-cases/http/courses-get-courses.toml \
+            --url "http://127.0.0.1:${STAR_PORT}" --token "$STAR_REPLAY_TOKEN" \
+            --oracle-url "http://127.0.0.1:${ORACLE_HOST_PORT}" \
+            --oracle-token-file "$RUNNER_TEMP/oracle.token" \
+            --timeout 30 --out perf/compare/parity.json
 
       - name: Compare the Rails tier and the Rust tier through the edge
-        # The driver renders the shipped `infra/star-edge/nginx.conf`
-        # with this run's addresses and starts it, then measures the
-        # same listing twice through it: once with the shipped
-        # allowlist (Rails answers) and once with the pilot pair enabled
-        # (star-http answers). The identical mix at the identical budget
-        # against the identical edge URL, and the edge is reloaded
-        # between the tiers.
+        # The driver renders the shipped `infra/star-edge/nginx.conf` with
+        # this run's addresses and starts it, then measures the same
+        # listing twice through it: once with the shipped allowlist (Rails
+        # answers) and once with the pilot pair enabled (star-http
+        # answers). The identical mix at the identical budget against the
+        # identical edge URL, and the edge is reloaded between the tiers.
         #
-        # The two tiers carry separate credentials: the Rails tier
-        # carries RAILS_TOKEN and the Rust tier carries the candidate's
-        # own token. Neither is on the command line, and neither is
-        # printed.
-        #
-        # The approved instance is HTTPS and the shipped edge proxies
-        # plain HTTP upstreams, so the driver starts a runner-local
-        # bridge that opens a verified TLS session to the approved
-        # endpoint and forwards to it. The edge configuration is the
-        # shipped one either way.
-        env:
-          RAILS_BASE_URL: ${{ secrets.RAILS_BASE_URL }}
-          RAILS_TOKEN: ${{ secrets.RAILS_TOKEN }}
-          RAILS_STAGING_HOST: ${{ vars.RAILS_STAGING_HOST || secrets.RAILS_STAGING_HOST }}
-          RUST_CANDIDATE_TOKEN: ${{ env.RUST_CANDIDATE_TOKEN }}
-          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
-          STAR_PORT: "8099"
+        # Both backends are on the runner's loopback, so the two tiers'
+        # paths are of the same shape, and the driver checks that before
+        # it publishes anything: a comparison whose paths differ is not
+        # published at all.
         run: |
           set +e
-          python3 tools/parity/perf_bench.py compare-protected \
-            --rust-upstream "http://127.0.0.1:$STAR_PORT" \
+          python3 tools/parity/perf_bench.py compare \
+            --rails-upstream "http://127.0.0.1:${ORACLE_HOST_PORT}" \
+            --rust-upstream "http://127.0.0.1:${STAR_PORT}" \
+            --rails-token-file "$RUNNER_TEMP/oracle.token" \
+            --rust-token-file "$RUNNER_TEMP/candidate.token" \
             --out-dir perf/compare \
             --parity-report perf/compare/parity.json \
             --concurrency 6 --warmup 40 --duration 8 --repeats 2 \
+            --rails-container-pid "$RAILS_CONTAINER_PID" \
             --rust-pid "$(cat /tmp/star-http.pid)" \
             --database-url "$DATABASE_URL" \
             --nginx /usr/sbin/nginx \
-            --note "Two tiers of the same listing through the shipped edge" \
+            --note "Two tiers of the same listing over the runner's loopback, through the shipped edge" \
             > perf/compare/console.log 2>&1
           status=$?
           set -e
           cat perf/compare/console.log
           echo "compare exit_code=$status" >> "$GITHUB_STEP_SUMMARY"
           # Every non-zero exit is a failure of this job: 3 is a tier that
-          # failed its checks, 4 is a refused input, and 5 is a tier that
-          # could not be measured. A run that measured nothing is not a
-          # green run.
+          # failed its checks, 4 is a refused input, 5 is a tier that
+          # could not be measured and 6 is a run that measured both tiers
+          # but published no comparison. A run that published no
+          # comparison is not a green run.
           if [ "$status" -ne 0 ]; then
             echo "the comparison published no comparison (exit $status)" >&2
             exit "$status"
@@ -433,10 +587,13 @@ jobs:
             exit 0
           fi
           {
-            echo "### Rails vs Rust through the shipped edge"
+            echo "### Rails vs Rust over the runner's loopback"
             echo ""
             echo "- verdict: $(jq -r '.verdict' perf/compare/compare.json)"
             echo "- comparison published: $(jq -r '.comparison_published' perf/compare/compare.json)"
+            echo "- network path, Rails tier: $(jq -c '.fairness.network_path.tiers.canvas.hops' perf/compare/compare.json)"
+            echo "- network path, Rust tier: $(jq -c '.fairness.network_path.tiers.rust.hops' perf/compare/compare.json)"
+            echo "- the two paths are the same shape: $(jq -r '.fairness.network_path.equivalent' perf/compare/compare.json)"
             echo "- live parity before the measurement: $(jq -r '.parity.result // "not run"' perf/compare/compare.json) ($(jq -r '.parity.evidence // "none"' perf/compare/compare.json))"
             echo "- credentials: the Rails tier used $(jq -r '.credentials.rails_tier.setting' perf/compare/compare.json), the Rust tier used $(jq -r '.credentials.rust_tier.setting' perf/compare/compare.json); separate: $(jq -r '.credentials.separate' perf/compare/compare.json); neither value is published"
             echo "- Rails tier: $(jq -r '.tiers.canvas.status // "unavailable"' perf/compare/compare.json)"
@@ -446,11 +603,13 @@ jobs:
             echo "- correct req/s: canvas $(jq -r '.delta.metrics.correct_rps_mean.canvas // "unavailable"' perf/compare/compare.json), rust $(jq -r '.delta.metrics.correct_rps_mean.rust // "unavailable"' perf/compare/compare.json)"
             echo "- CPU-s per 1,000 correct: canvas $(jq -r '.delta.metrics.cpu_s_per_1k_correct.canvas // "unavailable"' perf/compare/compare.json), rust $(jq -r '.delta.metrics.cpu_s_per_1k_correct.rust // "unavailable"' perf/compare/compare.json)"
             echo "- peak RSS MB: canvas $(jq -r '.delta.metrics.server_peak_rss_mb.canvas // "unavailable"' perf/compare/compare.json), rust $(jq -r '.delta.metrics.server_peak_rss_mb.rust // "unavailable"' perf/compare/compare.json)"
+            echo "- Rails tier processes sampled: $(jq -r '.tiers.canvas.server_processes // 0' perf/compare/compare.json), Rust tier processes sampled: $(jq -r '.tiers.rust.server_processes // 0' perf/compare/compare.json)"
             echo "- combined footprint: $(jq -r '.combined.available' perf/compare/compare.json) ($(jq -r '.combined.reason // "measured" | .[0:160]' perf/compare/compare.json))"
             echo "- PostgreSQL load (Rust tier): $(jq -r '.tiers.rust.pg_available // false' perf/compare/compare.json)"
             echo ""
             if [ "$(jq -r '.verdict' perf/compare/compare.json)" != "complete" ]; then
-              echo "- **No comparison is published.** One tier is not usable, so the delta above is empty; a single tier is not a comparison, and the job failed over it."
+              echo "- **No comparison is published.** The two tiers were measured over paths that are not the same shape, or no live parity verdict proved their data to be the same data. The difference between the two numbers would be the difference between the paths, not a difference between the applications."
+              jq -r '.not_comparable_reasons[]? | "  - \(.)"' perf/compare/compare.json
               jq -r '.failures[]? | "  - \(.)"' perf/compare/compare.json
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -464,9 +623,10 @@ jobs:
         if: always()
         with:
           # the raw per-request JSONL of both tiers, the per-tier
-          # summaries, the comparison summary with the deltas, and the
-          # evidence table. The archive is absent only when the driver
-          # refused its inputs, which fails the job above.
+          # summaries, the comparison summary with the deltas, the live
+          # parity verdict and the evidence table. The archive is absent
+          # only when the driver refused its inputs, which fails the job
+          # above.
           name: performance-compare
           path: |
             migration/perf/compare/

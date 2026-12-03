@@ -16,6 +16,15 @@ the rules the performance-evidence brief sets:
   token), one warm-up, one request mix, one concurrency, one duration, for
   every configuration measured. Configurations differ only in what they
   point at.
+* **A comparison needs the two tiers measured the same way.** Two usable
+  tiers are not enough on their own. The two of them have to have been
+  measured over network paths of the same shape — the same hops, the same
+  distance from the edge, the same transport — and against data proven to
+  be the same data by a live parity verdict. The driver describes each
+  tier's path, publishes the description, and refuses to publish a
+  comparison when the two descriptions differ: one tier measured over a
+  public tunnel and the other over loopback measures the tunnel, and the
+  gap between the two numbers is the tunnel's.
 * **Repeats and raw data.** Every repeat writes per-request JSONL (send
   time, latency, status, backend header, correct, error kind); the summary
   aggregates over repeats. The commands that ran are recorded in the
@@ -117,8 +126,10 @@ or a compare tier failed its checks); 4 the run refused its inputs (a
 missing or unacceptable target, a stale configuration, an upstream the
 shipped edge cannot proxy, a missing protected setting, or no passing
 parity report); 5 the measurement is unavailable (a compare tier could
-not be run, so nothing was compared). A run that publishes no
-comparison never exits 0.
+not be run, so nothing was compared); 6 the two tiers were measured but
+the comparison was not published, because their network paths were not
+of the same shape or no live parity verdict proved their data to be the
+same data. A run that publishes no comparison never exits 0.
 
 Stdlib only. No timestamps inside the numbers (only in the run log), no
 absolute paths in the written summary.
@@ -129,6 +140,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import http.server
+import ipaddress
 import json
 import math
 import os
@@ -333,12 +345,33 @@ def read_process_stats(pid: int) -> tuple[float, int]:
     return cpu, rss_pages * os.sysconf("SC_PAGE_SIZE")
 
 
+def as_pid_list(value) -> list[int]:
+    """The pids a caller named, as a list without duplicates.
+
+    A tier is one process for the candidate and several for a tier that
+    runs in a container, and both are accounted for the same way.
+    """
+    if value is None:
+        return []
+    if isinstance(value, (int, str)):
+        value = [value]
+    pids = []
+    for pid in value:
+        try:
+            number = int(pid)
+        except (TypeError, ValueError):
+            continue
+        if number > 0 and number not in pids:
+            pids.append(number)
+    return pids
+
+
 class Bench:
     """The measurement core: one configuration against one URL."""
 
     def __init__(self, url: str, token: str, expected_backend: str | None,
                  concurrency: int, warmup: int, duration: float,
-                 timeout: float, server_pid: int | None,
+                 timeout: float, server_pids,
                  database_url: str | None,
                  opener=None, safe: bool = False):
         self.url = url.rstrip("/")
@@ -348,7 +381,11 @@ class Bench:
         self.warmup = warmup
         self.duration = duration
         self.timeout = timeout
-        self.server_pid = server_pid
+        # The processes that make up the tier being measured. A tier that
+        # runs in a container is more than one process, and the CPU and
+        # the memory of a tier are the CPU and the memory of all of them.
+        self.server_pids = as_pid_list(server_pids)
+        self.server_pid = self.server_pids[0] if self.server_pids else None
         self.database_url = database_url
         # The opener the requests go through. `None` is the diagnostic
         # path's own `urlopen`; the staging-safe lane passes an opener
@@ -423,20 +460,19 @@ class Bench:
         lock = threading.Lock()
         stop_at = time.monotonic() + self.duration
 
-        if self.server_pid is not None:
-            try:
-                cpu_before, _ = read_process_stats(self.server_pid)
-            except OSError:
-                if not self.safe:
-                    raise
-                cpu_before = None
-        else:
-            cpu_before = None
         client_cpu_before = sum(os.times()[:4])
         sampler = (PgLoadSampler(self.database_url)
                    if self.database_url else None)
         if sampler:
             sampler.start()
+        # The tier's processes are sampled across the whole window: the
+        # CPU is the sum of what they spent and the memory is the peak of
+        # what they held. A tier that runs in a container is several
+        # processes and is accounted for exactly like a tier that is one.
+        server_sampler = (ProcessSetSampler(self.server_pids)
+                          if self.server_pids else None)
+        if server_sampler:
+            server_sampler.start()
         wall_before = time.monotonic()
 
         def worker():
@@ -496,16 +532,10 @@ class Bench:
 
         wall = time.monotonic() - wall_before
         client_cpu = sum(os.times()[:4]) - client_cpu_before
-        server_cpu = server_rss = None
-        if self.server_pid is not None and cpu_before is not None:
-            try:
-                server_cpu, server_rss = read_process_stats(self.server_pid)
-            except OSError:
-                if not self.safe:
-                    raise
-                server_cpu = server_rss = None
-            if server_cpu is not None:
-                server_cpu -= cpu_before
+        server_sample = server_sampler.stop() if server_sampler else None
+        server_cpu = server_sample.get("cpu_s_total") if server_sample else None
+        server_rss = (server_sample.get("peak_rss_mb_total")
+                      if server_sample else None)
         pg = sampler.stop() if sampler else None
 
         if out_dir is not None:
@@ -533,8 +563,10 @@ class Bench:
             "correct_rps": round(correct / wall, 2) if wall and correct else 0.0,
             "client_cpu_s": round(client_cpu, 4),
             "server_cpu_s": round(server_cpu, 4) if server_cpu is not None else None,
-            "server_peak_rss_mb": round(server_rss / 2**20, 2)
+            "server_peak_rss_mb": round(server_rss, 2)
             if server_rss is not None else None,
+            "server_processes": len(self.server_pids),
+            "server_sample_reason": (server_sample or {}).get("reason"),
             "cpu_s_per_1k_correct": round(server_cpu / correct * 1000.0, 4)
             if server_cpu is not None and correct else None,
             "pg": pg,
@@ -604,6 +636,14 @@ def summarize(runs: list[dict]) -> dict:
         "cpu_s_per_1k_correct": round(sum(server_cpu) / correct * 1000.0, 4)
         if server_cpu and correct else None,
         "server_peak_rss_mb": max(rss) if rss else None,
+        # How many processes the tier's numbers came from, and why they
+        # are absent when they are absent. A tier that runs in a container
+        # is several processes and all of them are counted.
+        "server_processes": max([r.get("server_processes", 0) for r in runs],
+                                 default=0),
+        "server_sample_reason": next((r.get("server_sample_reason")
+                                      for r in runs
+                                      if r.get("server_sample_reason")), None),
         # The per-repeat PostgreSQL samples, in repeat order. A repeat
         # that sampled nothing contributes `null`, never a zero.
         "pg": pg_samples,
@@ -844,6 +884,101 @@ DELTA_METRICS = (
     ("cpu_s_per_1k_correct", True),
     ("server_peak_rss_mb", True),
 )
+
+# --------------------------------------------------------------------------- #
+# the network path a tier is measured over
+# --------------------------------------------------------------------------- #
+# A comparison is a statement about two applications. It is only one when the
+# two tiers were measured over paths of the same shape: the same hops, the
+# same distance from the edge and the same transport. One tier reached over a
+# public tunnel and the other over loopback measures the tunnel: the gap
+# between the two numbers is the tunnel's latency and the tunnel's throughput
+# ceiling, not the two applications.
+#
+# So the driver describes each tier's path and refuses to publish a
+# comparison when the two descriptions differ. The description names the
+# class of every hop and never the address: the protected lane's upstream is
+# the owner's endpoint, and it must not travel with the report.
+
+PATH_LOOPBACK = "loopback"
+PATH_PRIVATE = "private-network"
+PATH_PUBLIC = "public-network"
+
+# The networks that are near by definition: the RFC 1918 ranges, the
+# link-local range and the IPv6 unique-local range. The list is written
+# out rather than taken from `ipaddress.is_private`, which also counts
+# the documentation ranges as private: a documentation address is not
+# near, and calling it near would publish a comparison over two paths
+# that are not the same.
+PATH_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(cidr) for cidr in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "fc00::/7",
+    )
+)
+
+PATH_EQUIVALENCE_RULE = (
+    "a comparison needs the two tiers to be measured over paths of the same "
+    "shape: the same hops, the same distance from the edge and the same "
+    "transport"
+)
+
+
+def host_path_class(host: str) -> str:
+    """The class of the host one hop names.
+
+    A name that cannot be classified is treated as a public one. A host
+    that is not provably near is not evidence that it is near, and treating
+    it as near would publish a comparison over two paths that are not the
+    same.
+    """
+    name = (host or "").strip().lower()
+    if not name:
+        return PATH_PUBLIC
+    if name in ("localhost", "localhost.localdomain", "ip6-localhost"):
+        return PATH_LOOPBACK
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return PATH_PUBLIC
+    if address.is_loopback:
+        return PATH_LOOPBACK
+    if any(address in network for network in PATH_PRIVATE_NETWORKS
+           if address.version == network.version):
+        return PATH_PRIVATE
+    return PATH_PUBLIC
+
+
+def tier_network_path(upstream_url: str, via_bridge: bool = False) -> dict:
+    """The path the edge takes to reach one tier's backend.
+
+    `via_bridge` says the edge reaches the backend through the runner-local
+    bridge, which is one more hop and, when the backend is the owner's
+    approved instance, one more transport.
+    """
+    parts = urlsplit(upstream_url or "")
+    hops = []
+    if via_bridge:
+        hops.append({"hop": "bridge", "host_class": PATH_LOOPBACK,
+                     "tls": False})
+    hops.append({"hop": "upstream",
+                 "host_class": host_path_class(parts.hostname or ""),
+                 "tls": parts.scheme == "https"})
+    return {"hops": hops}
+
+
+def path_shape(path: dict) -> list:
+    """The shape of a path: what makes two paths the same path."""
+    return [(hop.get("hop"), hop.get("host_class"), bool(hop.get("tls")))
+            for hop in ((path or {}).get("hops") or [])]
+
+
+def paths_equivalent(left: dict, right: dict) -> bool:
+    """Whether two tiers were measured over paths of the same shape."""
+    return path_shape(left) == path_shape(right)
 
 # --------------------------------------------------------------------------- #
 # the protected comparison lane
@@ -1101,16 +1236,15 @@ def upstream_reachable(url: str, timeout: float, opener=None) -> tuple:
         return False, type(error).__name__
 
 
-def child_pids(parent_pid: int, proc_root: Path = Path("/proc")) -> list[int]:
-    """The pids whose parent is `parent_pid`.
+def proc_children(proc_root: Path = Path("/proc")) -> dict[int, list[int]]:
+    """The children every process on this host has, read from /proc.
 
-    nginx forks its workers, so the footprint of the edge is the master
-    plus the workers, not the master alone. The parent is read from the
-    same `/proc/<pid>/stat` the CPU accounting reads, and a platform
-    without `/proc` has no children to find and says so with an empty
-    list rather than an exception.
+    The parent is read from the same `/proc/<pid>/stat` the CPU accounting
+    reads, so the tree it describes is the kernel's own: the processes of a
+    container are the descendants of the container's init process on the
+    host.
     """
-    children: list[int] = []
+    children: dict[int, list[int]] = {}
     try:
         entries = sorted(proc_root.iterdir())
     except OSError:
@@ -1126,11 +1260,47 @@ def child_pids(parent_pid: int, proc_root: Path = Path("/proc")) -> list[int]:
         if len(fields) < 2:
             continue
         try:
-            if int(fields[1]) == parent_pid:
-                children.append(int(entry.name))
+            parent = int(fields[1])
         except ValueError:
             continue
+        children.setdefault(parent, []).append(int(entry.name))
     return children
+
+
+def child_pids(parent_pid: int, proc_root: Path = Path("/proc")) -> list[int]:
+    """The pids whose parent is `parent_pid`.
+
+    nginx forks its workers, so the footprint of the edge is the master
+    plus the workers, not the master alone. The parent is read from the
+    same `/proc/<pid>/stat` the CPU accounting reads, and a platform
+    without `/proc` has no children to find and says so with an empty
+    list rather than an exception.
+    """
+    return proc_children(proc_root).get(parent_pid, [])
+
+
+def descendant_pids(root_pid: int, proc_root: Path = Path("/proc")) -> list[int]:
+    """Every process below a pid, breadth first.
+
+    A container's application processes are the descendants of the
+    container's init process: `docker inspect` reports the init's pid on
+    the host, and the host's own /proc knows which processes are below it.
+    That set is how the CPU and the memory of a tier that runs in a
+    container are accounted for on the host that runs the benchmark.
+    """
+    children = proc_children(proc_root)
+    found: list[int] = []
+    queue = [root_pid]
+    seen = {root_pid}
+    while queue:
+        current = queue.pop(0)
+        for child in children.get(current, []):
+            if child in seen:
+                continue
+            seen.add(child)
+            found.append(child)
+            queue.append(child)
+    return found
 
 
 class ProcessSetSampler:
@@ -1368,7 +1538,7 @@ def combined_footprint(sample: dict, window: str, correct: int,
     return footprint
 
 
-def protected_values(token, endpoints) -> list[str]:
+def protected_values(token, endpoints, include_host: bool = True) -> list[str]:
     """The strings the compare driver must never publish.
 
     The bearer tokens and the Rails endpoint are the values that could
@@ -1378,6 +1548,14 @@ def protected_values(token, endpoints) -> list[str]:
 
     `token` is one token or a list of them: the protected lane gives the
     two tiers two credentials, and both are protected values.
+
+    `include_host` drops the bare host from the list. The local lane
+    measures a Rails tier that the run itself owns on the runner's own
+    loopback, and the bare host of a loopback address is the address of
+    every other upstream in the run as well: scrubbing it would blank the
+    candidate's own address and the edge's own address out of the
+    published payload and make the report say nothing about the paths it
+    measured.
     """
     tokens = [token] if isinstance(token, str) else list(token)
     values = [value for value in tokens if value]
@@ -1389,7 +1567,7 @@ def protected_values(token, endpoints) -> list[str]:
         parts = urlsplit(endpoint)
         if parts.netloc:
             values.append(parts.netloc)
-        if parts.hostname:
+        if include_host and parts.hostname:
             values.append(parts.hostname)
     return [value for value in values if value]
 
@@ -1551,6 +1729,12 @@ def parity_gate(report_path) -> tuple[bool, str]:
     parity proof, and the lane measures nothing without one: a
     measurement taken against two backends that do not agree is not a
     comparison.
+
+    The oracle equivalence verdict is accepted too. It is the same
+    evidence from the other side: it compares the candidate's live
+    answer and the live pinned Rails instance's answer against the
+    recorded case, and it also says whether the two live answers match
+    each other.
     """
     if report_path is None:
         return False, ("no parity report was supplied: the lane measures "
@@ -1561,8 +1745,9 @@ def parity_gate(report_path) -> tuple[bool, str]:
         return False, "the parity report could not be read"
     if not isinstance(report, dict):
         return False, "the parity report is not a verdict"
-    if report.get("mode") != "strict_release":
-        return False, "the parity report is not a strict release verdict"
+    if report.get("mode") not in ("strict_release", "oracle_equivalence"):
+        return False, ("the parity report is neither a strict release "
+                       "verdict nor an oracle equivalence verdict")
     if report.get("evidence") != "live_responses_only":
         return False, "the parity report did not compare live answers"
     if report.get("recorded_body_used_as_answer") is not False:
@@ -1579,6 +1764,10 @@ def parity_gate(report_path) -> tuple[bool, str]:
         if entry.get("result") != "equivalent":
             return False, ("the %s live answer did not match the recorded "
                            "case (%s)" % (backend, entry.get("result")))
+    pair = verdicts.get("Rust-vs-Rails")
+    if pair is not None and pair.get("result") != "equivalent":
+        return False, ("the two live answers did not match each other (%s)"
+                       % pair.get("result"))
     return True, ""
 
 
@@ -2053,7 +2242,7 @@ def cmd_self_test(args, opener=None) -> int:
         try:
             bench = Bench("http://127.0.0.1:%d" % stub.port, "token",
                           expected_backend, concurrency=2, warmup=2,
-                          duration=0.5, timeout=5.0, server_pid=None,
+                          duration=0.5, timeout=5.0, server_pids=None,
                           database_url=None)
             bench.warm_up()
             result = bench.one_repeat("selftest-%s" % mode, 1, None, lambda *_: None)
@@ -2264,9 +2453,9 @@ def cmd_staging_safe(args, opener=None) -> int:
 
 
 def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
-                         out_dir, opener, rails_pid, rust_pid,
+                         out_dir, opener, rails_pids, rust_pids,
                          upstream_url, token, unusable_reason=None,
-                         bridge_pid=None) -> dict:
+                         bridge_pid=None, database_url=None) -> dict:
     """Measure one tier of the comparison and judge it.
 
     The tier's allowlist is written and the edge reloaded, and the edge
@@ -2279,11 +2468,16 @@ def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
     carries the candidate's own, so neither stack ever receives the
     other's bearer token.
 
-    The processes in front of the user are sampled across the whole
-    window, so the combined footprint of the edge with both stacks up
-    can be published next to the tier's own numbers. The worker set is
-    read after the reload, because a reload forks new workers and
-    retires the old ones.
+    The tier's own processes are sampled across the whole window, so the
+    CPU and the memory of both tiers are measured the same way. A tier
+    that runs in a container is several processes and all of them are
+    counted: the CPU is the sum of what they spent and the memory is the
+    peak of what they held.
+
+    The processes in front of the user are sampled too, so the combined
+    footprint of the edge with both stacks up can be published next to
+    the tier's own numbers. The worker set is read after the reload,
+    because a reload forks new workers and retires the old ones.
 
     A tier that could not be run at all is reported as unavailable with
     the reason; it is never reported as a tier with no numbers. An
@@ -2291,6 +2485,9 @@ def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
     is not attempted, because the edge would answer with its own error
     rather than with the tier's backend.
     """
+    rails_pids = as_pid_list(rails_pids)
+    rust_pids = as_pid_list(rust_pids)
+    tier_pids = rails_pids if tier == "canvas" else rust_pids
     allowlist.write_text(tier_allowlist(tier), encoding="utf-8")
     edge.reload()
     if unusable_reason:
@@ -2324,7 +2521,10 @@ def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
     master = edge.master_pid()
     workers = child_pids(master) if master else []
     pids = ([master] if master else []) + workers
-    pids.extend(pid for pid in (rails_pid, rust_pid, bridge_pid) if pid)
+    pids.extend(rails_pids)
+    pids.extend(rust_pids)
+    if bridge_pid:
+        pids.append(bridge_pid)
     components = {
         "nginx_master": {
             "measured": bool(master),
@@ -2337,16 +2537,16 @@ def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
             "reason": None if workers else "no worker of the edge was found",
         },
         "rails": {
-            "measured": bool(rails_pid),
-            "pids": [rails_pid] if rails_pid else [],
-            "reason": None if rails_pid else
+            "measured": bool(rails_pids),
+            "pids": rails_pids,
+            "reason": None if rails_pids else
             "the Rails instance is not a process on this host, so its "
             "memory and CPU are not in this total",
         },
         "rust": {
-            "measured": bool(rust_pid),
-            "pids": [rust_pid] if rust_pid else [],
-            "reason": None if rust_pid else
+            "measured": bool(rust_pids),
+            "pids": rust_pids,
+            "reason": None if rust_pids else
             "the star-http process was not named, so its memory and CPU "
             "are not in this total",
         },
@@ -2365,8 +2565,8 @@ def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
     try:
         bench = Bench(edge.url, token, expected_backend,
                       args.concurrency, args.warmup, args.duration,
-                      args.timeout, rails_pid if tier == "canvas" else rust_pid,
-                      args.database_url, opener=opener)
+                      args.timeout, tier_pids,
+                      database_url, opener=opener)
         warm_ok = bench.warm_up()
         print("warm-up: %d/%d ok" % (warm_ok, args.warmup))
         runs = [bench.one_repeat("compare__%s" % tier, repeat, out_dir, print)
@@ -2387,7 +2587,8 @@ def measure_compare_tier(edge, tier, expected_backend, allowlist, args,
 def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
                    rails_reason, rails_probe, rust_address, rails_token,
                    rust_token, credentials, commands, bridge_pid=None,
-                   parity=None) -> int:
+                   parity=None, rails_pids=None, rust_pids=None,
+                   rails_via_bridge=False, rails_database_url=None) -> int:
     """Measure the two tiers of one listing through one front edge.
 
     The shared core of both lanes. The shipped edge is rendered with
@@ -2405,9 +2606,14 @@ def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
     A tier is only a tier when every answer it measured carried the
     backend it was meant to exercise: an unattributable answer makes the
     tier unavailable and an answer from the other backend makes it fail.
-    A comparison needs both tiers, so a single usable tier is published
-    as an incomplete comparison, never as a comparison, and the run says
-    so with a non-zero exit code.
+
+    A comparison needs more than two usable tiers. It needs the two
+    tiers to have been measured over paths of the same shape, and it
+    needs a live parity verdict that says both tiers answer the same
+    recorded case. When either is missing the run says what is missing
+    and publishes no comparison: the difference between two numbers
+    taken over two different paths is a fact about the paths, and
+    publishing it as a comparison would turn the path into the claim.
 
     The Rails endpoint is redacted the way the staging-safe lane redacts
     its target, and no bearer token is ever published: the payload is
@@ -2420,6 +2626,16 @@ def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
     """
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if rails_address and rust_address and rails_address == rust_address:
+        # Two tiers with one address are one backend: the edge would route
+        # both of them to it, and the comparison would measure one
+        # application twice. The shipped configuration names the
+        # candidate's own address, so a Rails tier on that same address is
+        # refused here rather than measured.
+        print("compare refused: both tiers name the same backend address; "
+              "the two tiers would answer from one backend", file=sys.stderr)
+        return 4
 
     try:
         shipped_map = SHIPPED_MAP.read_text(encoding="utf-8")
@@ -2473,8 +2689,9 @@ def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
                                                  rust_token)
             results[tier] = measure_compare_tier(
                 edge, tier, expected_backend, allowlist, args, out_dir,
-                opener, args.rails_pid, args.rust_pid, upstream_url, token,
-                unusable, bridge_pid)
+                opener, rails_pids, rust_pids, upstream_url, token,
+                unusable, bridge_pid,
+                rails_database_url if tier == "canvas" else args.database_url)
     finally:
         edge.stop()
 
@@ -2484,16 +2701,45 @@ def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
     failures = ["%s tier: %s" % (tier, reason)
                 for tier, result in results.items()
                 for reason in result.get("failures", [])]
+
+    # The path each tier was measured over, and whether the two are the
+    # same shape. The description names the class of every hop and never
+    # the address, so the protected lane's endpoint does not travel with
+    # the report.
+    canvas_path = tier_network_path(rails_upstream or "", rails_via_bridge)
+    rust_path = tier_network_path(args.rust_upstream or "")
+    equivalent_paths = paths_equivalent(canvas_path, rust_path)
+    parity_result = (parity or {}).get("result")
+    parity_proved = parity_result == "equivalent"
+
+    not_comparable = []
+    if not equivalent_paths:
+        not_comparable.append(
+            "the two tiers were measured over network paths of different "
+            "shapes, so the difference between their numbers is a fact "
+            "about the paths and not about the applications")
+    if not parity_proved:
+        not_comparable.append(
+            "no live parity verdict proved that the two tiers answer the "
+            "same recorded case, so the two tiers' data is not proven to "
+            "be the same data")
+
     if "failed" in statuses.values():
         verdict = "failed"
     elif "unavailable" in statuses.values():
         verdict = "incomplete"
+    elif not_comparable:
+        verdict = "not-comparable"
     else:
         verdict = "complete"
 
     if verdict == "complete":
         delta = compare_delta(canvas, rust)
         delta["status"] = "complete"
+    elif verdict == "not-comparable":
+        delta = {"status": "not-comparable", "definition": "rust - canvas",
+                 "metrics": {},
+                 "reason": "; ".join(not_comparable)}
     else:
         unusable = ["%s (%s)" % (tier, status)
                     for tier, status in statuses.items() if status != "ok"]
@@ -2504,6 +2750,45 @@ def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
     combined = combined_footprint(rust.get("process_sample") or {},
                                    "rust-tier", rust.get("correct", 0),
                                    rust.get("components") or {})
+
+    fairness = {
+        "request_mix": {
+            "identical_for_both_tiers": True,
+            "path": LISTING_PATH,
+            "method": "GET",
+            "note": "both tiers answer the same request against the same "
+                    "edge URL",
+        },
+        "budget": {
+            "identical_for_both_tiers": True,
+            "concurrency": args.concurrency,
+            "warmup_requests": args.warmup,
+            "duration_budget_s": args.duration,
+            "repeats": args.repeats,
+        },
+        "data": {
+            "identical_for_both_tiers": parity_proved,
+            "seed_source": "migration/tools/parity/replay-seed.json",
+            "evidence": ("a live parity verdict compared both live backends "
+                         "against the recorded case"
+                         if parity_proved else
+                         "no live parity verdict compared the two live "
+                         "backends against the recorded case"),
+            "parity": parity,
+        },
+        "network_path": {
+            "rule": PATH_EQUIVALENCE_RULE,
+            "equivalent": equivalent_paths,
+            "client_to_edge": {
+                "host_class": PATH_LOOPBACK,
+                "note": "the benchmark reaches the edge on the runner's "
+                        "loopback, for both tiers",
+            },
+            "tiers": {"canvas": canvas_path, "rust": rust_path},
+            "reason": None if equivalent_paths else
+            "the two tiers' paths are not the same shape",
+        },
+    }
 
     payload = {
         "mode": "compare",
@@ -2518,6 +2803,11 @@ def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
         "credentials": credentials,
         # The live parity verdict the measurement was taken under.
         "parity": parity,
+        # Whether the two tiers were measured the same way: the same
+        # request mix, the same data, the same concurrency and the same
+        # network path. A comparison is published only when all of it
+        # holds.
+        "fairness": fairness,
         "concurrency": args.concurrency,
         "warmup_requests": args.warmup,
         "duration_budget_s": args.duration,
@@ -2527,9 +2817,10 @@ def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
         "combined": combined,
         "verdict": verdict,
         # A comparison is published only when both tiers were measured
-        # and usable. Anything else is an incomplete run, and the run's
-        # exit code says so.
+        # and usable and the two were measured the same way. Anything
+        # else is an incomplete run, and the run's exit code says so.
         "comparison_published": verdict == "complete",
+        "not_comparable_reasons": not_comparable,
         "failures": failures,
         "note": args.note,
         "commands": commands,
@@ -2580,7 +2871,51 @@ def run_comparison(args, opener, secrets, *, rails_upstream, rails_address,
         return 3
     if verdict == "incomplete":
         return 5
+    if verdict == "not-comparable":
+        print("compare published no comparison: %s" % "; ".join(not_comparable),
+              file=sys.stderr)
+        return 6
     return 0
+
+
+def token_from_file(path: str | None) -> tuple[str | None, str | None]:
+    """The credential in a file, or the reason the file could not be read.
+
+    A tier that runs in a container mints its own credential inside that
+    container, so the credential reaches the runner as a file rather than
+    as an argument. The value is never printed.
+    """
+    if not path:
+        return None, None
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as error:
+        return None, ("the credential file %s could not be read (%s)"
+                      % (Path(path).name, type(error).__name__))
+    value = text.strip()
+    if not value:
+        return None, ("the credential file %s is empty"
+                      % Path(path).name)
+    return value, None
+
+
+def rails_process_set(rails_pid, rails_container_pid,
+                      proc_root: Path = Path("/proc")) -> list[int]:
+    """The processes that make up the Rails tier on this host.
+
+    A Rails tier that runs in a container is the container's processes:
+    the container's init process and everything below it. The CPU and the
+    memory of the tier are the CPU and the memory of that whole set, and
+    the set is what makes the Rails tier's numbers comparable with the
+    candidate's.
+    """
+    pids: list[int] = []
+    if rails_container_pid:
+        pids.append(rails_container_pid)
+        pids.extend(descendant_pids(rails_container_pid, proc_root))
+    if rails_pid:
+        pids.append(rails_pid)
+    return as_pid_list(pids)
 
 
 def cmd_compare(args, opener=None) -> int:
@@ -2598,12 +2933,22 @@ def cmd_compare(args, opener=None) -> int:
     get the identical request mix at the identical budget against the
     identical edge URL, and the edge is reloaded between them.
 
+    Each tier can carry its own credential: `--rails-token-file` and
+    `--rust-token-file` name files, and a tier that runs in a container
+    mints its credential inside that container. Two different tiers with
+    one credential between them would hand one stack the other's bearer
+    token, so two named credentials that hold the same value are refused.
+
     A tier is only a tier when every answer it measured carried the
     backend it was meant to exercise: an unattributable answer makes the
     tier unavailable and an answer from the other backend makes it fail.
-    A comparison needs both tiers, so a single usable tier is published
-    as an incomplete comparison, never as a comparison, and the run exits
-    non-zero so the job that ran it cannot stay green over it.
+
+    A comparison needs both tiers AND the two of them measured the same
+    way: over network paths of the same shape and against data proven to
+    be the same data by a live parity verdict. `--parity-report` names
+    that verdict. When a condition is missing the run publishes no
+    comparison and exits non-zero, so the job that ran it cannot stay
+    green over it.
 
     The Rails endpoint is redacted the way the staging-safe lane
     redacts its target, and the bearer token is never published: the
@@ -2613,15 +2958,37 @@ def cmd_compare(args, opener=None) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     token = args.token or ""
-    if not token:
+    rails_token, rails_token_reason = token_from_file(args.rails_token_file)
+    if rails_token_reason:
+        print("compare refused: %s" % rails_token_reason, file=sys.stderr)
+        return 4
+    rust_token, rust_token_reason = token_from_file(args.rust_token_file)
+    if rust_token_reason:
+        print("compare refused: %s" % rust_token_reason, file=sys.stderr)
+        return 4
+    separate = bool(rails_token or rust_token)
+    rails_token = rails_token or token
+    rust_token = rust_token or token
+    if not rails_token or not rust_token:
         print("compare refused: no bearer token was supplied", file=sys.stderr)
         return 4
-    if any(character.isspace() for character in token):
-        print("compare refused: the bearer token must be one token without "
-              "whitespace", file=sys.stderr)
+    for name, value in (("Rails", rails_token), ("Rust", rust_token)):
+        if any(character.isspace() for character in value):
+            print("compare refused: the %s bearer token must be one token "
+                  "without whitespace" % name, file=sys.stderr)
+            return 4
+    if separate and rails_token == rust_token:
+        print("compare refused: the two tiers were given the same bearer "
+              "token; one stack would receive the other's credential",
+              file=sys.stderr)
         return 4
     send = opener if opener is not None else strict_opener()
-    secrets = protected_values(token, [args.rails_upstream])
+    # The local lane's Rails tier is one the run owns, on the runner's own
+    # loopback. Its bare host is the host of every other address in the
+    # run as well, so it is the URL and the host:port that are scrubbed
+    # and not the host alone.
+    secrets = protected_values([rails_token, rust_token],
+                               [args.rails_upstream], include_host=False)
 
     try:
         rust_address = upstream_address(args.rust_upstream)
@@ -2646,14 +3013,48 @@ def cmd_compare(args, opener=None) -> int:
         # address is honest: nothing answers there.
         rails_address = "127.0.0.1:%d" % free_port()
 
+    parity = None
+    if args.parity_report:
+        parity_ok, parity_reason = parity_gate(args.parity_report)
+        if not parity_ok:
+            print("compare refused: %s" % parity_reason, file=sys.stderr)
+            return 4
+        parity = {
+            "report": Path(args.parity_report).name,
+            "evidence": "live_responses_only",
+            "recorded_body_used_as_answer": False,
+            "result": "equivalent",
+            "note": "a live parity verdict compared both live backends "
+                    "against the recorded case before this measurement",
+        }
+    else:
+        parity = {
+            "report": None,
+            "evidence": "none",
+            "result": "not_run",
+            "note": "no parity report was supplied, so the two tiers' data "
+                    "is not proven to be the same data",
+        }
+
+    rails_pids = rails_process_set(args.rails_pid, args.rails_container_pid)
+    rust_pids = as_pid_list(args.rust_pid)
+
     credentials = {
-        "rails_tier": {"setting": "--token", "origin": "command-line argument",
+        "rails_tier": {"setting": ("--rails-token-file"
+                                   if args.rails_token_file else "--token"),
+                       "origin": ("file" if args.rails_token_file
+                                  else "command-line argument"),
                        "published": False},
-        "rust_tier": {"setting": "--token", "origin": "command-line argument",
+        "rust_tier": {"setting": ("--rust-token-file"
+                                  if args.rust_token_file else "--token"),
+                      "origin": ("file" if args.rust_token_file
+                                 else "command-line argument"),
                       "published": False},
-        "separate": False,
-        "distinct": False,
-        "note": ("this local lane gives both tiers the same credential; the "
+        "separate": separate,
+        "distinct": rails_token != rust_token,
+        "note": ("each tier carried its own credential"
+                 if separate else
+                 "this local lane gives both tiers the same credential; the "
                  "protected lane gives each tier its own"),
     }
     commands = [
@@ -2672,8 +3073,11 @@ def cmd_compare(args, opener=None) -> int:
                           rails_reason=rails_reason,
                           rails_probe=args.rails_upstream,
                           rust_address=rust_address,
-                          rails_token=token, rust_token=token,
-                          credentials=credentials, commands=commands)
+                          rails_token=rails_token, rust_token=rust_token,
+                          credentials=credentials, commands=commands,
+                          parity=parity, rails_pids=rails_pids,
+                          rust_pids=rust_pids,
+                          rails_database_url=args.rails_database_url)
 
 
 def cmd_compare_protected(args, opener=None) -> int:
@@ -2820,7 +3224,9 @@ def cmd_compare_protected(args, opener=None) -> int:
                               rails_token=rails_token, rust_token=rust_token,
                               credentials=credentials, commands=commands,
                               bridge_pid=bridge.pid() if started else None,
-                              parity=parity)
+                              parity=parity, rails_pids=[],
+                              rust_pids=as_pid_list(args.rust_pid),
+                              rails_via_bridge=True)
     finally:
         bridge.stop()
 
@@ -2870,7 +3276,17 @@ def main(argv=None, opener=None) -> int:
     compare.add_argument("--rust-upstream", required=True,
                          help="base URL of the star-http instance the "
                               "enabled pair reaches")
-    compare.add_argument("--token", required=True)
+    compare.add_argument("--token",
+                         help="the bearer token both tiers carry when they "
+                              "carry the same one; --rails-token-file and "
+                              "--rust-token-file give each tier its own")
+    compare.add_argument("--rails-token-file",
+                         help="file the Rails tier's bearer token is read "
+                              "from; a tier that runs in a container mints "
+                              "its credential inside that container")
+    compare.add_argument("--rust-token-file",
+                         help="file the Rust tier's bearer token is read "
+                              "from")
     compare.add_argument("--out-dir", required=True)
     compare.add_argument("--concurrency", type=int, default=6)
     compare.add_argument("--warmup", type=int, default=40)
@@ -2885,11 +3301,27 @@ def main(argv=None, opener=None) -> int:
                               "combined footprint; a remote instance has "
                               "none, and the combined total is then "
                               "unavailable")
+    compare.add_argument("--rails-container-pid", type=int,
+                         help="pid on this host of the init process of the "
+                              "container the Rails tier runs in; the tier's "
+                              "CPU and memory are the CPU and the memory of "
+                              "that container's whole process set")
     compare.add_argument("--rust-pid", type=int,
                          help="pid of the star-http process on this host, for "
                               "the combined footprint")
     compare.add_argument("--database-url",
-                         help="PostgreSQL URL for load sampling")
+                         help="PostgreSQL URL of the candidate's database, for "
+                              "load sampling")
+    compare.add_argument("--rails-database-url",
+                         help="PostgreSQL URL of the Rails tier's own "
+                              "database, for load sampling; the two tiers "
+                              "rarely share one, and the load of a database "
+                              "that is not the tier's own is not the "
+                              "tier's load")
+    compare.add_argument("--parity-report",
+                         help="the live verdict that the two backends answer "
+                              "the recorded case the same way; the lane "
+                              "publishes no comparison without one")
     compare.set_defaults(func=cmd_compare)
 
     # The protected lane: the same two tiers, against the owner's own

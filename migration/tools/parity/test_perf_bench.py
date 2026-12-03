@@ -852,7 +852,9 @@ class CompareEdgeRendering(unittest.TestCase):
 class CompareDriver(unittest.TestCase):
     """The driver end to end, against a scripted edge and opener."""
 
-    RAILS_URL = "http://rails-secret-host.example:8100"
+    # Both tiers are reached over the runner's loopback: that is the shape
+    # a comparison needs, and the one the lane publishes.
+    RAILS_URL = "http://127.0.0.1:8100"
     RUST_URL = "http://127.0.0.1:8099"
     TOKEN = "tok-COMPARE-987"
 
@@ -860,6 +862,7 @@ class CompareDriver(unittest.TestCase):
         arguments = argv or [
             "compare", "--rails-upstream", self.RAILS_URL,
             "--rust-upstream", self.RUST_URL, "--token", self.TOKEN,
+            "--parity-report", str(self._parity(out_dir)),
             "--out-dir", str(out_dir), "--concurrency", "1", "--warmup", "1",
             "--duration", "0.2", "--repeats", "1", "--timeout", "1",
         ]
@@ -868,6 +871,14 @@ class CompareDriver(unittest.TestCase):
             with mock.patch.object(pb, "Edge", FakeEdge):
                 code = pb.main(arguments, opener=opener)
         return code, stdout.getvalue(), stderr.getvalue()
+
+    def _parity(self, out_dir):
+        """The live parity verdict a comparison is measured under."""
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / "parity.json"
+        path.write_text(json.dumps(oracle_parity_report()), encoding="utf-8")
+        return path
 
     def _published(self, out_dir):
         published = ""
@@ -915,10 +926,14 @@ class CompareDriver(unittest.TestCase):
             code, stdout, stderr = self._run(opener, out_dir)
             self.assertEqual(code, 0)
             published = stdout + stderr + self._published(out_dir)
-            for secret in (self.RAILS_URL, "rails-secret-host",
+            for secret in (self.RAILS_URL, "127.0.0.1:8100",
                            self.TOKEN, "tok-COMPARE"):
                 self.assertNotIn(secret, published)
             self.assertIn(pb.REDACTED, published)
+            # the candidate's own address and the edge's own address are
+            # published: they are what was measured, and the report has to
+            # be able to name them.
+            self.assertIn(self.RUST_URL, published)
 
     def test_a_tier_the_edge_does_not_serve_is_unavailable_not_a_pass(self):
         # The edge never switches to the Rust backend, so the Rust tier
@@ -999,6 +1014,325 @@ class CompareDriver(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# the fairness of a comparison
+# --------------------------------------------------------------------------- #
+
+class NetworkPathClasses(unittest.TestCase):
+    """The class of the host one hop names."""
+
+    def test_a_loopback_address_is_a_loopback_hop(self):
+        self.assertEqual(pb.host_path_class("127.0.0.1"), pb.PATH_LOOPBACK)
+        self.assertEqual(pb.host_path_class("127.0.0.5"), pb.PATH_LOOPBACK)
+        self.assertEqual(pb.host_path_class("::1"), pb.PATH_LOOPBACK)
+        self.assertEqual(pb.host_path_class("localhost"), pb.PATH_LOOPBACK)
+
+    def test_a_private_address_is_a_private_hop(self):
+        self.assertEqual(pb.host_path_class("10.0.0.7"), pb.PATH_PRIVATE)
+        self.assertEqual(pb.host_path_class("192.168.1.9"), pb.PATH_PRIVATE)
+
+    def test_a_public_address_is_a_public_hop(self):
+        self.assertEqual(pb.host_path_class("8.8.8.8"), pb.PATH_PUBLIC)
+
+    def test_a_documentation_address_is_not_near(self):
+        # A documentation range is not reachable and not near: it is
+        # treated as public, so a comparison is never published over it.
+        self.assertEqual(pb.host_path_class("203.0.113.4"), pb.PATH_PUBLIC)
+        self.assertEqual(pb.host_path_class("198.51.100.4"), pb.PATH_PUBLIC)
+
+    def test_a_name_that_cannot_be_classified_is_treated_as_public(self):
+        # A host that is not provably near is not evidence that it is
+        # near, and treating it as near would publish a comparison over
+        # two paths that are not the same.
+        self.assertEqual(pb.host_path_class("rails.example"),
+                         pb.PATH_PUBLIC)
+        self.assertEqual(pb.host_path_class(""), pb.PATH_PUBLIC)
+
+    def test_a_path_names_its_hops_and_never_an_address(self):
+        path = pb.tier_network_path("http://127.0.0.1:8100")
+        self.assertEqual(path["hops"],
+                         [{"hop": "upstream", "host_class": pb.PATH_LOOPBACK,
+                           "tls": False}])
+        self.assertNotIn("8100", json.dumps(path))
+
+
+class NetworkPathEquivalence(unittest.TestCase):
+    """When two tiers were measured over the same path."""
+
+    def test_two_loopback_paths_are_the_same_path(self):
+        left = pb.tier_network_path("http://127.0.0.1:8100")
+        right = pb.tier_network_path("http://127.0.0.1:8099")
+        self.assertTrue(pb.paths_equivalent(left, right))
+
+    def test_a_loopback_path_and_a_remote_path_are_not_the_same_path(self):
+        left = pb.tier_network_path("http://127.0.0.1:8100")
+        right = pb.tier_network_path("http://rails.example:8100")
+        self.assertFalse(pb.paths_equivalent(left, right))
+
+    def test_a_bridged_path_is_not_the_same_path_as_a_direct_one(self):
+        # The bridge is one more hop and one more transport: the request
+        # leaves the runner and comes back over TLS.
+        bridged = pb.tier_network_path("https://rails.example:8443",
+                                      via_bridge=True)
+        direct = pb.tier_network_path("http://127.0.0.1:8099")
+        self.assertFalse(pb.paths_equivalent(bridged, direct))
+        self.assertEqual(len(bridged["hops"]), 2)
+
+    def test_two_bridged_paths_are_the_same_path(self):
+        left = pb.tier_network_path("https://rails.example:8443",
+                                    via_bridge=True)
+        right = pb.tier_network_path("https://rails.example:9443",
+                                     via_bridge=True)
+        self.assertTrue(pb.paths_equivalent(left, right))
+
+
+class ComparisonFairness(unittest.TestCase):
+    """A comparison is published only when the two tiers match."""
+
+    def _run(self, opener, out_dir, rails_url, argv_extra=None, parity=True):
+        arguments = [
+            "compare", "--rails-upstream", rails_url,
+            "--rust-upstream", "http://127.0.0.1:8099",
+            "--token", "tok-FAIR-1",
+            "--out-dir", str(out_dir), "--concurrency", "1", "--warmup", "1",
+            "--duration", "0.2", "--repeats", "1", "--timeout", "1",
+        ]
+        if parity:
+            report = Path(out_dir) / "parity.json"
+            report.write_text(json.dumps(oracle_parity_report()),
+                              encoding="utf-8")
+            arguments += ["--parity-report", str(report)]
+        arguments += list(argv_extra or [])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with mock.patch.object(pb, "Edge", FakeEdge):
+                code = pb.main(arguments, opener=opener)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_a_tunnelled_rails_tier_is_not_published_as_a_comparison(self):
+        # One tier over the runner's loopback and the other over a host
+        # that is not on the runner: the difference between the two
+        # numbers is the path's, not the applications'.
+        opener = RoutingOpener(rails_url="http://rails.example:8100")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, stderr = self._run(opener, out_dir, "http://rails.example:8100")
+            self.assertEqual(code, 6)
+            payload = json.loads((out_dir / "compare.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(payload["verdict"], "not-comparable")
+            self.assertFalse(payload["comparison_published"])
+            self.assertEqual(payload["delta"]["status"], "not-comparable")
+            self.assertEqual(payload["delta"]["metrics"], {})
+            self.assertTrue(payload["not_comparable_reasons"])
+            self.assertIn("no comparison", stderr)
+
+    def test_the_published_report_names_the_path_each_tier_used(self):
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8100")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, _ = self._run(opener, out_dir, "http://127.0.0.1:8100")
+            self.assertEqual(code, 0)
+            payload = json.loads((out_dir / "compare.json").read_text(
+                encoding="utf-8"))
+            fairness = payload["fairness"]
+            self.assertTrue(fairness["network_path"]["equivalent"])
+            for tier in ("canvas", "rust"):
+                hops = fairness["network_path"]["tiers"][tier]["hops"]
+                self.assertEqual(len(hops), 1)
+                self.assertEqual(hops[0]["host_class"], pb.PATH_LOOPBACK)
+                self.assertFalse(hops[0]["tls"])
+            # the same mix, the same budget, the same data
+            self.assertTrue(fairness["request_mix"]["identical_for_both_tiers"])
+            self.assertTrue(fairness["budget"]["identical_for_both_tiers"])
+            self.assertEqual(fairness["budget"]["concurrency"], 1)
+            self.assertTrue(fairness["data"]["identical_for_both_tiers"])
+
+    def test_without_a_parity_verdict_no_comparison_is_published(self):
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8100")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, _ = self._run(opener, out_dir, "http://127.0.0.1:8100",
+                                   parity=False)
+            self.assertEqual(code, 6)
+            payload = json.loads((out_dir / "compare.json").read_text(
+                encoding="utf-8"))
+            self.assertEqual(payload["verdict"], "not-comparable")
+            self.assertFalse(payload["fairness"]["data"]["identical_for_both_tiers"])
+            self.assertTrue(any("parity" in reason
+                                for reason in payload["not_comparable_reasons"]))
+
+    def test_two_tiers_with_one_address_are_refused(self):
+        # Two tiers with one address are one backend: the edge would route
+        # both of them to it, and the run would measure one application
+        # twice.
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8099")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, stderr = self._run(opener, out_dir, "http://127.0.0.1:8099")
+            self.assertEqual(code, 4)
+            self.assertIn("same backend address", stderr)
+
+    def test_a_rails_tier_on_the_shipped_candidate_address_is_refused(self):
+        # The shipped configuration names 127.0.0.1:8080 as the candidate's
+        # own upstream. A Rails tier on that address would be substituted
+        # into the configuration twice, and the two tiers would end up
+        # pointing at one backend: the run refuses before it renders.
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8080")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, stderr = self._run(opener, out_dir, "http://127.0.0.1:8080")
+            self.assertEqual(code, 4)
+            self.assertIn("drifted", stderr)
+
+    def test_a_parity_report_that_is_not_a_verdict_is_refused(self):
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8100")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            report = out_dir / "parity.json"
+            report.write_text(json.dumps({"mode": "something else"}),
+                              encoding="utf-8")
+            code, _, stderr = self._run(opener, out_dir, "http://127.0.0.1:8100",
+                                        ["--parity-report", str(report)],
+                                        parity=False)
+            self.assertEqual(code, 4)
+            self.assertIn("parity", stderr)
+
+    def test_a_parity_report_that_did_not_match_is_refused(self):
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8100")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            report = out_dir / "parity.json"
+            report.write_text(json.dumps(oracle_parity_report("mismatch")),
+                              encoding="utf-8")
+            code, _, stderr = self._run(opener, out_dir, "http://127.0.0.1:8100",
+                                        ["--parity-report", str(report)],
+                                        parity=False)
+            self.assertEqual(code, 4)
+            self.assertIn("did not match", stderr)
+
+
+class TierCredentials(unittest.TestCase):
+    """Each tier carries its own credential, and the report says so."""
+
+    def _run(self, opener, out_dir, argv_extra):
+        arguments = [
+            "compare", "--rails-upstream", "http://127.0.0.1:8100",
+            "--rust-upstream", "http://127.0.0.1:8099",
+            "--out-dir", str(out_dir), "--concurrency", "1", "--warmup", "1",
+            "--duration", "0.2", "--repeats", "1", "--timeout", "1",
+        ] + list(argv_extra)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        recorder = CredentialRecordingOpener()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with mock.patch.object(pb, "Edge", FakeEdge):
+                code = pb.main(arguments, opener=recorder)
+        return code, stdout.getvalue(), stderr.getvalue(), recorder
+
+    def _files(self, out_dir, rails_value, rust_value):
+        out_dir = Path(out_dir)
+        rails = out_dir / "rails.token"
+        rust = out_dir / "rust.token"
+        rails.write_text(rails_value, encoding="utf-8")
+        rust.write_text(rust_value, encoding="utf-8")
+        return ["--rails-token-file", str(rails),
+                "--rust-token-file", str(rust)]
+
+    def test_each_tier_carries_the_credential_named_for_it(self):
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8100")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            files = self._files(out_dir, "tok-RAILS-TIER", "tok-RUST-TIER")
+            code, _, _, recorder = self._run(opener, out_dir, files)
+            self.assertEqual(code, 6)  # no parity verdict in this run
+            rails_bearers = {auth for _url, auth, backend in recorder.requests
+                             if backend == "canvas" and auth}
+            rust_bearers = {auth for _url, auth, backend in recorder.requests
+                            if backend == "rust" and auth}
+            self.assertEqual(rails_bearers, {"Bearer tok-RAILS-TIER"})
+            self.assertEqual(rust_bearers, {"Bearer tok-RUST-TIER"})
+
+    def test_two_named_credentials_with_one_value_are_refused(self):
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8100")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            files = self._files(out_dir, "tok-SAME", "tok-SAME")
+            code, _, stderr, recorder = self._run(opener, out_dir, files)
+            self.assertEqual(code, 4)
+            self.assertIn("same bearer token", stderr)
+            self.assertEqual(recorder.requests, [])
+
+    def test_a_credential_file_that_cannot_be_read_is_refused(self):
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8100")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, stderr, recorder = self._run(
+                opener, out_dir, ["--rails-token-file",
+                                  str(Path(tmp) / "absent.token")])
+            self.assertEqual(code, 4)
+            self.assertIn("credential file", stderr)
+            self.assertEqual(recorder.requests, [])
+
+    def test_no_credential_at_all_is_refused(self):
+        opener = RoutingOpener(rails_url="http://127.0.0.1:8100")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            code, _, stderr, recorder = self._run(opener, out_dir, [])
+            self.assertEqual(code, 4)
+            self.assertIn("token", stderr)
+            self.assertEqual(recorder.requests, [])
+
+
+class ServerProcessSets(unittest.TestCase):
+    """A tier's CPU and memory are the CPU and memory of its processes."""
+
+    def test_the_process_set_of_a_container_is_its_init_and_its_descendants(self):
+        # A fake /proc: three processes, one of them the container's
+        # init, one its child and one unrelated.
+        root = Path(tempfile.mkdtemp(prefix="fake-proc."))
+        for pid, ppid in ((100, 1), (101, 100), (102, 101), (200, 1)):
+            entry = root / str(pid)
+            entry.mkdir()
+            stat = ("%d (name) S %d 1 1 1 -1 1 1 1 1 1 1 1 1 1 20 0 1 0 1 1 1"
+                    % (pid, ppid))
+            (entry / "stat").write_text(stat, encoding="utf-8")
+        pids = pb.rails_process_set(None, 100, proc_root=root)
+        self.assertEqual(sorted(pids), [100, 101, 102])
+
+    def test_a_tier_without_a_named_process_has_no_process_set(self):
+        self.assertEqual(pb.rails_process_set(None, None), [])
+
+    def test_a_pid_is_read_as_one_pid_and_duplicates_are_dropped(self):
+        self.assertEqual(pb.as_pid_list("4321"), [4321])
+        self.assertEqual(pb.as_pid_list([4321, 4321, 4322]), [4321, 4322])
+        self.assertEqual(pb.as_pid_list("not a pid"), [])
+
+    def test_the_tier_numbers_come_from_every_process_of_the_tier(self):
+        readings = {10: (1.0, 8 * 2 ** 20), 11: (2.0, 16 * 2 ** 20)}
+        sampler = pb.ProcessSetSampler([10, 11],
+                                       reader=lambda pid: readings[pid])
+        sampler.start()
+        readings[10] = (1.5, 8 * 2 ** 20)
+        readings[11] = (2.25, 16 * 2 ** 20)
+        sample = sampler.stop()
+        self.assertTrue(sample["available"])
+        self.assertEqual(sample["cpu_s_total"], 0.75)
+        self.assertEqual(sample["peak_rss_mb_total"], 24.0)
+
+    def test_a_process_that_cannot_be_read_leaves_the_tier_unavailable(self):
+        def reader(pid):
+            if pid == 11:
+                raise OSError("no such process")
+            return (1.0, 4 * 2 ** 20)
+        sampler = pb.ProcessSetSampler([10, 11], reader=reader)
+        sampler.start()
+        sample = sampler.stop()
+        self.assertFalse(sample["available"])
+        self.assertIsNone(sample["cpu_s_total"])
+        self.assertIsNone(sample["peak_rss_mb_total"])
+        self.assertIn("reason", sample)
+
+
+# --------------------------------------------------------------------------- #
 # the protected comparison lane
 # --------------------------------------------------------------------------- #
 
@@ -1009,6 +1343,14 @@ RAILS_URL = "https://rails-staging.example:8443"
 RAILS_HOST = "rails-staging.example"
 RAILS_TOKEN = "tok-RAILS-secret-9f3"
 CANDIDATE_TOKEN = "tok-CANDIDATE-fixture-2c7"
+
+# The protected lane reaches the owner's instance through the runner-local
+# bridge and over TLS, while the candidate answers on the runner's own
+# loopback. Those are not the same path, so the lane measures both tiers
+# and publishes no comparison: the difference between the two numbers
+# would be the bridge's and the tunnel's, not the applications'. The run
+# says so with this exit code.
+TUNNELLED_COMPARISON_CODE = 6
 
 
 def parity_report(backends=("Rust", "Rails"), result="equivalent"):
@@ -1023,6 +1365,29 @@ def parity_report(backends=("Rust", "Rails"), result="equivalent"):
              "result": result}
             for backend in backends
         ],
+    }
+
+
+def oracle_parity_report(result="equivalent"):
+    """The oracle verdict: two live answers, and each against the recording.
+
+    This is the verdict of the lane that boots the pinned Rails in the
+    same job: it compares the candidate's live answer and the live
+    pinned instance's answer against the recorded case, and the two live
+    answers against each other.
+    """
+    return {
+        "mode": "oracle_equivalence",
+        "evidence": "live_responses_only",
+        "recorded_body_used_as_answer": False,
+        "case": "courses-get-courses",
+        "verdicts": [
+            {"backend": backend, "case": "courses-get-courses", "status": 200,
+             "mismatches": 0 if result == "equivalent" else 2,
+             "result": result}
+            for backend in ("Rust", "Rails", "Rust-vs-Rails")
+        ],
+        "result": result,
     }
 
 
@@ -1219,7 +1584,9 @@ class ProtectedLane(unittest.TestCase):
     def test_each_tier_carries_its_own_credential(self):
         with tempfile.TemporaryDirectory() as tmp:
             code, _, _, recorder = self._run(tmp)
-            self.assertEqual(code, 0)
+            # The run measured both tiers; it published no comparison,
+            # because the two tiers' paths are not the same shape.
+            self.assertEqual(code, TUNNELLED_COMPARISON_CODE)
             # The edge is asked which backend it routes with before a
             # tier is timed, and that probe carries no credential; only
             # the measured requests do.
@@ -1233,7 +1600,7 @@ class ProtectedLane(unittest.TestCase):
     def test_the_rails_credential_never_reaches_the_rust_tier(self):
         with tempfile.TemporaryDirectory() as tmp:
             code, stdout, stderr, recorder = self._run(tmp)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, TUNNELLED_COMPARISON_CODE)
             for url, auth, backend in recorder.requests:
                 if backend == "rust":
                     self.assertNotIn(RAILS_TOKEN, auth or "")
@@ -1246,7 +1613,7 @@ class ProtectedLane(unittest.TestCase):
     def test_the_published_payload_names_both_credentials_and_neither_value(self):
         with tempfile.TemporaryDirectory() as tmp:
             code, _, _, _ = self._run(tmp)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, TUNNELLED_COMPARISON_CODE)
             payload = json.loads((Path(tmp) / "compare.json").read_text(
                 encoding="utf-8"))
             credentials = payload["credentials"]
@@ -1262,7 +1629,7 @@ class ProtectedLane(unittest.TestCase):
     def test_the_approved_endpoint_never_reaches_the_published_payload(self):
         with tempfile.TemporaryDirectory() as tmp:
             code, stdout, stderr, _ = self._run(tmp)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, TUNNELLED_COMPARISON_CODE)
             published = stdout + stderr + self._published(tmp)
             self.assertNotIn(RAILS_URL, published)
             self.assertNotIn(RAILS_HOST, published)
@@ -1308,7 +1675,7 @@ class ProtectedLane(unittest.TestCase):
     def test_the_published_payload_carries_the_live_parity_verdict(self):
         with tempfile.TemporaryDirectory() as tmp:
             code, _, _, _ = self._run(tmp)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, TUNNELLED_COMPARISON_CODE)
             payload = json.loads((Path(tmp) / "compare.json").read_text(
                 encoding="utf-8"))
             self.assertEqual(payload["parity"]["evidence"], "live_responses_only")
@@ -1399,7 +1766,7 @@ class ProtectedLane(unittest.TestCase):
                                         "--duration", "0.2", "--repeats", "1",
                                         "--timeout", "1",
                                     ], opener=CredentialRecordingOpener())
-            self.assertEqual(code, 0)
+            self.assertEqual(code, TUNNELLED_COMPARISON_CODE)
             bridge = FakeBridge.instances[-1]
             rendered = (created[-1] / "nginx.conf").read_text(encoding="utf-8")
             self.assertIn("server 127.0.0.1:%d;" % bridge.port, rendered)
@@ -1584,35 +1951,86 @@ class WorkflowWiring(unittest.TestCase):
         block = self._compare_block()
         self.assertIn("github.event_name == 'workflow_dispatch'", block)
 
-    def test_the_compare_job_has_no_environment_of_its_own(self):
-        # A job-level env would carry the protected settings for every
-        # step; the settings belong to the protected environment and are
-        # mapped per step.
-        for line in self._compare_block().splitlines():
-            self.assertFalse(line.startswith("    env:"),
-                             "the compare job must not have its own env")
-
-    def test_the_settings_come_from_the_protected_environment(self):
+    def test_the_compare_job_carries_no_protected_setting(self):
+        # The compare job builds both of its tiers, so it reads none of
+        # the protected environment's settings: the owner's endpoint, the
+        # owner's credential and the owner's approved host are not in it.
         block = self._compare_block()
-        self.assertIn("${{ secrets.RAILS_BASE_URL }}", block)
-        self.assertIn("${{ secrets.RAILS_TOKEN }}", block)
-        self.assertIn("${{ vars.RAILS_STAGING_HOST", block)
-        self.assertIn("${{ env.RUST_CANDIDATE_TOKEN }}", block)
+        for name in ("RAILS_BASE_URL", "RAILS_TOKEN", "RAILS_STAGING_HOST",
+                     "RUST_CANDIDATE_TOKEN"):
+            self.assertNotIn(name, block)
+
+    def test_the_compare_job_s_own_env_holds_only_constants(self):
+        # The job-level env carries the pinned commit and the test-only
+        # container values. Every one of them is a constant: an
+        # expression there would put the protected environment's values
+        # in front of every step of the job.
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML is not installed")
+        document = yaml.safe_load(self.text)
+        environment = document["jobs"]["compare"].get("env") or {}
+        self.assertTrue(environment)
+        for name, value in environment.items():
+            with self.subTest(setting=name):
+                self.assertNotIn("${{", str(value))
+                self.assertNotIn("secrets.", str(value))
+                self.assertNotIn("vars.", str(value))
 
     def test_no_credential_is_passed_on_the_command_line(self):
         block = self._compare_block()
         # The Rails credential is the owner's: it never reaches a command
         # line, a process table or a log line.
         self.assertNotIn("$RAILS_TOKEN", block)
-        # The measurement carries no credential and no endpoint at all:
-        # both of the tiers' credentials and the endpoint come from the
-        # environment.
+        # The measurement carries no credential value on its command
+        # line: each tier's credential is read from a file.
         script = self._run_script(self._step(block, "Compare the Rails tier"))
-        self.assertNotIn("--token", script)
-        self.assertNotIn("--rails-upstream", script)
+        self.assertNotIn("--token ", script)
         self.assertNotIn("RAILS_BASE_URL", script)
         self.assertNotIn("RAILS_TOKEN", script)
         self.assertNotIn("RUST_CANDIDATE_TOKEN", script)
+        self.assertIn("--rails-token-file", script)
+        self.assertIn("--rust-token-file", script)
+
+    def test_the_comparison_boots_both_tiers_in_the_job(self):
+        # The Rails tier is the pinned Canvas this job boots, and the Rust
+        # tier is the binary this job builds. Nothing is reached over a
+        # tunnel, because a tunnel is not a path both tiers can share.
+        block = self._compare_block()
+        self.assertIn("canvas-oracle", block)
+        self.assertIn("instructure/canvas-lms", block)
+        self.assertIn("cargo build --locked --release --bin star-http", block)
+        self.assertIn("seed_replay_db.py --profile root-account-sis", block)
+
+    def test_both_backends_are_reached_over_the_runner_s_loopback(self):
+        # The Rails tier's container port is published on the runner's
+        # loopback and on nothing else, and the candidate answers on the
+        # runner's loopback. Two loopback paths are the same shape; a
+        # tunnel and a loopback are not.
+        block = self._compare_block()
+        self.assertIn('-p "127.0.0.1:${ORACLE_HOST_PORT}:${ORACLE_PORT}"', block)
+        script = self._run_script(self._step(block, "Compare the Rails tier"))
+        self.assertIn('--rails-upstream "http://127.0.0.1:${ORACLE_HOST_PORT}"',
+                      script)
+        self.assertIn('--rust-upstream "http://127.0.0.1:${STAR_PORT}"', script)
+
+    def test_the_two_tiers_are_not_given_the_same_address(self):
+        # The shipped edge configuration names 127.0.0.1:8080 as the
+        # candidate's own upstream, so the Rails tier is published on
+        # another loopback port: two tiers with one address are one
+        # backend.
+        block = self._compare_block()
+        self.assertIn('ORACLE_HOST_PORT: "18080"', block)
+        self.assertIn('ORACLE_PORT: "8080"', block)
+
+    def test_the_measurement_names_the_processes_of_both_tiers(self):
+        # The CPU and the memory of a tier that runs in a container are
+        # the CPU and the memory of that container's whole process set.
+        script = self._run_script(self._step(self._compare_block(),
+                                              "Compare the Rails tier"))
+        self.assertIn("--rails-container-pid", script)
+        self.assertIn("--rust-pid", script)
 
     def test_the_live_parity_check_runs_before_the_measurement(self):
         block = self._compare_block()
@@ -1645,7 +2063,6 @@ class WorkflowWiring(unittest.TestCase):
         job = document["jobs"]["compare"]
         self.assertEqual(job["environment"], "performance-staging")
         self.assertIn("workflow_dispatch", job["if"])
-        self.assertIsNone(job.get("env"))
         for step in job["steps"]:
             with self.subTest(step=step.get("name")):
                 for name, value in (step.get("env") or {}).items():
