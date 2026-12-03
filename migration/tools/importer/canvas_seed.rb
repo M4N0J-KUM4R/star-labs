@@ -64,11 +64,17 @@ end
 def build_tenant(spec)
   account = Account.create!(name: spec["name"])
 
-  teacher = User.create!(name: "Recovery Teacher #{spec['label']}",
-                         email: "teacher-#{spec['key']}@recovery.invalid")
+  # Canvas' User#email= creates the communication channel on the user, so
+  # the user has to EXIST before the email is set: assigning the email
+  # while the record is still unsaved raises "You cannot call create
+  # unless the parent is saved" (app/models/user.rb:1185-1199).
+  teacher = User.create!(name: "Recovery Teacher #{spec['label']}")
+  teacher.email = "teacher-#{spec['key']}@recovery.invalid"
+  teacher.save!
   AccountUser.create!(account: account, user: teacher)
-  student = User.create!(name: "Recovery Student #{spec['label']}",
-                         email: "student-#{spec['key']}@recovery.invalid")
+  student = User.create!(name: "Recovery Student #{spec['label']}")
+  student.email = "student-#{spec['key']}@recovery.invalid"
+  student.save!
   AccountUser.create!(account: account, user: student)
 
   course = Course.create!(name: "Recovery Course #{spec['label']}", account: account)
