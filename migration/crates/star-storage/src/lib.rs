@@ -28,7 +28,10 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use md5::Digest;
 
-pub use key::{canvas_filesystem_key, canvas_s3_key, sanitize_filename};
+pub use key::{
+    canvas_filesystem_key, canvas_s3_key, canvas_s3_submission_key, sanitize_filename,
+    submission_filesystem_key,
+};
 pub use local::LocalFileStore;
 pub use s3::{S3Config, S3Store};
 
@@ -70,6 +73,20 @@ pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T
 pub trait ObjectStore: Send + Sync {
     /// The Canvas-compatible key for an attachment's bytes.
     fn attachment_key(&self, attachment_id: i64, filename: &str) -> String;
+
+    /// The key for the bytes of a submission upload.
+    ///
+    /// Canvas keeps every uploaded byte in one `attachments` table, so the
+    /// attachment id alone names the bytes. The port keeps course files in
+    /// `files` and submission uploads in `submission_files` — two id spaces
+    /// that can hold the same id — so the submission bytes take their own
+    /// namespace and can never overwrite a course file's bytes.
+    fn submission_attachment_key(&self, attachment_id: i64, filename: &str) -> String {
+        format!(
+            "submissions/{}",
+            self.attachment_key(attachment_id, filename)
+        )
+    }
 
     /// Store `bytes` under `key`.
     fn put<'a>(

@@ -42,9 +42,22 @@ pub struct UploadRequest {
     pub filename: Option<String>,
     /// The content type of the uploaded file, when it came with the bytes.
     pub content_type: Option<String>,
+    /// The plain (non-file) fields of the body, in the order they arrived.
+    ///
+    /// A browser form carries more than the file — the port's own forms carry
+    /// the CSRF token in one of them — so the fields are kept as they came.
+    pub fields: Vec<(String, String)>,
 }
 
 impl UploadRequest {
+    /// The value of a plain field of the body.
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// The name of the file being uploaded.
     pub fn file_name(&self) -> Option<&str> {
         if let Some(metadata) = &self.metadata {
@@ -72,19 +85,24 @@ impl FromRequest<AppState> for UploadRequest {
     type Rejection = ApiError;
 
     async fn from_request(req: Request, state: &AppState) -> Result<Self, Self::Rejection> {
-        let content_type = req
+        // The header as it came: the boundary VALUE is case-sensitive (a
+        // browser sends `----WebKitFormBoundary…`), so only the media type is
+        // compared case-insensitively — lowercasing the whole header would
+        // rewrite the boundary and the body would no longer match it.
+        let raw_content_type = req
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
-            .to_ascii_lowercase();
+            .to_string();
+        let content_type = raw_content_type.to_ascii_lowercase();
 
         let bytes = Bytes::from_request(req, state)
             .await
             .map_err(|e| ApiError::BadRequest(format!("Failed to read the request body: {e}")))?;
 
         if content_type.starts_with("multipart/form-data") {
-            let boundary = boundary_of(&content_type).ok_or_else(|| {
+            let boundary = boundary_of(&raw_content_type).ok_or_else(|| {
                 ApiError::BadRequest("The multipart body has no boundary".to_string())
             })?;
             let parts = parse_multipart(&bytes, &boundary)
@@ -117,6 +135,7 @@ impl UploadRequest {
         let mut data = None;
         let mut filename = None;
         let mut content_type = None;
+        let mut fields = Vec::new();
 
         for part in parts {
             match part.name.as_str() {
@@ -125,24 +144,31 @@ impl UploadRequest {
                     filename = part.filename.clone().or(filename);
                     content_type = part.content_type.clone().or(content_type);
                     data = Some(part.data);
+                    continue;
                 }
+                _ => {}
+            }
+
+            let text = text_of(&part.data);
+            fields.push((part.name.clone(), text.clone()));
+            match part.name.as_str() {
                 "filename" | "attachment[filename]" => {
-                    metadata.filename = text_of(&part.data);
+                    metadata.filename = text;
                 }
                 "display_name" | "attachment[display_name]" => {
-                    metadata.display_name = Some(text_of(&part.data));
+                    metadata.display_name = Some(text);
                 }
                 "content_type" | "attachment[content_type]" => {
-                    metadata.content_type = Some(text_of(&part.data));
+                    metadata.content_type = Some(text);
                 }
                 "size" | "attachment[size]" => {
-                    metadata.size = text_of(&part.data).trim().parse::<i64>().ok();
+                    metadata.size = text.trim().parse::<i64>().ok();
                 }
                 "folder" => {
-                    metadata.folder = Some(text_of(&part.data));
+                    metadata.folder = Some(text);
                 }
                 "folder_id" | "attachment[folder_id]" => {
-                    metadata.folder_id = text_of(&part.data).trim().parse::<i64>().ok();
+                    metadata.folder_id = text.trim().parse::<i64>().ok();
                 }
                 _ => {}
             }
@@ -153,6 +179,7 @@ impl UploadRequest {
             data,
             filename,
             content_type,
+            fields,
         }
     }
 }
@@ -298,14 +325,22 @@ fn percent_decode(bytes: &[u8]) -> String {
 }
 
 /// The boundary of a `multipart/form-data` content type.
+///
+/// The boundary VALUE is case-sensitive — a browser sends
+/// `----WebKitFormBoundary…` — so the value is returned as it came. Only the
+/// parameter NAME is matched case-insensitively.
 fn boundary_of(content_type: &str) -> Option<String> {
     for piece in content_type.split(';').skip(1) {
         let piece = piece.trim();
-        if let Some(boundary) = piece.strip_prefix("boundary=") {
-            let boundary = boundary.trim_matches('"');
-            if !boundary.is_empty() {
-                return Some(boundary.to_string());
-            }
+        let Some((name, value)) = piece.split_once('=') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("boundary") {
+            continue;
+        }
+        let value = value.trim().trim_matches('"');
+        if !value.is_empty() {
+            return Some(value.to_string());
         }
     }
     None
@@ -415,6 +450,25 @@ mod tests {
             Some("abc 123".to_string())
         );
         assert_eq!(boundary_of("application/json"), None);
+    }
+
+    #[test]
+    fn the_boundary_value_keeps_its_case() {
+        // A browser's boundary is mixed case, and the body carries it as it
+        // came: lowercasing the header would make the body unmatched.
+        let boundary = "----WebKitFormBoundary7MA4YWxkTrZu0gW";
+        let header = format!("multipart/form-data; boundary={boundary}");
+        assert_eq!(boundary_of(&header), Some(boundary.to_string()));
+
+        let body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\
+             Content-Type: text/plain\r\n\r\nhello\r\n--{boundary}--\r\n"
+        );
+        let parts = parse_multipart(body.as_bytes(), boundary).expect("the body parses");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].name, "file");
+        assert_eq!(parts[0].filename.as_deref(), Some("a.txt"));
+        assert_eq!(parts[0].data, b"hello".to_vec());
     }
 
     #[test]

@@ -287,6 +287,13 @@ pub fn router() -> Router<AppState> {
             "/courses/{id}/assignments/{aid}/submissions",
             post(handlers::assignments::assignment_submit),
         )
+        // The student's file upload: the browser posts the bytes in a
+        // multipart body, the way Canvas' upload preflight receives them
+        // (`app/controllers/submissions_api_controller.rb:694-720`).
+        .route(
+            "/courses/{id}/assignments/{aid}/submissions/{uid}/files",
+            post(handlers::assignments::assignment_upload),
+        )
         // Grades + gradebook journey (issue #71) — BEFORE the generic tab route.
         .route("/courses/{id}/grades", get(handlers::grades::grades))
         .route("/courses/{id}/gradebook", get(handlers::grades::gradebook))

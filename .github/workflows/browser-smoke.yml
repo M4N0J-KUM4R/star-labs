@@ -52,6 +52,44 @@ jobs:
       DATABASE_URL: postgres://star:star-test-only@localhost:5432/star_lms_test
       STAR_JWT_SECRET: github-actions-test-secret
       STAR_PORT: '18089'
+      # The pilot posture (docs/production-cutover.md §"The staging
+      # configuration"): the SAME binary, started a second time in the
+      # `rails-default` mode, so every answer it gives carries the
+      # `x-star-edge-backend` header. The allowlist below is the set of pairs
+      # the port answers; everything else is decided for Canvas and forwarded
+      # to the stub fallback, so the journey can prove it never fell back.
+      STAR_PILOT_PORT: '18090'
+      STAR_STUB_PORT: '18091'
+      # It names EVERY path the port owns that the journey's pages request:
+      # the pages themselves, the API the journey drives, the shell's own
+      # probes (its current-user, badge-counter and dashboard-card fetches)
+      # and the assets the port embeds (the stylesheet, the Vite bundle, the
+      # Canvas sheets, the fonts and images those sheets reference). A path
+      # the port owns must not change behaviour between postures: left off the
+      # list, the edge forwards it to Rails and the journey's pages run on
+      # Rails answers (in CI: on the stub), which is neither parity nor a
+      # measurement.
+      STAR_EDGE_RUST_ROUTES: >-
+        GET /dashboard, GET /login, POST /login/canvas, POST /logout,
+        GET /courses/{id}, GET /courses/{id}/assignments,
+        POST /courses/{id}/assignments, GET /courses/{id}/assignments/new,
+        GET /courses/{id}/assignments/{aid},
+        POST /courses/{id}/assignments/{aid}/submissions,
+        POST /courses/{id}/assignments/{aid}/submissions/{uid}/files,
+        GET /courses/{id}/grades, GET /courses/{id}/gradebook,
+        GET /courses/{id}/gradebook.csv, GET /courses/{id}/gradebook/speed_grader,
+        POST /courses/{id}/gradebook/update_submission,
+        GET /api/v1/courses/{courseId}/assignments/{assignmentId},
+        GET /api/v1/courses/{courseId}/assignments/{assignmentId}/submissions/{userId},
+        POST /api/v1/courses/{courseId}/assignments/{assignmentId}/submissions/{userId}/files,
+        GET /api/v1/courses/{courseId}/assignments/{assignmentId}/submissions/{userId}/files/{fileId}/download,
+        GET /static/{hash}/{file}, GET /_app/{dir}/{group}/{file},
+        GET /canvas/{rev}/{variant}/{file}, GET /favicon.svg, GET /favicon.ico,
+        GET /robots.txt,
+        GET /fonts/{family}/{file}, GET /fonts/{family}/{variant}/{file},
+        GET /images/{file}, GET /images/{dir}/{file},
+        GET /api/v1/auth/me, GET /api/v1/users/self/todo,
+        GET /api/v1/dashboard/dashboard_cards, GET /api/v1/conversations/unread_count
     steps:
       - uses: actions/checkout@v4
 
@@ -108,6 +146,81 @@ jobs:
           cat server.log || true
           exit 1
 
+      # The stub Canvas origin: the Rails instance the pilot edge forwards to.
+      # It exists so the journey can PROVE it never fell back — it is the
+      # thing the journey must not reach, and it records every request it
+      # answers. It is not a mock of the journey: the journey drives the real
+      # binary against the real database.
+      - name: Start the stub Canvas fallback
+        run: |
+          nohup python3 browser-smoke/edge/stub_canvas.py \
+            --port "$STAR_STUB_PORT" \
+            --hits "${{ github.workspace }}/browser-smoke/edge/hits.jsonl" \
+            > browser-smoke/edge/stub.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf --max-time 2 "http://127.0.0.1:${STAR_STUB_PORT}/__stub_ready__" >/dev/null 2>&1; then
+              echo "stub canvas healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the stub canvas origin did not come up"
+          cat browser-smoke/edge/stub.log || true
+          exit 1
+
+      # The same binary again, in the pilot posture. The existing job keeps its
+      # historical instance untouched, so the other specs are unaffected.
+      - name: Start star-http in the pilot posture
+        working-directory: migration
+        run: |
+          # The bound the port's copy is judged by. It has to cover the whole
+          # job: the generation row is written when the fixture is applied,
+          # and a run slower than the bound would lapse the copy mid-journey
+          # and send the rest of the traffic to the fallback. The job times
+          # out at 15 minutes, so an hour is never reached.
+          #
+          # The comment sits above the command, never between its arguments:
+          # a `#` inside a backslash-continued command ends that command, and
+          # what follows runs as a separate one — which started the port
+          # without STAR_PORT and left it on the historical instance's port.
+          nohup env \
+            DATABASE_URL="$DATABASE_URL" \
+            STAR_JWT_SECRET="$STAR_JWT_SECRET" \
+            STAR_PORT="$STAR_PILOT_PORT" \
+            STAR_EDGE_MODE=rails-default \
+            STAR_CANVAS_ORIGIN="http://127.0.0.1:${STAR_STUB_PORT}" \
+            STAR_EDGE_RUST_ROUTES="$STAR_EDGE_RUST_ROUTES" \
+            STAR_EDGE_FRESHNESS_SCOPE=default \
+            STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=3600 \
+            ./target/debug/star-http > pilot-server.log 2>&1 &
+          echo "pilot star-http started, pid $!"
+
+      - name: Wait for the pilot instance
+        working-directory: migration
+        run: |
+          for i in $(seq 1 90); do
+            if curl -sf --max-time 2 "http://localhost:${STAR_PILOT_PORT}/health" \
+                 | grep -q '"status":"ok"'; then
+              echo "pilot star-http healthy after ${i}s"
+              # The edge stamps every answer in a pilot mode. If the header is
+              # missing, the instance is not in the posture the journey needs,
+              # and the journey would assert nothing — so fail here, loudly,
+              # instead of letting the journey fail with a vague message.
+              if ! curl -sD - -o /dev/null "http://localhost:${STAR_PILOT_PORT}/health" \
+                   | grep -qi x-star-edge-backend; then
+                echo "::error::the pilot instance did not stamp x-star-edge-backend"
+                cat pilot-server.log || true
+                exit 1
+              fi
+              echo "pilot instance stamps x-star-edge-backend"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the pilot star-http did not become healthy within 90s"
+          cat pilot-server.log || true
+          exit 1
+
       - name: Seed smoke fixture
         # seed.sql is the base fixture; journey PRs append seed-<topic>.sql
         # fragments (applied in glob order) so parallel journeys don't
@@ -118,11 +231,47 @@ jobs:
             echo "applying $f"
             psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
           done
+          # The pilot edge lets the port answer from its own copy only when
+          # that copy is vouched for: the freshness generation row the refresh
+          # writes when it commits the covered rows
+          # (migration/crates/star-proxy/src/edge.rs:59-70 — "the verdict is
+          # read from a row in the port's OWN database"). The journey drives
+          # the pilot posture, so the job states that the seeded copy is
+          # fresh — the same row the parity check writes
+          # (migration/tools/parity/rails_default_edge_check.py:140).
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c \
+            "INSERT INTO sync_generations (scope, generation, applied_at, state, source_id)
+             VALUES ('default', 1, now(), 'ok', 'browser_smoke')
+             ON CONFLICT (scope) DO UPDATE
+               SET generation = sync_generations.generation + 1,
+                   applied_at = now(), state = 'ok', source_id = EXCLUDED.source_id"
+
+      # The pilot instance gates the port's copy on its freshness, so a copy
+      # that is not vouched for sends every enabled pair to the fallback. The
+      # journey would then fail on a confusing assertion, so the job says it
+      # plainly here instead: an enabled path must be answered by the port.
+      - name: Check the pilot instance answers the enabled paths
+        run: |
+          set -euo pipefail
+          backend="$(curl -sD - -o /dev/null --max-time 5 \
+            "http://localhost:${STAR_PILOT_PORT}/dashboard" \
+            | tr -d '\r' | awk -F': ' 'tolower($1)=="x-star-edge-backend" {print $2}')"
+          if [ "$backend" != "rust" ]; then
+            echo "::error::the pilot instance answered GET /dashboard with '${backend:-nothing}', not 'rust'."
+            echo "::error::the freshness generation row is missing or stale, so the edge sent the request to the fallback."
+            psql "$DATABASE_URL" -c "SELECT scope, state, applied_at FROM sync_generations" || true
+            exit 1
+          fi
+          echo "the pilot instance answers the enabled paths"
 
       - name: Run Playwright
         working-directory: browser-smoke
         env:
           STAR_BASE_URL: http://localhost:${{ env.STAR_PORT }}
+          # The pilot posture the attribution journey drives.
+          STAR_PILOT_BASE_URL: http://localhost:${{ env.STAR_PILOT_PORT }}
+          # The fallback's hit log: how the journey proves it never fell back.
+          STAR_STUB_HITS: ${{ github.workspace }}/browser-smoke/edge/hits.jsonl
         run: npx playwright test
 
       - name: Upload failure artifacts
@@ -132,6 +281,9 @@ jobs:
           name: browser-smoke-failure
           path: |
             migration/server.log
+            migration/pilot-server.log
+            browser-smoke/edge/stub.log
+            browser-smoke/edge/hits.jsonl
             browser-smoke/test-results/
             browser-smoke/playwright-report/
           if-no-files-found: ignore
