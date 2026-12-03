@@ -403,11 +403,16 @@ def ensure_course(id:, attributes:, account:, term:)
   course.storage_quota = attributes["storage_quota"] if attributes.key?("storage_quota")
   course.uuid = attributes["uuid"] if attributes.key?("uuid")
   course.created_at = attributes["created_at"] if attributes.key?("created_at")
-  # The fixture carries no workflow state; the recorded body carries
-  # "available", and an unavailable course is not in the listing at all.
-  course.workflow_state = "available"
+  # The fixture carries the course's own state. Canvas reports a course
+  # stored as `created` or `claimed` as `unpublished`
+  # (`canvas-src/app/models/course.rb:1934-1938`), and the account course
+  # listing keeps those states (`accounts_controller.rb:811`), so the
+  # recorded body carries "unpublished" for the courses the fixture stores
+  # as "created". A course with no state in the fixture is available.
+  workflow_state = attributes["workflow_state"] || "available"
+  course.workflow_state = workflow_state
   course.save!
-  course.update!(workflow_state: "available")
+  course.update!(workflow_state: workflow_state)
   set_sequence("courses", course.id)
   course
 end
