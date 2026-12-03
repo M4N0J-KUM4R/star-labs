@@ -18,11 +18,21 @@ by run:
 * the stand-in Rails the edge and the port BOTH name, so "the upstream was
   consulted" is counted, not inferred.
 
-The seven proofs:
+The deployment is a SYSTEMD unit, so `--systemd` starts it the way the
+deployment starts it: the shipped unit is rendered with this run's paths,
+installed, started by systemd, and the posture is read back out of the
+RUNNING PROCESS's own environment (`/proc/<pid>/environ`). A binary the
+check starts with a Python-built environment proves the port's behaviour
+and not the unit's — and that is exactly how the unquoted
+`STAR_EDGE_RUST_ROUTES=GET /api/v1/courses` survived every test: systemd
+splits an unquoted assignment at the whitespace, and Python does not.
+
+The proofs:
 
 | the proof | what it asserts |
 |---|---|
 | `the-deployment-is-the-shipped-posture` | the unit states the pilot posture, and the Rails instance it delegates to is the one the edge's own upstream names |
+| `the-running-process-received-the-exact-route-value` | the running process's OWN environment carries the route value whole, in ONE assignment, and no second assignment carries the path |
 | `a-fresh-generation-is-served-by-rust` | 200, `x-star-edge-backend: rust`, the upstream consulted 0 times |
 | `a-stale-generation-is-served-by-rails` | 200, the upstream consulted exactly once |
 | `a-missing-generation-is-served-by-rails` | 200, the upstream consulted exactly once |
@@ -31,7 +41,7 @@ The seven proofs:
 | `the-stopped-candidate-fails-with-the-edge-502` | with the port down, the edge's own 502 — never a silent answer from Rails |
 | `the-rollback-answers-while-the-candidate-is-stopped` | the SHIPPED rollback script, run while the port is down, sends the same URL to Rails |
 
-Two things this check is careful about:
+Three things this check is careful about:
 
 * **The caller's bearer.** The port forwards the request AS IT CAME IN
   (method, path, query, headers, body), so a delegated request carries the
@@ -46,6 +56,11 @@ Two things this check is careful about:
   directly so that the ROUTING question is isolated from the mirroring
   question; the refresh producer, and the time a refresh takes, are what
   `star_edge_freshness_check.py` measures.
+* **The unit's own semantics.** The posture is read out of the unit with
+  SYSTEMD's rules, not with Python's: an `Environment=` line holds one
+  assignment per whitespace-separated word outside quotes, and a word
+  systemd would not read as an assignment REFUSES the unit instead of
+  being repaired into one.
 
 The check restores what it mutated: the generation row and the credential
 rows it seeded.
@@ -53,17 +68,22 @@ rows it seeded.
 Usage (the real binary, as in CI):
     pilot_posture_check.py --binary target/release/star-http \
         --database-url ... --jwt-secret ... --nginx /usr/sbin/nginx
+
+    pilot_posture_check.py --binary target/release/star-http \
+        --database-url ... --jwt-secret ... --systemd
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
 import dataclasses
+import grp
 import hashlib
 import hmac
 import http.server
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -125,6 +145,10 @@ POSTURE_VARS = (
     "STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS",
 )
 SECRET_VARS = ("DATABASE_URL", "STAR_JWT_SECRET")
+
+# The one variable whose value carries a space, and therefore the one
+# whose assignment systemd splits unless the unit quotes it.
+ROUTES_VAR = "STAR_EDGE_RUST_ROUTES"
 
 # The acknowledgement the operator gives before the check may mutate a
 # database, and the markers a database name must carry to look disposable.
@@ -230,19 +254,113 @@ class Proof:
     detail: str
 
 
+def systemd_words(value: str) -> list[str]:
+    """The words of an `Environment=` value, the way systemd splits them.
+
+    systemd splits the right-hand side of an `Environment=` line at the
+    whitespace that is NOT inside quotes, and it strips the quotes from
+    what it keeps. So
+
+        STAR_EDGE_RUST_ROUTES=GET /api/v1/courses
+
+    is TWO words — and the second one is not an assignment at all — while
+
+        "STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"
+
+    is ONE word whose value is `GET /api/v1/courses`.
+
+    A Python `split()` reads both the same way, and that is how an
+    unquoted route value passed every test that only ever re-parsed the
+    unit file in Python.
+    """
+    words: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    for char in value:
+        if char == "\\":
+            raise ValueError(
+                f"the Environment= value {value!r} carries a backslash: "
+                "systemd reads escapes inside double quotes and this parser "
+                "refuses to guess what they mean"
+            )
+        if quote is not None:
+            if char == quote:
+                quote = None
+            else:
+                current.append(char)
+            continue
+        if char in "\"'":
+            quote = char
+            continue
+        if char.isspace():
+            if current:
+                words.append("".join(current))
+                current = []
+            continue
+        current.append(char)
+    if quote is not None:
+        raise ValueError(
+            f"the Environment= value {value!r} opens a quote it never closes"
+        )
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def systemd_assignments(value: str) -> list[tuple[str, str]]:
+    """The assignments of one `Environment=` value, as systemd reads them.
+
+    Every word is one `name=value` assignment, and systemd only accepts
+    a name made of letters, digits and underscores
+    (src/basic/env-util.c, `env_assignment_is_valid`). A word that
+    carries no `=` is not an assignment: systemd logs it and IGNORES it,
+    and the service then runs with a different environment than the unit
+    states.
+
+    This parser REFUSES such a word instead of ignoring it the way
+    systemd does: a unit whose posture systemd would read differently is
+    a unit this check must not prove.
+    """
+    assignments: list[tuple[str, str]] = []
+    for word in systemd_words(value):
+        name, separator, item = word.partition("=")
+        if not separator or not name or not _is_systemd_variable_name(name):
+            raise ValueError(
+                f"the Environment= value {value!r} carries the word {word!r}, "
+                "which systemd does not read as a name=value assignment: it "
+                "ignores such a word, so the service would run with a "
+                "different environment than the unit states"
+            )
+        assignments.append((name, item))
+    return assignments
+
+
+def _is_systemd_variable_name(name: str) -> bool:
+    """Whether systemd accepts `name` as an environment variable name."""
+    return all(
+        (char.isascii() and char.isalnum()) or char == "_" for char in name
+    )
+
+
 def unit_environment(text: str) -> dict[str, str]:
     """The `Environment=` settings of a unit file, as a mapping.
 
     Only `Environment=` lines count: the `EnvironmentFile=` line names the
     secrets, and a secret is never in the unit, so nothing else can be.
+
+    The values are read with SYSTEMD's rules, not with Python's: a
+    whitespace-separated word that systemd would not read as one
+    assignment REFUSES the unit instead of being repaired into one. The
+    shipped unit quotes the one value that carries a space, and the
+    check proves that the RUNNING process received it whole.
     """
     values: dict[str, str] = {}
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("#") or not stripped.startswith("Environment="):
             continue
-        name, _, value = stripped[len("Environment=") :].partition("=")
-        values[name.strip()] = value.strip()
+        for name, value in systemd_assignments(stripped[len("Environment=") :]):
+            values[name] = value
     return values
 
 
@@ -448,6 +566,22 @@ def stand_in_path(body: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def process_environment(pid: int) -> list[str]:
+    """The environment a RUNNING process received, from the process itself.
+
+    `/proc/<pid>/environ` is the environment the kernel handed the
+    process at exec time — the deployment's environment, not a re-parse
+    of the file the deployment was started from. A re-parse is exactly
+    what read an unquoted `Environment=NAME=value with spaces` as one
+    value and hid the defect from every test.
+
+    The file is readable by the process's own user, and the service runs
+    as the user the check runs as.
+    """
+    raw = Path(f"/proc/{pid}/environ").read_bytes()
+    return [entry.decode("utf-8", "replace") for entry in raw.split(b"\0") if entry]
+
+
 class PostureRun:
     """The real star-http binary, in the posture the unit states.
 
@@ -456,6 +590,10 @@ class PostureRun:
     the check chose. The only substitution is the Rails origin: the unit
     names the instance the edge names, and the check points both at the
     stand-in, so "the upstream was consulted" is countable.
+
+    This is the binary WITHOUT systemd: the check builds the environment
+    itself, so it proves the port's behaviour and not the unit's. The
+    systemd-started service (`SystemdService`) is what proves the unit.
     """
 
     def __init__(
@@ -495,6 +633,260 @@ class PostureRun:
             self.process.wait(timeout=10)
         if not front.wait_for_port_closed(int(self.port)):
             raise RuntimeError("star-http did not stop")
+
+    def kill(self) -> None:
+        """End the process outright, for the cleanup path."""
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=10)
+
+    def process_environment(self) -> list[str]:
+        """The environment the RUNNING process received."""
+        return process_environment(self.process.pid)
+
+    def pid(self) -> int:
+        """The PID of the running process."""
+        return self.process.pid
+
+
+class SystemdService:
+    """The SHIPPED unit, installed and started by systemd itself.
+
+    The deployment is a systemd unit, so the proof starts it the way the
+    deployment starts it: the shipped unit file
+    (`infra/star-lms-pilot.service`) is rendered with this run's paths,
+    installed, started by systemd, and the posture is read back out of
+    the RUNNING PROCESS's own environment.
+
+    A binary the check starts with a Python-built environment proves the
+    port's behaviour and NOT the unit: systemd builds the environment,
+    and it splits an unquoted `Environment=NAME=value with spaces` at
+    the whitespace, so the service would receive `GET` where the unit
+    states `GET /api/v1/courses`. Only systemd can be asked what the
+    running process received.
+
+    What the runner does not have, and what the check renders:
+
+    * `ExecStart=/usr/local/bin/star-lms` — the release binary this
+      check was given, so the unit runs the same build the proofs run;
+    * `User=ec2-user` / `Group=ec2-user` — the user the check runs as,
+      because the staged account does not exist on the runner;
+    * `WorkingDirectory=/home/ec2-user/work/canvas-lms` — the
+      repository's own `migration/` directory, which exists;
+    * `EnvironmentFile=/etc/star-lms/star-lms.env` — a file the check
+      writes in its own prefix, carrying the same two names the
+      deployment's protected file carries and nothing else;
+    * `Environment=STAR_PORT=8080` — a free port of this run;
+    * `Environment=STAR_CANVAS_ORIGIN=http://canvas.internal:3000` —
+      the stand-in Rails, so "the upstream was consulted" is countable.
+
+    The route value is NOT rendered: the unit ships it quoted, and the
+    proof is that systemd hands the running process that exact value.
+    """
+
+    UNIT_NAME = "star-lms-pilot.service"
+    SYSTEM_DIR = Path("/etc/systemd/system")
+
+    def __init__(
+        self,
+        binary: str,
+        database_url: str,
+        jwt_secret: str,
+        posture: Posture,
+        origin: str,
+        port: int,
+        prefix: Path,
+        unit_text: str,
+        unit_path: Path,
+        unquoted: bool = False,
+    ) -> None:
+        self.binary = binary
+        self.database_url = database_url
+        self.jwt_secret = jwt_secret
+        self.posture = posture
+        self.origin = origin
+        self.port = str(port)
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.prefix = prefix
+        self.unit_text = unit_text
+        self.unit_path = unit_path
+        self.unquoted = unquoted
+        self.env_file = prefix / "star-lms.env"
+        self.rendered = prefix / self.UNIT_NAME
+        self.workdir = REPO_ROOT / "migration"
+        self.user = pwd.getpwuid(os.getuid()).pw_name
+        self.group = grp.getgrgid(os.getgid()).gr_name
+
+    # -- the unit ---------------------------------------------------------
+
+    def render(self) -> str:
+        """The SHIPPED unit, rendered with this run's paths.
+
+        The repo's rendering rule, the one the front edge uses: every
+        substituted literal must appear exactly once in the shipped
+        file, or the check refuses to run. A check that silently
+        rendered something other than what staging runs proves nothing.
+        """
+        try:
+            rendered = front.render_conf(
+                self.unit_text,
+                {
+                    "ExecStart=/usr/local/bin/star-lms": (
+                        f"ExecStart={self.binary}"
+                    ),
+                    "User=ec2-user": f"User={self.user}",
+                    "Group=ec2-user": f"Group={self.group}",
+                    "WorkingDirectory=/home/ec2-user/work/canvas-lms": (
+                        f"WorkingDirectory={self.workdir}"
+                    ),
+                    "EnvironmentFile=/etc/star-lms/star-lms.env": (
+                        f"EnvironmentFile={self.env_file}"
+                    ),
+                    "Environment=STAR_PORT=8080": (
+                        f"Environment=STAR_PORT={self.port}"
+                    ),
+                    "Environment=STAR_CANVAS_ORIGIN=http://canvas.internal:3000": (
+                        f"Environment=STAR_CANVAS_ORIGIN={self.origin}"
+                    ),
+                },
+                self.unit_path,
+            )
+        except SystemExit as error:
+            raise RuntimeError(
+                f"the shipped unit {self.unit_path} drifted from the check: "
+                f"{error}"
+            ) from None
+        if self.unquoted:
+            rendered = self._unquote_the_route_value(rendered)
+        return rendered
+
+    def _unquote_the_route_value(self, rendered: str) -> str:
+        """The route value as the DEFECTIVE unit stated it.
+
+        The owner found the shipped unit with this one line unquoted, and
+        systemd split it. The negative control starts the unit in that
+        state to prove that the split really happens: a test that cannot
+        fail proves nothing.
+        """
+        quoted = f'Environment="{ROUTES_VAR}={self.posture.pair}"'
+        unquoted = f"Environment={ROUTES_VAR}={self.posture.pair}"
+        if rendered.count(quoted) != 1:
+            raise RuntimeError(
+                f"the rendered unit does not carry {quoted!r} exactly once: "
+                "the control cannot reproduce the defect"
+            )
+        return rendered.replace(quoted, unquoted)
+
+    def write_environment_file(self) -> None:
+        """The secrets the unit reads from its EnvironmentFile.
+
+        The unit names the protected file the deployment provisions
+        (`/etc/star-lms/star-lms.env`); the runner has no such file, so
+        the check writes one with the same two names and nothing else.
+        The file is disposable and lives in the run's own prefix.
+        """
+        self.env_file.write_text(
+            f'DATABASE_URL="{self.database_url}"\n'
+            f'STAR_JWT_SECRET="{self.jwt_secret}"\n'
+        )
+        self.env_file.chmod(0o600)
+
+    # -- systemd ----------------------------------------------------------
+
+    def _systemctl(self, *arguments: str, check: bool = True) -> str:
+        """Run `systemctl` and return what it said."""
+        result = subprocess.run(
+            ["sudo", "systemctl", *arguments],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if check and result.returncode != 0:
+            raise RuntimeError(
+                f"systemctl {' '.join(arguments)} failed: "
+                f"{(result.stderr or result.stdout).strip()}"
+            )
+        return result.stdout.strip()
+
+    def install(self) -> "SystemdService":
+        """Install the rendered unit and let systemd read it."""
+        self.rendered.write_text(self.render())
+        self.write_environment_file()
+        subprocess.run(
+            [
+                "sudo",
+                "install",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                "-m",
+                "0644",
+                str(self.rendered),
+                str(self.SYSTEM_DIR / self.UNIT_NAME),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self._systemctl("daemon-reload")
+        return self
+
+    def start(self, wait: float = 60.0) -> "SystemdService":
+        self._systemctl("start", self.UNIT_NAME)
+        if not front.wait_for(f"{self.url}/health", timeout=wait):
+            raise RuntimeError(
+                f"the unit did not come up: {self._systemctl('status', self.UNIT_NAME, check=False)}"
+            )
+        return self
+
+    def stop(self) -> None:
+        self._systemctl("stop", self.UNIT_NAME, check=False)
+        if not front.wait_for_port_closed(int(self.port)):
+            raise RuntimeError("the unit did not stop")
+
+    def kill(self) -> None:
+        """End the service outright, for the cleanup path."""
+        self._systemctl("kill", "--signal=SIGKILL", self.UNIT_NAME, check=False)
+
+    def uninstall(self) -> None:
+        """Take the unit back off the runner."""
+        subprocess.run(
+            ["sudo", "rm", "-f", str(self.SYSTEM_DIR / self.UNIT_NAME)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self._systemctl("daemon-reload", check=False)
+
+    # -- what the running service received ---------------------------------
+
+    def main_pid(self) -> int:
+        """The PID systemd says the service runs as."""
+        value = self._systemctl(
+            "show", "--property=MainPID", "--value", self.UNIT_NAME, check=False
+        )
+        try:
+            return int(value or "0")
+        except ValueError:
+            return 0
+
+    def manager_environment(self) -> str:
+        """What systemd's own view of the unit's environment says."""
+        return self._systemctl(
+            "show", "--property=Environment", "--value", self.UNIT_NAME, check=False
+        )
+
+    def process_environment(self) -> list[str]:
+        """The environment the RUNNING process received."""
+        pid = self.main_pid()
+        if pid <= 0:
+            raise RuntimeError("the unit has no main process")
+        return process_environment(pid)
+
+    def pid(self) -> int:
+        """The PID of the running process."""
+        return self.main_pid()
 
 
 class Ledger:
@@ -682,7 +1074,7 @@ class Context:
 
     posture: Posture
     edge: front.Edge
-    port: PostureRun
+    port: PostureRun | SystemdService
     ledger: Ledger
     token: str
     upstream_port: int
@@ -694,6 +1086,10 @@ class Context:
     def url(self, path: str, query: str = "") -> str:
         """The edge's URL for a path and a query string."""
         return f"{self.edge.url}{path}{query}"
+
+    def port_pid(self) -> int:
+        """The PID of the process that is answering right now."""
+        return self.port.pid()
 
 
 def upstream_hits() -> int:
@@ -742,6 +1138,101 @@ def prove_the_deployment_is_the_shipped_posture(ctx: Context) -> Proof:
         f"the unit states {posture.mode} with the pair {posture.pair!r}, "
         f"the scope {posture.scope!r} and the bound {posture.bound_seconds}s, "
         f"and both the unit and the edge name {edge_authority}",
+    )
+
+
+def route_value_problems(
+    entries: list[str], posture: Posture
+) -> list[str]:
+    """What is wrong with the environment the running process received.
+
+    The one implementation of the assertion, so the proof and the
+    negative control cannot drift apart: the proof asks whether the
+    running process got the whole pair, and the negative control asks
+    the same question about the process systemd started from the
+    UNQUOTED unit.
+    """
+    prefix = "STAR_EDGE_RUST_ROUTES="
+    route_entries = [entry for entry in entries if entry.startswith(prefix)]
+    problems: list[str] = []
+    if len(route_entries) != 1:
+        problems.append(
+            f"the process carries {len(route_entries)} {prefix} entries, not "
+            "exactly 1: systemd split the assignment"
+        )
+    else:
+        received = route_entries[0][len(prefix) :]
+        if received != posture.pair:
+            problems.append(
+                f"the process received {received!r}, not {posture.pair!r}"
+            )
+    stray = [entry for entry in entries if entry == posture.path()]
+    if stray:
+        problems.append(
+            f"the process carries {stray[0]!r} as an entry of its own: "
+            "systemd split the route value into two assignments"
+        )
+    for variable, expected in (
+        ("STAR_EDGE_MODE", posture.mode),
+        ("STAR_EDGE_FRESHNESS_SCOPE", posture.scope),
+        ("STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS", str(posture.bound_seconds)),
+    ):
+        values = [
+            entry[len(variable) + 1 :]
+            for entry in entries
+            if entry.startswith(variable + "=")
+        ]
+        if values != [expected]:
+            problems.append(
+                f"the process received {variable}={values}, not {expected!r}"
+            )
+    return problems
+
+
+def prove_the_running_process_received_the_exact_route_value(ctx: Context) -> Proof:
+    """The RUNNING process carries the whole route value, in ONE variable.
+
+    The value is read out of the running process's own environment —
+    `/proc/<pid>/environ` for the systemd-started service — and NOT out
+    of a Python re-parse of the unit file. That re-parse is what read
+    the unquoted `STAR_EDGE_RUST_ROUTES=GET /api/v1/courses` as one
+    value, so every test passed while systemd would have handed the
+    service `GET` and ignored the rest.
+
+    So the proof asserts three things about the process that is
+    answering right now:
+
+    * exactly ONE environment entry carries the route variable;
+    * its value is the whole pair, byte for byte;
+    * no second entry carries the path on its own — the assignment
+      systemd would have made if it had split the line.
+    """
+    name = "the-running-process-received-the-exact-route-value"
+    try:
+        entries = ctx.port.process_environment()
+    except (OSError, RuntimeError) as error:
+        return Proof(
+            name,
+            BLOCKED,
+            f"the running process's own environment could not be read: {error}",
+        )
+    reasons = route_value_problems(entries, ctx.posture)
+    prefix = "STAR_EDGE_RUST_ROUTES="
+    manager = ""
+    if isinstance(ctx.port, SystemdService):
+        # systemd's own view of the unit, for the record. The verdict
+        # below is the running process's environment, not this.
+        manager = ctx.port.manager_environment()
+    if reasons:
+        return Proof(name, FAIL, "; ".join(reasons))
+    return Proof(
+        name,
+        PASS,
+        f"the running process (pid {ctx.port_pid()}) received "
+        f"{prefix}{ctx.posture.pair} as ONE environment entry, with no second "
+        "assignment carrying the path, and the mode, the scope and the bound "
+        "the unit states"
+        + (f"; systemd's own view of the unit: {manager}" if manager else ""),
     )
 
 
@@ -1105,29 +1596,31 @@ def render_front_edge(
     return conf
 
 
-def render_report(proofs: list[Proof]) -> str:
+def render_report(proofs: list[Proof], label: str = "pilot posture") -> str:
     """The report the check prints: one line per proof, then a summary."""
     lines = [
-        f"pilot posture: {proof.verdict}  {proof.name} — {proof.detail}"
+        f"{label}: {proof.verdict}  {proof.name} — {proof.detail}"
         for proof in proofs
     ]
     passed = sum(1 for proof in proofs if proof.verdict == PASS)
     failed = sum(1 for proof in proofs if proof.verdict == FAIL)
     blocked = sum(1 for proof in proofs if proof.verdict == BLOCKED)
     lines.append(
-        f"pilot posture: {passed} passed, {failed} failed, {blocked} blocked"
+        f"{label}: {passed} passed, {failed} failed, {blocked} blocked"
     )
     return "\n".join(lines)
 
 
-def verdict_payload(proofs: list[Proof], code: int) -> dict:
+def verdict_payload(
+    proofs: list[Proof], code: int, check_name: str = "pilot_posture"
+) -> dict:
     """The verdict file the CI archives: the proofs and the exit code.
 
     It carries the verdicts and the evidence strings — and nothing else:
     no DSN, no token, no response body.
     """
     return {
-        "check": "pilot_posture",
+        "check": check_name,
         "exit_code": code,
         "proofs": [
             {"name": proof.name, "verdict": proof.verdict, "detail": proof.detail}
@@ -1139,6 +1632,191 @@ def verdict_payload(proofs: list[Proof], code: int) -> dict:
             "blocked": sum(1 for proof in proofs if proof.verdict == BLOCKED),
         },
     }
+
+
+def negative_control_main(args: argparse.Namespace) -> int:
+    """The NEGATIVE CONTROL: the unquoted unit, started by systemd.
+
+    The defect the owner found, proved against real systemd: an unquoted
+    `Environment=NAME=value with spaces` assignment is split at the
+    whitespace, so the service receives `GET` and never the path.
+
+    What systemd does with the split depends on the program: a program
+    that does not read the variable comes up with the broken value, and
+    the release binary REFUSES to start (the split value is not a
+    `METHOD /path`). Both are the defect, so the control accepts either
+    and fails only when the unquoted unit somehow produced the whole
+    pair — that would mean the rule the parser and the proof share is
+    wrong, and every proof built on it would be vacuous.
+    """
+    proofs: list[Proof] = []
+    unit_path = Path(args.unit)
+    try:
+        posture = posture_from_unit(unit_path.read_text(), unit_path)
+    except (OSError, ValueError) as error:
+        print(
+            f"pilot posture control: the control refused to run: {error}",
+            file=sys.stderr,
+        )
+        return 2
+
+    prefix = Path(tempfile.mkdtemp(prefix="pilot-posture-control."))
+    upstream = None
+    service: SystemdService | None = None
+    try:
+        upstream_port = front.free_port()
+        upstream = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", upstream_port), front.MockRails
+        )
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+        service = SystemdService(
+            # systemd's ExecStart has to be an absolute path.
+            str(Path(args.binary).resolve()),
+            args.database_url,
+            args.jwt_secret,
+            posture,
+            f"http://127.0.0.1:{upstream_port}",
+            front.free_port(),
+            prefix,
+            unit_path.read_text(),
+            unit_path,
+            unquoted=True,
+        ).install()
+        entries: list[str] = []
+        try:
+            service.start(wait=10.0)
+            entries = service.process_environment()
+        except (RuntimeError, OSError):
+            # The unit did not stay up: the split value is not a
+            # `METHOD /path`, so the release binary refuses to start.
+            # That is the defect, and systemd's own view says what it
+            # built.
+            entries = []
+        manager = service.manager_environment()
+        split_in_manager = (
+            f"{ROUTES_VAR}=GET" in manager and posture.path() not in manager
+        )
+        received = [
+            entry[len(ROUTES_VAR) + 1 :]
+            for entry in entries
+            if entry.startswith(ROUTES_VAR + "=")
+        ]
+
+        name = "the-unquoted-route-value-is-split-by-systemd"
+        if received == [posture.pair]:
+            proofs.append(
+                Proof(
+                    name,
+                    FAIL,
+                    f"the unquoted unit handed the process the whole pair "
+                    f"{posture.pair!r}: systemd did not split it, so the rule "
+                    "the parser and the proof share is wrong",
+                )
+            )
+        elif received == ["GET"]:
+            proofs.append(
+                Proof(
+                    name,
+                    PASS,
+                    "the unquoted unit handed the RUNNING process "
+                    f"{ROUTES_VAR}=GET and nothing else: systemd split the "
+                    "assignment at the whitespace, exactly as the parser says",
+                )
+            )
+        elif split_in_manager:
+            proofs.append(
+                Proof(
+                    name,
+                    PASS,
+                    "systemd built the unit's environment with "
+                    f"{ROUTES_VAR}=GET and without the path, and the unit "
+                    "did not stay up: the split value is not a "
+                    "`METHOD /path`, so the port refuses to start with it",
+                )
+            )
+        else:
+            proofs.append(
+                Proof(
+                    name,
+                    FAIL,
+                    f"the unquoted unit handed the process {ROUTES_VAR}="
+                    f"{received}, and systemd's own view of the unit is "
+                    f"{manager!r}: neither is the whole pair, and neither "
+                    "shows the split the parser refuses",
+                )
+            )
+
+        # And the check's own assertions on the split value.
+        name = "the-check-refuses-the-unit-systemd-would-read-differently"
+        unquoted_text = unit_path.read_text().replace(
+            f'Environment="{ROUTES_VAR}={posture.pair}"',
+            f"Environment={ROUTES_VAR}={posture.pair}",
+        )
+        try:
+            posture_from_unit(unquoted_text, unit_path)
+            refused = False
+        except ValueError:
+            refused = True
+        problems = route_value_problems(
+            [f"{ROUTES_VAR}=GET"], posture
+        )
+        if not refused:
+            proofs.append(
+                Proof(
+                    name,
+                    FAIL,
+                    "the check accepted the unquoted unit: the parser did "
+                    "not refuse a unit systemd would read differently",
+                )
+            )
+        elif not problems:
+            proofs.append(
+                Proof(
+                    name,
+                    FAIL,
+                    "the split value raised no problem: the assertion the "
+                    "systemd run uses cannot fail",
+                )
+            )
+        else:
+            proofs.append(
+                Proof(
+                    name,
+                    PASS,
+                    "the parser refuses the unquoted unit, and the same "
+                    "assertion reports the split value as wrong: "
+                    f"{problems[0]}",
+                )
+            )
+    except Exception as error:  # noqa: BLE001 - the control reports, it does not crash
+        proofs.append(
+            Proof(
+                "the-unquoted-route-value-is-split-by-systemd",
+                BLOCKED,
+                f"the control could not be stood up: {error}",
+            )
+        )
+    finally:
+        if service is not None:
+            with contextlib.suppress(Exception):
+                service.kill()
+            with contextlib.suppress(Exception):
+                service.uninstall()
+        if upstream is not None:
+            upstream.shutdown()
+        shutil.rmtree(prefix, ignore_errors=True)
+
+    code = 0 if proofs and all(p.verdict == PASS for p in proofs) else 1
+    print(render_report(proofs, "pilot posture control"))
+    if args.verdict_file:
+        Path(args.verdict_file).write_text(
+            json.dumps(
+                verdict_payload(proofs, code, "pilot_posture_control"), indent=2
+            )
+            + "\n"
+        )
+    return code
 
 
 def main() -> int:
@@ -1156,11 +1834,42 @@ def main() -> int:
     )
     parser.add_argument("--nginx", default="/usr/sbin/nginx")
     parser.add_argument("--unit", default=str(SHIPPED_UNIT))
+    parser.add_argument(
+        "--systemd",
+        action="store_true",
+        help=(
+            "start the SHIPPED unit through systemd instead of starting the "
+            "binary directly: the deployment IS a systemd unit, so the proof "
+            "has to run the deployment and read the posture out of the "
+            "running process"
+        ),
+    )
+    parser.add_argument(
+        "--negative-control",
+        action="store_true",
+        help=(
+            "the NEGATIVE CONTROL: start the shipped unit with the route "
+            "value UNQUOTED and prove that systemd splits it, so the check's "
+            "assertion is known to be able to fail"
+        ),
+    )
     parser.add_argument("--verdict-file", default="")
     args = parser.parse_args()
 
     proofs: list[Proof] = []
 
+    if (args.systemd or args.negative_control) and not (
+        shutil.which("sudo") and shutil.which("systemctl")
+    ):
+        print(
+            "pilot posture: the check was asked to start the shipped unit "
+            "through systemd, and this machine has no sudo or no systemctl: "
+            "the deployment cannot be proved here",
+            file=sys.stderr,
+        )
+        return 2
+    if args.negative_control:
+        return negative_control_main(args)
     if psycopg is None:
         print(
             "pilot posture: the check needs psycopg to seed the port's own "
@@ -1172,6 +1881,16 @@ def main() -> int:
         print(
             "pilot posture: no bearer was given; the check acts as a "
             "caller and has to seed that caller's own token row",
+            file=sys.stderr,
+        )
+        return 2
+    if args.systemd and not (
+        shutil.which("sudo") and shutil.which("systemctl")
+    ):
+        print(
+            "pilot posture: the check was asked to start the shipped unit "
+            "through systemd, and this machine has no sudo or no systemctl: "
+            "the deployment cannot be proved here",
             file=sys.stderr,
         )
         return 2
@@ -1189,9 +1908,13 @@ def main() -> int:
         )
         return 2
 
+    # systemd's ExecStart has to be an ABSOLUTE path, and the check is
+    # called with the path the job was run from.
+    binary = str(Path(args.binary).resolve())
+
     prefix = Path(tempfile.mkdtemp(prefix="pilot-posture-check."))
     edge: front.Edge | None = None
-    port: PostureRun | None = None
+    port: PostureRun | SystemdService | None = None
     upstream = None
     ledger: Ledger | None = None
     try:
@@ -1210,13 +1933,28 @@ def main() -> int:
             )
         ledger.seed_credential(args.token.strip(), args.jwt_secret)
 
-        port = PostureRun(
-            args.binary,
-            args.database_url,
-            args.jwt_secret,
-            posture,
-            f"http://127.0.0.1:{upstream_port}",
-        ).start()
+        if args.systemd:
+            # The deployment: the SHIPPED unit, rendered with this run's
+            # paths, installed and started by systemd.
+            port = SystemdService(
+                binary,
+                args.database_url,
+                args.jwt_secret,
+                posture,
+                f"http://127.0.0.1:{upstream_port}",
+                front.free_port(),
+                prefix,
+                unit_path.read_text(),
+                unit_path,
+            ).install().start()
+        else:
+            port = PostureRun(
+                binary,
+                args.database_url,
+                args.jwt_secret,
+                posture,
+                f"http://127.0.0.1:{upstream_port}",
+            ).start()
 
         edge_port = front.free_port()
         conf = render_front_edge(prefix, edge_port, upstream_port, int(port.port))
@@ -1234,6 +1972,7 @@ def main() -> int:
         )
 
         proofs.append(prove_the_deployment_is_the_shipped_posture(ctx))
+        proofs.append(prove_the_running_process_received_the_exact_route_value(ctx))
         proofs.append(prove_fresh_generation_is_served_by_rust(ctx))
         proofs.append(prove_stale_generation_is_served_by_rails(ctx))
         proofs.append(prove_missing_generation_is_served_by_rails(ctx))
@@ -1266,9 +2005,14 @@ def main() -> int:
     finally:
         if edge is not None:
             edge.stop()
-        if port is not None and port.process.poll() is None:
-            port.process.kill()
-            port.process.wait(timeout=10)
+        if port is not None:
+            # The cleanup must not hide the report either: a service that
+            # would not stop is a fact about the run, not a crash.
+            with contextlib.suppress(Exception):
+                port.kill()
+            if isinstance(port, SystemdService):
+                with contextlib.suppress(Exception):
+                    port.uninstall()
         if ledger is not None:
             # The restore must not hide the report: a failure to put the
             # database back is reported, not raised over the proofs.

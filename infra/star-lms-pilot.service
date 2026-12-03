@@ -49,8 +49,16 @@ Environment=STAR_PORT=8080
 # (migration/crates/star-proxy/src/edge.rs, EnabledRoute::matches) — so a
 # query string on this path is kept off the port by the EDGE's narrower
 # rule, not by this variable.
+#
+# THE QUOTES ARE PART OF THE VALUE. systemd splits an UNQUOTED
+# `Environment=` assignment at whitespace: `Environment=NAME=value with
+# spaces` is TWO words — `NAME=value` and a second word that is not an
+# assignment at all, which systemd ignores — so the service would receive
+# `GET` as the pair and the port would answer nothing it was asked to
+# answer. Quoted, the value stays whole:
+# `Environment="NAME=value with spaces"`.
 Environment=STAR_EDGE_MODE=rails-default
-Environment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses
+Environment="STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"
 
 # STAR_CANVAS_ORIGIN MUST be the SAME Rails instance the edge's
 # `star_edge_rails` upstream names — the shipped edge routes to
