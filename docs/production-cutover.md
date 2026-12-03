@@ -10,6 +10,23 @@ the rest to Canvas through the front door
 route that the recorded corpus proves moves onto the port, one pair at a
 time.
 
+**The pilot deployment is one shape, and it is the shape this runbook
+describes:** the shipped nginx edge (`infra/star-edge/`) in front of the
+release binary running in the **pilot posture** (`infra/star-lms-pilot.service`).
+The edge decides which upstream owns a request; the port decides whether
+the copy it would answer from can be vouched for. Both are needed, and the
+two are not two deciders for the same question:
+
+| the question | who decides | how |
+|---|---|---|
+| does this request shape belong to the port at all? | the **edge** | the method, the path and the query string, from `/etc/star-edge/enabled.map` |
+| may the port answer it from its own copy? | the **port** | the freshness verdict for the scope's generation row (`docs/edge-freshness.md`) |
+
+Enabling the edge's allowlist alone gives **no** freshness protection: the
+edge cannot read a database, so it cannot know that the port's copy is
+stale. The pilot unit is what carries the second half, and it refuses to
+start without it.
+
 ## What the service is
 
 One binary: `star-http`. It owns the API, the GraphQL API, the server-rendered
@@ -25,17 +42,23 @@ That table is the **rust-first** posture (`STAR_EDGE_MODE` unset): the port
 answers what it owns and delegates the rest. CI and the corpus replay measure
 this posture, and it stays the default.
 
+The **pilot posture** is the opposite one, and it is what the pilot
+deployment runs: `STAR_EDGE_MODE=rails-default` with one enabled pair, so
+the port answers that pair and hands everything else to Canvas — and, in
+this deployment, hands the enabled pair to Canvas too whenever its copy of
+the covered rows cannot be vouched for.
+
+| the request | who answers it |
+|---|---|
+| an enabled `METHOD /path` pair, and `/health` | the port, when its copy is fresh; Canvas otherwise |
+| everything else | Canvas |
+
 ## The pilot edge: Rails by default
 
 A pilot deployment runs the opposite posture, because a pilot must prove that
 traffic can be handed to Rust one pair at a time while Rails keeps answering
 everything else — including paths the port already handles, so an unproven
 route can never answer live traffic by accident.
-
-| the request | who answers it |
-|---|---|
-| an explicitly enabled `METHOD /path` pair, and `/health` | the port |
-| everything else | Canvas, through the edge |
 
 The policy lives in front of the router, not behind it: the decision is made
 **before** request handling, and it is final. A request decided for the port
@@ -66,57 +89,130 @@ set: one variable and a restart, not a redeploy.
 mode: a deployment's health check must not depend on the upstream it is being
 cut over from.
 
-## The staging configuration (star-http as the edge)
+**The freshness gate.** In `rails-default` the port installs the freshness
+probe, and it answers from its own copy only while that copy is fresh. A
+stale or missing generation is decided for Canvas before the port touches
+its read model — a new rule, not a retry. The contract is
+[`docs/edge-freshness.md`](edge-freshness.md); the two variables are
+`STAR_EDGE_FRESHNESS_SCOPE` and `STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS`.
 
-This is the single-binary staging posture: star-http itself is the edge,
-and `rails_default_edge_check.py` (CI) proves it. The pilot deployment
-with the switch that survives star-http being down is the front edge in
-the next section — the two are alternatives, not layers: run one or the
-other, never both, or two deciders decide.
-
-The single-binary pilot sets:
-
-```sh
-STAR_EDGE_MODE=rails-default
-STAR_CANVAS_ORIGIN=http://canvas.internal:3000   # the running Rails instance
-STAR_EDGE_RUST_ROUTES=""                        # empty: nothing is enabled yet
-```
-
-`DATABASE_URL`, `STAR_JWT_SECRET`, `STAR_PORT` and `STAR_CANVAS_DOMAIN` are
-as below. Enable a pair by adding it to `STAR_EDGE_RUST_ROUTES` and
-restarting; roll it back by removing it and restarting.
+**The caller's bearer.** The port forwards a delegated request **as it came
+in**: the method, the path, the query string, the headers and the body. The
+`Authorization` header therefore reaches Canvas unchanged, and the caller's
+bearer must be a credential that **both** accept: a Canvas access token
+that the port's own `access_tokens` table also knows (the port looks it up
+by the hash the refresh mirrors). A bearer the port does not know is
+answered by the port with a 401 — and a port whose copy holds no token row
+for the caller cannot answer the listing at all.
 
 **How to tell which backend answered.** In a pilot mode every answer carries
 the `x-star-edge-backend` header: `rust` when the port answered, `canvas`
-when the Rails instance behind `STAR_CANVAS_ORIGIN` answered:
+when the Rails instance behind `STAR_CANVAS_ORIGIN` answered. Behind the
+shipped edge the header names the upstream **the edge chose**, so a request
+the port delegated still reads `rust`; the port's own verdict is the
+`x-star-edge-freshness` header next to it:
 
-    curl -sD - -o /dev/null "$EDGE_URL/api/v1/courses" | grep -i x-star-edge-backend
+    curl -sD - -o /dev/null "$EDGE_URL/api/v1/courses" \
+      | grep -i 'x-star-edge-\(backend\|freshness\)'
+
+```
+x-star-edge-backend: rust
+x-star-edge-freshness: stale
+```
+
+`stale` means the edge sent the request to the port and the port handed it
+on to Rails.
+
+## The staging configuration: the pilot unit behind the edge
+
+The staging deployment of the pilot is the **pilot unit**
+(`infra/star-lms-pilot.service`) behind the **front edge**
+(`infra/star-edge/`). The single-binary posture — star-http as the edge, no
+process in front of it — is still measured (`rails_default_edge_check.py`),
+but it is not the deployment: its switch lives inside the binary, so it
+cannot be used while the binary is down.
+
+The pilot unit states the posture, and the proof
+(`migration/tools/parity/pilot_posture_check.py`) reads the posture out of
+that file and starts the real binary with it, so the deployment and the
+proof cannot drift apart:
+
+```ini
+Environment=STAR_EDGE_MODE=rails-default
+Environment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses
+Environment=STAR_CANVAS_ORIGIN=http://canvas.internal:3000
+Environment=STAR_EDGE_FRESHNESS_SCOPE=default
+Environment=STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=30
+```
+
+* `STAR_EDGE_MODE=rails-default` installs the edge middleware **and** the
+  freshness probe. Without it the mode is `rust-first`, no middleware is
+  installed, and the port answers every request from its own copy: **the
+  protection is off, not "on by default"**.
+* `STAR_EDGE_RUST_ROUTES` is the one pair the port answers itself. It
+  matches the method and the path only — the query string is not part of
+  it — so the **edge** is what keeps a paginated or filtered request off
+  the port (see the rule below).
+* `STAR_CANVAS_ORIGIN` **must** be the same Rails instance the edge's
+  `star_edge_rails` upstream names. The port delegates a stale or missing
+  generation to exactly that instance; a port that delegated to a different
+  one would answer half the traffic from one Rails and fall back to
+  another. The proof asserts that the unit and the shipped edge name the
+  same instance.
+* `STAR_EDGE_FRESHNESS_SCOPE` and `STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS`
+  are the guard. The binary falls back to its built-in scope and bound when
+  they are absent, so the unit refuses to start without them: a missing
+  variable is a bound nobody chose, and a port that answers from a copy
+  nobody vouched for is the failure this deployment exists to prevent.
+
+`DATABASE_URL` and `STAR_JWT_SECRET` are **not** in the unit. They come
+from the protected `EnvironmentFile` (`/etc/star-lms/star-lms.env`), which
+`scripts/lab-deploy.sh` provisions with mode 0640 and which never appears
+in the repository. `STAR_JWT_SECRET` is the secret the port keys the access
+token hash with; the refresh mirrors the access-token state, so the port's
+copy knows which Canvas credentials it accepts.
+
+The unit binds `STAR_PORT=8080`, the port the shipped edge's Rust upstream
+names. Only one star-lms unit may hold it: stop `star-lms.service` before
+starting `star-lms-pilot.service`.
 
 ## The staging front edge: the switch outside star-http
 
-The single-binary pilot above routes correctly while star-http is up —
-but its switch lives inside the binary. If star-http cannot start, or its
-PostgreSQL is unavailable, there is no process left to route anything
-anywhere: the site is dark, and the rollback cannot be served.
-
 The front edge (`infra/star-edge/`) moves the decision in front of the
-binary. nginx answers every request with Rails unless the pair is enabled
-in the allowlist file, and the rollback is a file plus a reload — nothing
-star-http owns, so it works exactly when star-http cannot be restarted.
-This is the staging pilot configuration.
+binary. nginx answers every request with Rails unless the request's shape is
+enabled in the allowlist file, and the rollback is a file plus a reload —
+nothing star-http owns, so it works exactly when star-http cannot be
+restarted.
 
 | the request | who answers it |
 |---|---|
-| explicitly enabled pairs in `enabled.map` (none on install) | star-http |
+| an enabled pair in `enabled.map` (none on install) | star-http, which then decides fresh-or-Rails |
 | everything else, `/health` aside | Rails |
 
-star-http behind the front edge runs in its historical posture: no
-`STAR_EDGE_MODE`, no `STAR_CANVAS_ORIGIN` — none of the variables above.
-The front edge is the only decider, and a pair enabled on the edge by
-mistake answers star-http's own 404, visibly, never silently from Rails.
 A request routed to star-http is never retried on Rails: if star-http
 cannot answer, the edge answers its own 502 — and a write never reaches
 star-http at all, because the method is part of the pair.
+
+### The rule
+
+The edge's key is **the method, the path and the query string**
+(`map "$request_method $uri$is_args$args"`). An enabled entry admits ONE
+request shape:
+
+| request | admitted to the port? | why |
+|---|---|---|
+| `GET /api/v1/courses` (no query string) | yes | the pair the parity was measured for |
+| `GET /api/v1/courses?per_page=2` | no | a different pair: pagination is not proved |
+| `GET /api/v1/courses?state=available` | no | a different pair: filters are not proved |
+| `POST /api/v1/courses` | no | a write; writes stay on Rails |
+| `GET /api/v1/accounts/6/courses` | no | a different path, and the account-scoped listing is not proved |
+| every other path | no | not enabled |
+
+**Every traffic that is not the exact pair stays on Rails**, at the edge,
+before the port is asked. That is deliberate: the port's pagination, its
+filters and its account-scoped listing are not proved against Canvas, and
+the port's own allowlist matches the method and the path only — the edge is
+the only place the query string can be kept off the port.
 
 ### The files
 
@@ -125,8 +221,8 @@ listens on 8081, Rails stays on 3000 and star-http on 8080 behind it.
 
 | file | what it is |
 |---|---|
-| `nginx.conf` | the routing: Rails by default, the enabled pairs to star-http, `/health` the edge's own |
-| `enabled.map` | the allowlist the edge reloads from; one entry per pair; ships with no enabled entries, so **Rails answers everything** |
+| `nginx.conf` | the routing: Rails by default, the enabled shapes to star-http, `/health` the edge's own |
+| `enabled.map` | the allowlist the edge reloads from; one entry per shape; ships with no enabled entries, so **Rails answers everything** |
 | `star-edge-rollback.sh` | the tested switch (below) |
 | `star-edge.service` | the systemd unit: the edge runs as the `nginx` user, needs neither star-http nor its database |
 
@@ -153,13 +249,15 @@ script as shipped and proves the sequence: the enabled GET reaches
 star-http; star-http stops, and a restart whose PostgreSQL is
 unavailable never comes up; the switch sends the same URL to Rails
 **while star-http is still down**; and a write on the same path never
-reaches star-http.
+reaches star-http. `pilot_posture_check.py` (CI) proves the same switch
+in the deployment that is actually shipped: the edge in front of the real
+port in the pilot posture.
 
 ### How to tell which backend answered
 
 Every routed answer carries the `x-star-edge-backend` header — the same
-header the single-binary pilot uses: `rust` when star-http answered,
-`canvas` when Rails did. It is stamped with `always`, so Canvas' 401 and
+header the single-binary pilot uses: `rust` when star-http was chosen,
+`canvas` when Rails was. It is stamped with `always`, so Canvas' 401 and
 404 answers carry it too. Two answers carry no stamp because nothing was
 routed: the edge's own `/health`, and the edge's own 502 — whose stamp
 names the backend the edge *chose* while the status says it never
@@ -171,13 +269,15 @@ answered.
 
 | variable | what it is |
 |---|---|
-| `DATABASE_URL` | the Canvas PostgreSQL database |
+| `DATABASE_URL` | the Canvas PostgreSQL database — the port's **own copy**, not the live Rails database |
 | `STAR_JWT_SECRET` | the secret the port keys the access-token hash with; the same value the deployment uses everywhere |
-| `STAR_PORT` / `PORT` | the port the service listens on (8099 by default) |
+| `STAR_PORT` / `PORT` | the port the service listens on (8080 in the pilot deployment; the edge's Rust upstream names it) |
 | `STAR_CANVAS_ORIGIN` | the Canvas instance the front door and the edge delegate to; **unset means no delegation — in a pilot mode that disables forwarding, it does not roll back** |
 | `STAR_CANVAS_DOMAIN` | the domain Canvas names in its `content-security-policy` header; the recorded answers carry it |
 | `STAR_EDGE_MODE` | the routing posture: unset/`rust-first` (the default), `rails-default` (the pilot), `rails-all` (the one-switch rollback) |
 | `STAR_EDGE_RUST_ROUTES` | the pilot allowlist: the `METHOD /path` pairs the port answers; unset or empty is an empty allowlist |
+| `STAR_EDGE_FRESHNESS_SCOPE` | the scope the freshness gate reads; `default` |
+| `STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS` | how old that scope's copy may be before the port stops answering from it; `30` |
 
 The port applies its own migrations on start. Do not point the pilot at
 the live Rails database. Boot the exact release artifact against a
@@ -186,38 +286,113 @@ separate data cutover and rollback plan before moving any writes.
 
 ## The steps
 
-1. **Deploy the pilot edge on.** In staging, the front edge: install the
-   `infra/star-edge/` files behind the running Canvas, with the allowlist
-   shipping with no enabled entries, so all application traffic stays on Rails. The
-   single-binary posture is the alternative for a deployment that cannot
-   put a process in front: `STAR_EDGE_MODE=rails-default`,
-   `STAR_CANVAS_ORIGIN` pointed at the running Canvas, the allowlist
-   empty. Either way Canvas answers every request and no traffic moved —
-   but only the front edge's switch answers while star-http is down.
-2. **Watch the corpus.** `migration/rust/app-cases/` holds Canvas' recorded
-   answers (status, headers, body) for 460 cases. The replay in CI
-   (`rust-anything app replay`) diffs the port's answers against them and
-   fails when a case that passed regresses.
-3. **Enable a pair.** Opt in only after the exact artifact passes parity
-   for that route, a comparable live-Rails benchmark shows the intended
-   gain, and the staging rollback rehearsal succeeds. On the front edge: add the `METHOD /path` entry to `enabled.map`
-   and reload the edge. Single-binary: add the pair to
-   `STAR_EDGE_RUST_ROUTES` and restart. Remove the entry (and reload or
-   restart) to hand the pair back. The scoreboard
-   (`tools/parity/parity.py report`) says how many of Canvas'
-   routes the port owns.
-4. **Roll back** one pair by removing its entry, or everything at once. On
-   the front edge: `star-edge-rollback.sh` — it needs nothing from
-   star-http, which is the point. Single-binary: `STAR_EDGE_MODE=rails-all`
-   with the origin set — a switch that needs star-http restarted. Unsetting
-   `STAR_CANVAS_ORIGIN` does **not** roll back in either posture — see the
-   pilot edge above.
+The order matters: each step is only safe because the one before it has
+happened. The proof is the last step, and it is the step that makes the
+deployment a fact rather than a plan.
+
+1. **Install the pinned release artifact.** The pin is the candidate
+   **commit**: the artifact `star-lms-release-<sha>` (or
+   `star-lms-release-musl-<sha>`) that the `production-build` workflow
+   built from that commit. It is built with
+   `cargo build --release --locked --manifest-path migration/Cargo.toml
+   --bin star-http --bin star-worker`, it carries `BUILD_INFO`
+   (`commit=<sha>`, `target=`, `binaries=`) and `SHA256SUMS`, and the
+   staging verifies the checksum before installing the binary at
+   `/usr/local/bin/star-lms`. **Only the green runs of that exact SHA
+   count**: the corpus replay, `rails_default_edge_check.py`,
+   `star_edge_check.py`, `star_edge_freshness_check.py` and
+   `pilot_posture_check.py`. A run on another SHA proves another binary.
+   *What it proves:* the artifact in place is the one that was measured.
+2. **Write the pilot env file.** `/etc/star-lms/star-lms.env`, mode 0640,
+   root-owned, holding `DATABASE_URL` (the port's own copy) and
+   `STAR_JWT_SECRET`. Nothing else, and nothing in the repository. The
+   posture is not here: it is in the unit.
+   *What it proves:* the port can read its copy and can resolve the
+   caller's bearer.
+3. **Start the pilot unit.** `sudo systemctl stop star-lms` (it holds the
+   same port) and `sudo systemctl start star-lms-pilot`. The unit refuses
+   to start when the posture is incomplete, and the port's own migrations
+   run on start.
+   *What it proves:* the port is up in the pilot posture, with the
+   freshness probe installed.
+4. **Enable the pair in the deployed allowlist.** In
+   `/etc/star-edge/enabled.map`:
+
+   ```
+   "~^GET /api/v1/courses$" star_edge_rust;
+   ```
+
+   One line, one shape: the method, the path and **no** query string. The
+   repository's own `enabled.map` ships empty and stays empty; enabling a
+   pair is a deployment step, never a commit.
+   *What it proves:* nothing yet — the edge admits the shape, and the
+   port still decides whether it may answer.
+5. **Reload the edge.** `sudo systemctl reload star-edge`. The reload is
+   asynchronous; wait until a request carries the new routing.
+   *What it proves:* the shape is admitted to the port.
+6. **Run the proof.** In CI, `pilot_posture_check.py` stands the whole
+   deployment up — the shipped `nginx.conf`, the real binary, the posture
+   read out of the unit — and proves, run by run: a fresh generation is
+   served by the port and the upstream is consulted 0 times; a stale
+   generation and a missing generation are served by Rails, the upstream
+   consulted exactly once each; a write on the admitted path reaches
+   Rails; a GET with a query string reaches Rails; with the port stopped
+   the edge's own 502 answers, visibly; and the shipped rollback script,
+   run while the port is stopped, sends the same URL to Rails. On the
+   deployed host, the same properties are visible in the headers:
+
+   ```sh
+   curl -sD - -o /dev/null "$EDGE_URL/api/v1/courses" \
+     -H "Authorization: Bearer $CANVAS_TOKEN" \
+     | grep -i 'x-star-edge-\(backend\|freshness\)'
+   ```
+
+   `x-star-edge-freshness: fresh` means the port answered from its own
+   copy; `stale` or `missing` means the port handed the request to Rails.
+   *What it proves:* the deployment does what this runbook says.
+7. **Keep every write on Rails.** The pilot reads. No write pair is
+   enabled, and the port's own allowlist names none.
+
+**The rollback is the shipped script**, and it is the same one command in
+every state:
+
+```sh
+sudo /etc/star-edge/star-edge-rollback.sh
+```
+
+It empties `/etc/star-edge/enabled.map` and reloads the edge. It needs
+nothing from star-http — not the process, not its database — so it works
+when the port cannot be started at all, which is the state it exists for.
+After it, Rails answers everything again, the enabled pair included.
+
+Unsetting `STAR_CANVAS_ORIGIN` is **not** a rollback: in a pilot mode it
+turns forwarding off, and every request the policy decided for Rails fails
+503. The in-binary rollback (`STAR_EDGE_MODE=rails-all` with the origin
+set) needs the port restarted, so it is the fallback for a port that is up
+and mis-configured — not the rollback for a port that is down.
 
 ## What the corpus does not cover
 
 The corpus is 460 cases; Canvas mounts 1292 API routes. A route with no
 recorded answer is *mounted*, not *proven*. The scoreboard separates the
 two: "mounted" is the route table, "proven" is the replay.
+
+The admitted pair is proven for one actor and one shape. The corpus holds
+ONE recorded answer for `GET /api/v1/courses` — the account
+administrator/teacher of the pilot tenant, with no query string — and the
+live oracle lane compares that one case. The port's own listing is
+enrollment-backed for every caller, so a student, an observer, a TA, a
+designer and a site administrator all get an answer from it, and **none of
+those answers has been compared against Canvas**. The port's listing also
+implements no filters — Canvas' `state`, `enrollment_state`,
+`enrollment_role`, `enrollment_type`, `account_id`, `include` and
+`exclude_blueprint_courses` are all absent from it — which is why the
+edge's rule keeps every query string on Rails.
+
+So the pilot's traffic must be constrained to the actors that were
+compared: the pilot tenant's administrator/teacher, with the exact
+pair. Every other actor's traffic stays on Rails until a recording and a
+live oracle comparison exist for it.
 
 The UI is the other gap: the port ships a server-rendered shell, not
 Canvas' React frontend (5,459 TSX files). The edge delegates the browser's
@@ -231,6 +406,10 @@ the schema and the seed the corpus was recorded against. It is how a
 disagreement is settled: the recorded answer wins, and when the port and
 the tests disagree with it, the oracle is asked directly.
 
+The oracle lane compares ONE case per dispatch (`inputs.case`), with the
+actor's own token, and it is manual: it is run for the candidate, not in
+the pull request.
+
 ## Measuring the cutover
 
 Run the equivalence checker for the exact pilot route before benchmarking.
@@ -240,3 +419,8 @@ authentication and pagination, and use the actual nginx front edge. Record
 the artifact SHA, repeat the measurement, and include the total Rails + Rust
 CPU and memory if both have to run. Diagnostic timings against a synthetic
 replay DB do not authorize enabling a route.
+
+The measured number for the pilot's freshness guard is in
+[`docs/edge-freshness.md`](edge-freshness.md): the exposure is
+`min(B, N + D)` — the bound, the refresh interval and the measured refresh
+duration — and the bound only caps it.

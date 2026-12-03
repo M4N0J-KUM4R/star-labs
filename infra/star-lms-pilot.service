@@ -1,0 +1,99 @@
+[Unit]
+Description=star-lms Rust API (Canvas migration) — PILOT posture behind the star edge
+Documentation=https://github.com/M4N0J-KUM4R/star-labs
+# The edge comes up first: it is the decider that admits the pair, and the
+# port is only what the edge admits it to.
+After=network-online.target postgresql.service star-edge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ec2-user
+Group=ec2-user
+# The SAME release binary as the production unit (infra/star-lms.service) —
+# the pilot is a posture, not a different program.
+#
+# It runs BEHIND the shipped nginx edge (infra/star-edge/nginx.conf), in the
+# pilot posture, with the freshness probe installed:
+#
+#   * the edge admits a request to the port only when the request's
+#     method + path + query string match an enabled pair in the deployed
+#     allowlist file;
+#   * the port then decides again: it answers from its own copy of the
+#     covered rows only while that copy is fresh, and DELEGATES to the
+#     Rails instance otherwise.
+#
+# Both decisions are needed. The edge alone gives no freshness protection:
+# it cannot read a database, so it cannot know whether the port's copy is
+# fresh. This unit is what carries the second half.
+ExecStart=/usr/local/bin/star-lms
+Environment=STAR_PORT=8080
+# The port the shipped edge's Rust upstream names. Only one star-lms unit
+# may hold it: stop star-lms.service before starting star-lms-pilot.service.
+
+# ---------------------------------------------------------------------------
+# THE POSTURE — these five variables are the deployment.
+# ---------------------------------------------------------------------------
+# The proof (migration/tools/parity/pilot_posture_check.py) reads the posture
+# out of THIS FILE and starts the binary with it, so the deployment, the
+# documentation and the proof cannot drift apart.
+#
+# STAR_EDGE_MODE=rails-default is what installs the edge middleware AND the
+# freshness probe (migration/crates/star-http/src/main.rs:210-224). Without
+# it the mode is `rust-first`, the middleware is not installed at all, and
+# the port answers every request from its own copy: THE PROTECTION IS OFF,
+# NOT "ON BY DEFAULT".
+#
+# STAR_EDGE_RUST_ROUTES is the pair the port answers itself. It matches on
+# the method and the path only — the query string is NOT part of the pair
+# (migration/crates/star-proxy/src/edge.rs, EnabledRoute::matches) — so a
+# query string on this path is kept off the port by the EDGE's narrower
+# rule, not by this variable.
+Environment=STAR_EDGE_MODE=rails-default
+Environment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses
+
+# STAR_CANVAS_ORIGIN MUST be the SAME Rails instance the edge's
+# `star_edge_rails` upstream names — the shipped edge routes to
+# canvas.internal on port 3000 (infra/star-edge/nginx.conf, the
+# star_edge_rails upstream block). The port delegates a stale or missing
+# generation to exactly that instance; a port that delegated to a different
+# one would answer half the traffic from one Rails and fall back to
+# another. The proof asserts that this value and the edge's upstream name
+# the same instance.
+Environment=STAR_CANVAS_ORIGIN=http://canvas.internal:3000
+
+# The freshness rule: which scope of the port's copy the port reads, and how
+# old that copy may be before the port stops answering from it. A copy that
+# has fallen behind over-grants (docs/edge-freshness.md), so these two
+# numbers are the guard, not a detail.
+Environment=STAR_EDGE_FRESHNESS_SCOPE=default
+Environment=STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=30
+
+# DATABASE_URL and STAR_JWT_SECRET come from the protected EnvironmentFile
+# provisioned by lab-deploy.sh; they never appear in the unit or the repo.
+EnvironmentFile=/etc/star-lms/star-lms.env
+
+# ---------------------------------------------------------------------------
+# The posture is not optional: the unit refuses to start without it.
+# ---------------------------------------------------------------------------
+# The binary falls back to the built-in scope and the built-in bound when the
+# two freshness variables are absent
+# (migration/crates/star-http/src/main.rs:357-400), so a missing variable is
+# not an error the binary reports — it is a bound nobody chose. These guards
+# turn every missing variable into a failed start, so the port cannot come
+# up in a posture that was never measured.
+ExecStartPre=/bin/sh -c 'test "$$STAR_EDGE_MODE" = "rails-default" || { echo "star-lms-pilot: STAR_EDGE_MODE must be rails-default; without it the binary installs no freshness probe and answers every request from its own copy" >&2; exit 1; }'
+ExecStartPre=/bin/sh -c 'test -n "$$STAR_EDGE_RUST_ROUTES" || { echo "star-lms-pilot: STAR_EDGE_RUST_ROUTES must name the pair the port answers itself; an empty allowlist answers nothing" >&2; exit 1; }'
+ExecStartPre=/bin/sh -c 'test -n "$$STAR_CANVAS_ORIGIN" || { echo "star-lms-pilot: STAR_CANVAS_ORIGIN must name the Rails instance the edge routes to; without it a request decided for Rails is answered with a 503" >&2; exit 1; }'
+ExecStartPre=/bin/sh -c 'test -n "$$STAR_EDGE_FRESHNESS_SCOPE" || { echo "star-lms-pilot: STAR_EDGE_FRESHNESS_SCOPE must be set; without it the binary silently reads the built-in scope instead of the scope this deployment states" >&2; exit 1; }'
+ExecStartPre=/bin/sh -c 'test -n "$$STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS" || { echo "star-lms-pilot: STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS must be set; without it the binary silently enforces the built-in bound instead of the bound this deployment states" >&2; exit 1; }'
+
+Restart=on-failure
+RestartSec=3
+# Hardening: the service needs no write access outside its workdir.
+NoNewPrivileges=true
+ProtectSystem=full
+WorkingDirectory=/home/ec2-user/work/canvas-lms
+
+[Install]
+WantedBy=multi-user.target

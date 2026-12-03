@@ -96,6 +96,28 @@ run:
 | `one-topology-proves-the-fallback-and-the-rollback` | the **shipped** front edge (the staging `nginx.conf`, rendered the way the check renders it, refusing to run on drift) in front of the **real** binary in the pilot posture | in ONE deployment, both properties: a request whose copy cannot be vouched for reaches Rails **through the edge** — both with a missing and with an **expired** generation — and with star-http stopped the shipped rollback answers through the same edge. Each observation names the backend that **actually served** the request, not the upstream nginx chose |
 | `the-check-restores-what-it-mutated` | the check has revoked a permission at the source and marked a generation failed | both databases are put back the way the check found them |
 
+## The deployment check
+
+The check above proves the rule. `migration/tools/parity/pilot_posture_check.py`
+proves the **deployment**: the shipped `nginx.conf` in front of the real
+binary in the pilot posture the shipped unit states.
+
+| the proof | what it asserts |
+|---|---|
+| `the-deployment-is-the-shipped-posture` | the unit states the pilot posture, carries no secret, and names the same Rails instance the edge's own upstream names |
+| `a-fresh-generation-is-served-by-rust` | 200, the edge stamped `rust`, the port's verdict was `fresh`, the upstream was consulted **0** times, and the port answered with its own listing — which also proves the caller's bearer is a credential the port's own `access_tokens` table accepts |
+| `a-stale-generation-is-served-by-rails` | 200, the port's verdict was `stale`, and the upstream was consulted exactly **once** |
+| `a-missing-generation-is-served-by-rails` | 200, the port's verdict was `missing`, and the upstream was consulted exactly **once** |
+| `a-write-on-the-admitted-path-reaches-rails` | a POST on the admitted path reaches the upstream, which was consulted exactly once: writes stay on Rails |
+| `a-query-string-stays-on-rails` | `GET /api/v1/courses?per_page=2` is a different pair: it reaches the upstream, query string and all, and the port is never asked |
+| `the-stopped-candidate-fails-with-the-edge-502` | with the port down, the edge's own 502 — never a silent answer from Rails |
+| `the-rollback-answers-while-the-candidate-is-stopped` | the **shipped** rollback script, run while the port is down, sends the same URL to Rails |
+
+The posture the check runs is read out of `infra/star-lms-pilot.service`,
+so the deployment, the unit and the proof cannot drift apart; a unit test
+(`test_pilot_posture_check.py`) asserts that the documentation, the unit
+and the check agree.
+
 The third one is the centre of the check. It is the only proof that
 starts from the state the requirement describes — a permission revoked
 at the source, a copy that has not caught up — and it shows both halves
@@ -348,33 +370,48 @@ guard doing its job. The copy is the problem, and only a successful
 refresh fixes it.
 
 
-## The two postures are alternatives
+## The front edge cannot enforce freshness — the port can
 
 The nginx front edge (`infra/star-edge/`) **cannot enforce freshness**.
-It routes on the `METHOD` and path alone, from a file, and it has no
-database to read: it cannot know whether the copy the port would answer
-from is fresh, and it cannot ask. A pair enabled on the front edge is
-answered by star-http whatever the state of the copy.
-
-The two edges are therefore alternatives, never both — one or the other,
-or two deciders decide:
+It routes on the `METHOD`, the path and the query string, from a file, and
+it has no database to read: it cannot know whether the copy the port would
+answer from is fresh, and it cannot ask. A pair enabled on the front edge
+alone gives no freshness protection at all.
 
 | the posture | routes on | can enforce freshness | survives star-http being down |
 |---|---|---|---|
 | the in-binary edge (`STAR_EDGE_MODE=rails-default`) | the mode, the allowlist **and the freshness verdict** | yes | no: the switch lives inside the binary |
-| the nginx front edge (`infra/star-edge/`) | the `METHOD` and path, from `enabled.map` | no | yes: the switch is a file and a reload |
+| the nginx front edge (`infra/star-edge/`) | the `METHOD`, the path and the query string, from `enabled.map` | no | yes: the switch is a file and a reload |
 
-The pilot's freshness posture is the **in-binary edge**. It is the only
-one that can read the generation row, and it is the only one that can
-send a request to Rails because the copy is stale. The price is the
-price the rollback section of
-[production-cutover.md](production-cutover.md) already names: the
-one-switch rollback of the in-binary edge needs star-http restarted,
-and it is not the rollback that works while star-http is down.
+**The pilot deployment runs both, and they are not two deciders for the
+same question.** The edge decides which upstream owns a request shape; the
+port — in the pilot posture, behind the edge — decides whether the copy it
+would answer from can be vouched for. The port's copy is what the freshness
+rule is about, and only the port can read the generation row, so the port
+is where the rule runs:
 
-That is why the two are never run together, and why a deployment that
-needs the freshness guard and the rollback that survives a dead binary
-at the same time has to solve them separately rather than stack them.
+| the request | the edge | the port |
+|---|---|---|
+| `GET /api/v1/courses`, copy fresh | the port | the port answers, from its copy |
+| `GET /api/v1/courses`, copy stale or missing | the port | the port hands it to `STAR_CANVAS_ORIGIN` |
+| anything else | Rails | — |
+
+The price is the price the rollback section of
+[production-cutover.md](production-cutover.md) already names: the in-binary
+switch (`STAR_EDGE_MODE=rails-all`) needs star-http restarted, and it is
+not the rollback that works while star-http is down. The deployment
+therefore rolls back with the FRONT edge's switch — the shipped script,
+which empties the allowlist and reloads the edge — because that one needs
+nothing star-http owns.
+
+The posture is not optional, and it is not assembled from parts: the unit
+that carries it (`infra/star-lms-pilot.service`) states all five variables
+and refuses to start without them, because the binary falls back to its
+built-in scope and bound when the two freshness variables are absent —
+the protection is off, not "on by default". The deployment, the unit and
+the proof are kept from drifting apart by
+`migration/tools/parity/pilot_posture_check.py`, which reads the posture
+out of the unit and stands the shipped edge up in front of the real binary.
 
 ## The rollback
 

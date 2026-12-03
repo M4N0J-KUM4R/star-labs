@@ -237,6 +237,58 @@ jobs:
             --database-url "$DATABASE_URL" \
             --jwt-secret "$STAR_JWT_SECRET"
 
+      - name: Gate the pilot posture check's own logic
+        # The posture parser, the drift guards between the unit, the
+        # documentation and the check, and the helpers that decide what a
+        # run means. No binary, no nginx, no database.
+        run: python3 -m unittest discover -s tools/parity -p 'test_pilot_posture_check.py'
+
+      - name: Prove the pilot posture behind the shipped edge
+        # The DEPLOYMENT the owner asked for: the shipped nginx edge in
+        # front of the real binary in the pilot posture, with the posture
+        # read out of the shipped unit (infra/star-lms-pilot.service), so
+        # the deployment, the unit and this proof cannot drift apart.
+        #
+        # It proves, run by run: a fresh generation is served by the port
+        # and the upstream is consulted 0 times; a stale generation and a
+        # missing generation are served by Rails, the upstream consulted
+        # exactly once each; a write on the admitted path reaches Rails;
+        # a GET with a query string reaches Rails (the edge's rule admits
+        # one request shape); with the port stopped the edge's own 502
+        # answers, visibly; and the shipped rollback script, run while the
+        # port is stopped, sends the same URL to Rails.
+        #
+        # It exits non-zero when a proof fails AND when a proof is
+        # blocked: a run that could not prove the deployment fails this
+        # job like a run that disproved it.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          # The bearer the check acts as. It is seeded into the port's own
+          # access_tokens table, hashed the way the port hashes it.
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          # The check writes the generation row and seeds the port's
+          # credential rows, so it refuses to run against anything that
+          # does not look disposable.
+          STAR_EDGE_FRESHNESS_DISPOSABLE: "1"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx-light
+          python3 tools/parity/pilot_posture_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET" \
+            --token "$STAR_REPLAY_TOKEN" \
+            --verdict-file pilot-posture-verdict.json
+
+      - name: Archive the pilot posture verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-posture-verdict
+          path: migration/pilot-posture-verdict.json
+          if-no-files-found: warn
+
       - name: Inject the replay token and wildcard the volatile meta fields
         env:
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
