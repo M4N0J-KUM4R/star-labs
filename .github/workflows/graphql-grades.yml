@@ -1,0 +1,138 @@
+name: graphql-grades
+
+# The GraphQL grade-posting slice, on its own gate.
+#
+# `rust-migration.yml` already runs the whole `star-graphql` suite in shard 4.
+# This workflow runs the grade-posting part of it as a separate, fast signal
+# and adds the one thing the shard does not do: it checks the operation
+# manifest against what the probe actually answered.
+#
+# What it proves:
+# - the Canvas frontend operation `PostAssignmentGrades`
+#   (`ui/shared/post-assignment-grades-tray/react/Api.js:26-33`) runs
+#   VERBATIM against the mounted schema and is answered;
+# - the progress it returns reports the work the run did, not a constant;
+# - only the postable submissions are written, and a posted grade becomes
+#   visible to its student while an unposted one stays hidden;
+# - a caller without Canvas' `:grade` right cannot post anything;
+# - the manifest's verdict for the operation is the one the probe measured.
+#
+# It is NOT a required check (the ruleset lists `test`, `Format and lint` and
+# `shell-and-lab-constraints`); it is an extra gate that fails loudly on the
+# slice it owns. Every step asserts that the tests RAN: the suites skip
+# themselves when DATABASE_URL is unset, so a suite that skipped silently
+# would otherwise pass the job.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graphql-grades-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  graphql-grades:
+    name: GraphQL grade posting
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: star
+          POSTGRES_PASSWORD: star-test-only
+          POSTGRES_DB: star_lms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U star -d star_lms_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://star:star-test-only@localhost:5432/star_lms_test
+      STAR_JWT_SECRET: github-actions-test-secret
+    defaults:
+      run:
+        working-directory: migration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: migration -> target
+          shared-key: graphql-grades
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --locked -p star-graphql --all-targets -- -D warnings
+
+      - name: The grade posting parity suite
+        # The suite runs the Canvas frontend operation verbatim against the
+        # mounted schema, as the teacher who posts the grades, as the student
+        # the grades belong to and as the callers who may not post them.
+        run: |
+          set -o pipefail
+          cargo test --locked -p star-graphql --test post_assignment_grades_parity \
+            -- --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/graphql-grades.log"
+          for test_name in \
+            the_unmodified_operation_posts_the_grades_and_reports_the_work \
+            graded_only_posts_only_the_postable_submissions \
+            a_posted_grade_becomes_visible_to_its_student_and_an_unposted_one_stays_hidden \
+            an_unauthorized_caller_cannot_post_the_grades
+          do
+            grep -q "test ${test_name} ... ok" "$RUNNER_TEMP/graphql-grades.log" \
+              || { echo "::error::the grade posting suite did not run ${test_name}"; exit 1; }
+          done
+          # Four tests RAN -- not "the suite did not skip".
+          grep -q "test result: ok. 4 passed" "$RUNNER_TEMP/graphql-grades.log" \
+            || { echo "::error::the grade posting suite did not run all four tests"; \
+                 grep -E "test result" "$RUNNER_TEMP/graphql-grades.log"; exit 1; }
+
+      - name: The manifest verdicts against the mounted schema
+        run: cargo test --locked -p star-graphql --test operations_manifest_integration -- --test-threads=1
+
+      - name: The probe and the manifest agree
+        # The probe runs every operation in the manifest against the mounted
+        # schema and prints the outcome. The manifest's verdicts come from
+        # that output, so a verdict that the schema no longer supports has to
+        # fail here.
+        run: |
+          set -o pipefail
+          cargo test --locked -p star-graphql --test manifest_verdict_probe \
+            -- --nocapture 2>&1 | tee "$RUNNER_TEMP/probe.log"
+          grep -q -- "--- PostAssignmentGrades: recorded=PASS actual=ANSWERED" \
+            "$RUNNER_TEMP/probe.log" \
+            || { echo "::error::the probe did not answer PostAssignmentGrades"; exit 1; }
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          manifest = json.loads(
+              pathlib.Path("crates/star-graphql/operations.manifest.json").read_text(encoding="utf-8")
+          )
+          entry = next(
+              e for e in manifest["operations"] if e["operation"] == "PostAssignmentGrades"
+          )
+          if entry["verdict"] != "PASS":
+              print(f"::error::the manifest records {entry['verdict']}, the probe answered it")
+              sys.exit(1)
+          print("the manifest records the probe's answer")
+          PY

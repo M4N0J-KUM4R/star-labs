@@ -51,6 +51,35 @@ PASS_REASONS = {
         "::the_same_query_never_exposes_another_students_submission and "
         "::an_actor_outside_the_course_gets_a_null_node."
     ),
+    "PostAssignmentGrades": (
+        "Run against the mounted schema and answered. The gap was the two "
+        "things the Canvas frontend operation selects — `gradedOnly` on the "
+        "input and `progress` on the payload "
+        "(ui/shared/post-assignment-grades-tray/react/Api.js:26-33). The port "
+        "now carries both: `PostAssignmentGradesInput` has Canvas' whole "
+        "input surface — `assignmentId`, `gradedOnly`, `onlyStudentIds`, "
+        "`sectionIds`, `skipStudentIds` "
+        "(app/graphql/mutations/post_assignment_grades.rb:24-28) — and the "
+        "payload carries `assignment`, `progress` and `sections` "
+        "(post_assignment_grades.rb:30-32). Canvas' own authorization is "
+        "carried over: the assignment's `:grade` right, which Canvas grants to "
+        "a caller with `manage_grades` on the course "
+        "(app/graphql/mutations/base_mutation.rb:54-56 and "
+        "app/models/abstract_assignment.rb:2176-2177), and Canvas answers "
+        "`not found` for a caller without it. `gradedOnly` posts the postable "
+        "submissions only (post_assignment_grades.rb:62 and "
+        "app/models/submission.rb:232-236), the posting stamps `posted_at` on "
+        "the submissions in scope, which is what releases a grade to the "
+        "student (app/models/abstract_assignment.rb:4386), and the progress is "
+        "a real row that reports the work of the run — Canvas' "
+        "`progress.set_results(assignment_id:, posted_at:, user_ids:)` "
+        "(app/models/abstract_assignment.rb:4413) — under Canvas' own tag "
+        "`post_assignment_grades` (post_assignment_grades.rb:65). Covered by "
+        "tests/post_assignment_grades_parity.rs::the_unmodified_operation_posts_the_grades_and_reports_the_work, "
+        "::graded_only_posts_only_the_postable_submissions, "
+        "::a_posted_grade_becomes_visible_to_its_student_and_an_unposted_one_stays_hidden "
+        "and ::an_unauthorized_caller_cannot_post_the_grades."
+    ),
 }
 
 blocks = {}

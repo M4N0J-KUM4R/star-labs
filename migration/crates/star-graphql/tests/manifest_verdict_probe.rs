@@ -98,6 +98,20 @@ async fn seed_enrollment(pool: &PgPool, user_id: i64, course_id: i64, role: &str
     .expect("seed enrollment")
 }
 
+/// An assignment in the course, the way Canvas leaves one behind.
+async fn seed_assignment(pool: &PgPool, course_id: i64, title: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO assignments (course_id, title, description, points_possible, \
+                                 due_at, anonymize_students) \
+         VALUES ($1, $2, NULL, 10, now() + interval '7 days', false) RETURNING id",
+    )
+    .bind(course_id)
+    .bind(title)
+    .fetch_one(pool)
+    .await
+    .expect("seed assignment")
+}
+
 fn auth(user_id: i64, role: &str) -> String {
     let token = star_auth::create_token(user_id, role, "test-jwt-secret").expect("mint token");
     format!("Bearer {token}")
@@ -109,6 +123,7 @@ async fn probe_prints_every_manifest_outcome() {
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let course = seed_course(&pool, &prefix, "ProbeCourse").await;
     seed_enrollment(&pool, teacher, course, "teacher").await;
+    let assignment = seed_assignment(&pool, course, "Probe Assignment").await;
     let token = auth(teacher, "teacher");
 
     let id = course.to_string();
@@ -206,7 +221,7 @@ async fn probe_prints_every_manifest_outcome() {
         (
             "PostAssignmentGrades",
             POSTASSIGNMENTGRADES_DOCUMENT,
-            json!({ "assignmentId": "1", "gradedOnly": false }),
+            json!({ "assignmentId": assignment.to_string(), "gradedOnly": false }),
         ),
         (
             "GetConversationsQuery",
