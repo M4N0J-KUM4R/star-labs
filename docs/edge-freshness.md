@@ -89,10 +89,11 @@ run:
 | `missing-generation-goes-to-rails` | the scope has no generation row | the listing reaches Rails, and the port's read model was not consulted |
 | `fresh-generation-goes-to-rust` | the refresh ran and advanced the generation | the listing reaches Rust and the port serves it from its read model, and Rails was not consulted |
 | `stale-read-model-goes-to-rails` | the permission is revoked **at the source**, the refresh is deliberately not run, and the bound lapses | the listing reaches Rails, with the verdict `stale` — while the port's copy still holds the revoked enrollment |
-| `a-refresh-reconciles-the-revocation-and-the-delay-is-measured` | the permission was revoked at the source, and the refresh is run again | the port's copy no longer holds the revoked grant, and the delay from the revocation to the copy no longer holding it is **measured**, together with the distribution of the refresh duration |
+| `a-refresh-reconciles-the-revocation-and-the-delay-is-measured` | the permission was revoked at the source, and the refresh is run again | the port's copy no longer holds the revoked grant, together with the distribution of the refresh duration. The time since the revocation is **not** reported as a bound: it carries the check's own deliberate wait |
+| `the-revocation-delay-is-measured-against-the-schedule` | the producer runs on the real interval in the background, and the revocation is placed **immediately after** a scheduled refresh — the worst case for that schedule | the wall-clock delay from the source dropping the grant to the copy stopping to honour it, **measured with a clock**, resolved to the poll interval, and reported as the interval plus the refresh that followed |
 | `failed-refresh-goes-to-rails` | the generation is marked failed | the listing reaches Rails, with the verdict `refresh_failed` |
 | `rollback-with-rust-stopped-goes-to-rails` | the staging front edge (nginx) with the pilot pair enabled, star-http stopped, and the shipped rollback script run as shipped | the same URL reaches Rails while star-http is still down |
-| `one-topology-proves-the-fallback-and-the-rollback` | the **shipped** front edge (the staging `nginx.conf`, rendered the way the check renders it, refusing to run on drift) in front of the **real** binary in the pilot posture | in ONE deployment, both properties: a request whose copy cannot be vouched for reaches Rails **through the edge**, and with star-http stopped the shipped rollback answers through the same edge |
+| `one-topology-proves-the-fallback-and-the-rollback` | the **shipped** front edge (the staging `nginx.conf`, rendered the way the check renders it, refusing to run on drift) in front of the **real** binary in the pilot posture | in ONE deployment, both properties: a request whose copy cannot be vouched for reaches Rails **through the edge** — both with a missing and with an **expired** generation — and with star-http stopped the shipped rollback answers through the same edge. Each observation names the backend that **actually served** the request, not the upstream nginx chose |
 | `the-check-restores-what-it-mutated` | the check has revoked a permission at the source and marked a generation failed | both databases are put back the way the check found them |
 
 The third one is the centre of the check. It is the only proof that
@@ -309,7 +310,16 @@ what this table carries is the order of magnitude to expect.
 | the refresh duration `D`, 12 runs | min **38 ms**, median **40 ms**, max **48 ms**, mean **41 ms** |
 | the reconciling refresh (the one that took the revoked grant out of the copy) | **113 ms** |
 | the first refresh against the freshly prepared copy | **77 ms** |
-| the revocation to the copy no longer holding the grant, as the check measured it | **30.2 s** -- of which 30.1 s is the check deliberately waiting out the bound before it runs the refresh, and 113 ms is the refresh itself |
+| the revocation to the copy no longer holding the grant, as the earlier check measured it | **30.2 s** -- of which 30.1 s is the check deliberately waiting out the bound before it runs the refresh, and 113 ms is the refresh itself. **This is not a revocation bound**: it measures how long the CHECK waited |
+| the revocation delay, measured against the schedule (`the-revocation-delay-is-measured-against-the-schedule`) | the producer runs on the real interval and the revocation lands **immediately after** a scheduled refresh, so the copy could go on honouring it for a whole interval. The measured delay is the interval plus the refresh that followed, resolved to the 50 ms poll |
+
+**What a release bound has to be.** The measured revocation delay is one
+sample of the worst case for one schedule on one fixture. The bound the
+release decision uses has to be at least the interval the operator
+schedules **plus the slowest measured refresh**, because a revocation that
+lands just after a refresh is the one that waits a whole interval. The
+check measures both numbers and publishes them next to the verdict; the
+owner chooses the bound.
 
 With the assumed `N = 30` and the measured `D`:
 

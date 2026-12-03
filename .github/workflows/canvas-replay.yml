@@ -465,10 +465,16 @@ jobs:
         # Rails, a failed refresh goes to Rails, and the shipped rollback
         # answers while Rust is down.
         #
-        # Two more: a refresh that reconciles the revoked grant (and
-        # measures how long it took), and ONE topology -- the shipped
-        # front edge in front of the real binary -- that proves the
-        # freshness fallback and the rollback together.
+        # Two more: a refresh that reconciles the revoked grant, and the
+        # revocation delay MEASURED against the schedule that produces it
+        # -- the revocation is placed right after a scheduled refresh, so
+        # the measured delay is the worst case for that schedule, and it
+        # is a measured interval plus a measured refresh, not the time the
+        # check spent waiting. And ONE topology -- the shipped front edge
+        # in front of the real binary -- that proves the freshness
+        # fallback (both with a missing and with an EXPIRED generation)
+        # and the rollback together, naming the backend that actually
+        # served each request rather than the upstream nginx chose.
         #
         # It exits non-zero when a proof fails AND when a proof is
         # blocked: a run that could not prove the guard fails this job
@@ -482,7 +488,8 @@ jobs:
         # of the exposure window. --refresh-interval-seconds is the
         # interval the pilot ASSUMES: what the operator schedules, not
         # something the check can measure. Both are published in the
-        # artifacts.
+        # artifacts, and the revocation proof measures the delay against
+        # that same interval.
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx-light

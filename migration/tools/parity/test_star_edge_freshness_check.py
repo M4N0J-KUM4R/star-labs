@@ -62,6 +62,30 @@ def answer(
     )
 
 
+class ServingBackendTests(unittest.TestCase):
+    """Which backend actually served the answer.
+
+    The edge's own stamp names the upstream nginx chose, not the backend
+    that answered, so a proof that reads only the stamp can name the
+    wrong backend. The stand-in's hit count and body say who answered.
+    """
+
+    def test_an_answer_the_stand_in_gave_names_rails(self):
+        named = check.serving_backend(answer(backend="rust"))
+        self.assertIn("rails", named)
+        self.assertIn("+1 hit", named)
+
+    def test_an_answer_the_port_gave_names_the_port(self):
+        named = check.serving_backend(
+            answer(backend="rust", upstream_answered=False, upstream_after=0))
+        self.assertIn("the port", named)
+        self.assertNotIn("-- the stand-in answered", named)
+
+    def test_the_name_carries_the_body_shape(self):
+        named = check.serving_backend(answer(backend="rust", body="[]"))
+        self.assertIn("array", named)
+
+
 class VerdictClassificationTests(unittest.TestCase):
     """The verdict the contract names for each condition of the row."""
 

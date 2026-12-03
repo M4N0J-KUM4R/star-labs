@@ -133,6 +133,11 @@ DEFAULT_REFRESH_SAMPLES = 12
 # numbers instead of hiding it.
 DEFAULT_REFRESH_INTERVAL_SECONDS = 30
 
+# How finely the check watches the copy while a revocation is on its way
+# to it. This is the resolution of the measured revocation delay: the
+# moment the copy lets the grant go is somewhere inside one poll.
+POLL_INTERVAL_SECONDS = 0.05
+
 # The acknowledgement the operator gives before the check may mutate a
 # database, and the markers a database name must carry to look
 # disposable.
@@ -301,6 +306,26 @@ BLOCKED = "BLOCKED"
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_BLOCKED = 2
+
+
+def serving_backend(answer: Answer) -> str:
+    """Which backend actually served the answer.
+
+    The edge's `x-star-edge-backend` stamp names the upstream NGINX
+    chose, not the backend that answered: the front edge sends the
+    enabled pair to the port on purpose, and the port then hands the
+    request on. So the stamp alone can name the wrong backend.
+
+    What shows who answered is the stand-in Rails' own hit count and the
+    body it returns: it was consulted exactly once, and it answered with
+    its own body.
+    """
+    hits = answer.upstream_hits_after - answer.upstream_hits_before
+    if answer.upstream_answered():
+        return (f"rails -- the stand-in answered ({hits:+d} hit), the body "
+                f"was a {answer.body_shape()}")
+    return (f"the port -- the stand-in Rails did not answer ({hits:+d} "
+            f"hit), the body was a {answer.body_shape()}")
 
 
 def answered_by_rails(answer: Answer) -> list[str]:
@@ -606,6 +631,23 @@ class Database:
                 "UPDATE sync_generations SET state = 'failed', applied_at = now() "
                 "WHERE scope = %s",
                 (scope,),
+            )
+            return cur.rowcount > 0
+
+    def expire_generation(self, scope: str, seconds: float) -> bool:
+        """Age the scope's generation row past the bound.
+
+        The row is kept and its state stays `ok`: the verdict is then
+        `stale` because of its AGE and because of nothing else, so the
+        proof does not depend on the order the two conditions are read
+        in. This is the difference the edge must notice: a copy that is
+        there, and too old to vouch for.
+        """
+        with self.connection.cursor() as cur:
+            cur.execute(
+                "UPDATE sync_generations SET applied_at = now() - "
+                "make_interval(secs => %s) WHERE scope = %s",
+                (float(seconds), scope),
             )
             return cur.rowcount > 0
 
@@ -1321,11 +1363,10 @@ def prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(
     )
 
     detail = (
-        f"the refresh reconciled the revoked grant in {elapsed:.1f}s: the "
-        f"port's copy holds no active enrollment for it any more (the "
-        f"refresh itself took {refresh_seconds:.3f}s; the rest was the "
-        f"check waiting for the bound to lapse. The removal count is "
-        f"{removed!r} and the skipped count is {skipped!r}). "
+        f"the refresh reconciled the revoked grant: the port's copy holds no "
+        f"active enrollment for it any more. The refresh itself took "
+        f"{refresh_seconds:.3f}s. The removal count is {removed!r} and the "
+        f"skipped count is {skipped!r}. "
         f"D, the refresh duration, measured over {stats.get('samples')} "
         f"refreshes of this copy: min {stats.get('min', 0.0):.3f}s, median "
         f"{stats.get('median', 0.0):.3f}s, max {stats.get('max', 0.0):.3f}s, "
@@ -1334,9 +1375,137 @@ def prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(
         f"{ctx.refresh_interval_seconds}s, the exposure window is "
         f"min({ctx.bound_seconds}, {ctx.refresh_interval_seconds} + "
         f"{stats.get('max', 0.0):.3f}) = {window_slowest:.3f}s on the "
-        f"slowest measured refresh and {window_median:.3f}s on the median one"
+        f"slowest measured refresh and {window_median:.3f}s on the median one. "
+        f"The {elapsed:.1f}s since the revocation is NOT a revocation bound: "
+        f"it carries the deliberate wait this check makes for the bound to "
+        f"lapse, so it measures how long the CHECK waited. The revocation "
+        f"delay itself is measured against the schedule in the next proof."
     )
     return Proof(name, PASS, detail)
+
+
+def prove_the_revocation_delay_is_measured_against_the_schedule(ctx: Context) -> Proof:
+    """The revocation delay, measured against the schedule that produces it.
+
+    The owner was right that the earlier number was not a bound. It was
+    the time since a revocation the check had already made, plus a
+    deliberate wait for the bound to lapse: it measured how long the CHECK
+    waited, not how long a copy could still honour a revoked grant.
+
+    This measures the thing the release decision turns on: the wall-clock
+    time from the moment the source drops a grant to the moment the port's
+    copy stops honouring it, with the producer running on the real
+    interval.
+
+    The revocation is placed IMMEDIATELY AFTER a scheduled refresh. That
+    is the worst case for this schedule: the producer had just run, so
+    the copy could go on honouring the grant for a whole interval. The
+    measured delay is therefore the worst case for this schedule, taken
+    with a clock, not estimated from the interval.
+    """
+    name = "the-revocation-delay-is-measured-against-the-schedule"
+    if not ctx.enrollment_pairs:
+        return Proof(name, BLOCKED, "no enrollment pair was revoked")
+    if ctx.refresh_state != "ran":
+        return Proof(name, BLOCKED,
+                     "the refresh never ran, so there is no producer to measure")
+    if not ctx.revoked_states:
+        return Proof(name, BLOCKED, "nothing was revoked at the source")
+
+    # Put the source and the copy back in step, so the revocation below
+    # starts from a state both of them hold.
+    problems = ctx.source_database.restore_enrollments(
+        ctx.enrollment_pairs, ctx.revoked_states)
+    if problems:
+        return Proof(name, BLOCKED,
+                     f"the source's enrollments could not be restored: "
+                     f"{'; '.join(problems)}")
+    code, _stdout, stderr, _seconds = run_refresh(
+        ctx.binary, ctx.port_database.url, ctx.source_database.url,
+        ctx.scope, ctx.jwt_secret, source_id=ctx.source_id)
+    if code != 0:
+        return Proof(name, BLOCKED,
+                     f"the synchronising refresh failed: {stderr[:200]}")
+    held = ctx.port_database.active_enrollment_count(ctx.enrollment_pairs)
+    if held != len(ctx.enrollment_pairs):
+        return Proof(
+            name, BLOCKED,
+            f"the copy holds {held} of {len(ctx.enrollment_pairs)} "
+            f"enrollment(s) after the synchronising refresh")
+
+    # The producer, on the real interval, in the background.
+    stop = threading.Event()
+    durations: list[float] = []
+
+    def producer() -> None:
+        while not stop.is_set():
+            started = time.monotonic()
+            refresh_code, _out, _err, elapsed = run_refresh(
+                ctx.binary, ctx.port_database.url, ctx.source_database.url,
+                ctx.scope, ctx.jwt_secret, source_id=ctx.source_id)
+            durations.append(elapsed if refresh_code == 0 else float("nan"))
+            stop.wait(max(0.0, ctx.refresh_interval_seconds
+                           - (time.monotonic() - started)))
+
+    worker = threading.Thread(target=producer, daemon=True)
+    worker.start()
+    revoked_at = None
+    dropped_at = None
+    try:
+        # Wait for one refresh to complete: the revocation has to land
+        # right after it, which is the worst case for the schedule.
+        deadline = time.monotonic() + 120.0
+        while not durations and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if not durations:
+            return Proof(name, BLOCKED,
+                         "the scheduled producer never completed a refresh")
+        revoked = ctx.source_database.revoke_enrollments(ctx.enrollment_pairs)
+        if revoked != len(ctx.enrollment_pairs):
+            return Proof(
+                name, BLOCKED,
+                f"the source revoked {revoked} of "
+                f"{len(ctx.enrollment_pairs)} enrollment(s)")
+        revoked_at = time.monotonic()
+        # Now watch the copy, at a fine grain, until it lets the grant go.
+        deadline = revoked_at + ctx.refresh_interval_seconds * 3.0 + 30.0
+        while time.monotonic() < deadline:
+            if ctx.port_database.active_enrollment_count(ctx.enrollment_pairs) == 0:
+                dropped_at = time.monotonic()
+                break
+            time.sleep(POLL_INTERVAL_SECONDS)
+    finally:
+        stop.set()
+        worker.join(timeout=60.0)
+
+    if revoked_at is None or dropped_at is None:
+        return Proof(
+            name, FAIL,
+            f"the copy still honoured the revoked grant "
+            f"{time.monotonic() - (revoked_at or time.monotonic()):.1f}s after "
+            f"the revocation, which is past the "
+            f"{ctx.refresh_interval_seconds}s interval")
+
+    observed = dropped_at - revoked_at
+    measured = [value for value in durations if value == value]
+    stats = duration_stats(measured)
+    return Proof(
+        name, PASS,
+        f"the revocation was placed immediately after a scheduled refresh, "
+        f"which is the worst case for this schedule. Measured: the copy "
+        f"stopped honouring the revoked grant {observed:.3f}s after the "
+        f"source dropped it, resolved to {POLL_INTERVAL_SECONDS * 1000:.0f}ms "
+        f"by the poll. The schedule is one refresh every "
+        f"{ctx.refresh_interval_seconds}s and the refresh that followed "
+        f"took {measured[-1]:.3f}s, so the delay is the interval plus that "
+        f"refresh. Over {stats.get('samples', 0)} scheduled refreshes: min "
+        f"{stats.get('min', 0.0):.3f}s, median {stats.get('median', 0.0):.3f}s, "
+        f"max {stats.get('max', 0.0):.3f}s, mean {stats.get('mean', 0.0):.3f}s. "
+        f"A release bound on this schedule has to be at least the interval "
+        f"plus the slowest refresh "
+        f"({ctx.refresh_interval_seconds + stats.get('max', 0.0):.3f}s); "
+        f"the {observed:.3f}s measured here is one sample of that worst "
+        f"case on this fixture, not a production SLA")
 
 
 def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Proof:
@@ -1413,6 +1582,41 @@ def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Pro
                 f"{ctx.port_database.generation(pilot_scope)!r}",
             )
         fallback = describe(answer)
+        fallback_served_by = serving_backend(answer)
+
+        # The EXPIRED generation, through the SAME edge and the SAME pilot.
+        # The row is there and it is too old: that is the difference the
+        # edge has to notice, and the case the owner asked to be repeated
+        # on the deployed edge. The proof names the backend that actually
+        # served the request, because the edge's own stamp names the
+        # upstream nginx chose and not the one that answered.
+        if not ctx.port_database.expire_generation(pilot_scope,
+                                                    ctx.bound_seconds + 5.0):
+            return Proof(
+                name,
+                BLOCKED,
+                "the pilot's generation row could not be aged past the bound",
+            )
+        aged = ctx.port_database.generation(pilot_scope)
+        verdict = classify_verdict(aged, ctx.bound_seconds)
+        if verdict != VERDICT_STALE:
+            return Proof(
+                name,
+                BLOCKED,
+                f"the aged generation row reads as {verdict!r}, not "
+                f"{VERDICT_STALE!r}",
+            )
+        answer = ask(f"{edge.url}{ctx.listing_path}", ctx.request_headers())
+        reasons = answered_by_rails_through_the_edge(answer)
+        if reasons:
+            return Proof(
+                name,
+                FAIL,
+                "through the edge, an EXPIRED generation did not reach Rails: "
+                f"{'; '.join(reasons)}; {describe(answer)}",
+            )
+        expired = describe(answer)
+        expired_served_by = serving_backend(answer)
 
         # With the port down, the edge's own 502 proves the pair really was
         # enabled -- a silent answer from Rails would mean the rollback had
@@ -1447,8 +1651,11 @@ def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Pro
         return Proof(
             name,
             PASS,
-            f"the same edge: {fallback}; and with star-http down the "
-            f"shipped switch sent the pair to Rails -- {describe(answer)}",
+            f"the same edge: {fallback}, served by {fallback_served_by}; "
+            f"and with an EXPIRED generation -- {expired}, served by "
+            f"{expired_served_by}; and with star-http down the shipped "
+            f"switch sent the pair to Rails -- {describe(answer)}, served by "
+            f"{serving_backend(answer)}",
         )
     except SystemExit as error:
         return Proof(
@@ -1970,6 +2177,9 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int, dict]:
         proofs.append(prove_stale_read_model_goes_to_rails(ctx))
         proofs.append(
             prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(ctx)
+        )
+        proofs.append(
+            prove_the_revocation_delay_is_measured_against_the_schedule(ctx)
         )
         proofs.append(prove_failed_refresh_goes_to_rails(ctx))
         proofs.append(prove_rollback_with_rust_stopped(ctx))
