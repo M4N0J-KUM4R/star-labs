@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0278",
- "next_available": "0279",
+ "max_merged": "0279",
+ "next_available": "0280",
  "reservations": {
   "0001": {
    "issue": null,
@@ -974,6 +974,11 @@
   "0278": {
    "issue": null,
    "note": "the freshness ledger: one row per scope, written only by the refresh that mirrors the covered rows",
+   "status": "merged"
+  },
+  "0279": {
+   "issue": null,
+   "note": "submission_files carries the bytes of a submission upload (storage_key, md5, file_state), the way Canvas' attachments do",
    "status": "merged"
   }
  }
