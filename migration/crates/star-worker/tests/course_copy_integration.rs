@@ -574,7 +574,7 @@ async fn a_teacher_imports_the_delivered_archive_into_a_second_course() {
     for entry in &entries {
         let copied = files
             .iter()
-            .find(|(_, name, _, _)| name.as_deref() == Some(entry.name.as_str()));
+            .find(|(_, name, _, _)| name.as_str() == entry.name.as_str());
         let (file_id, _, _, digest) = copied.unwrap_or_else(|| {
             panic!(
                 "the archive file {} is not in the second course",
@@ -605,7 +605,7 @@ async fn a_teacher_imports_the_delivered_archive_into_a_second_course() {
     // The archive of the second course is byte for byte the delivered one.
     let copied_archive = files
         .iter()
-        .find(|(_, name, _, _)| name.as_deref() == Some(archive_name.as_str()))
+        .find(|(_, name, _, _)| name.as_str() == archive_name.as_str())
         .expect("the archive is copied");
     let resp = server
         .get(&format!("/files/{}/download", copied_archive.0))

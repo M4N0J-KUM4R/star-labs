@@ -295,17 +295,25 @@ pub async fn import_content(ctx: &JobCtx<'_>) -> Result<(), JobError> {
     Ok(())
 }
 
+/// The row of `content_migrations` the copy reads.
+///
+/// The row is named as a tuple, not decoded into the `Migration` struct:
+/// the column is `migration_settings` and the struct's field is `settings`,
+/// so the names do not line up. The alias keeps the tuple out of the
+/// function body, where clippy reads it as a type too complex to follow.
+type MigrationRow = (
+    i64,
+    Option<i64>,
+    Option<i64>,
+    String,
+    String,
+    Option<i64>,
+    String,
+);
+
 /// Read the migration row the copy works on.
 async fn read_migration(db: &PgPool, id: i64) -> Result<Option<Migration>, JobError> {
-    let row: Option<(
-        i64,
-        Option<i64>,
-        Option<i64>,
-        String,
-        String,
-        Option<i64>,
-        String,
-    )> = sqlx::query_as(
+    let row: Option<MigrationRow> = sqlx::query_as(
         "SELECT id, course_id, user_id, migration_type, workflow_state, source_course_id,
                     migration_settings
                FROM content_migrations
@@ -693,7 +701,7 @@ async fn page_url(
         sqlx::query_scalar("SELECT id FROM pages WHERE course_id = $1 AND url = $2 LIMIT 1")
             .bind(target_course)
             .bind(&slug)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(retryable)?;
     if taken.is_none() {
@@ -737,7 +745,7 @@ async fn lock_settings(
         "SELECT migration_settings FROM content_migrations WHERE id = $1 FOR UPDATE",
     )
     .bind(migration_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(retryable)?;
 
@@ -763,7 +771,7 @@ async fn save_settings(
     )
     .bind(migration_id)
     .bind(text)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(retryable)?;
     Ok(())
