@@ -1,12 +1,20 @@
-# Synthetic two-tenant import into a real PostgreSQL (MIG-16, database half)
+# Import into a real PostgreSQL (MIG-16, database half)
 
 `tools/reconcile` compares two JSON datasets. This tool does the **import**
 those datasets describe, into a real star-db PostgreSQL, and then checks what
 the database actually persisted. The checks are therefore made against
 persisted rows and the schema's own constraints, not against a file.
 
-The source rows are **synthetic**. Nothing here converts historical Rails
-data; see [what this does not prove](#what-this-does-not-prove).
+Two sources are valid inputs:
+
+- the **synthetic** two-tenant fixture the CI lane runs, and
+- a **real Canvas database**, read by `tools/importer/extract_canvas.py`, which
+  writes exactly the source shape this importer reads.
+
+The importer itself is unchanged by which source it is given: the same
+families, the same mapping, the same checks. What a source does not hold is
+reported rather than papered over — a source with no attachment bytes says
+the byte checks were **not exercised**, instead of reporting them as passed.
 
 ## What it does
 
@@ -32,7 +40,7 @@ data; see [what this does not prove](#what-this-does-not-prove).
    | terms | `terms` | mapped | `account_id` mapped, `start_at`/`end_at` as instants, a null end stays null |
    | courses | `courses` | mapped | `account_id` mapped, `course_code` verbatim, `workflow_state` verbatim |
    | sections | `course_sections` | mapped | `course_id` mapped, `start_at`/`end_at` as instants |
-   | roles | `roles` | mapped | `account_id` mapped, `name`/`label`/`base_role_type` verbatim; the five built-in roles are the schema's seed and are never overwritten |
+   | roles | `roles` | mapped | `account_id` mapped, `name`/`label`/`base_role_type` verbatim; the seven built-in roles the schema seeds are never overwritten |
    | enrollments | `enrollments` | mapped | `user_id` preserved, `course_id` mapped, `role` **and** `type` both verbatim, `root_account_id` mapped, `course_section_id` mapped, `role_id` resolved from the roles table |
    | assignments | `assignments` | mapped | `course_id` mapped, `points_possible` as a number (`0` stays `0`) |
    | submissions | `submissions` | mapped | `grade` verbatim (null stays null), `score` as a number, `excused` a nullable boolean, `submitted_at`/`posted_at` as instants, `workflow_state` verbatim |
@@ -131,6 +139,55 @@ the quarantine with every reason, and one mapping note per family.
 `--id-base tenant-x=N` changes a tenant's id base; `--source`,
 `--families` and `--attachment-source` point at other inputs.
 
+## Reading a real Canvas database
+
+`tools/importer/extract_canvas.py` reads a **real Canvas PostgreSQL
+database** and writes the source this importer reads:
+
+```sh
+cd migration
+python3 tools/importer/extract_canvas.py \
+  --source-url "postgres://canvas:canvas@localhost:5432/canvas_production" \
+  --out /tmp/canvas-extract \
+  --object-source /path/to/canvas/file/store     # optional
+```
+
+It opens the database **read-only**, inside one `REPEATABLE READ`
+transaction, so every family comes from the same snapshot. It writes
+`source.json` (schema `reconcile/v1`), `families.json` (schema
+`importer-families/v1`), `objects/manifest.json` (schema `attachments/v1`),
+`id-bases.json` and `report.json`. It reads **no credential column** and
+writes nothing back to the Canvas database.
+
+Then the importer runs on that source, exactly as it runs on the fixture:
+
+```sh
+DATABASE_URL=postgres://canvas:canvas@localhost:5432/canvas_replay \
+MIG16_IMPORT_DISPOSABLE=1 \
+  python3 tools/importer/import_two_tenants.py \
+    --source /tmp/canvas-extract/source.json \
+    --families /tmp/canvas-extract/families.json \
+    --attachment-source /tmp/canvas-extract/objects \
+    --id-base root-1=0 --id-base root-2=0
+```
+
+The id bases come from the extraction's `id-bases.json`: Canvas' ids are
+already globally unique, so every tenant's base is 0 and the imported rows
+carry Canvas' own ids — which is what the recorded parity bodies expect. The
+bases have to be spelled out because the importer's defaults belong to the
+synthetic fixture.
+
+Two rules the extraction follows, both visible in its report:
+
+- **Nothing is left out quietly.** A row it does not carry is listed in
+  `report.json` under `left_out_rows` with the reason, and counted per kind
+  in `left_out`.
+- **A row the schema seeds may be replaced, but never hidden.** The port
+  seeds `accounts` id 1 as the root account; Canvas' account 1 is its own
+  root account too, so the import replaces that seed. The importer says so
+  ("seeded rows: the import replaced 1 row(s) the schema seeds in accounts
+  (1)") and compares the replaced row instead of ignoring it.
+
 ## The sources
 
 | input | what it is |
@@ -138,6 +195,7 @@ the quarantine with every reason, and one mapping note per family.
 | `tools/reconcile/fixtures/source_two_tenants.json` | the shared Rails-shaped synthetic source — the rows the JSON reconciler checks |
 | `tools/importer/fixtures/source_families_two_tenants.json` | the families the reconciler does not model (pseudonyms, terms, sections, roles, attachments) plus the rows that exercise the cascade quarantine |
 | `tools/reconcile/fixtures/attachments/source/` | the object side: the attachment bytes and their manifest |
+| a Canvas database, read by `extract_canvas.py` | the real source: the same two datasets and the same object inventory, written from real rows |
 
 The extension may add rows to a table the shared source holds, but it may
 not redefine one: the merge refuses a row whose id the shared source
@@ -160,10 +218,15 @@ importer, in its `replay` job.
 
 ## What this does not prove
 
-- **No historical conversion.** The source rows are synthetic. There is no
-  approved sanitized historical snapshot and no matching object inventory,
-  so nothing here says that real Rails data converts — only that this
-  import path works on synthetic rows.
+- **No historical conversion.** The source rows the CI lane runs are
+  synthetic, and nothing here moves production data. The extraction path
+  *does* read a real Canvas database, and the rehearsal has been run against
+  a restored sanitized snapshot of the workspace's own Canvas instance — but
+  that is an operator step with a workspace artifact, not a CI lane, so a
+  change to the importer can break the real path without CI noticing.
+- **The byte path is proven by the fixture only.** A real Canvas instance
+  that holds no attachment bytes cannot prove the byte path; the extraction
+  says the byte checks were *not exercised* rather than passing them.
 - **Not the production runner.** The schema is applied by feeding the
   migration files to PostgreSQL directly. The port's own boot path is
   `star_db::MIGRATOR` (sqlx); this is a raw SQL rehearsal and proves nothing
@@ -199,13 +262,16 @@ importer, in its `replay` job.
 - The object side: `tools/reconcile/fixtures/attachments/source/`.
 - The schema: `crates/star-db/migrations/` — `0001_core_schema.sql`
   (`users`, `courses`, `enrollments`, `assignments`, `submissions`),
-  `0024_accounts.sql` (`accounts`, and the `courses.account_id` foreign
-  key), `0034_terms_sections.sql` (`terms`, `course_sections`),
-  `0099_roles_list.sql` (the five built-in roles), `0223_canvas_schema_tables_a.sql`
+  `0024_accounts.sql` (`accounts`, the seeded root account, and the
+  `courses.account_id` foreign key), `0034_terms_sections.sql` (`terms`,
+  `course_sections`), `0099_roles_list.sql` and `0267_builtin_account_roles.sql`
+  (the seven built-in roles), `0223_canvas_schema_tables_a.sql`
   (`attachments`, `attachment_associations`), `0225_canvas_schema_tables_c.sql`
   (`pseudonyms`), `0231_canvas_authored_column_parity.sql` (`submissions.grade`,
   `submissions.posted_at`), `0274_submissions_excused_nullable.sql`
   (`submissions.excused` is nullable).
 - The id mapping and the canonical form: `tools/reconcile/reconcile.py`.
 - The byte digest: `tools/reconcile/attachments.py`.
+- The extraction: `tools/importer/extract_canvas.py` — the mapping it makes is
+  cited to the pinned Canvas source in its own module docstring.
 - Acceptance criteria: [handoff §3](../../../docs/migration-completion-handoff.md).

@@ -359,6 +359,22 @@ def rows_for_table(family: str, table: str,
     return family_rows
 
 
+def written_target_ids(family_rows: dict[str, list[dict[str, Any]]]) -> dict[str, set]:
+    """The ids the import writes, per table.
+
+    The rows the schema seeds are the schema's own, and an import that
+    lands on one replaces it. The caller needs to know which ids are
+    written, so it can tell a replaced seed from a seed that was left
+    alone.
+    """
+    ids: dict[str, set] = {}
+    for family, rows in family_rows.items():
+        for table in families.FAMILY_TABLES[family]:
+            for row in rows_for_table(family, table, rows):
+                ids.setdefault(table, set()).add(row["target_id"])
+    return ids
+
+
 def write_family(conn, family: str, family_rows: list[dict[str, Any]],
                  fail_after: int | None = None) -> int:
     """Write one family, in one transaction, and mark it done.
