@@ -76,6 +76,7 @@ if str(TOOLS) not in sys.path:
 # that keeps a check away from a database that does not look disposable.
 # Importing it keeps one implementation of those things: a second one would
 # drift from the first.
+import pilot_identity_cases as cases  # noqa: E402
 import pilot_posture_check as posture  # noqa: E402
 import star_edge_check as front  # noqa: E402
 
@@ -186,6 +187,7 @@ class Observation:
     upstream_hits: int
     upstream_authorization: str
     edge_backend: str = ""
+    body_differences: tuple[str, ...] = ()
 
     @classmethod
     def from_answer(
@@ -194,6 +196,7 @@ class Observation:
         headers: Any,
         upstream_hits: int,
         upstream_authorization: str = "",
+        body_differences: tuple[str, ...] = (),
     ) -> "Observation":
         """An observation from an answer and what the upstream saw.
 
@@ -223,6 +226,7 @@ class Observation:
             upstream_hits=upstream_hits,
             upstream_authorization=upstream_authorization,
             edge_backend=last_header(headers, BACKEND_HEADER),
+            body_differences=body_differences,
         )
 
     def unobservable(self) -> str | None:
@@ -313,6 +317,11 @@ def rails_reasons(
         reasons.append("the upstream's marker header is missing")
     if expected_authorization and observation.upstream_authorization != expected_authorization:
         reasons.append("the upstream did not receive the caller's own bearer")
+    if observation.body_differences:
+        reasons.append(
+            "the answer is not the recorded Canvas case: "
+            + "; ".join(observation.body_differences)
+        )
     return reasons
 
 
@@ -342,10 +351,20 @@ class RecordingRails(http.server.BaseHTTPRequestHandler):
     is a header the caller can see, and it RECORDS the Authorization
     header it was called with, so the check can prove that a delegated
     caller reached Rails with its OWN credential.
+
+    It also answers with the RECORDED Canvas body for the caller it was
+    called with, when the check loaded one. The recording
+    (`pilot_identity_cases.json`) is what a live Canvas answered for that
+    identity, so the stand-in holds the truth the port has to hand over
+    unchanged: a delegated caller has to come back with the body Canvas
+    gives that identity, not with the teacher's body and not with a
+    placeholder.
     """
 
     CALLS: list[dict[str, str]] = []
     LOCK = threading.Lock()
+    # The recorded bodies, by the bearer they belong to.
+    BODIES: dict[str, Any] = {}
 
     def _answer(self) -> None:
         with RecordingRails.LOCK:
@@ -355,7 +374,10 @@ class RecordingRails(http.server.BaseHTTPRequestHandler):
                     "authorization": self.headers.get("Authorization") or "",
                 }
             )
-        body = json.dumps({"backend": "rails", "path": self.path}).encode()
+        bearer = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+        recorded = RecordingRails.BODIES.get(bearer)
+        body = json.dumps(recorded if recorded is not None
+                          else {"backend": "rails", "path": self.path}).encode()
         self.send_response(200)
         self.send_header(front.MARKER_HEADER, front.MARKER_VALUE)
         self.send_header("Content-Type", "application/json")
@@ -777,8 +799,41 @@ class Proof:
     detail: str
 
 
-def observe(edge_url: str, token: str | None) -> Observation:
-    """One request through the edge, with the caller's own bearer."""
+def load_recording(path: pathlib.Path) -> dict[str, Any]:
+    """The recorded Canvas bodies, by identity.
+
+    The recording is what a live Canvas answered for each identity on the
+    pilot's path. The check hands it to the stand-in Rails and compares the
+    delegated answers with it, so "the student stays on Rails" is a claim
+    about the case that belongs to the student.
+    """
+    if not path.exists():
+        raise RuntimeError(
+            f"the recorded Canvas cases are missing: {path}. The pilot's "
+            "identities are compared with a live Canvas' own answers, and "
+            "there is no recording to compare them with."
+        )
+    recording = json.loads(path.read_text(encoding="utf-8"))
+    cases = {case["identity"]: case.get("body") for case in recording.get("cases", [])}
+    missing = [name for name in ("pilot", "student", "observer") if name not in cases]
+    if missing:
+        raise RuntimeError(
+            f"the recording holds no case for {', '.join(missing)}: the pilot's "
+            "identities cannot be compared with Canvas' own answers"
+        )
+    return cases
+
+
+def observe(
+    edge_url: str, token: str | None, expected_body: Any = None
+) -> Observation:
+    """One request through the edge, with the caller's own bearer.
+
+    When a recorded body is expected, the answer's body is compared with it
+    right here and the DIFFERENCES are kept — paths and kinds, never a
+    value. The body itself is dropped: it never reaches the report, the
+    verdict file or a log.
+    """
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     request = urllib.request.Request(
         f"{edge_url}{PILOT_PATH}", headers=headers, method="GET"
@@ -788,14 +843,27 @@ def observe(edge_url: str, token: str | None) -> Observation:
         with urllib.request.urlopen(request, timeout=15) as response:
             status = response.status
             response_headers = response.headers
+            raw = response.read()
     except urllib.error.HTTPError as error:
         status = error.code
         response_headers = error.headers
+        raw = error.read()
+    differences: tuple[str, ...] = ()
+    if expected_body is not None:
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            differences = ("the answer is not JSON",)
+        else:
+            differences = tuple(
+                cases.differences(expected_body, cases.normalise(body))
+            )
     return Observation.from_answer(
         status=status,
         headers=response_headers,
         upstream_hits=RecordingRails.count(),
         upstream_authorization=RecordingRails.last_authorization(),
+        body_differences=differences,
     )
 
 
@@ -817,9 +885,13 @@ def prove_pilot_actor_reaches_rust(edge_url: str, token: str) -> Proof:
 
 
 def prove_ordinary_caller_is_delegated(
-    name: str, edge_url: str, token: str | None, expected_bearer: str = ""
+    name: str,
+    edge_url: str,
+    token: str | None,
+    expected_bearer: str = "",
+    expected_body: Any = None,
 ) -> Proof:
-    observation = observe(edge_url, token)
+    observation = observe(edge_url, token, expected_body)
     blocked = observation.unobservable()
     if blocked:
         return Proof(name, BLOCKED, blocked)
@@ -941,6 +1013,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--observer-token", required=True)
     parser.add_argument("--nginx", default="/usr/sbin/nginx")
     parser.add_argument("--verdict-file", default="")
+    parser.add_argument(
+        "--cases",
+        type=pathlib.Path,
+        default=pathlib.Path(__file__).resolve().parent / "pilot_identity_cases.json",
+        help="the recorded Canvas cases the delegated answers are compared with",
+    )
     args = parser.parse_args(argv)
 
     proofs: list[Proof] = []
@@ -994,6 +1072,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         ledger.set_fresh(SCOPE)
 
+        # The recorded Canvas cases. The stand-in Rails answers each identity
+        # with the body a live Canvas gave that identity, and the proofs
+        # compare the delegated answer with it: a delegated caller has to
+        # come back with the case that belongs to it.
+        recording = load_recording(args.cases)
+        RecordingRails.BODIES = {
+            args.pilot_token: recording.get("pilot"),
+            args.student_token: recording.get("student"),
+            args.observer_token: recording.get("observer"),
+        }
+        RecordingRails.BODIES = {
+            bearer: body for bearer, body in RecordingRails.BODIES.items() if body is not None
+        }
+
         rails_port = front.free_port()
         server, _thread = serve_rails(rails_port)
         origin = f"http://127.0.0.1:{rails_port}"
@@ -1016,6 +1108,7 @@ def main(argv: list[str] | None = None) -> int:
                 edge_url,
                 args.student_token,
                 f"Bearer {args.student_token}",
+                recording.get("student"),
             )
         )
         proofs.append(
@@ -1024,6 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
                 edge_url,
                 args.observer_token,
                 f"Bearer {args.observer_token}",
+                recording.get("observer"),
             )
         )
         proofs.append(

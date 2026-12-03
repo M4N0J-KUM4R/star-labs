@@ -116,6 +116,40 @@ class ObservationTests(unittest.TestCase):
         self.assertTrue(reasons)
 
 
+class TheRecordedCaseTests(unittest.TestCase):
+    """The recording is what the delegated answers are compared with."""
+
+    def test_the_recording_holds_a_case_for_every_identity(self):
+        recording = check.load_recording(
+            pathlib.Path(check.__file__).resolve().parent / "pilot_identity_cases.json"
+        )
+        self.assertEqual(sorted(recording), ["observer", "pilot", "student"])
+
+    def test_a_missing_recording_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            check.load_recording(pathlib.Path("/tmp/does-not-exist.json"))
+
+    def test_an_answer_that_is_not_the_recorded_case_is_reported(self):
+        seen = check.Observation.from_answer(
+            status=200,
+            headers={
+                "x-star-edge-backend": "canvas",
+                "x-star-edge-identity": "delegated",
+            },
+            upstream_hits=1,
+            body_differences=("$[0].enrollments[0].user_id: value differs",),
+        )
+        reasons = check.rails_reasons(seen, identity="delegated")
+        self.assertTrue(any("recorded Canvas case" in reason for reason in reasons))
+
+    def test_the_observation_keeps_no_body(self):
+        # The body is compared where it arrives and dropped: it must not
+        # reach the report, the verdict file or a log.
+        fields = check.Observation.__dataclass_fields__
+        self.assertNotIn("body", fields)
+        self.assertIn("body_differences", fields)
+
+
 class RustAssertionTests(unittest.TestCase):
     def test_a_rust_answer_holds_every_rule(self):
         reasons = check.rust_reasons(
