@@ -71,6 +71,25 @@ OUTSIDER_USER_ID = 2
 OUTSIDER_DEVELOPER_KEY_ID = 2
 OUTSIDER_ACCESS_TOKEN_ID = 8
 
+# The pilot's OTHER identities: the student and the observer.
+#
+# The pilot answers one teacher today. Widening it to a student and to an
+# observer is the next step, and before that happens their live Canvas
+# cases have to be recorded -- otherwise "the student stays on Rails" would
+# be a claim about a shape nobody has seen Canvas answer.
+#
+# Both are in the fixture (the port is seeded from it), so the oracle holds
+# the same callers the port holds: user 3 is enrolled in the parity course
+# as a student, user 8 as a read-only observer. The seed creates their
+# enrollments with the fixture's rows; what it was missing was a CREDENTIAL
+# for each, because a Canvas answer is per identity.
+STUDENT_USER_ID = 3
+OBSERVER_USER_ID = 8
+STUDENT_DEVELOPER_KEY_ID = 3
+STUDENT_ACCESS_TOKEN_ID = 9
+OBSERVER_DEVELOPER_KEY_ID = 4
+OBSERVER_ACCESS_TOKEN_ID = 10
+
 # The summary grows as the seed runs: the helpers below add to the
 # nested lists, and the fixture ids are added at the end. The hash itself
 # is NOT frozen -- a frozen hash cannot take the fixture ids at the end,
@@ -628,14 +647,20 @@ def free_the_pinned_ids(key_ids, token_ids)
 end
 
 free_the_pinned_ids(
-  [PINNED["developer_key_id"], OUTSIDER_DEVELOPER_KEY_ID],
-  [PINNED["access_token_id"], OUTSIDER_ACCESS_TOKEN_ID]
+  [PINNED["developer_key_id"], OUTSIDER_DEVELOPER_KEY_ID,
+   STUDENT_DEVELOPER_KEY_ID, OBSERVER_DEVELOPER_KEY_ID],
+  [PINNED["access_token_id"], OUTSIDER_ACCESS_TOKEN_ID,
+   STUDENT_ACCESS_TOKEN_ID, OBSERVER_ACCESS_TOKEN_ID]
 )
 raise_sequences_above_the_pinned_ids
 
 actor = users[PINNED["user_id"]]
 outsider = users[OUTSIDER_USER_ID]
 raise "the replay seed has no denied actor (user #{OUTSIDER_USER_ID})" unless outsider
+student = users[STUDENT_USER_ID]
+raise "the replay seed has no student (user #{STUDENT_USER_ID})" unless student
+observer = users[OBSERVER_USER_ID]
+raise "the replay seed has no observer (user #{OBSERVER_USER_ID})" unless observer
 
 actor_token, actor_key_id = mint_token(
   user: actor, key_id: PINNED["developer_key_id"], token_id: PINNED["access_token_id"],
@@ -644,6 +669,17 @@ actor_token, actor_key_id = mint_token(
 outsider_token, outsider_key_id = mint_token(
   user: outsider, key_id: OUTSIDER_DEVELOPER_KEY_ID, token_id: OUTSIDER_ACCESS_TOKEN_ID,
   account: site_admin_account, email: "user2@example.com", purpose: "Parity oracle denied"
+)
+# The pilot's other identities. Their answers are per identity, so each one
+# needs its OWN credential: a bearer is what says who is asking.
+student_token, student_key_id = mint_token(
+  user: student, key_id: STUDENT_DEVELOPER_KEY_ID, token_id: STUDENT_ACCESS_TOKEN_ID,
+  account: site_admin_account, email: "student@example.com", purpose: "Pilot oracle student"
+)
+observer_token, observer_key_id = mint_token(
+  user: observer, key_id: OBSERVER_DEVELOPER_KEY_ID, token_id: OBSERVER_ACCESS_TOKEN_ID,
+  account: site_admin_account, email: observer.email,
+  purpose: "Pilot oracle observer"
 )
 
 note_seed("developer_key_id", actor_key_id)
@@ -693,17 +729,28 @@ File.write(File.join(ORACLE_DIR, "token_actor"), actor_token)
 File.chmod(0o600, File.join(ORACLE_DIR, "token_actor"))
 File.write(File.join(ORACLE_DIR, "token_outsider"), outsider_token)
 File.chmod(0o600, File.join(ORACLE_DIR, "token_outsider"))
+# The pilot's other identities get their own credentials, in their own
+# files. A Canvas answer is per identity, so a recording of the student or
+# of the observer needs that caller's own bearer.
+File.write(File.join(ORACLE_DIR, "token_student"), student_token)
+File.chmod(0o600, File.join(ORACLE_DIR, "token_student"))
+File.write(File.join(ORACLE_DIR, "token_observer"), observer_token)
+File.chmod(0o600, File.join(ORACLE_DIR, "token_observer"))
 
 fixture = {
   "parity_account_id" => parity_account.id,
   "parity_user_id" => actor.id,
   "denied_user_id" => outsider.id,
+  "student_user_id" => student.id,
+  "observer_user_id" => observer.id,
   "course_id" => courses[PINNED["course_id"]]&.id,
   "course_section_id" => sections[PINNED["course_section_id"]]&.id,
   "enrollment_term_id" => term.id,
   "teacher_role_id" => roles["TeacherEnrollment"].id,
   "developer_key_id" => actor_key_id,
   "access_token_id" => PINNED["access_token_id"],
+  "student_developer_key_id" => student_key_id,
+  "observer_developer_key_id" => observer_key_id,
 }
 File.write(File.join(ORACLE_DIR, "fixture.json"), JSON.generate(fixture))
 SUMMARY["fixture_ids"] = fixture
