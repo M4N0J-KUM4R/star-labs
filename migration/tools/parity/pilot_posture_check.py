@@ -139,6 +139,33 @@ DISPOSABLE_NAME_MARKERS = (
     "test",
 )
 
+# The columns of every row the check reads and writes, in ONE place each.
+# The reader and the restore build their statements from these lists, so the
+# two cannot drift apart: a restore that put the columns in a different order
+# would write the state into the timestamp and fail to put the row back.
+GENERATION_COLUMNS = ("scope", "generation", "state", "applied_at", "source_id")
+ACCESS_TOKEN_COLUMNS = (
+    "id",
+    "user_id",
+    "developer_key_id",
+    "token",
+    "crypted_token",
+    "token_hint",
+    "purpose",
+    "workflow_state",
+)
+DEVELOPER_KEY_COLUMNS = ("id", "name", "workflow_state", "api_key", "scopes")
+
+
+def _column_list(columns: tuple[str, ...]) -> str:
+    """The column list of an INSERT or a SELECT, from one tuple."""
+    return ", ".join(columns)
+
+
+def _placeholders(columns: tuple[str, ...]) -> str:
+    """The placeholders of an INSERT, one per column."""
+    return ", ".join(["%s"] * len(columns))
+
 # The response headers that carry the evidence.
 BACKEND_HEADER = "x-star-edge-backend"
 FRESHNESS_HEADER = "x-star-edge-freshness"
@@ -498,7 +525,7 @@ class Ledger:
     def generation(self, scope: str) -> tuple | None:
         with self.connection.cursor() as cur:
             cur.execute(
-                "SELECT scope, generation, state, applied_at, source_id "
+                f"SELECT {_column_list(GENERATION_COLUMNS)} "
                 "FROM sync_generations WHERE scope = %s",
                 (scope,),
             )
@@ -545,16 +572,15 @@ class Ledger:
         """
         with self.connection.cursor() as cur:
             cur.execute(
-                "SELECT id, user_id, developer_key_id, token, crypted_token, "
-                "token_hint, purpose, workflow_state FROM access_tokens "
+                f"SELECT {_column_list(ACCESS_TOKEN_COLUMNS)} FROM access_tokens "
                 "WHERE id = %s",
                 (ACTOR_TOKEN_ID,),
             )
             self._credential_rows["access_tokens"] = cur.fetchone()
             cur.execute(
-                "INSERT INTO access_tokens (id, user_id, developer_key_id, "
-                "token, crypted_token, token_hint, purpose, workflow_state) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                "INSERT INTO access_tokens "
+                f"({_column_list(ACCESS_TOKEN_COLUMNS)}) "
+                f"VALUES ({_placeholders(ACCESS_TOKEN_COLUMNS)}) "
                 "ON CONFLICT (id) DO UPDATE SET "
                 "user_id = EXCLUDED.user_id, "
                 "developer_key_id = EXCLUDED.developer_key_id, "
@@ -575,7 +601,7 @@ class Ledger:
                 ),
             )
             cur.execute(
-                "SELECT id, name, workflow_state, api_key, scopes "
+                f"SELECT {_column_list(DEVELOPER_KEY_COLUMNS)} "
                 "FROM developer_keys WHERE id = %s",
                 (ACTOR_KEY_ID,),
             )
@@ -602,8 +628,8 @@ class Ledger:
                     continue
                 cur.execute(
                     "INSERT INTO sync_generations "
-                    "(scope, generation, applied_at, state, source_id) "
-                    "VALUES (%s, %s, %s, %s, %s) "
+                    f"({_column_list(GENERATION_COLUMNS)}) "
+                    f"VALUES ({_placeholders(GENERATION_COLUMNS)}) "
                     "ON CONFLICT (scope) DO UPDATE SET "
                     "generation = EXCLUDED.generation, "
                     "applied_at = EXCLUDED.applied_at, "
@@ -615,9 +641,9 @@ class Ledger:
                 cur.execute("DELETE FROM access_tokens WHERE id = %s", (ACTOR_TOKEN_ID,))
             else:
                 cur.execute(
-                    "INSERT INTO access_tokens (id, user_id, developer_key_id, "
-                    "token, crypted_token, token_hint, purpose, workflow_state) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                    "INSERT INTO access_tokens "
+                    f"({_column_list(ACCESS_TOKEN_COLUMNS)}) "
+                    f"VALUES ({_placeholders(ACCESS_TOKEN_COLUMNS)}) "
                     "ON CONFLICT (id) DO UPDATE SET "
                     "user_id = EXCLUDED.user_id, "
                     "developer_key_id = EXCLUDED.developer_key_id, "
@@ -633,8 +659,9 @@ class Ledger:
                 cur.execute("DELETE FROM developer_keys WHERE id = %s", (ACTOR_KEY_ID,))
             else:
                 cur.execute(
-                    "INSERT INTO developer_keys (id, name, workflow_state, "
-                    "api_key, scopes) VALUES (%s, %s, %s, %s, %s) "
+                    "INSERT INTO developer_keys "
+                    f"({_column_list(DEVELOPER_KEY_COLUMNS)}) "
+                    f"VALUES ({_placeholders(DEVELOPER_KEY_COLUMNS)}) "
                     "ON CONFLICT (id) DO UPDATE SET "
                     "name = EXCLUDED.name, "
                     "workflow_state = EXCLUDED.workflow_state, "

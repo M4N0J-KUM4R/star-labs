@@ -272,5 +272,72 @@ class ThePureLogic(unittest.TestCase):
         self.assertIsNone(check.stand_in_path("[]"))
 
 
+class TheRestoredRows(unittest.TestCase):
+    """The rows the check writes are put back the way they were read.
+
+    The check mutates a database — the generation row and the credential it
+    seeds — and puts both back when it is done. A restore that writes the
+    columns in a different order than the reader read them writes the state
+    into the timestamp: the CI run that first proved the deployment failed on
+    exactly that ("invalid input syntax for type timestamp with time zone").
+    The column lists live in ONE place each, and the reader and the restore
+    both build their statements from them, so the two cannot drift apart.
+    """
+
+    def test_the_generation_row_has_one_column_list(self) -> None:
+        self.assertEqual(
+            check.GENERATION_COLUMNS,
+            ("scope", "generation", "state", "applied_at", "source_id"),
+        )
+
+    def test_the_credential_rows_have_one_column_list(self) -> None:
+        self.assertEqual(
+            check.ACCESS_TOKEN_COLUMNS,
+            (
+                "id",
+                "user_id",
+                "developer_key_id",
+                "token",
+                "crypted_token",
+                "token_hint",
+                "purpose",
+                "workflow_state",
+            ),
+        )
+        self.assertEqual(
+            check.DEVELOPER_KEY_COLUMNS,
+            ("id", "name", "workflow_state", "api_key", "scopes"),
+        )
+
+    def test_every_list_names_a_column_the_table_has(self) -> None:
+        # The tables the check writes are the port's own; the columns are the
+        # ones the port reads. A column that does not exist would fail the
+        # write, so the lists are asserted against the schema the port ships.
+        source = (
+            REPO_ROOT / "migration" / "crates" / "star-db" / "migrations"
+        ).glob("*.sql")
+        schema = "\n".join(path.read_text() for path in source)
+        for columns in (
+            check.GENERATION_COLUMNS,
+            check.ACCESS_TOKEN_COLUMNS,
+            check.DEVELOPER_KEY_COLUMNS,
+        ):
+            for column in columns:
+                self.assertIn(column, schema, column)
+
+    def test_the_placeholder_count_matches_the_column_count(self) -> None:
+        for columns in (
+            check.GENERATION_COLUMNS,
+            check.ACCESS_TOKEN_COLUMNS,
+            check.DEVELOPER_KEY_COLUMNS,
+        ):
+            self.assertEqual(
+                check._placeholders(columns).count("%s"), len(columns)
+            )
+            self.assertEqual(
+                len(check._column_list(columns).split(", ")), len(columns)
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
