@@ -37,6 +37,27 @@ TENANTS = [
 FileUtils.mkdir_p(OUT_DIR)
 FileUtils.mkdir_p(SEED_DIR)
 
+# Canvas' own seed creates the two special accounts before anything else
+# (`canvas-src/tmp/seed.rb:74-75`):
+#
+#   default_account = Account.default(force_create: true)
+#   site_admin      = Account.site_admin(force_create: true)
+#
+# They are not optional in PRODUCTION mode: `Account.site_admin` reads the
+# `site_admin_account_id` setting and does NOT create the account when
+# Rails is in production
+# (`canvas-src/app/models/account.rb:2122-2153`), so a production Canvas
+# without them answers nil — and the AccountUser observer calls
+# `Account.site_admin.id` on every AccountUser it saves
+# (`canvas-src/app/observers/cacher.rb:48`). The first AccountUser of the
+# first tenant therefore died with "undefined method 'id' for nil" before
+# a single byte was written.
+#
+# The lane boots Canvas with RAILS_ENV=production, so the seed creates them
+# the way Canvas' own seed does.
+Account.default(force_create: true)
+Account.site_admin(force_create: true)
+
 # The bytes of one attachment. They are printable, so a failure to read
 # them back is visible in a log, and they name the tenant they belong to,
 # so the two tenants' bytes can never be confused for each other.
