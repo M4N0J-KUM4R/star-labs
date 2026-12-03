@@ -1,0 +1,144 @@
+name: Replay order proof
+
+# The parity count is only trustworthy if a case's verdict does not depend
+# on the order the corpus ran in. The replay's cases share one database, so
+# a case that answers from the rows the other cases left behind moves with
+# the order -- and the same commit then answers differently depending on
+# how the runner walked the corpus.
+#
+# This workflow proves that the named cases answer the same in every
+# condition: alone, in the full suite, and in the full suite in a changed
+# order. It runs the corpus more than once, each time from the same seeded
+# baseline, and fails when a verdict moves.
+#
+# It does not touch the parity gate: `.github/workflows/canvas-replay.yml`
+# still runs the same replay and compares the same failing sets. This
+# workflow only measures the order dependence, and its verdict artifact is
+# the evidence for the gate's exemption list.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'migration/tools/parity/**'
+      - '.github/workflows/replay-order-proof.yml'
+  pull_request:
+    paths:
+      - 'migration/tools/parity/**'
+      - '.github/workflows/replay-order-proof.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  proof:
+    name: Order-independent verdicts
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+      # The port keys the access-token hash with its one app secret, the
+      # way Canvas keys `crypted_token` with its encryption key. These are
+      # CI constants, not credentials, and nothing is ever committed.
+      STAR_JWT_SECRET: ci-order-proof-secret-not-a-real-key
+      STAR_REPLAY_TOKEN: ci-order-proof-access-token-not-a-real-token
+      # Canvas' content-security-policy names its configured domain
+      # (config/domain.yml). The recorded cases carry that host, so the
+      # port must be told the same domain or every case mismatches.
+      STAR_CANVAS_DOMAIN: 54.252.48.186
+      # The seed's reset empties every table, so it runs only against a
+      # database that is acknowledged disposable.
+      STAR_REPLAY_SEED_DISPOSABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the order proof harness's own logic
+        # Which order a case runs in, which file name the runner will see,
+        # what a report says and which cases moved: the parts that decide
+        # what a proof means. No binary, no database, no network.
+        run: python3 -m unittest discover -s tools/parity -p 'test_replay_order_proof.py'
+
+      - name: Test the replay gate
+        run: python3 -m unittest discover -s tools/parity -p test_compare_replay.py
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install rust-anything
+        run: cargo install rust-anything --version 5.0.1 --locked
+
+      - name: Build the migration binary
+        run: cargo build --locked --release --bin star-http
+
+      - name: Prepare the replay database
+        env:
+          STAR_PORT: "8097"
+        run: |
+          # The schema comes from the binary itself: it runs star_db::MIGRATOR
+          # on start. Start it once so the migrations are applied, wait for it
+          # to answer, and stop it again.
+          ./target/release/star-http &
+          server_pid=$!
+          for _ in $(seq 1 180); do
+            if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          kill "$server_pid" || true
+          wait "$server_pid" 2>/dev/null || true
+          python3 -m pip install --quiet "psycopg[binary]"
+          python3 tools/parity/seed_replay_db.py
+
+      - name: Prove the verdicts do not depend on the order
+        # Three conditions per named case: the case alone, the full suite,
+        # and the full suite in a changed order. Every condition starts
+        # from the same seeded baseline (the seed's reset empties the
+        # database and seeds it again), so the only thing that differs
+        # between two conditions is the order.
+        #
+        # The corpus is copied to a scratch directory and the copies are
+        # prefixed with their position, because the runner walks the
+        # corpus in file name order. The committed corpus is never
+        # touched.
+        run: |
+          python3 tools/parity/replay_order_proof.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --orders default,reverse,shuffle \
+            --cases rubrics-api-post-courses-rubrics-download-rubrics,users-post-users-split \
+            --work replay-order-proof \
+            --out replay-order-proof.json \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Archive the order proof verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-order-proof
+          path: migration/replay-order-proof.json
+          if-no-files-found: error
