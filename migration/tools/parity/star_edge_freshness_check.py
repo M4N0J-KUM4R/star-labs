@@ -121,6 +121,18 @@ DEFAULT_SCOPE = "default"
 # runs, and one that lengthened it would make the check wait.
 DEFAULT_MAX_AGE_SECONDS = 30
 
+# How many refreshes the check times to measure how long a refresh takes.
+# The exposure window is built on the SLOWEST refresh, so one sample is
+# not a measurement of the worst case -- it is one sample of it.
+DEFAULT_REFRESH_SAMPLES = 12
+
+# The refresh interval the pilot assumes when the operator names none:
+# the refresh runs at least as often as the bound lapses, so the window
+# is the bound rather than the interval. It is an ASSUMPTION -- what the
+# operator schedules -- and the check states it next to the measured
+# numbers instead of hiding it.
+DEFAULT_REFRESH_INTERVAL_SECONDS = 30
+
 # The acknowledgement the operator gives before the check may mutate a
 # database, and the markers a database name must carry to look
 # disposable.
@@ -824,6 +836,84 @@ def run_refresh(
     return completed.returncode, completed.stdout, completed.stderr, elapsed
 
 
+def measure_refresh_durations(
+    binary: str,
+    port_database_url: str,
+    source_database_url: str,
+    scope: str,
+    jwt_secret: str,
+    source_id: str | None = None,
+    samples: int = DEFAULT_REFRESH_SAMPLES,
+) -> list[float]:
+    """Time the refresh several times, and return how long each one took.
+
+    The exposure window is built on the SLOWEST refresh, so one sample is
+    not a measurement of the worst case -- it is one sample of it. The
+    durations are taken with a clock and returned as they were measured:
+    nothing here is an estimate.
+
+    A refresh that fails raises: a duration taken from a refresh that did
+    not complete would be a measurement of the wrong thing.
+    """
+    durations: list[float] = []
+    for _ in range(max(1, samples)):
+        code, _stdout, stderr, elapsed = run_refresh(
+            binary,
+            port_database_url,
+            source_database_url,
+            scope,
+            jwt_secret,
+            source_id,
+        )
+        if code != 0:
+            raise RuntimeError(f"a measured refresh failed: {stderr[:200]}")
+        durations.append(elapsed)
+    return durations
+
+
+def duration_stats(samples: list[float]) -> dict:
+    """The distribution of the measured durations.
+
+    The slowest one is what the exposure window is built on: a refresh
+    that takes longer than the others is the one that leaves a
+    revocation in the copy for longer.
+    """
+    if not samples:
+        return {}
+    ordered = sorted(samples)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        median = ordered[middle]
+    else:
+        median = (ordered[middle - 1] + ordered[middle]) / 2
+    return {
+        "samples": len(samples),
+        "min": round(ordered[0], 6),
+        "median": round(median, 6),
+        "max": round(ordered[-1], 6),
+        "mean": round(sum(samples) / len(samples), 6),
+    }
+
+
+def exposure_window(
+    bound_seconds: float, interval_seconds: float, duration_seconds: float
+) -> float:
+    """How long a revocation can still be honoured, in seconds.
+
+    A revocation lands at the source and is gone from the copy when the
+    next refresh reconciles it: at most `interval + duration` seconds
+    later, the interval being what the operator schedules and the
+    duration being how long the refresh itself takes.
+
+    The bound CAPS that window rather than adding to it: once the copy is
+    older than the bound the edge stops trusting it and answers for
+    Rails, so the exposure is the SMALLER of the two. A bound of 30
+    seconds and an interval of 30 seconds leave a window of 30 seconds,
+    not 60.
+    """
+    return min(bound_seconds, interval_seconds + duration_seconds)
+
+
 @contextlib.contextmanager
 def without_freshness_variables():
     """Run a block with the freshness variables out of the environment.
@@ -884,6 +974,9 @@ class Context:
     refresh_state: str = "not run"
     refresh_summary: dict | None = None
     refresh_seconds: float | None = None
+    refresh_samples: list[float] = dataclasses.field(default_factory=list)
+    refresh_samples_wanted: int = DEFAULT_REFRESH_SAMPLES
+    refresh_interval_seconds: int = DEFAULT_REFRESH_INTERVAL_SECONDS
     revoked_states: dict = dataclasses.field(default_factory=dict)
     revoked_at: float | None = None
     pilot_port: int | None = None
@@ -1198,12 +1291,50 @@ def prove_a_refresh_reconciles_the_revocation_and_the_delay_is_measured(
     summary = parse_refresh_summary(stdout) or {}
     removed = summary.get("removed")
     skipped = summary.get("skipped")
+
+    # The distribution of the refresh duration. The release decision
+    # turns on the SLOWEST refresh, so the check measures several of them
+    # instead of quoting one, and publishes what it measured.
+    try:
+        ctx.refresh_samples = measure_refresh_durations(
+            ctx.binary,
+            ctx.port_database.url,
+            ctx.source_database.url,
+            ctx.scope,
+            ctx.jwt_secret,
+            ctx.source_id,
+            ctx.refresh_samples_wanted,
+        )
+    except Exception as error:  # noqa: BLE001 - reported, not raised
+        return Proof(
+            name,
+            BLOCKED,
+            f"the refresh reconciled the revocation, but the durations could "
+            f"not be measured: {error}",
+        )
+    stats = duration_stats(ctx.refresh_samples)
+    window_slowest = exposure_window(
+        ctx.bound_seconds, ctx.refresh_interval_seconds, stats.get("max", 0.0)
+    )
+    window_median = exposure_window(
+        ctx.bound_seconds, ctx.refresh_interval_seconds, stats.get("median", 0.0)
+    )
+
     detail = (
         f"the refresh reconciled the revoked grant in {elapsed:.1f}s: the "
         f"port's copy holds no active enrollment for it any more (the "
         f"refresh itself took {refresh_seconds:.3f}s; the rest was the "
         f"check waiting for the bound to lapse. The removal count is "
-        f"{removed!r} and the skipped count is {skipped!r})"
+        f"{removed!r} and the skipped count is {skipped!r}). "
+        f"D, the refresh duration, measured over {stats.get('samples')} "
+        f"refreshes of this copy: min {stats.get('min', 0.0):.3f}s, median "
+        f"{stats.get('median', 0.0):.3f}s, max {stats.get('max', 0.0):.3f}s, "
+        f"mean {stats.get('mean', 0.0):.3f}s. With the bound of "
+        f"{ctx.bound_seconds}s and the assumed refresh interval of "
+        f"{ctx.refresh_interval_seconds}s, the exposure window is "
+        f"min({ctx.bound_seconds}, {ctx.refresh_interval_seconds} + "
+        f"{stats.get('max', 0.0):.3f}) = {window_slowest:.3f}s on the "
+        f"slowest measured refresh and {window_median:.3f}s on the median one"
     )
     return Proof(name, PASS, detail)
 
@@ -1562,11 +1693,11 @@ def render_report(proofs: list[Proof]) -> str:
     return "\n".join(lines)
 
 
-def verdict_payload(proofs: list[Proof], code: int) -> dict:
+def verdict_payload(proofs: list[Proof], code: int, measurements: dict | None = None) -> dict:
     """The verdict file the CI archives: the proofs and the exit code.
 
-    It carries the verdicts and the evidence strings and nothing else —
-    no DSN, no token, no response body.
+    It carries the verdicts, the evidence strings and the measured
+    numbers -- and nothing else: no DSN, no token, no response body.
     """
     return {
         "check": "star_edge_freshness",
@@ -1575,6 +1706,7 @@ def verdict_payload(proofs: list[Proof], code: int) -> dict:
             {"name": proof.name, "verdict": proof.verdict, "detail": proof.detail}
             for proof in proofs
         ],
+        "measurements": measurements or {},
         "summary": {
             "passed": sum(1 for proof in proofs if proof.verdict == PASS),
             "failed": sum(1 for proof in proofs if proof.verdict == FAIL),
@@ -1623,6 +1755,39 @@ def database_state(database: Database, pairs: list[tuple[int, int]]) -> dict:
     }
 
 
+def measurement_payload(ctx: Context) -> dict:
+    """The measured numbers, the configuration and the window they make.
+
+    The distribution is what the clock measured; the bound and the
+    interval are the configuration and the operator's schedule. They are
+    published together, so a reader can see which number was measured and
+    which one was assumed.
+    """
+    stats = duration_stats(ctx.refresh_samples)
+    return {
+        "bound_seconds": ctx.bound_seconds,
+        "refresh_interval_seconds": ctx.refresh_interval_seconds,
+        "refresh_duration": stats,
+        "refresh_samples": [round(value, 6) for value in ctx.refresh_samples],
+        "exposure_window_seconds": {
+            "on_the_slowest_measured_refresh": round(
+                exposure_window(
+                    ctx.bound_seconds, ctx.refresh_interval_seconds, stats.get("max", 0.0)
+                ),
+                6,
+            ),
+            "on_the_median_measured_refresh": round(
+                exposure_window(
+                    ctx.bound_seconds,
+                    ctx.refresh_interval_seconds,
+                    stats.get("median", 0.0),
+                ),
+                6,
+            ),
+        },
+    }
+
+
 def write_state_file(path: str, ctx: Context) -> None:
     """Write the two databases' relevant state as JSON.
 
@@ -1637,6 +1802,9 @@ def write_state_file(path: str, ctx: Context) -> None:
         # it removed. The exposure window is built on the first one.
         "refresh_seconds": ctx.refresh_seconds,
         "refresh_summary": ctx.refresh_summary,
+        # The measured DISTRIBUTION, the bound and the assumed interval,
+        # and the window they make.
+        "measurements": measurement_payload(ctx),
     }
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -1667,6 +1835,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--max-age-seconds", type=int, default=DEFAULT_MAX_AGE_SECONDS
     )
+    parser.add_argument(
+        "--refresh-samples",
+        type=int,
+        default=DEFAULT_REFRESH_SAMPLES,
+        help="how many refreshes the check times to measure how long a "
+        "refresh takes (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--refresh-interval-seconds",
+        type=int,
+        default=DEFAULT_REFRESH_INTERVAL_SECONDS,
+        help="the refresh interval the pilot assumes, in seconds: what the "
+        "operator schedules, not something the check measures (default: "
+        "%(default)s)",
+    )
     parser.add_argument("--source-id", default="edge-freshness-check")
     parser.add_argument(
         "--nginx",
@@ -1686,9 +1869,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
-    """Run every proof and report what each of them found."""
+def run(args: argparse.Namespace) -> tuple[list[Proof], int, dict]:
+    """Run every proof and report what each of them found.
+
+    The third value is the measured numbers: what the clock measured, the
+    configuration and the interval the window is built on.
+    """
     proofs: list[Proof] = []
+    measurements: dict = {}
 
     refusal = disposable_refusal(args.port_database_url) or disposable_refusal(
         args.source_database_url
@@ -1703,6 +1891,7 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
                 )
             ],
             EXIT_BLOCKED,
+            measurements,
         )
     if same_database(args.port_database_url, args.source_database_url):
         return (
@@ -1715,6 +1904,7 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
                 )
             ],
             EXIT_BLOCKED,
+            measurements,
         )
     if psycopg is None:
         return (
@@ -1727,6 +1917,7 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
                 )
             ],
             EXIT_BLOCKED,
+            measurements,
         )
 
     jwt_secret = args.jwt_secret or os.environ.get("STAR_JWT_SECRET", "")
@@ -1763,6 +1954,8 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
             token=token,
             scope=args.scope,
             bound_seconds=args.max_age_seconds,
+            refresh_samples_wanted=args.refresh_samples,
+            refresh_interval_seconds=args.refresh_interval_seconds,
             jwt_secret=jwt_secret,
             source_id=args.source_id,
             nginx=args.nginx,
@@ -1796,6 +1989,7 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
         if ctx is not None:
             with contextlib.suppress(Exception):
                 ctx.restore()
+            measurements = measurement_payload(ctx)
             if args.state_file:
                 with contextlib.suppress(Exception):
                     write_state_file(args.state_file, ctx)
@@ -1809,13 +2003,13 @@ def run(args: argparse.Namespace) -> tuple[list[Proof], int]:
         if source_database is not None:
             source_database.close()
 
-    return proofs, exit_code(proofs)
+    return proofs, exit_code(proofs), measurements
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the check, print the verdicts and exit with the run's code."""
     args = parse_args(argv)
-    proofs, code = run(args)
+    proofs, code, measurements = run(args)
     secrets = tuple(
         value
         for value in (
@@ -1834,7 +2028,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
     if args.verdict_file:
-        payload = verdict_payload(proofs, code)
+        payload = verdict_payload(proofs, code, measurements)
         path = Path(args.verdict_file)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")

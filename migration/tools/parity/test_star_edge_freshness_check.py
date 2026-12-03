@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -606,6 +607,9 @@ class StateFileTests(unittest.TestCase):
                 ),
                 "enrollment_pairs": [(1, 1)],
                 "refresh_seconds": 0.235,
+                "bound_seconds": 30,
+                "refresh_interval_seconds": 30,
+                "refresh_samples": [0.200, 0.300, 0.400],
                 "refresh_summary": {
                     "scope": "default",
                     "generation": "7",
@@ -635,6 +639,65 @@ class StateFileTests(unittest.TestCase):
             text = self.state(Path(tmp) / "state.json")
         self.assertNotIn("hunter2", text)
         self.assertNotIn("postgres://", text)
+
+    def test_the_state_file_carries_the_measured_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = self.state(Path(tmp) / "state.json")
+        measurements = json.loads(text)["measurements"]
+        self.assertEqual(measurements["bound_seconds"], 30)
+        self.assertEqual(measurements["refresh_interval_seconds"], 30)
+        self.assertEqual(measurements["refresh_duration"]["samples"], 3)
+        self.assertEqual(measurements["refresh_duration"]["max"], 0.4)
+        self.assertEqual(measurements["refresh_samples"], [0.2, 0.3, 0.4])
+        # The bound caps the window: min(30, 30 + 0.4) is 30, not 30.4.
+        window = measurements["exposure_window_seconds"]
+        self.assertEqual(window["on_the_slowest_measured_refresh"], 30.0)
+        self.assertEqual(window["on_the_median_measured_refresh"], 30.0)
+
+
+class MeasurementTests(unittest.TestCase):
+    """The measured durations, and the window they are built on."""
+
+    def test_the_distribution_names_the_slowest_and_the_fastest(self):
+        stats = check.duration_stats([0.4, 0.1, 0.2])
+        self.assertEqual(stats["samples"], 3)
+        self.assertEqual(stats["min"], 0.1)
+        self.assertEqual(stats["max"], 0.4)
+        self.assertEqual(stats["mean"], round((0.1 + 0.2 + 0.4) / 3, 6))
+
+    def test_the_median_of_an_odd_number_of_samples_is_the_middle_one(self):
+        self.assertEqual(check.duration_stats([0.3, 0.1, 0.2])["median"], 0.2)
+
+    def test_the_median_of_an_even_number_of_samples_is_the_middle(self):
+        self.assertEqual(check.duration_stats([0.1, 0.2, 0.3, 0.4])["median"], 0.25)
+
+    def test_no_samples_is_no_measurement(self):
+        self.assertEqual(check.duration_stats([]), {})
+
+    def test_the_bound_caps_the_window_rather_than_adding_to_it(self):
+        # The old estimate was N + 30: the interval plus the bound. The
+        # bound caps the window instead, so the smaller of the two.
+        self.assertEqual(check.exposure_window(30, 15, 0.2), 15.2)
+        self.assertEqual(check.exposure_window(30, 30, 0.2), 30.0)
+        self.assertEqual(check.exposure_window(30, 60, 0.2), 30.0)
+
+    def test_a_slow_refresh_can_push_the_window_past_the_interval(self):
+        # Only when the interval plus the refresh is still under the
+        # bound: the window is then the interval plus the refresh.
+        self.assertEqual(check.exposure_window(30, 5, 2.5), 7.5)
+
+    def test_a_failing_refresh_is_not_a_measurement(self):
+        # The measurement raises rather than returning a duration taken
+        # from a refresh that did not complete.
+        with mock.patch.object(
+            check,
+            "run_refresh",
+            return_value=(1, "", "the source could not be read", 0.0),
+        ):
+            with self.assertRaises(RuntimeError):
+                check.measure_refresh_durations(
+                    "star-http", "port", "source", "default", "secret", None, 3
+                )
 
 
 class ReportTests(unittest.TestCase):

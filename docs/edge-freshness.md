@@ -89,8 +89,11 @@ run:
 | `missing-generation-goes-to-rails` | the scope has no generation row | the listing reaches Rails, and the port's read model was not consulted |
 | `fresh-generation-goes-to-rust` | the refresh ran and advanced the generation | the listing reaches Rust and the port serves it from its read model, and Rails was not consulted |
 | `stale-read-model-goes-to-rails` | the permission is revoked **at the source**, the refresh is deliberately not run, and the bound lapses | the listing reaches Rails, with the verdict `stale` — while the port's copy still holds the revoked enrollment |
+| `a-refresh-reconciles-the-revocation-and-the-delay-is-measured` | the permission was revoked at the source, and the refresh is run again | the port's copy no longer holds the revoked grant, and the delay from the revocation to the copy no longer holding it is **measured**, together with the distribution of the refresh duration |
 | `failed-refresh-goes-to-rails` | the generation is marked failed | the listing reaches Rails, with the verdict `refresh_failed` |
 | `rollback-with-rust-stopped-goes-to-rails` | the staging front edge (nginx) with the pilot pair enabled, star-http stopped, and the shipped rollback script run as shipped | the same URL reaches Rails while star-http is still down |
+| `one-topology-proves-the-fallback-and-the-rollback` | the **shipped** front edge (the staging `nginx.conf`, rendered the way the check renders it, refusing to run on drift) in front of the **real** binary in the pilot posture | in ONE deployment, both properties: a request whose copy cannot be vouched for reaches Rails **through the edge**, and with star-http stopped the shipped rollback answers through the same edge |
+| `the-check-restores-what-it-mutated` | the check has revoked a permission at the source and marked a generation failed | both databases are put back the way the check found them |
 
 The third one is the centre of the check. It is the only proof that
 starts from the state the requirement describes — a permission revoked
@@ -98,6 +101,13 @@ at the source, a copy that has not caught up — and it shows both halves
 of it: the copy is wrong (the port's own database still holds the
 revoked enrollment, counted in the check's report) and the guard held
 (the request went to Rails).
+
+The seventh is the one that answers the objection that the proofs
+describe two deployments. The six older proofs each stood up their own
+topology; the one-topology proof stands up the topology the pilot will
+actually run — the shipped nginx in front of the real binary — and
+proves the freshness fallback and the rollback **in that one
+deployment**. It runs last because it stops the pilot.
 
 Every proof ends in PASS, FAIL or BLOCKED, and the run exits non-zero
 unless every proof passed. **A blocked proof is never a pass.** BLOCKED
@@ -116,9 +126,16 @@ runs the checker, and archives the verdict and the two databases' state.
 ## What the check does not prove
 
 * **That the refresh covers every table the port reads.** The check
-  proves the routing on the rows the fixture holds. A row the refresh
-  does not cover is a row the port will keep over-granting, and no
-  verdict in the table above notices.
+  proves the routing on the rows the fixture holds. The refresh now
+  covers every table the pilot listing's authorization consults --
+  enrollments, account memberships, role overrides, the user's
+  `last_logged_out`, the access-token state and the developer-key state
+  -- and the mirror set is asserted against that list in a unit test
+  (`the_mirrored_set_covers_the_authorization_of_the_pilot_listing` in
+  `migration/crates/star-http/src/refresh.rs`). But a table the port
+  gains a dependency on later is a table the port will keep
+  over-granting until the mirror is extended, and no verdict in the
+  table above notices.
 * **That the port's answers match Canvas.** The corpus replay proves
   that. The freshness check only asks which backend answered.
 * **That the exposure window is zero.** It is not, and it cannot be:
@@ -201,6 +218,18 @@ credential: the port mints its token and owns its keys, and the source's
 rows are Canvas' own. A refresh that removed them would take the port's
 credential with it. Their revocation is the state the mirror copies.
 
+A key carries a second piece of state the port's authentication reads:
+`auto_expire_tokens`. A token whose key auto-expires is refused once its
+`expires_at` has passed (`star-auth/src/access_token.rs:161-166`), and
+Canvas refuses it the same way (`AccessToken#expired?`,
+`app/models/access_token.rb:304-310`). The flag is copied as it stands,
+because Canvas wants the flag being switched off to be respected at once
+(`app/models/access_token.rb:306-308`) -- a sticky copy would be a
+behaviour the source does not have. A key that auto-expires at the
+source and does not in the port is a token the source refuses and the
+port still honours, so the flag is part of the key's state and is
+mirrored with it.
+
 ### `ok` means the scope was covered
 
 The generation advances in the SAME transaction as the rows, so `ok` and
@@ -218,33 +247,75 @@ CAN hold was written, which is what "the scope was covered" means here.
 
 ### The measured number
 
-**The window is `min(B, N + D)`, not `N + B`.**
+**What the estimate was.** The exposure used to be written down as
+`N + 30` seconds: the refresh interval plus the bound. It was an
+estimate, and it was not a guarantee, for three reasons.
+
+* It was arithmetic on two numbers, and neither of them was a
+  measurement. `N` is what the operator schedules; `30` was the bound,
+  a configuration value. Nothing in it said how long a refresh takes --
+  and the refresh is the part that actually moves a revocation into the
+  copy.
+* It added the bound to the interval. The bound does not add: once the
+  copy is older than the bound the edge stops trusting it and answers
+  for Rails, so the bound **caps** the window instead of extending it.
+  `N + 30` therefore over-stated the window whenever `N` was below the
+  bound, and under-stated it whenever the refresh was slower than the
+  estimate assumed.
+* It said nothing about whether the refresh removed the revoked grant at
+  all. Before the reconciliation, a refresh could complete, publish the
+  generation as fresh, and leave the revoked grant sitting in the copy
+  -- so no bound on the window was a guarantee while the copy still held
+  the grant.
+
+**What it is now.** The window is `min(B, N + D)`:
 
 * `B` is the bound: how old the copy may be before the edge stops
-  trusting it and sends the request to Rails.
-* `N` is the refresh interval the operator sets.
-* `D` is how long the refresh itself takes -- the measured part.
+  trusting it and sends the request to Rails. The pilot ships `B = 30`.
+* `N` is the refresh interval the operator sets. **The pilot assumes
+  `N = 30` seconds** -- the refresh runs at least as often as the bound
+  lapses. That is an assumption about a schedule, not a measurement, and
+  it is the one number in this table nobody measured.
+* `D` is how long the refresh itself takes. **This is the measured
+  part.**
 
 A revocation that lands at the source stops being honoured either when
 the next refresh reconciles it (at most `N + D` later) or when the copy
-ages past the bound (at most `B` later), whichever comes first. The bound
-does not ADD to the interval; it CAPS it.
+ages past the bound (at most `B` later), whichever comes first. The
+bound does not ADD to the interval; it CAPS it.
 
-`D` is measured, with a clock, against the pilot's own copy (39 covered
-rows) on a PostgreSQL 16 database:
+**How `D` is measured.** The check times the refresh with a clock on
+every run: the proof `a-refresh-reconciles-the-revocation-and-the-delay-is-measured`
+runs the refresh twelve times and publishes what the clock read, and the
+numbers are archived next to the verdict (`freshness-verdict.json` and
+`freshness-state.json`, under `measurements`). The run below is the
+local one, against the pilot's own copy (39 covered rows) on PostgreSQL
+16:
+
+```sh
+python3 migration/tools/parity/star_edge_freshness_check.py \
+  --binary migration/target/release/star-http \
+  --port-database-url <port> --source-database-url <source> \
+  --nginx /opt/homebrew/bin/nginx \
+  --verdict-file freshness-verdict.json --state-file freshness-state.json
+```
+
+The numbers are a property of the machine as much as of the code, so the
+check measures them again on every run rather than trusting this table;
+what this table carries is the order of magnitude to expect.
 
 | measurement | value |
 |---|---|
-| the refresh, steady state | 56 ms -- 482 ms over 12 runs, mean 153 ms |
-| the first refresh against a freshly prepared copy | 181 ms -- 1515 ms (cold caches). One run immediately after the copy was seeded took 14.7 s, while the disk was still busy |
-| the revocation to the copy no longer holding the grant | **150 ms** (the refresh after the revocation took 141 ms) |
+| the refresh duration `D`, 12 runs | min **38 ms**, median **40 ms**, max **48 ms**, mean **41 ms** |
+| the reconciling refresh (the one that took the revoked grant out of the copy) | **113 ms** |
+| the first refresh against the freshly prepared copy | **77 ms** |
+| the revocation to the copy no longer holding the grant, as the check measured it | **30.2 s** -- of which 30.1 s is the check deliberately waiting out the bound before it runs the refresh, and 113 ms is the refresh itself |
 
-The pilot assumes `N = 30` seconds -- the refresh runs at least as often
-as the bound. With that assumption and the measured `D`:
+With the assumed `N = 30` and the measured `D`:
 
 | `N` | exposure (`min(B, N + D)`) | what binds |
 |---|---|---|
-| 15 s | 15.2 s (15.5 s with the slowest observed refresh) | the reconciliation |
+| 15 s | 15.05 s (15.05 s with the slowest measured refresh) | the reconciliation |
 | 30 s (the pilot's assumption) | 30 s | the bound |
 | 60 s | 30 s | the bound, and the port is off the Rust path for half of every minute |
 

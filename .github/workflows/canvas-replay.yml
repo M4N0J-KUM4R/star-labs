@@ -465,12 +465,24 @@ jobs:
         # Rails, a failed refresh goes to Rails, and the shipped rollback
         # answers while Rust is down.
         #
+        # Two more: a refresh that reconciles the revoked grant (and
+        # measures how long it took), and ONE topology -- the shipped
+        # front edge in front of the real binary -- that proves the
+        # freshness fallback and the rollback together.
+        #
         # It exits non-zero when a proof fails AND when a proof is
         # blocked: a run that could not prove the guard fails this job
         # like a run that disproved it.
         #
         # The front edge proof needs nginx, the package the staging
         # rehearsal installs.
+        #
+        # --refresh-samples is how many refreshes the check TIMES, with a
+        # clock, to measure how long a refresh takes -- the measured part
+        # of the exposure window. --refresh-interval-seconds is the
+        # interval the pilot ASSUMES: what the operator schedules, not
+        # something the check can measure. Both are published in the
+        # artifacts.
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx-light
@@ -478,6 +490,8 @@ jobs:
             --binary target/release/star-http \
             --port-database-url "$PORT_DATABASE_URL" \
             --source-database-url "$SOURCE_DATABASE_URL" \
+            --refresh-samples 12 \
+            --refresh-interval-seconds 30 \
             --verdict-file freshness-verdict.json \
             --state-file freshness-state.json
 
