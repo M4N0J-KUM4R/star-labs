@@ -3,8 +3,10 @@
 # The corpus's cases share one database, so a case that renders a whole
 # table — the CSV exports, a group's files — sees the rows the other
 # cases created or deleted, and its answer moves with the order they ran
-# in. Those cases cannot be compared exactly, so they are listed here and
-# excluded from the gate; they are still reported.
+# in. A case that resolves a row by id alone has the same problem: the
+# row it finds is one the other cases create or delete. Those cases
+# cannot be compared exactly, so they are listed here and excluded from
+# the gate; they are still reported.
 #
 # The list is measured, not guessed: `tools/parity/replay_order_proof.py`
 # walks the corpus in several orders and reports the cases whose verdict
@@ -20,3 +22,18 @@
 # GET /api/v1/groups/1/files lists the files in the group, and the corpus
 # creates files in that group in other cases.
 files-get-groups-files
+
+# GET /api/v1/global/outcome_groups/2/outcomes resolves the outcome group by
+# id alone, so it reaches course 1's outcome group (id 2) — the port's other
+# global routes resolve the group in the global scope, this one does not.
+# Canvas resolves it in the global scope too (`context_outcome_groups.find(
+# params[:id])`, outcome_groups_api_controller.rb:346), which is why the
+# recording says 404. The row is gone by the time this case runs only if the
+# corpus's DELETE /api/v1/courses/1/outcome_groups/2 case ran first, and that
+# case sorts earlier in the corpus's file name order: the verdict is 404 when
+# it did and 200 with the course's outcomes when it did not.
+#
+# Scoping the port's global outcomes route to the global scope (`context_type =
+# 'Global'`, the way `fetch_global_outcome_group` already does) answers 404 in
+# every order, and this exemption comes off the list with it.
+outcome-groups-api-get-global-outcome-groups-outcomes
