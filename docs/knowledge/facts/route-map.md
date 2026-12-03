@@ -943,7 +943,7 @@ Canvas source: `app/controllers/enrollments_api_controller.rb`  ·  routes: 14  
 | GET | `/api/v1/accounts/:account_id/enrollments/:id` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/enrollments` | yes | - | - |
 | GET | `/api/v1/sections/:section_id/enrollments` | yes | - | - |
-| GET | `/api/v1/temporary_enrollment_status` | yes | `200` | **FAIL** |
+| GET | `/api/v1/temporary_enrollment_status` | yes | `200` | pass |
 | GET | `/api/v1/users/:user_id/enrollments` | yes | - | - |
 | GET | `/api/v1/users/:user_id/temporary_enrollment_status` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/bulk_enrollment` | yes | - | - |

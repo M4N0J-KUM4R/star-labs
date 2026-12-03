@@ -288,7 +288,7 @@ async fn show_enrollment_as_site_admin_via_root_account_returns_200() {
 }
 
 #[tokio::test]
-async fn show_enrollment_of_other_user_without_roster_right_is_401() {
+async fn show_enrollment_of_other_user_without_roster_right_is_403() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -306,7 +306,7 @@ async fn show_enrollment_of_other_user_without_roster_right_is_401() {
         .await;
     assert_eq!(
         resp.status_code(),
-        401,
+        403,
         "Canvas render_unauthorized_action; body: {}",
         resp.text()
     );

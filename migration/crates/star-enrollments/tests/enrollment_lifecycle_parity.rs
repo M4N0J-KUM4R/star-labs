@@ -659,7 +659,7 @@ async fn create_by_a_student_changes_nothing() {
 // ---------------------------------------------------------------------------
 
 /// A membership of a course in another account is not reachable from this
-/// course, and the account scoped read does not expose it either.
+/// course, and the account scoped read of it is Canvas' own denial.
 #[tokio::test]
 async fn cross_tenant_membership_is_not_reachable_and_changes_nothing() {
     let Some((server, pool, prefix)) = setup().await else {
@@ -675,26 +675,11 @@ async fn cross_tenant_membership_is_not_reachable_and_changes_nothing() {
     let enrollment =
         seed_enrollment(&pool, student, course, section, "student", "invited", false).await;
 
-    // A sub-account that does not own the course: the account scoped read of
-    // the enrollment is a 404 and the membership is untouched.
-    let (account_id,): (i64,) = sqlx::query_as(
-        "INSERT INTO accounts (name, parent_account_id, workflow_state) \
-         VALUES ($1, NULL, 'registered') RETURNING id",
-    )
-    .bind(format!("{prefix}-OtherAccount"))
-    .fetch_one(&pool)
-    .await
-    .expect("seed account");
-
-    let resp = server
-        .get(&format!("/accounts/{account_id}/enrollments/{enrollment}"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .await;
-    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
-    assert_eq!(state_of(&pool, enrollment).await, "invited");
-
     // The membership of another course is not reachable through this course's
-    // lifecycle routes: the enrollment id is looked up inside the course.
+    // lifecycle routes: Canvas looks the enrollment up inside the course
+    // (`@context.enrollments.find(params[:id])`,
+    // `app/controllers/enrollments_api_controller.rb:991`), so the answer is
+    // a 404 and nothing is touched.
     let other_course = seed_course(&pool, &prefix, "OtherCourse").await;
     let other_section = seed_section(&pool, other_course, "OtherSection").await;
     let other_enrollment = seed_enrollment(
@@ -726,8 +711,35 @@ async fn cross_tenant_membership_is_not_reachable_and_changes_nothing() {
     assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
     assert_eq!(state_of(&pool, other_enrollment).await, "inactive");
 
+    // The account scoped read of the same membership under an account that
+    // does not own its course: Canvas answers `render_unauthorized_action` —
+    // a 403 for an authenticated caller without `read_roster` on that
+    // account (`app/controllers/enrollments_api_controller.rb:566`) — and the
+    // membership is untouched.
+    let (account_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO accounts (name, parent_account_id, workflow_state) \
+         VALUES ($1, NULL, 'registered') RETURNING id",
+    )
+    .bind(format!("{prefix}-OtherAccount"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed account");
+
+    let resp = server
+        .get(&format!("/accounts/{account_id}/enrollments/{enrollment}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(body["status"], json!("unauthorized"));
+    assert_eq!(
+        body["errors"][0]["message"],
+        json!("user not authorized to perform that action")
+    );
+
     // The first membership is untouched as well.
     assert_eq!(state_of(&pool, enrollment).await, "invited");
+    assert_eq!(count_enrollments(&pool, student).await, 2);
 
     cleanup(&pool, &prefix).await;
 }

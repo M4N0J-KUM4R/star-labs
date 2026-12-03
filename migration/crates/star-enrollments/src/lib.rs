@@ -1701,7 +1701,9 @@ async fn show_account_enrollment(
         .ok_or(ApiError::NotFound)?;
 
     // Canvas: own enrollment renders without any roster right; others need
-    // `:read_roster` on the context account (unauthorized -> 401).
+    // `:read_roster` on the context account. Canvas refuses with
+    // `render_unauthorized_action`, which is a 403 for a caller that is
+    // authenticated (`lib/authentication_methods.rb:413-428`), not a 401.
     if enrollment.user_id != auth.id {
         // Canvas `EnrollmentsApiController#show` ->
         // `authorized_action(@context, @current_user, :read_roster)`
@@ -1716,7 +1718,7 @@ async fn show_account_enrollment(
         )
         .await?
         {
-            return Err(ApiError::Unauthorized);
+            return Err(ApiError::Forbidden);
         }
 
         // Sub-account guard: the enrollment's course must hang under the

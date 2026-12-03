@@ -490,10 +490,10 @@ async fn list_as_admin_sees_the_whole_section_roster() {
         .all(|e| e["course_id"] == c1 && e["course_section_id"] == sec1));
     assert!(arr
         .iter()
-        .any(|e| e["user_id"] == t1 && e["role"] == "teacher"));
+        .any(|e| e["user_id"] == t1 && e["role"] == "TeacherEnrollment"));
     assert!(arr
         .iter()
-        .any(|e| e["user_id"] == s1 && e["role"] == "student"));
+        .any(|e| e["user_id"] == s1 && e["role"] == "StudentEnrollment"));
 
     // The other course's section is a separate roster.
     let other = list_section_enrollments(&server, &auth(admin, "admin"), sec2).await;
