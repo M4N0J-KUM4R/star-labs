@@ -1,4 +1,18 @@
-# No routes are enabled on install: every application request goes to Rails.
-# Add a case-sensitive GET pair only after the exact release artifact passes
-# parity and staging checks. Example (intentionally disabled):
-# "~^GET /api/v1/courses$" star_edge_rust;
+# The canary: ONE read-only route goes to the candidate.
+#
+# The gates for this pair passed on the exact candidate 769d9d67:
+#
+#   * strict live parity -- the candidate and the staging Rails both answered
+#     the recorded GET /api/v1/courses with 200 and zero differences against
+#     the recording (artifact strict-release-equivalence, 15716591840);
+#   * a complete two-tier comparison -- the same listing through the same
+#     edge, 215.56 correct rps for the candidate against 10.43 for Rails,
+#     p95 37.3 ms against 1205.7 ms (artifact performance-compare,
+#     15717526545);
+#   * the freshness and rollback proofs, with the revocation delay measured
+#     against the schedule (edge-freshness-verdict, 15710264732).
+#
+# The pair is a GET, and only that GET: every write, and every other read,
+# stays on Rails. The rollback is the shipped switch -- emptying this file
+# and reloading the edge -- and it touches nothing star-http owns.
+"~^GET /api/v1/courses$" star_edge_rust;
