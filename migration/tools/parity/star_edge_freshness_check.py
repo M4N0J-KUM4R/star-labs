@@ -323,9 +323,9 @@ def serving_backend(answer: Answer) -> str:
     hits = answer.upstream_hits_after - answer.upstream_hits_before
     if answer.upstream_answered():
         return (f"rails -- the stand-in answered ({hits:+d} hit), the body "
-                f"was a {answer.body_shape()}")
+                f"was {answer.body_shape()}")
     return (f"the port -- the stand-in Rails did not answer ({hits:+d} "
-            f"hit), the body was a {answer.body_shape()}")
+            f"hit), the body was {answer.body_shape()}")
 
 
 def answered_by_rails(answer: Answer) -> list[str]:
