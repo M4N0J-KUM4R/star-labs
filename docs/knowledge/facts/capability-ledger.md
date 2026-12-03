@@ -21,8 +21,8 @@ verdict, not a passing one.
 | Canvas capabilities (controllers with API routes) | 222 |
 | Capabilities with a recorded answer | 28 |
 | Capabilities with no recorded answer | 194 |
-| Recorded cases the port reproduces | 184 |
-| Recorded cases the port does not reproduce | 252 |
+| Recorded cases the port reproduces | 185 |
+| Recorded cases the port does not reproduce | 251 |
 | Recorded cases not attributed to a capability | 24 |
 
 ## Every capability
@@ -219,7 +219,7 @@ verdict, not a passing one.
 | rubric_assessments | app/controllers/rubric_assessments_controller.rb | star-rubrics | 3 | 0 | 0 | 0 | not covered by the corpus |
 | rubric_associations | app/controllers/rubric_associations_controller.rb | star-rubrics | 3 | 0 | 0 | 0 | not covered by the corpus |
 | rubrics | app/controllers/rubrics_controller.rb | star-rubrics | 3 | 2 | 0 | 2 | differs — body $.context_id (missing key) ×1, body $[0].context_id (missing key) ×1 |
-| rubrics_api | app/controllers/rubrics_api_controller.rb | star-rubrics | 15 | 15 | 4 | 11 | differs — header cache-control (missing key) ×3, status (404→200) ×2 |
+| rubrics_api | app/controllers/rubrics_api_controller.rb | star-rubrics | 15 | 15 | 5 | 10 | differs — header cache-control (missing key) ×3, status (404→200) ×2 |
 | scopes_api | app/controllers/scopes_api_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | search | app/controllers/search_controller.rb | star-search | 4 | 1 | 0 | 1 | differs — header set-cookie (length) ×1, body $ (length) ×1 |
 | sections | app/controllers/sections_controller.rb | star-courses | 9 | 0 | 0 | 0 | not covered by the corpus |
