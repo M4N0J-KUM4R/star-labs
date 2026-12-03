@@ -1590,6 +1590,26 @@ def prove_one_topology_proves_the_fallback_and_the_rollback(ctx: Context) -> Pro
         # on the deployed edge. The proof names the backend that actually
         # served the request, because the edge's own stamp names the
         # upstream nginx chose and not the one that answered.
+        #
+        # The pilot's scope holds NO generation row -- that is what the
+        # missing case just proved -- so one refresh writes the row and
+        # ageing it turns the verdict from fresh into stale. The same
+        # scope, the same producer, one field apart.
+        code, _stdout, stderr, _seconds = run_refresh(
+            ctx.binary,
+            ctx.port_database.url,
+            ctx.source_database.url,
+            pilot_scope,
+            ctx.jwt_secret,
+            source_id=ctx.source_id,
+        )
+        if code != 0:
+            return Proof(
+                name,
+                BLOCKED,
+                "the refresh that writes the pilot's generation row failed: "
+                f"{stderr[:200]}",
+            )
         if not ctx.port_database.expire_generation(pilot_scope,
                                                     ctx.bound_seconds + 5.0):
             return Proof(
