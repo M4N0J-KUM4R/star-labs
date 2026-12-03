@@ -239,9 +239,9 @@ MAPPING_NOTES = {
     "roles": (
         "id: mapped (tenant base + source id). account_id: mapped, and null "
         "stays null -- a built-in role belongs to no account. name/label/"
-        "base_role_type: carried verbatim. The five built-in roles are "
-        "seeded by the schema (migration 0099) and are never overwritten by "
-        "an imported row."
+        "base_role_type: carried verbatim. The seven built-in roles the schema "
+        "seeds (migration 0099 and migration 0267) are never overwritten by an "
+        "imported row."
     ),
     "enrollments": (
         "id: mapped (tenant base + source id). user_id: preserved. "
@@ -287,15 +287,22 @@ MAPPING_NOTES = {
 # It is deliberately not a hash and deliberately not a credential.
 PLACEHOLDER_PREFIX = "not-a-real-mig16-placeholder"
 
-# The five built-in roles the schema seeds (migration 0099). An imported
-# row never owns them: a mapped id that lands on one of them is refused
-# rather than allowed to overwrite the schema's own seed.
+# The built-in roles the schema seeds. An imported row never owns them: a
+# mapped id that lands on one of them is refused rather than allowed to
+# overwrite the schema's own seed.
+#
+# The five course roles come from migration 0099 and keep the ids Canvas'
+# own `Role::builtin_role_id` uses (1..5). The two account roles continue
+# that range (migration 0267): `AccountAdmin` is 6 and `AccountMembership`
+# is 7. All seven are seeded rows, so all seven are protected.
 BUILTIN_ROLES = {
     1: "StudentEnrollment",
     2: "TeacherEnrollment",
     3: "TaEnrollment",
     4: "DesignerEnrollment",
     5: "ObserverEnrollment",
+    6: "AccountAdmin",
+    7: "AccountMembership",
 }
 
 # The address domain the derived user emails use. `.invalid` is reserved by
@@ -740,7 +747,15 @@ def build_family_rows(source: dict[str, Any],
                 mapped["role"] = row.get("role") or "student"
                 mapped["type"] = row.get("type")
                 mapped["workflow_state"] = row.get("workflow_state") or "active"
-                mapped["base_role_type"] = row.get("type")
+                # Canvas keeps the enrollment's TYPE and the enrollment's
+                # ROLE apart: a `StudentViewEnrollment` is held by the
+                # `StudentEnrollment` role
+                # (`Enrollment.get_built_in_role_for_type`). The role row is
+                # resolved from the base type, so a source that names the
+                # base type beside the type is honoured; a source that does
+                # not falls back to the type, as before.
+                mapped["base_role_type"] = (row.get("base_role_type")
+                                            or row.get("type"))
             elif family == "assignments":
                 mapped["title"] = row["title"]
                 mapped["points_possible"] = row.get("points_possible", 0)

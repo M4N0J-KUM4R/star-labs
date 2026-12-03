@@ -444,30 +444,54 @@ def check_edges(persisted: dict, accounts: list[dict], courses: list[dict],
     return problems
 
 
+def control_target_account(accounts: list[dict],
+                           courses: list[dict]) -> dict | None:
+    """The account the control points the course at.
+
+    It is an ACCOUNT of another tenant, not another COURSE of another
+    tenant. A tenant does not have to hold a course -- in a real Canvas
+    install every course may sit in one account -- and the control is
+    about the edge, not about the shape of the course table.
+
+    `None` means the source holds a single tenant, so there is nothing to
+    point the course at and the control cannot be exercised.
+    """
+    if not courses:
+        raise ImportFailure("the control needs at least one course")
+    victim = courses[0]
+    victim_account = next((a for a in accounts
+                            if a["target_id"] == victim["account_target_id"]), None)
+    victim_tenant = ((victim_account or {}).get("tenant")
+                     or victim.get("tenant"))
+    return next((a for a in accounts
+                 if a.get("tenant") is not None
+                 and a.get("tenant") != victim_tenant
+                 and a["target_id"] != victim["account_target_id"]), None)
+
+
 def check_control(conn, accounts: list[dict], courses: list[dict],
-                  source: dict, bases: dict[str, int]) -> list[str]:
+                  source: dict, bases: dict[str, int]) -> list[str] | None:
     """Prove the edge check can turn red.
 
-    One imported course is pointed at the other tenant's account, and the
+    One imported course is pointed at another tenant's account, and the
     check has to report it. Without this the check would only ever say "OK",
     which is a ratchet and not a gate. The change is rolled back afterwards.
     """
-    if len(courses) < 2:
-        raise ImportFailure("the control needs at least two courses")
+    other = control_target_account(accounts, courses)
+    if other is None:
+        return None
     victim = courses[0]
-    other = next(c for c in courses
-                 if c["account_target_id"] != victim["account_target_id"])
     problems: list[str] = []
     try:
         with conn.transaction():
             with conn.cursor() as cur:
                 cur.execute("UPDATE courses SET account_id = %s WHERE id = %s",
-                            (other["account_target_id"], victim["target_id"]))
+                            (other["target_id"], victim["target_id"]))
             problems = check_edges(snapshot(conn), accounts, courses, source, bases)
             if not problems:
                 raise ImportFailure(
                     f"the edge check did not notice course {victim['target_id']} "
-                    f"pointing at the other tenant's account")
+                    f"pointing at another tenant's account")
             raise _Rollback
     except _Rollback:
         pass
@@ -508,6 +532,48 @@ def reject_invalid_relationship(conn, bogus_account_id: int) -> tuple[str | None
 # ---------------------------------------------------------------------------
 # the grade states
 # ---------------------------------------------------------------------------
+
+def target_grade_states(states: dict[str, Any],
+                         built: dict[str, Any]) -> dict[str, Any]:
+    """The grade states, in the ids the database holds.
+
+    `families.grade_states` reads the source, so it names the source ids.
+    The database holds the mapped ids, and a tenant-scoped row's mapped id
+    is not its source id: the check has to ask about the row the database
+    actually holds, or it asks about a row that was never written and
+    finds nothing. A missing grade checked against a source id would pass
+    for the wrong reason -- it would be looking for a submission that
+    cannot exist.
+
+    A user id is global in this source, so it is carried through as it is.
+    """
+    submissions = {row["source_id"]: row["target_id"]
+                   for row in built["families"]["submissions"]}
+    assignments = {row["source_id"]: row["target_id"]
+                   for row in built["families"]["assignments"]}
+    out: dict[str, Any] = {}
+    for state in ("null_grade", "zero_grade", "excused"):
+        ids: list[Any] = []
+        for source_id in states.get(state, []):
+            target = submissions.get(source_id)
+            if target is None:
+                raise ImportFailure(
+                    f"the source holds submission {source_id} in the "
+                    f"{state} state, but the import holds no such row")
+            ids.append(target)
+        out[state] = ids
+    missing: list[list[Any]] = []
+    for pair in states.get("missing", []):
+        assignment_id, user_id = pair[0], pair[1]
+        target = assignments.get(assignment_id)
+        if target is None:
+            raise ImportFailure(
+                f"the source holds assignment {assignment_id} with a missing "
+                f"grade, but the import holds no such row")
+        missing.append([target, user_id])
+    out["missing"] = missing
+    return out
+
 
 def check_grade_states(conn, states: dict[str, Any]) -> list[str]:
     """The four grade states are four states in the database.
@@ -585,7 +651,11 @@ def check_grade_control(conn, expected: dict[str, list],
     try:
         with conn.transaction():
             with conn.cursor() as cur:
-                cur.execute("UPDATE submissions SET score = 1 WHERE id = %s",
+                # The score is moved by one, not set to a constant: a row
+                # whose score is already 1 would not change, and a control
+                # that cannot change anything proves nothing.
+                cur.execute("UPDATE submissions SET score = "
+                            "COALESCE(score, 0) + 1 WHERE id = %s",
                             (submission_id,))
             got = writers.snapshot(conn)
             differences = writers.compare_states(expected, got, ignore)
@@ -745,6 +815,24 @@ def write_families(conn, built: dict, interrupt_at: str | None = None,
     return {"written": written, "skipped": sorted(already)}
 
 
+def seeded_ignore(seeded_ids: dict[str, set],
+                  written: dict[str, set]) -> tuple[dict[str, set],
+                                                   dict[str, list]]:
+    """The seeded rows to ignore, and the seeded rows the import replaced.
+
+    A seeded row the import did not touch stays the schema's own, so the
+    comparison ignores it. A seeded row the import landed on is the
+    import's row now: it is NOT ignored, so the comparison sees what was
+    written, and it is reported, so the replacement is not hidden.
+    """
+    replaced = {table: sorted(seeded_ids[table] & written.get(table, set()))
+                for table in seeded_ids}
+    replaced = {table: ids for table, ids in replaced.items() if ids}
+    ignore = {table: ids - set(replaced.get(table, ()))
+              for table, ids in seeded_ids.items()}
+    return ignore, replaced
+
+
 def run(args) -> int:
     """Do the whole rehearsal and print what it found.
 
@@ -807,11 +895,24 @@ def run(args) -> int:
             # account) are not the import's, so they are read before the
             # import and are not counted as rows the import added.
             seeded = writers.snapshot(conn)
-            ignore = {table: {row[0] for row in rows}
-                      for table, rows in seeded.items()}
+            seeded_ids = {table: {row[0] for row in rows}
+                          for table, rows in seeded.items()}
             report.append(
                 f"schema seed: {sum(len(rows) for rows in seeded.values())} "
                 f"row(s) the schema holds before the import")
+
+            # A row the schema seeds is not the import's row, so it is
+            # ignored by the comparison -- unless the import landed on it.
+            # An import that replaces a seeded row says so, and the
+            # replaced row is compared: the seed is Canvas' root account
+            # placeholder, and the import is what fills it in.
+            written = writers.written_target_ids(built["families"])
+            ignore, replaced = seeded_ignore(seeded_ids, written)
+            for table, ids in sorted(replaced.items()):
+                report.append(
+                    f"seeded rows: the import replaced {len(ids)} row(s) the "
+                    f"schema seeds in {table} "
+                    f"({', '.join(str(i) for i in ids)})")
             interrupted_at = "enrollments"
             try:
                 write_families(conn, built, interrupt_at=interrupted_at,
@@ -913,12 +1014,22 @@ def run(args) -> int:
             control_problems = check_control(conn, accounts, courses, source, bases)
             if writers.snapshot(conn)["courses"] != before["courses"]:
                 raise ImportFailure("the control left a changed row behind")
-            report.append(
-                f"control: the edge check rejected a course pointing at the other "
-                f"tenant ({control_problems[0]})")
+            if control_problems is None:
+                report.append(
+                    "control: not exercised -- the source holds one tenant, so "
+                    "there is no other tenant's account to point the course at")
+            else:
+                report.append(
+                    f"control: the edge check rejected a course pointing at the other "
+                    f"tenant ({control_problems[0]})")
 
             # ---- one invalid relationship must be refused ------------------
-            bogus = map_id(bases, "tenant-a", 9_999_999)
+            # An id no source can hold: a tenant's base plus an id far past
+            # anything the source uses. The tenant is the first one the
+            # bases name, so the id does not depend on the shape of the
+            # source.
+            bogus = (map_id(bases, sorted(bases)[0], 9_999_999) if bases
+                     else 9_999_999)
             sqlstate, detail = reject_invalid_relationship(conn, bogus)
             report.append(
                 f"negative control: a course pointing at account {bogus} was "
@@ -927,7 +1038,8 @@ def run(args) -> int:
             # ---- the four grade states ------------------------------------
             refused = {(entry["table"], str(entry["source_id"]))
                        for entry in quarantined}
-            states = families.grade_states(source, refused)
+            states = target_grade_states(families.grade_states(source, refused),
+                                         built)
             problems = check_grade_states(conn, states)
             if problems:
                 raise ImportFailure("; ".join(problems))
@@ -938,11 +1050,18 @@ def run(args) -> int:
                 f"{len(states['missing'])} missing grade(s) -- four states, "
                 f"kept apart")
 
-            control = check_grade_control(conn, expected, states["zero_grade"][0],
-                                          ignore)
-            report.append(
-                f"grade control: the canonical comparison rejected a changed "
-                f"score with the same row count ({control[0]})")
+            grade_control_id = next((sid for state in ("zero_grade",
+                                                        "null_grade", "excused")
+                                     for sid in states.get(state, [])), None)
+            if grade_control_id is None:
+                report.append("grade control: not exercised -- the source holds "
+                              "no submission whose score could be changed")
+            else:
+                control = check_grade_control(conn, expected, grade_control_id,
+                                              ignore)
+                report.append(
+                    f"grade control: the canonical comparison rejected a changed "
+                    f"score with the same row count ({control[0]})")
 
             # ---- the sequences, before anything writes a new row ----------
             writers.realign_sequences(conn)
@@ -980,45 +1099,63 @@ def run(args) -> int:
             report.append(
                 f"objects: {len(written_bytes['manifest']['attachments'])} "
                 f"attachment byte(s) imported")
-            comparison = object_bytes.compare(args.attachment_source,
-                                              imported_side)
-            if not comparison["ok"]:
-                raise ImportFailure(
-                    "the attachment bytes do not agree: "
-                    + "; ".join(str(finding) for finding in comparison["findings"]))
-            report.append(
-                "bytes: the imported attachments agree with the source on id, "
-                "tenant, context, size and sha256")
-            problems = object_bytes.crosswalk(attachments,
-                                              writers.rows_of_table(conn, "attachments"),
-                                              inventory)
-            if problems:
-                raise ImportFailure("; ".join(problems))
-            report.append(
-                "bytes: every object key is the uuid of one attachment row, "
-                "with the mapped context and the measured size")
-            problems = check_downloads(conn, attachments)
-            if problems:
-                raise ImportFailure("; ".join(problems))
-            report.append(
-                "download: one authorized download returned the bytes, and one "
-                "denial returned neither size nor digest")
+            if not attachments:
+                # A source with no objects cannot prove anything about the
+                # bytes, and a check that reports "OK" without having looked
+                # is a ratchet. The three lines below say the checks were
+                # NOT exercised, and why.
+                report.append(
+                    "bytes: not exercised -- the source holds no attachment "
+                    "bytes to compare")
+                report.append(
+                    "download: not exercised -- the source holds no attachment "
+                    "bytes to download")
+                report.append(
+                    "byte control: not exercised -- the source holds no "
+                    "attachment bytes to change")
+            else:
+                comparison = object_bytes.compare(args.attachment_source,
+                                                  imported_side)
+                if not comparison["ok"]:
+                    raise ImportFailure(
+                        "the attachment bytes do not agree: "
+                        + "; ".join(str(finding)
+                                    for finding in comparison["findings"]))
+                report.append(
+                    "bytes: the imported attachments agree with the source on "
+                    "id, tenant, context, size and sha256")
+                problems = object_bytes.crosswalk(
+                    attachments, writers.rows_of_table(conn, "attachments"),
+                    inventory)
+                if problems:
+                    raise ImportFailure("; ".join(problems))
+                report.append(
+                    "bytes: every object key is the uuid of one attachment row, "
+                    "with the mapped context and the measured size")
+                problems = check_downloads(conn, attachments)
+                if problems:
+                    raise ImportFailure("; ".join(problems))
+                report.append(
+                    "download: one authorized download returned the bytes, and "
+                    "one denial returned neither size nor digest")
 
-            # the byte comparison has to be able to turn red
-            first = attachments[0]
-            target = imported_side / f"{first['object_tenant']}/{first['filename']}"
-            corrupt_one_byte(target)
-            control = object_bytes.compare(args.attachment_source, imported_side)
-            if control["ok"]:
-                raise ImportFailure(
-                    "the byte comparison did not notice a same-size change")
-            report.append(
-                "byte control: a same-size change was rejected by the digest "
-                f"({control['findings'][0]['code']})")
-            object_bytes.import_bytes(args.attachment_source, imported_side,
-                                      attachments)
-            if not object_bytes.compare(args.attachment_source, imported_side)["ok"]:
-                raise ImportFailure("the re-imported bytes do not agree")
+                # the byte comparison has to be able to turn red
+                first = attachments[0]
+                target = imported_side / f"{first['object_tenant']}/{first['filename']}"
+                corrupt_one_byte(target)
+                control = object_bytes.compare(args.attachment_source,
+                                                imported_side)
+                if control["ok"]:
+                    raise ImportFailure(
+                        "the byte comparison did not notice a same-size change")
+                report.append(
+                    "byte control: a same-size change was rejected by the digest "
+                    f"({control['findings'][0]['code']})")
+                object_bytes.import_bytes(args.attachment_source, imported_side,
+                                          attachments)
+                if not object_bytes.compare(args.attachment_source,
+                                            imported_side)["ok"]:
+                    raise ImportFailure("the re-imported bytes do not agree")
 
             # ---- the write freeze and the delta replay --------------------
             report.extend(_check_recovery(conn))
@@ -1035,7 +1172,11 @@ def run(args) -> int:
             report.append(f"database: {name} dropped")
         shutil.rmtree(workdir, ignore_errors=True)
 
-    print("mig16 two-tenant import (synthetic source, disposable database)")
+    # The title names the source that was imported: the synthetic fixture
+    # and a real Canvas extraction are both valid inputs, and a report that
+    # called a real extraction "synthetic" would be a lie.
+    print(f"mig16 import ({source.get('name') or 'unnamed source'}, "
+          f"disposable database)")
     for line in report:
         print(f"  {line}")
     print("mapping notes:")
