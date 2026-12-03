@@ -99,8 +99,8 @@ use course_user_fields::{CoursePermissions, UserConnection};
 pub use discussion_topic::Discussion;
 use discussion_topic::DiscussionConnection;
 use external_tools::ExternalToolConnection;
-use files::FolderConnection;
 pub use files::{File, Folder};
+use files::{FileConnection, FolderConnection};
 use grading_periods::GradingPeriodGroup;
 pub use groups::{Group, GroupSet};
 use groups::{GroupConnection, GroupSetConnection};
@@ -517,6 +517,33 @@ impl Course {
         let gctx = ctx.data::<GraphQLContext>()?;
         Ok(Some(
             files::fetch_folder_page(&gctx.pool, self.id, first, after.as_deref()).await?,
+        ))
+    }
+
+    /// Canvas `Course.filesConnection` —
+    /// `app/graphql/interfaces/files_connection_interface.rb:69-80`.
+    ///
+    /// The filter is Canvas' `FileFilter` input (`searchTerm`, `userId`);
+    /// the resolver body is in `files.rs`.
+    async fn files_connection(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<i32>,
+        after: Option<String>,
+        filter: Option<files::FileFilter>,
+    ) -> Result<Option<FileConnection>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        Ok(Some(
+            files::fetch_file_page(
+                &gctx.pool,
+                self.id,
+                first,
+                after.as_deref(),
+                filter.as_ref(),
+                gctx.auth_user.id,
+                gctx.is_admin(),
+            )
+            .await?,
         ))
     }
 
