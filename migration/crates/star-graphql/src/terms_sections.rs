@@ -110,6 +110,10 @@ impl EnrollmentTerm {
 /// Canvas GraphQL `Section` (subset of `app/graphql/types/section_type.rb`).
 /// Method names are camelCased by the Object derive: `id`, `name`, `courseId`,
 /// `startAt`, `endAt`, `state`, `createdAt`, `updatedAt`.
+///
+/// `Debug` and `Clone` because the Section travels in the
+/// `PostAssignmentGrades` payload (`app/graphql/mutations/post_assignment_grades.rb:32`).
+#[derive(Debug, Clone)]
 pub struct CourseSection {
     pub(crate) id: i64,
     pub(crate) course_id: i64,

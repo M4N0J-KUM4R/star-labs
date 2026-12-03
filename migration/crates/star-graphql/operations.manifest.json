@@ -1,6 +1,6 @@
 {
   "manifest_version": 2,
-  "generated_at": "2026-12-02",
+  "generated_at": "2026-12-03",
   "workstream": "MIG-05 — GraphQL operation parity",
   "description": "Pinned Canvas frontend GraphQL operations, the journey each belongs to, and the verdict of running the operation against the port's MOUNTED schema at /api/graphql. A verdict is only ever PASS when the operation was actually run against the mounted schema and answered the way Canvas answers it.",
   "canvas_reference": {
@@ -23,10 +23,10 @@
   },
   "summary": {
     "total": 24,
-    "PASS": 6,
-    "FAIL": 18,
+    "PASS": 7,
+    "FAIL": 17,
     "UNVERIFIED": 0,
-    "note": "Of the 19 entries that were FAIL, exactly one has changed: GetSubmissionByAssignmentQuery is now PASS — the Submission type carries `grade` and `user` with Canvas' shape (`app/graphql/interfaces/submission_interface.rb:261-264` and `:159-162`), the operation resolves the assignment through legacyNode(type: Assignment, _id:) and the port answers it verbatim, with Canvas' roster, posting, anonymity and read gates intact (`lib/submission_search.rb:96-106`, `app/models/submission.rb:3246-3254`, `app/models/submission.rb:761-769`, `app/graphql/graphql_node_loader.rb:356-360`); it is covered by tests/submission_by_assignment_parity.rs and re-checked by tests/operations_manifest_integration.rs. The other 18 FAIL entries are unchanged and each still names the exact remaining gap — the field, argument or type the frontend asks for that the mounted schema still does not have. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
+    "note": "Of the 19 entries that were FAIL, exactly two have changed: GetSubmissionByAssignmentQuery and PostAssignmentGrades are now PASS. GetSubmissionByAssignmentQuery is now PASS — the Submission type carries `grade` and `user` with Canvas' shape (`app/graphql/interfaces/submission_interface.rb:261-264` and `:159-162`), the operation resolves the assignment through legacyNode(type: Assignment, _id:) and the port answers it verbatim, with Canvas' roster, posting, anonymity and read gates intact (`lib/submission_search.rb:96-106`, `app/models/submission.rb:3246-3254`, `app/models/submission.rb:761-769`, `app/graphql/graphql_node_loader.rb:356-360`); it is covered by tests/submission_by_assignment_parity.rs and re-checked by tests/operations_manifest_integration.rs. PostAssignmentGrades is now PASS — the gap was the two things the Canvas frontend operation selects, `gradedOnly` on the input and `progress` on the payload (`ui/shared/post-assignment-grades-tray/react/Api.js:26-33`); the port carries Canvas' whole input surface (`app/graphql/mutations/post_assignment_grades.rb:24-28`), the payload's `progress` is a real row that reports the work the run did (`app/models/abstract_assignment.rb:4413`), `gradedOnly` posts the postable submissions only (`app/models/submission.rb:232-236`) and the posting stamps `posted_at`, which is what releases a grade to the student (`app/models/abstract_assignment.rb:4386`); Canvas' own `:grade` authorization is carried over, so a caller without `manage_grades` on the course cannot post (`app/graphql/mutations/base_mutation.rb:54-56`); it is covered by tests/post_assignment_grades_parity.rs and re-checked by tests/operations_manifest_integration.rs. The other 17 FAIL entries are unchanged and each still names the exact remaining gap — the field, argument or type the frontend asks for that the mounted schema still does not have. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
   },
   "operations": [
     {
@@ -197,8 +197,8 @@
       "frontend_file": "ui/shared/post-assignment-grades-tray/react/Api.js",
       "journey": "teacher/posts-grade",
       "backend": "canvas-rails",
-      "verdict": "FAIL",
-      "reason": "Run against the mounted schema and rejected. PostAssignmentGradesInput has no gradedOnly field; PostAssignmentGradesPayload has no progress field."
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema and answered. The gap was the two things the Canvas frontend operation selects — `gradedOnly` on the input and `progress` on the payload (ui/shared/post-assignment-grades-tray/react/Api.js:26-33). The port now carries both: `PostAssignmentGradesInput` has Canvas' whole input surface — `assignmentId`, `gradedOnly`, `onlyStudentIds`, `sectionIds`, `skipStudentIds` (app/graphql/mutations/post_assignment_grades.rb:24-28) — and the payload carries `assignment`, `progress` and `sections` (post_assignment_grades.rb:30-32). Canvas' own authorization is carried over: the assignment's `:grade` right, which Canvas grants to a caller with `manage_grades` on the course (app/graphql/mutations/base_mutation.rb:54-56 and app/models/abstract_assignment.rb:2176-2177), and Canvas answers `not found` for a caller without it. `gradedOnly` posts the postable submissions only (post_assignment_grades.rb:62 and app/models/submission.rb:232-236), the posting stamps `posted_at` on the submissions in scope, which is what releases a grade to the student (app/models/abstract_assignment.rb:4386), and the progress is a real row that reports the work of the run — Canvas' `progress.set_results(assignment_id:, posted_at:, user_ids:)` (app/models/abstract_assignment.rb:4413) — under Canvas' own tag `post_assignment_grades` (post_assignment_grades.rb:65). Covered by tests/post_assignment_grades_parity.rs::the_unmodified_operation_posts_the_grades_and_reports_the_work, ::graded_only_posts_only_the_postable_submissions, ::a_posted_grade_becomes_visible_to_its_student_and_an_unposted_one_stays_hidden and ::an_unauthorized_caller_cannot_post_the_grades."
     },
     {
       "operation": "GetConversationsQuery",
