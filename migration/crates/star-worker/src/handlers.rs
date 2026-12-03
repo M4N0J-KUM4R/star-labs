@@ -33,6 +33,15 @@
 //!    the download goes through the authorized path of every other course
 //!    file (`star-files`: `GET /api/v1/files/{id}/download`) and the export
 //!    row records the artifact in its `settings`.
+//!
+//! # The course copy
+//!
+//! The course copy runs for real too. Canvas copies a course through a
+//! `ContentMigration` (`canvas-src/app/controllers/courses_controller.rb:3013-3095`)
+//! whose job is `ContentMigration#import_content`
+//! (`canvas-src/app/models/content_migration.rb:430`); the port runs the same
+//! tag in `crate::course_copy`, and the copy consumes the archive the course
+//! export already produced instead of building an export of its own.
 
 use serde_json::Value;
 use sqlx::PgPool;
@@ -103,6 +112,12 @@ pub async fn dispatch(ctx: &JobCtx<'_>) -> Result<(), JobError> {
         // `handle_asynchronously :export`
         // (`canvas-src/app/models/content_export.rb:172`).
         "ContentExport#export" => crate::course_export::export_content(ctx).await,
+        // Canvas' tag for the course copy:
+        // `delay(**queue_opts, on_permanent_failure: :fail_with_error!).import_content`
+        // (`canvas-src/app/models/content_migration.rb:430`). The tag is the
+        // same string as `crate::course_copy::CONTENT_MIGRATION_IMPORT_TAG` —
+        // the registry's unit test keeps the two in step.
+        "ContentMigration#import_content" => crate::course_copy::import_content(ctx).await,
         other => Err(not_implemented(other)),
     }
 }
@@ -117,7 +132,7 @@ pub fn not_implemented(tag: &str) -> JobError {
             "star-lms has no account report runner (Canvas runs AccountReportRunner)"
         }
         "ContentMigration#import_content" => {
-            "star-lms has no course copy worker (Canvas runs Canvas::Migration::Worker)"
+            "the port runs the course copy under Canvas' tag ContentMigration#import_content"
         }
         "ContentExport#export_content" => {
             "the port runs the course content export under Canvas' tag ContentExport#export"
