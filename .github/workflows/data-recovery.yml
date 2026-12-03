@@ -1,0 +1,535 @@
+name: Data recovery (disposable Canvas)
+
+# The data path's own lane: the REAL Canvas extraction path, against a
+# disposable Canvas booted in the job, with two tenants and real attachment
+# bytes.
+#
+# What it does, in order:
+#
+#   1. boots the pinned public Canvas source (1c9f0bb, verified by SHA and by
+#      tools/rails_oracle/pin.sha256) in a container against a disposable
+#      PostgreSQL and Redis, both on the runner's loopback and on nothing
+#      else;
+#   2. seeds TWO tenants with courses, enrollments, a graded submission and
+#      an attachment whose BYTES are written into Canvas' own file store;
+#   3. extracts that Canvas with the real extractor (tools/importer/
+#      extract_canvas.py) and imports it into the port's database;
+#   4. changes the live Canvas: an enrollment is DEACTIVATED, another is
+#      DESTROYED, a grade is CHANGED, and a submission is UPLOADED with new
+#      bytes;
+#   5. extracts again and imports the difference -- once into a second
+#      database that is never interrupted, and once into the first database
+#      where the import is KILLED in the middle and RESUMED;
+#   6. replays the import twice and asserts that nothing changed;
+#   7. runs tools/parity/recovery_check.py, which asserts the outcome
+#      instead of printing it.
+#
+# What it proves:
+#
+#   * no lost write: the port holds every row of the source, with the same
+#     facts;
+#   * no duplicated write: the port holds no row the source does not
+#     describe, and every version of every family was applied exactly once;
+#   * the revoked grant stays revoked: the deactivated enrollment is not an
+#     active grant, and the destroyed one is not in the port at all;
+#   * the grades and the file digests match: the changed grade is the grade
+#     Canvas holds, and the bytes hash to the digest of the bytes Canvas
+#     stored;
+#   * the resume is exact: the interrupted port is the port a run that was
+#     never interrupted produces;
+#   * a second replay changes nothing.
+#
+# It is NOT a deployment and NOT parity evidence:
+#   * no production network calls, no live Canvas, no production config
+#   * no repository-admin permission, no environment, no secret is read
+#   * the Canvas database and its file store live on the runner's loopback
+#   * the password is generated per run into a 0600 file outside the
+#     repository and is never echoed
+#
+# The interruption is a REAL kill: the importer is a real process, it is
+# blocked inside its own transaction, and it is sent SIGKILL -- the signal
+# that gives it no chance to finish or to roll back. The resume is the same
+# tool, with the same command.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'migration/tools/importer/**'
+      - 'migration/tools/parity/recovery_check.py'
+      - 'migration/tools/parity/test_recovery_check.py'
+      - '.github/workflows/data-recovery.yml'
+  pull_request:
+    paths:
+      - 'migration/tools/importer/**'
+      - 'migration/tools/parity/recovery_check.py'
+      - 'migration/tools/parity/test_recovery_check.py'
+      - '.github/workflows/data-recovery.yml'
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The one verified commit. Not an input: the recorded fingerprints only
+  # hold at this commit.
+  CANVAS_SHA: "1c9f0bb8013ed69c4f2efe11fd483025469b7e6c"
+  NETWORK: canvas-recovery-net
+  # Test-only values, matched exactly between the disposable containers and
+  # the generated Rails config.
+  PG_USER: canvas_recovery
+  PG_DATABASE: canvas_recovery
+  REDIS_HOST: redis
+  # The Canvas database is published on the runner's loopback only, because
+  # the extractor reads it from the runner.
+  CANVAS_PG_PORT: "5433"
+  RUBY_BASE_IMAGE: instructure/ruby:3.4-jammy@sha256:813116b66c5e65cc2aa0cada6be3fe51c012dfa8b4ba37f837652f50c8dce340
+  POSTGRES_IMAGE: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+  REDIS_IMAGE: redis:alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+  # The port's own database. The importer refuses every other one: it is a
+  # CI-only fixture.
+  PORT_DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+
+jobs:
+  recovery:
+    name: Import a real Canvas, interrupt the incremental import, resume it
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      # The port's database. This one is published on the runner's
+      # loopback, because the importer is a process on the runner.
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - name: Checkout this repository (the lane's own scripts)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout the official public Canvas source at the verified commit
+        uses: actions/checkout@v4
+        with:
+          repository: instructure/canvas-lms
+          ref: 1c9f0bb8013ed69c4f2efe11fd483025469b7e6c
+          path: canvas-src
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Move the checkout out of the repository tree
+        run: |
+          set -euo pipefail
+          # The generated config carries a per-run test password, so the
+          # checkout lives outside the repository working tree: it is never
+          # committed, uploaded, or part of any artifact.
+          mv "$GITHUB_WORKSPACE/canvas-src" "$RUNNER_TEMP/canvas-src"
+
+      - name: Verify the pin and the source fingerprints
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/canvas-src"
+          head_sha="$(git rev-parse HEAD)"
+          if [ "$head_sha" != "$CANVAS_SHA" ]; then
+            echo "::error::checkout is $head_sha, expected $CANVAS_SHA"
+            exit 1
+          fi
+          if [ "$(git cat-file -t HEAD)" != "commit" ]; then
+            echo "::error::the pinned ref is not a commit"
+            exit 1
+          fi
+          echo "pinned commit: $head_sha (type commit)"
+          sha256sum -c "$GITHUB_WORKSPACE/tools/rails_oracle/pin.sha256"
+
+      - name: Generate the runner-only Rails config
+        run: |
+          set -euo pipefail
+          umask 077
+          # The pinned commit tracks config/database.yml.example and
+          # config/redis.yml.example, not the real config files. The real
+          # files are generated here from those examples, with test-only
+          # values, so nothing local and nothing real is ever consulted.
+          pg_env="$RUNNER_TEMP/canvas-pg.env"
+          password="$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')"
+          printf 'POSTGRES_USER=%s\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=%s\n' \
+            "$PG_USER" "$password" "$PG_DATABASE" > "$pg_env"
+          chmod 600 "$pg_env"
+          python3 "$GITHUB_WORKSPACE/tools/rails_oracle/gen_rails_config.py" \
+            --source "$RUNNER_TEMP/canvas-src" \
+            --password-file "$pg_env" \
+            --host postgres \
+            --database "$PG_DATABASE" \
+            --username "$PG_USER" \
+            --redis-host "$REDIS_HOST"
+          grep -q "^  host: postgres$" "$RUNNER_TEMP/canvas-src/config/database.yml"
+          grep -q "^  database: ${PG_DATABASE}$" "$RUNNER_TEMP/canvas-src/config/database.yml"
+          grep -q "^  username: ${PG_USER}$" "$RUNNER_TEMP/canvas-src/config/database.yml"
+          grep -q "redis://${REDIS_HOST}:6379" "$RUNNER_TEMP/canvas-src/config/redis.yml"
+          echo "runner-only Rails config generated from the pinned examples"
+
+      - name: Pull the pinned images and build the Canvas image
+        run: |
+          set -euo pipefail
+          docker pull "$RUBY_BASE_IMAGE"
+          docker pull "$POSTGRES_IMAGE"
+          docker pull "$REDIS_IMAGE"
+          # Re-point the floating upstream tag at the pinned digest, then
+          # build without pulling, so the FROM line resolves to the pinned
+          # image.
+          docker tag "$RUBY_BASE_IMAGE" instructure/ruby:3.4-jammy
+          docker build --pull=false -f "$RUNNER_TEMP/canvas-src/Dockerfile.puma" \
+            --build-arg RUBY=3.4 -t "canvas-recovery:${CANVAS_SHA}" "$RUNNER_TEMP/canvas-src"
+          base_layer="$(docker image inspect --format '{{index .RootFS.Layers 0}}' "$RUBY_BASE_IMAGE")"
+          built_layer="$(docker image inspect --format '{{index .RootFS.Layers 0}}' "canvas-recovery:${CANVAS_SHA}")"
+          if [ "$base_layer" != "$built_layer" ]; then
+            echo "::error::the built image base ($built_layer) is not the pinned base ($base_layer)"
+            exit 1
+          fi
+          echo "base image layer matches the pinned digest: $base_layer"
+
+      - name: Start the disposable PostgreSQL and Redis
+        run: |
+          set -euo pipefail
+          # Canvas' upstream config addresses the hosts "postgres" and "redis"
+          # by name, so the containers are named that way on a private
+          # network. The database publishes one port, on the runner's
+          # loopback only: the extractor reads the Canvas database from the
+          # runner, and nothing else can reach it.
+          docker network create "$NETWORK"
+          docker run -d --name postgres --network "$NETWORK" \
+            --env-file "$RUNNER_TEMP/canvas-pg.env" \
+            -p "127.0.0.1:${CANVAS_PG_PORT}:5432" "$POSTGRES_IMAGE"
+          docker run -d --name redis --network "$NETWORK" "$REDIS_IMAGE"
+          for attempt in $(seq 1 60); do
+            if docker exec postgres pg_isready -U "$PG_USER" -d "$PG_DATABASE" >/dev/null 2>&1; then
+              echo "postgres is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::postgres never became ready"
+          docker logs postgres | tail -30
+          exit 1
+
+      - name: Boot the pinned Canvas and seed the two tenants
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/recovery-out/seed"
+          # The container runs as root because the source is bind-mounted from
+          # the runner. The mount is disposable runner state.
+          docker run -d --name canvas-recovery --network "$NETWORK" --user root \
+            -e RAILS_ENV=production -e DISABLE_DATABASE_ENVIRONMENT_CHECK=1 \
+            -e REDIS_URL="redis://${REDIS_HOST}:6379" -e USE_LOCAL_CACHE=true -e SKIP_TEST_CACHE=true \
+            -e RECOVERY_OUT_DIR=/recovery-out -e RECOVERY_SEED_DIR=/recovery-out/seed \
+            -v "$RUNNER_TEMP/canvas-src:/usr/src/app" \
+            -v "$GITHUB_WORKSPACE/migration/tools/importer:/recovery:ro" \
+            -v "$RUNNER_TEMP/recovery-out:/recovery-out" \
+            "canvas-recovery:${CANVAS_SHA}" /bin/bash /recovery/canvas_boot.sh
+          for _ in $(seq 1 150); do
+            if docker exec canvas-recovery test -f /tmp/recovery/boot.done 2>/dev/null; then
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' canvas-recovery)" != "true" ]; then
+              echo "::error::the Canvas container exited during boot"
+              docker logs canvas-recovery | tail -60
+              docker exec canvas-recovery cat /tmp/recovery/steps.log || true
+              exit 1
+            fi
+            sleep 20
+          done
+          docker exec canvas-recovery cat /tmp/recovery/steps.log || true
+          if ! docker exec canvas-recovery test -f /tmp/recovery/boot.done 2>/dev/null; then
+            echo "::error::the Canvas boot did not finish inside the job timeout"
+            docker logs canvas-recovery | tail -60
+            docker exec canvas-recovery cat /tmp/recovery/steps.log || true
+            exit 1
+          fi
+          if [ "$(docker inspect -f '{{.State.Running}}' canvas-recovery)" != "true" ]; then
+            echo "::error::the Canvas container stopped after boot"
+            exit 1
+          fi
+          # The seed wrote its summary: the ids and the digests of the bytes
+          # it wrote. Its presence is the proof that the fixture is there.
+          test -s "$RUNNER_TEMP/recovery-out/seed-summary.json" \
+            || { echo "::error::the seed wrote no summary"; exit 1; }
+          python3 - "$RUNNER_TEMP/recovery-out/seed-summary.json" <<'PY'
+          import json, pathlib, sys
+          summary = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          for tenant in summary["tenants"]:
+              print(f"seeded tenant {tenant['key']}: account={tenant['account_id']} "
+                    f"course={tenant['course_id']} submission={tenant['submission_id']} "
+                    f"attachment={tenant['attachment_id']}")
+          PY
+
+      - name: Collect the seed evidence
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cp "$RUNNER_TEMP/recovery-out/seed-summary.json" artifacts/seed-summary.json
+          docker exec canvas-recovery cat /tmp/recovery/steps.log > artifacts/canvas-steps.log
+
+      - name: Test the recovery check's own claims offline
+        # No database, no network: every claim the lane makes is exercised
+        # with a case that holds and with a case that must be found. A check
+        # that cannot fail fails here, before anything is connected to.
+        run: python3 -m unittest discover -s tools/parity -p 'test_recovery_check.py'
+
+      - name: Install the PostgreSQL client
+        run: python3 -m pip install --quiet "psycopg[binary]"
+
+      - name: Extract the live Canvas (the real extraction path)
+        run: |
+          set -euo pipefail
+          # The Canvas file store holds the bytes of the attachments. It is
+          # copied out of the container so the extractor can read the bytes
+          # it is going to import.
+          mkdir -p "$RUNNER_TEMP/store-1"
+          docker cp canvas-recovery:/usr/src/app/tmp/files/. "$RUNNER_TEMP/store-1/"
+          password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$RUNNER_TEMP/canvas-pg.env")"
+          # The DSN names a per-run disposable password. It is never printed.
+          source_url="postgres://${PG_USER}:${password}@127.0.0.1:${CANVAS_PG_PORT}/${PG_DATABASE}"
+          python3 tools/importer/extract_canvas.py \
+            --source-url "$source_url" \
+            --out "$RUNNER_TEMP/extract-1" \
+            --object-source "$RUNNER_TEMP/store-1"
+          cp "$RUNNER_TEMP/extract-1/report.json" artifacts/extraction-1.json
+
+      - name: Import the first extraction into the port
+        run: |
+          set -euo pipefail
+          id_args=()
+          while read -r key value; do
+            id_args+=("--id-base" "${key}=${value}")
+          done < <(python3 -c "
+          import json, sys
+          for key, value in json.load(open(sys.argv[1])).items():
+              print(key, value)
+          " "$RUNNER_TEMP/extract-1/id-bases.json")
+          printf '%s\n' "${id_args[@]}" > "$RUNNER_TEMP/id-args.txt"
+          # Two disposable databases on the port's own server: the one the
+          # lane interrupts, and the one it never interrupts.
+          for port in a b; do
+            DATABASE_URL="$PORT_DATABASE_URL" MIG16_IMPORT_DISPOSABLE=1 \
+              python3 tools/importer/incremental_import.py \
+                --state-dir "$RUNNER_TEMP/port-$port" \
+                --source "$RUNNER_TEMP/extract-1/source.json" \
+                --families "$RUNNER_TEMP/extract-1/families.json" \
+                --attachment-source "$RUNNER_TEMP/extract-1/objects" \
+                --imported-objects "$RUNNER_TEMP/objects-$port" \
+                --report "$RUNNER_TEMP/import-1-$port.json" \
+                "${id_args[@]}"
+          done
+          cp "$RUNNER_TEMP/import-1-a.json" artifacts/import-1-a.json
+          cat "$RUNNER_TEMP/port-a/port-database" > artifacts/port-a-database.txt
+          cat "$RUNNER_TEMP/port-b/port-database" > artifacts/port-b-database.txt
+
+      - name: Change the live Canvas
+        run: |
+          set -euo pipefail
+          # The revocation, the grade change and the upload happen in the
+          # live Canvas, through Canvas' own models.
+          docker exec canvas-recovery /recovery/canvas_runner.sh /recovery/canvas_mutate.rb
+          test -s "$RUNNER_TEMP/recovery-out/mutation-summary.json" \
+            || { echo "::error::the mutation wrote no summary"; exit 1; }
+          cp "$RUNNER_TEMP/recovery-out/mutation-summary.json" artifacts/mutation-summary.json
+
+      - name: Extract the changed Canvas
+        run: |
+          set -euo pipefail
+          # The file store is copied out again: the upload wrote new bytes,
+          # and the extraction has to find them.
+          mkdir -p "$RUNNER_TEMP/store-2"
+          docker cp canvas-recovery:/usr/src/app/tmp/files/. "$RUNNER_TEMP/store-2/"
+          password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$RUNNER_TEMP/canvas-pg.env")"
+          source_url="postgres://${PG_USER}:${password}@127.0.0.1:${CANVAS_PG_PORT}/${PG_DATABASE}"
+          python3 tools/importer/extract_canvas.py \
+            --source-url "$source_url" \
+            --out "$RUNNER_TEMP/extract-2" \
+            --object-source "$RUNNER_TEMP/store-2"
+          cp "$RUNNER_TEMP/extract-2/report.json" artifacts/extraction-2.json
+
+      - name: Import the difference into the database that is never interrupted
+        run: |
+          set -euo pipefail
+          mapfile -t id_args < "$RUNNER_TEMP/id-args.txt"
+          DATABASE_URL="$PORT_DATABASE_URL" MIG16_IMPORT_DISPOSABLE=1 \
+            python3 tools/importer/incremental_import.py \
+              --state-dir "$RUNNER_TEMP/port-b" \
+              --source "$RUNNER_TEMP/extract-2/source.json" \
+              --families "$RUNNER_TEMP/extract-2/families.json" \
+              --attachment-source "$RUNNER_TEMP/extract-2/objects" \
+              --imported-objects "$RUNNER_TEMP/objects-b" \
+              --report "$RUNNER_TEMP/import-2-b.json" \
+              "${id_args[@]}"
+          cp "$RUNNER_TEMP/import-2-b.json" artifacts/import-2-b.json
+
+      - name: Import the difference into the database, interrupted and resumed
+        run: |
+          set -euo pipefail
+          mapfile -t id_args < "$RUNNER_TEMP/id-args.txt"
+          database="$(cat "$RUNNER_TEMP/port-a/port-database")"
+          # The kill is real: the importer is a real process, it is blocked
+          # inside its own transaction on the locked table, and it is sent
+          # SIGKILL. The resume is the same command, run again.
+          DATABASE_URL="$PORT_DATABASE_URL" MIG16_IMPORT_DISPOSABLE=1 \
+            python3 tools/importer/interrupt_import.py \
+              --database-url "$PORT_DATABASE_URL" \
+              --database "$database" \
+              --lock-table attachment_associations \
+              --out "$RUNNER_TEMP/interrupt.json" -- \
+              python3 tools/importer/incremental_import.py \
+                --state-dir "$RUNNER_TEMP/port-a" \
+                --source "$RUNNER_TEMP/extract-2/source.json" \
+                --families "$RUNNER_TEMP/extract-2/families.json" \
+                --attachment-source "$RUNNER_TEMP/extract-2/objects" \
+                --imported-objects "$RUNNER_TEMP/objects-a" \
+                "${id_args[@]}"
+          cp "$RUNNER_TEMP/interrupt.json" artifacts/interrupt.json
+
+      - name: Replay the import twice and assert that nothing changed
+        run: |
+          set -euo pipefail
+          mapfile -t id_args < "$RUNNER_TEMP/id-args.txt"
+          database="$(cat "$RUNNER_TEMP/port-a/port-database")"
+          # The state before the replay.
+          DATABASE_URL="$PORT_DATABASE_URL" MIG16_IMPORT_DISPOSABLE=1 \
+            python3 tools/parity/recovery_check.py snapshot \
+              --database-url "$PORT_DATABASE_URL" --database "$database" \
+              --out "$RUNNER_TEMP/before-replay.json"
+          # The replay: the same source, applied again. Every family is
+          # already applied for this version of the source, so nothing is
+          # written at all.
+          DATABASE_URL="$PORT_DATABASE_URL" MIG16_IMPORT_DISPOSABLE=1 \
+            python3 tools/importer/incremental_import.py \
+              --state-dir "$RUNNER_TEMP/port-a" \
+              --source "$RUNNER_TEMP/extract-2/source.json" \
+              --families "$RUNNER_TEMP/extract-2/families.json" \
+              --attachment-source "$RUNNER_TEMP/extract-2/objects" \
+              --imported-objects "$RUNNER_TEMP/objects-a" \
+              --report "$RUNNER_TEMP/replay-1.json" \
+              "${id_args[@]}"
+          # The forced replay: the difference is computed again and applied
+          # again, so a difference that was not applied would show up here.
+          DATABASE_URL="$PORT_DATABASE_URL" MIG16_IMPORT_DISPOSABLE=1 \
+            python3 tools/importer/incremental_import.py \
+              --state-dir "$RUNNER_TEMP/port-a" \
+              --source "$RUNNER_TEMP/extract-2/source.json" \
+              --families "$RUNNER_TEMP/extract-2/families.json" \
+              --attachment-source "$RUNNER_TEMP/extract-2/objects" \
+              --imported-objects "$RUNNER_TEMP/objects-a" \
+              --force --report "$RUNNER_TEMP/replay-2.json" \
+              "${id_args[@]}"
+          cp "$RUNNER_TEMP/replay-1.json" artifacts/replay-1.json
+          cp "$RUNNER_TEMP/replay-2.json" artifacts/replay-2.json
+
+      - name: Snapshot both databases
+        run: |
+          set -euo pipefail
+          database_a="$(cat "$RUNNER_TEMP/port-a/port-database")"
+          database_b="$(cat "$RUNNER_TEMP/port-b/port-database")"
+          for pair in "a:$database_a" "b:$database_b"; do
+            name="${pair%%:*}"
+            database="${pair#*:}"
+            DATABASE_URL="$PORT_DATABASE_URL" MIG16_IMPORT_DISPOSABLE=1 \
+              python3 tools/parity/recovery_check.py snapshot \
+                --database-url "$PORT_DATABASE_URL" --database "$database" \
+                --out "$RUNNER_TEMP/state-$name.json"
+          done
+          # The state of the interrupted database after the replay is what
+          # the replay is compared against; the clean one is what the
+          # resume is compared against.
+          cp "$RUNNER_TEMP/state-a.json" "$RUNNER_TEMP/after-replay.json"
+          cp "$RUNNER_TEMP/state-b.json" "$RUNNER_TEMP/clean-state.json"
+
+      - name: Assert the recovery expectations
+        run: |
+          set -euo pipefail
+          mapfile -t id_args < "$RUNNER_TEMP/id-args.txt"
+          database_a="$(cat "$RUNNER_TEMP/port-a/port-database")"
+          DATABASE_URL="$PORT_DATABASE_URL" MIG16_IMPORT_DISPOSABLE=1 \
+            python3 tools/parity/recovery_check.py check \
+              --database-url "$PORT_DATABASE_URL" \
+              --database "$database_a" \
+              --source "$RUNNER_TEMP/extract-2/source.json" \
+              --families "$RUNNER_TEMP/extract-2/families.json" \
+              --attachment-source "$RUNNER_TEMP/extract-2/objects" \
+              --imported-objects "$RUNNER_TEMP/objects-a" \
+              --seed-summary "$RUNNER_TEMP/recovery-out/seed-summary.json" \
+              --mutation-summary "$RUNNER_TEMP/recovery-out/mutation-summary.json" \
+              --before-replay "$RUNNER_TEMP/before-replay.json" \
+              --clean-state "$RUNNER_TEMP/clean-state.json" \
+              --out "$RUNNER_TEMP/recovery-report.json" \
+              "${id_args[@]}"
+          cp "$RUNNER_TEMP/recovery-report.json" artifacts/recovery-report.json
+
+      - name: Publish the evidence summary
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "### Data recovery — pinned \`${CANVAS_SHA}\`"
+            echo
+            python3 - <<'PY'
+          import json, pathlib
+
+          def read(name):
+              path = pathlib.Path("artifacts") / name
+              if not path.exists():
+                  return None
+              return json.loads(path.read_text())
+
+          seed = read("seed-summary.json")
+          if seed:
+              print("| tenant | account | course | submission | attachment |")
+              print("| --- | --- | --- | --- | --- |")
+              for tenant in seed["tenants"]:
+                  print(f"| {tenant['key']} | {tenant['account_id']} | "
+                        f"{tenant['course_id']} | {tenant['submission_id']} | "
+                        f"{tenant['attachment_id']} |")
+          interrupt = read("interrupt.json")
+          if interrupt:
+              killed = interrupt["killed"]
+              print()
+              print(f"the incremental import was killed by {killed['killed_by']} "
+                    f"(exit status {killed['exit_status']}) after waiting "
+                    f"{killed['waited_seconds']}s for a lock on "
+                    f"`{interrupt['lock']['table']}`")
+              print()
+              print(f"the resume finished with status "
+                    f"{interrupt['resume']['exit_status']}")
+          report = read("recovery-report.json")
+          if report:
+              print()
+              print("| table | rows in the port |")
+              print("| --- | --- |")
+              for table, count in sorted(report.get("import_happened", {}).get("rows", {}).items()):
+                  print(f"| {table} | {count} |")
+          PY
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Archive the status and count evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-recovery-${{ github.run_number }}
+          # The summaries, the importer's own reports and the interruption
+          # record: ids, counts, digests and statuses. No application logs,
+          # no responses, no tokens, no DSNs.
+          path: artifacts/
+          retention-days: 7
+          if-no-files-found: warn
