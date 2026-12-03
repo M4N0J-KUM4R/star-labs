@@ -25,7 +25,9 @@
 //! ran successfully is kept with `workflow_state = 'completed'`, the state
 //! `0033_jobs.sql:28-31` allows and nothing else writes.
 
+pub mod course_export;
 pub mod handlers;
+pub mod zip;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
@@ -208,6 +210,13 @@ pub enum Outcome {
     Retryable(String),
     /// The work can never succeed as requested.
     Permanent(String),
+    /// The record the work was on is gone, so the row is destroyed instead of
+    /// being kept for inspection.
+    ///
+    /// Canvas destroys such a job row: `Delayed::Worker.on_max_failures`
+    /// returns true when the failure is a `Delayed::Backend::RecordNotFound`
+    /// (`canvas-src/config/initializers/delayed_job.rb:113-118`).
+    Discard(String),
 }
 
 /// Resolve the tag of a job row.
@@ -449,6 +458,7 @@ pub async fn run_job(db: &PgPool, job: &ClaimedJob) -> Outcome {
         Ok(()) => Outcome::Success,
         Err(JobError::Permanent(message)) => Outcome::Permanent(message),
         Err(JobError::Retryable(message)) => Outcome::Retryable(message),
+        Err(JobError::Discard(message)) => Outcome::Discard(message),
     }
 }
 
@@ -469,7 +479,39 @@ pub async fn finish(
         Outcome::Success => finish_success(db, job).await,
         Outcome::Permanent(message) => finish_failure(db, job, &message, config, false).await,
         Outcome::Retryable(message) => finish_failure(db, job, &message, config, true).await,
+        Outcome::Discard(message) => finish_discard(db, job, &message).await,
     }
+}
+
+/// The row is destroyed: the record the work was on is gone.
+///
+/// Canvas destroys the job row when the failure is a
+/// `Delayed::Backend::RecordNotFound` (`on_max_failures`,
+/// `canvas-src/config/initializers/delayed_job.rb:113-118`) and keeps every
+/// other failure for inspection. The port's own `jobs` table is the record of
+/// work that is pending, so a row whose work can never run is removed from it
+/// as well.
+async fn finish_discard(db: &PgPool, job: &ClaimedJob, message: &str) -> Result<(), sqlx::Error> {
+    match job.queue {
+        Queue::DelayedJobs => {
+            sqlx::query("DELETE FROM delayed_jobs WHERE id = $1")
+                .bind(job.id)
+                .execute(db)
+                .await?;
+        }
+        Queue::Jobs => {
+            sqlx::query("DELETE FROM jobs WHERE id = $1")
+                .bind(job.id)
+                .execute(db)
+                .await?;
+        }
+    }
+
+    // The reason is kept in the log: the row that would have carried it is
+    // gone.
+    info!(job_id = job.id, queue = job.queue.table(), %message, "job discarded");
+
+    Ok(())
 }
 
 /// The row ran; it is done.
@@ -640,6 +682,9 @@ pub async fn run_loop(
                     }
                     Outcome::Permanent(message) => {
                         error!(job_id = job.id, %message, "job failed permanently")
+                    }
+                    Outcome::Discard(message) => {
+                        warn!(job_id = job.id, %message, "job discarded")
                     }
                 }
 

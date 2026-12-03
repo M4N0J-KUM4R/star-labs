@@ -1,0 +1,517 @@
+name: worker-effects
+
+# The worker must do real work: a request queues a job, the worker runs it and
+# the run leaves an effect behind (the archive), not only a queue row.
+#
+# This workflow is the gate for that claim. It runs the export slice's suite
+# against a real PostgreSQL and a real byte store, and it then measures the
+# same effect through the binaries the release ships, so the worker that runs
+# the jobs is the worker that is released.
+#
+# The suites here are the ones that prove the operational properties:
+# - a request queues a job, the worker produces an archive, an authorized
+#   download opens it and it contains the course's content, and an unrelated
+#   tenant cannot see it;
+# - two competing workers produce one archive;
+# - a job claimed by a killed worker is recovered after the lease;
+# - a failing job stops at its limit and is kept for inspection, and a job
+#   whose export is gone is destroyed (Canvas' `on_max_failures`);
+# - an interrupted export is retried without a second artifact;
+# - a repeated request does not duplicate the archive.
+#
+# THIS JOB IS A REQUIRED CHECK. The check context is the job's name,
+# "Course export effects"; it is listed in the repository ruleset
+# "Phase 4 main gate" (rule id 27034860) alongside `test`,
+# `Format and lint` and `shell-and-lab-constraints`.
+#
+# A required check must REPORT on every pull request and on every push to
+# `main`, or the pull request it belongs to is left with a missing required
+# check and cannot be completed. So this workflow deliberately has NO path
+# filter, on either trigger, exactly like `bootstrap.yml` (whose job is a
+# required check too): the job runs everywhere, and it always answers with a
+# real measurement. A path filter here would make the gate silently absent
+# on the pull requests it was supposed to guard.
+#
+# `runner.temp` is NOT available in a job-level `env`: GitHub refuses the
+# whole workflow when a job-level environment entry names it, and the
+# workflow is then REJECTED before it runs anything. The storage directory
+# is therefore set in the STEPS that use it, where the runner context is
+# available.
+#
+# The build cache is an optimisation, not a requirement, and it is left out
+# on purpose: the runner could not resolve the action for this workflow, and
+# a job that cannot start proves nothing. The same suites, the same build
+# and the same binary run without it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # The repo's other gate workflows accept `merge_group` so the gate keeps
+  # working if a merge queue is enabled later
+  # (`orchestration/CI-THROUGHPUT.md`, wave 3). A required check that does
+  # not report on a merge queue event leaves the merge without its check.
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-effects-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # The effect: the queue -> run -> archive -> download path, against a real
+  # PostgreSQL and a real byte store.
+  # ---------------------------------------------------------------------------
+  export-effects:
+    name: Course export effects
+    runs-on: ubuntu-latest
+    # The release build of the two binaries is the long pole: the workspace
+    # links with `lto = "thin"` and this job has no cache step, so a cold
+    # release build on a hosted runner is minutes, not seconds. The job also
+    # runs the whole slice: fmt, clippy, the two suites, the release build
+    # and the effect proof. The timeout is the ceiling for all of that on a
+    # slow runner, not a target.
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: star
+          POSTGRES_PASSWORD: star-test-only
+          POSTGRES_DB: star_lms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U star -d star_lms_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://star:star-test-only@localhost:5432/star_lms_test
+      STAR_JWT_SECRET: github-actions-test-secret
+      STAR_STORAGE_BACKEND: local
+    defaults:
+      run:
+        working-directory: migration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --locked -p star-worker -p star-jobs -p star-storage -p star-files -p star-content --all-targets -- -D warnings
+
+      - name: The export effect suite
+        # The suite proves the operational properties. It SKIPS ITSELF when
+        # DATABASE_URL is unset, so a grep for a test name alone would pass on
+        # a run where no test executed. The step asserts the number of tests
+        # that RAN, so a skipped suite fails the job instead of passing it.
+        env:
+          STAR_STORAGE_DIR: ${{ runner.temp }}/star-worker-effects
+        run: |
+          set -o pipefail
+          cargo test --locked -p star-worker --test course_export_integration \
+            -- --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/export-effects.log"
+          # Every property, named: a request queues a job and the worker
+          # produces a downloadable archive; two competing workers produce one
+          # archive; a killed worker's job is recovered after the lease; an
+          # interrupted export is retried without a second artifact; a
+          # repeated request does not duplicate the archive; a failing export
+          # stops at its limit; a job whose export is gone is destroyed.
+          for test_name in \
+            a_request_queues_a_job_and_the_worker_produces_a_downloadable_archive \
+            two_competing_workers_produce_one_archive \
+            a_job_claimed_by_a_killed_worker_is_recovered_after_the_lease \
+            an_interrupted_export_is_retried_without_a_second_artifact \
+            a_repeated_request_does_not_duplicate_the_archive \
+            a_failing_export_stops_at_its_limit_and_is_kept_for_inspection \
+            a_job_whose_export_is_gone_is_destroyed
+          do
+            grep -q "test ${test_name} ... ok" "$RUNNER_TEMP/export-effects.log" \
+              || { echo "::error::the export effect suite did not run ${test_name}"; exit 1; }
+          done
+          # Seven tests RAN -- not "the suite did not skip".
+          grep -q "test result: ok. 7 passed" "$RUNNER_TEMP/export-effects.log" \
+            || { echo "::error::the export effect suite did not run all seven tests"; \
+                 grep -E "test result" "$RUNNER_TEMP/export-effects.log"; exit 1; }
+
+      - name: The queue suite
+        run: cargo test --locked -p star-jobs -- --test-threads=1
+
+      - name: Build the binaries the release ships
+        # The release builds both binaries from one commit
+        # (`.github/workflows/production-build.yml`); this is the same build,
+        # from the same workspace manifest, so the binaries measured below
+        # are the binaries that ship.
+        run: cargo build --locked --release --bin star-http --bin star-worker --bin mint_token
+
+      - name: The shipped binaries produce the archive
+        # The suite above proves the effect inside the process. This step
+        # proves it through the binaries that ship: `star-http` takes the
+        # request and serves the download, `star-worker` does the work, and
+        # the bytes land in the real byte store on disk.
+        #
+        # It fails when it cannot measure. Every check below is a real
+        # request against a real binary over a real PostgreSQL, and a check
+        # that cannot be made fails the step, which fails the job, which
+        # leaves the pull request without its required check.
+        env:
+          STAR_STORAGE_DIR: ${{ runner.temp }}/star-worker-effects
+          HTTP_BIN: target/release/star-http
+          WORKER_BIN: target/release/star-worker
+          MINT_BIN: target/release/mint_token
+          STAR_PORT: "18080"
+        run: |
+          set -euo pipefail
+          # PostgreSQL through psycopg, which the runner does not have
+          # (`.github/workflows/canvas-replay.yml` does the same).
+          python3 -m pip install --quiet "psycopg[binary]"
+          python3 - <<'PY'
+          #!/usr/bin/env python3
+          """Measure the export effect through the binaries the release ships.
+
+          The integration suite proves the effect inside the process. This proves it
+          through the shipped binaries: `star-http` takes the request and serves the
+          download, `star-worker` does the work, and the bytes land in the real byte
+          store on disk. Every step asserts; nothing is reported as measured unless it
+          was measured, and a step that cannot measure fails the job.
+          """
+          from __future__ import annotations
+
+          import io
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import time
+          import urllib.error
+          import urllib.request
+          import zipfile
+
+          DATABASE_URL = os.environ["DATABASE_URL"]
+          JWT_SECRET = os.environ["STAR_JWT_SECRET"]
+          STORAGE_DIR = os.environ["STAR_STORAGE_DIR"]
+          PORT = os.environ["STAR_PORT"]
+          BASE = f"http://127.0.0.1:{PORT}"
+          HTTP_BIN = os.environ["HTTP_BIN"]
+          WORKER_BIN = os.environ["WORKER_BIN"]
+          MINT_BIN = os.environ["MINT_BIN"]
+
+          PREFIX = "effect-proof"
+          COURSE_NAME = "Effect Proof Course"
+          PAGE_TITLE = "Welcome to the effect proof course"
+          PAGE_BODY = "<p>The body of the exported page.</p>"
+          ASSIGNMENT_TITLE = "The exported assignment"
+
+          LOGS = tempfile.mkdtemp(prefix="star-effect-proof.")
+          HTTP_LOG = os.path.join(LOGS, "star-http.log")
+          WORKER_LOG = os.path.join(LOGS, "star-worker.log")
+
+
+          def tail(path: str, lines: int = 25) -> str:
+              try:
+                  with open(path, "r", errors="replace") as handle:
+                      return "".join(handle.readlines()[-lines:])
+              except OSError:
+                  return "(no log)"
+
+
+          def fail(message: str) -> "None":
+              print(f"::error::{message}")
+              print("--- star-http ---")
+              print(tail(HTTP_LOG))
+              print("--- star-worker ---")
+              print(tail(WORKER_LOG))
+              sys.exit(1)
+
+
+          def request(method: str, path: str, token: str | None = None, body: dict | None = None):
+              """Answer (status, headers, bytes)."""
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(f"{BASE}{path}", data=data, method=method)
+              if token is not None:
+                  req.add_header("Authorization", f"Bearer {token}")
+              if data is not None:
+                  req.add_header("Content-Type", "application/json")
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as response:
+                      return response.status, response.headers, response.read()
+              except urllib.error.HTTPError as error:
+                  return error.code, error.headers, error.read()
+
+
+          def wait_for_health(process: subprocess.Popen, deadline_seconds: float = 120.0) -> None:
+              deadline = time.monotonic() + deadline_seconds
+              while time.monotonic() < deadline:
+                  if process.poll() is not None:
+                      fail(f"star-http exited with {process.returncode} before it was ready")
+                  try:
+                      status, _, body = request("GET", "/health")
+                      if status == 200 and json.loads(body).get("status") == "ok":
+                          return
+                  except Exception:
+                      pass
+                  time.sleep(0.5)
+              fail("star-http did not become healthy in time")
+
+
+          def start_http() -> subprocess.Popen:
+              env = dict(os.environ)
+              env["DATABASE_URL"] = DATABASE_URL
+              env["STAR_JWT_SECRET"] = JWT_SECRET
+              env["STAR_STORAGE_BACKEND"] = "local"
+              env["STAR_STORAGE_DIR"] = STORAGE_DIR
+              env["STAR_PORT"] = PORT
+              env["RUST_LOG"] = "info"
+              log = open(HTTP_LOG, "wb")
+              process = subprocess.Popen([HTTP_BIN], env=env, stdout=log, stderr=subprocess.STDOUT)
+              wait_for_health(process)
+              return process
+
+
+          def start_worker() -> subprocess.Popen:
+              env = dict(os.environ)
+              env["DATABASE_URL"] = DATABASE_URL
+              env["STAR_STORAGE_BACKEND"] = "local"
+              env["STAR_STORAGE_DIR"] = STORAGE_DIR
+              env["STAR_WORKER_POLL_INTERVAL_MS"] = "500"
+              env["RUST_LOG"] = "info"
+              log = open(WORKER_LOG, "wb")
+              return subprocess.Popen([WORKER_BIN], env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
+          def wait_for_log(
+              path: str,
+              needle: str,
+              process: subprocess.Popen,
+              deadline_seconds: float,
+              expect_running: bool = True,
+          ) -> None:
+              deadline = time.monotonic() + deadline_seconds
+              while time.monotonic() < deadline:
+                  if expect_running and process.poll() is not None:
+                      fail(f"the worker exited with {process.returncode} before {needle!r}")
+                  try:
+                      with open(path, "r", errors="replace") as handle:
+                          if needle in handle.read():
+                              return
+                  except OSError:
+                      pass
+                  time.sleep(0.25)
+              fail(f"the worker never logged {needle!r}")
+
+
+          def mint(user_id: int, role: str) -> str:
+              env = dict(os.environ)
+              env["STAR_JWT_SECRET"] = JWT_SECRET
+              out = subprocess.run(
+                  [MINT_BIN, str(user_id), role], env=env, capture_output=True, text=True, check=False
+              )
+              if out.returncode != 0:
+                  fail(f"mint_token failed: {out.stderr.strip()}")
+              return out.stdout.strip()
+
+
+          def seed() -> dict:
+              """The rows the request needs: a teacher of the course, a teacher of
+              another course, a course with a page and an assignment."""
+              import psycopg
+
+              with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+                  with conn.cursor() as cur:
+                      cur.execute(
+                          "INSERT INTO users (name, email, password_hash, role) "
+                          "VALUES (%s, %s, %s, %s) RETURNING id",
+                          ("Effect Teacher", f"{PREFIX}-teacher@test.local", "not-a-real-hash", "teacher"),
+                      )
+                      teacher = cur.fetchone()[0]
+                      cur.execute(
+                          "INSERT INTO users (name, email, password_hash, role) "
+                          "VALUES (%s, %s, %s, %s) RETURNING id",
+                          ("Effect Stranger", f"{PREFIX}-stranger@test.local", "not-a-real-hash", "teacher"),
+                      )
+                      stranger = cur.fetchone()[0]
+                      cur.execute(
+                          "INSERT INTO courses (name, course_code) VALUES (%s, %s) RETURNING id",
+                          (COURSE_NAME, f"{PREFIX}-course"),
+                      )
+                      course = cur.fetchone()[0]
+                      cur.execute(
+                          "INSERT INTO courses (name, course_code) VALUES (%s, %s) RETURNING id",
+                          ("Other Course", f"{PREFIX}-other"),
+                      )
+                      other = cur.fetchone()[0]
+                      cur.execute(
+                          "INSERT INTO enrollments (user_id, course_id, role) VALUES (%s, %s, %s)",
+                          (teacher, course, "teacher"),
+                      )
+                      cur.execute(
+                          "INSERT INTO enrollments (user_id, course_id, role) VALUES (%s, %s, %s)",
+                          (stranger, other, "teacher"),
+                      )
+                      cur.execute(
+                          "INSERT INTO pages (course_id, title, body) VALUES (%s, %s, %s) RETURNING id",
+                          (course, PAGE_TITLE, PAGE_BODY),
+                      )
+                      page_id = cur.fetchone()[0]
+                      cur.execute(
+                          "INSERT INTO assignments (course_id, title, points_possible) "
+                          "VALUES (%s, %s, %s) RETURNING id",
+                          (course, ASSIGNMENT_TITLE, 10),
+                      )
+                      assignment_id = cur.fetchone()[0]
+              return {
+                  "teacher": teacher,
+                  "stranger": stranger,
+                  "course": course,
+                  "other": other,
+                  "page_id": page_id,
+                  "assignment_id": assignment_id,
+              }
+
+
+          def wait_for_artifact(course: int, deadline_seconds: float = 120.0):
+              """The effect: the file row the worker wrote, with its bytes."""
+              import psycopg
+
+              deadline = time.monotonic() + deadline_seconds
+              while time.monotonic() < deadline:
+                  with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+                      with conn.cursor() as cur:
+                          cur.execute(
+                              "SELECT id, filename, storage_key, size FROM files "
+                              "WHERE course_id = %s AND filename LIKE 'course_%%_export_%%.zip' "
+                              "ORDER BY id",
+                              (course,),
+                          )
+                          rows = cur.fetchall()
+                  if rows:
+                      return rows[0]
+                  time.sleep(0.5)
+              fail("the worker did not produce an archive in time")
+
+
+          def main() -> int:
+              # The server first: it runs the migrations, so the schema the rows need
+              # is the schema the binary itself creates.
+              http = start_http()
+              worker = None
+              try:
+                  print(f"effect proof: seeding {DATABASE_URL.split('@')[-1]}")
+                  ids = seed()
+                  teacher_token = mint(ids["teacher"], "teacher")
+                  stranger_token = mint(ids["stranger"], "teacher")
+
+                  # --- the request queues a job --------------------------------------
+                  status, _, body = request(
+                      "POST",
+                      f"/api/v1/courses/{ids['course']}/content_exports",
+                      token=teacher_token,
+                      body={"export_type": "common_cartridge"},
+                  )
+                  if status != 200:
+                      fail(f"the export request answered {status}: {body[:400]!r}")
+                  export = json.loads(body)
+                  export_id = export.get("id")
+                  if not export_id:
+                      fail(f"the export request returned no export id: {export}")
+                  print(f"effect proof: the request queued export {export_id}")
+
+                  # --- the worker does the work --------------------------------------
+                  worker = start_worker()
+                  wait_for_log(WORKER_LOG, "worker started", worker, 60.0)
+                  file_id, filename, storage_key, size = wait_for_artifact(ids["course"])
+                  expected_name = f"course_{ids['course']}_export_{export_id}.zip"
+                  if filename != expected_name:
+                      fail(f"the worker wrote {filename}, expected {expected_name}")
+                  if not storage_key:
+                      fail("the file row does not point at the bytes")
+                  print(f"effect proof: the worker wrote {filename} ({size} bytes)")
+
+                  # --- the archive exists on disk ------------------------------------
+                  archive_path = None
+                  for root, _dirs, names in os.walk(STORAGE_DIR):
+                      if filename in names:
+                          archive_path = os.path.join(root, filename)
+                          break
+                  if archive_path is None:
+                      fail(f"the archive {filename} is not in the byte store under {STORAGE_DIR}")
+                  archive_size = os.path.getsize(archive_path)
+                  if archive_size != size:
+                      fail(f"the archive on disk is {archive_size} bytes, the row says {size}")
+                  print(f"effect proof: the archive exists on disk at {archive_path}")
+
+                  # --- the authorized download opens it -------------------------------
+                  status, headers, body = request(
+                      "GET", f"/api/v1/files/{file_id}/download", token=teacher_token
+                  )
+                  if status != 200:
+                      fail(f"the authorized download answered {status}: {body[:400]!r}")
+                  content_type = headers.get("content-type")
+                  if content_type != "application/zip":
+                      fail(f"the download answered content-type {content_type!r}, not application/zip")
+                  try:
+                      with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                          names = archive.namelist()
+                          manifest = archive.read("imsmanifest.xml").decode("utf-8", "replace")
+                          page = archive.read(f"wiki_content/{ids['page_id']}.html").decode("utf-8", "replace")
+                          content = archive.read("course_content.json").decode("utf-8", "replace")
+                  except KeyError as error:
+                      fail(f"the archive does not hold {error}: {names}")
+                  except zipfile.BadZipFile as error:
+                      fail(f"the download is not a readable zip: {error}")
+                  if COURSE_NAME not in manifest:
+                      fail("the manifest does not name the course")
+                  if PAGE_TITLE not in manifest:
+                      fail("the manifest does not list the page")
+                  if "The body of the exported page." not in page:
+                      fail("the page body is not in the archive")
+                  if ASSIGNMENT_TITLE not in content:
+                      fail("the assignment is not in the archive")
+                  if str(ids["assignment_id"]) not in content:
+                      fail("the assignment id is not in the archive")
+                  print("effect proof: the archive reads back with the course's content")
+
+                  # --- an unrelated tenant may not see it -----------------------------
+                  status, _, body = request(
+                      "GET", f"/api/v1/files/{file_id}/download", token=stranger_token
+                  )
+                  if status != 403:
+                      fail(f"a teacher of another course got {status} on the download, not 403")
+                  status, _, body = request(
+                      "GET", f"/api/v1/courses/{ids['course']}/files", token=stranger_token
+                  )
+                  if status != 403:
+                      fail(f"a teacher of another course got {status} on the file list, not 403")
+                  print("effect proof: an unrelated tenant is refused, on the file and on the list")
+
+                  # --- the worker stops cleanly ---------------------------------------
+                  worker.terminate()
+                  worker.wait(timeout=30)
+                  wait_for_log(WORKER_LOG, "worker stopped", worker, 30.0, expect_running=False)
+                  print("effect proof: the worker started and stopped cleanly")
+
+                  print("effect proof: measured — the archive exists, reads back, and is private")
+                  return 0
+              finally:
+                  for process in (worker, http):
+                      if process is not None and process.poll() is None:
+                          process.terminate()
+                          try:
+                              process.wait(timeout=15)
+                          except subprocess.TimeoutExpired:
+                              process.kill()
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PY

@@ -60,11 +60,19 @@ const CONTEXT_EXPORT_TYPES: [&str; 1] = ["zip"];
 /// Export types that a non-admin (student) is allowed to download.
 const NON_ADMIN_EXPORT_TYPES: [&str; 2] = ["zip", "user_data"];
 
+/// The export types the worker runs.
+///
+/// The port's worker builds the course's content archive, so it answers the
+/// course exports Canvas answers with the cartridge export
+/// (`common_cartridge`, `qti`) and with a zip of the course (`zip`). The
+/// `quizzes2` export is a quiz package, which the port has no writer for.
+const WORKER_EXPORT_TYPES: [&str; 3] = ["common_cartridge", "qti", "zip"];
+
 /// Columns returned for a content export row (kept in one place so the
 /// list/show/insert queries stay in sync).
 pub(crate) const EXPORT_COLUMNS: &str = "id, course_id, user_id, context_type, \
      export_type, workflow_state, progress, new_quizzes_export_state, \
-     new_quizzes_export_url, created_at, updated_at";
+     new_quizzes_export_url, settings, created_at, updated_at";
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -81,6 +89,10 @@ pub(crate) struct ContentExportRow {
     pub(crate) progress: i32,
     pub(crate) new_quizzes_export_state: Option<String>,
     pub(crate) new_quizzes_export_url: Option<String>,
+    /// Canvas' export settings (`serialize :settings`,
+    /// `canvas-src/app/models/content_export.rb:35`). The port keeps the
+    /// artifact of a finished export here.
+    pub(crate) settings: Value,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) updated_at: DateTime<Utc>,
 }
@@ -122,7 +134,65 @@ impl ContentExportRow {
                 json!(self.new_quizzes_export_url),
             );
         }
+        // Canvas adds the `attachment` of a finished export
+        // (`canvas-src/lib/api/v1/content_export.rb:32-34`). The port's
+        // artifact is a file in the course's context, so the JSON is the file
+        // the files API answers.
+        if let Some(attachment) = self.attachment_json() {
+            map.insert("attachment".to_string(), attachment);
+        }
         value
+    }
+
+    /// The `attachment` of a finished export, when it has one.
+    ///
+    /// The artifact is recorded in the export's `settings` by the worker that
+    /// produced it (`star-worker`'s `ContentExport#export`).
+    fn attachment_json(&self) -> Option<Value> {
+        let artifact = self.settings.get("artifact")?;
+        let file_id = artifact.get("file_id").and_then(Value::as_i64)?;
+        let filename = artifact.get("filename").and_then(Value::as_str)?;
+        let uuid = artifact
+            .get("uuid")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let size = artifact
+            .get("size")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        let created_at = artifact
+            .get("created_at")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let content_type = artifact
+            .get("content_type")
+            .and_then(Value::as_str)
+            .unwrap_or("application/zip");
+
+        Some(json!({
+            "id": file_id,
+            "folder_id": Value::Null,
+            "display_name": filename,
+            "filename": filename,
+            "uuid": uuid,
+            "upload_status": "success",
+            "content-type": content_type,
+            "url": format!("/api/v1/files/{file_id}/download?download_frd=1&verifier={uuid}"),
+            "size": size,
+            "created_at": created_at,
+            "updated_at": created_at,
+            "unlock_at": Value::Null,
+            "locked": false,
+            "hidden": false,
+            "lock_at": Value::Null,
+            "hidden_for_user": false,
+            "thumbnail_url": Value::Null,
+            "modified_at": created_at,
+            "mime_class": "application",
+            "media_entry_id": Value::Null,
+            "category": "uncategorized",
+            "locked_for_user": false,
+        }))
     }
 
     /// `ContentExport.non_admin` scope: only own zip/user_data exports.
@@ -628,6 +698,27 @@ async fn create_export_for_context(
         .bind(export_type)
         .fetch_one(&state.db)
         .await?;
+
+    // Canvas runs the export through delayed job (`handle_asynchronously
+    // :export`, `canvas-src/app/models/content_export.rb:172`), so the request
+    // enqueues the work. The queue row is the pending-work record; the
+    // effect — the archive — is produced by the worker.
+    if let ExportContext::Course(course_id) = context {
+        if WORKER_EXPORT_TYPES.contains(&export_type) {
+            if let Err(error) =
+                star_jobs::enqueue_content_export(&state.db, Some(auth.id), course_id, row.id).await
+            {
+                // The export without its job would never run: take it back
+                // out, so the request either queues the work or leaves nothing
+                // behind.
+                let _ = sqlx::query("DELETE FROM content_exports WHERE id = $1")
+                    .bind(row.id)
+                    .execute(&state.db)
+                    .await;
+                return Err(error);
+            }
+        }
+    }
 
     Ok((StatusCode::OK, Json(row.to_json(&body_includes(payload)))))
 }
@@ -1162,6 +1253,7 @@ mod tests {
             progress: 0,
             new_quizzes_export_state: None,
             new_quizzes_export_url: None,
+            settings: json!({}),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

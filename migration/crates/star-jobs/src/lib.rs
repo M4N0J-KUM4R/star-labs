@@ -59,6 +59,15 @@ pub mod routes_v1;
 pub mod routes_v2_grouped;
 pub mod routes_v2_manage;
 
+// The course content export queue: the canonical enqueue entry point and the
+// one place that holds Canvas' tag for the export job.
+pub mod course_export;
+
+pub use course_export::{
+    content_export_handler, content_export_id, enqueue_content_export, CONTENT_EXPORT_JOB_TAG,
+    CONTENT_EXPORT_MAX_ATTEMPTS,
+};
+
 // ---------------------------------------------------------------------------
 // Domain types
 // ---------------------------------------------------------------------------
