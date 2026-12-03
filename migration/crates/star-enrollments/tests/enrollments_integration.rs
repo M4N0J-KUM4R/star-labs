@@ -599,7 +599,14 @@ async fn full_lifecycle_create_then_list_in_section() {
     let listed = list_section_enrollments(&server, &auth(teacher, "teacher"), section).await;
     let arr = listed.as_array().unwrap();
     assert_eq!(arr.len(), 2, "two student enrollments: {arr:?}");
-    assert_eq!(arr.iter().filter(|e| e["role"] == "student").count(), 2);
+    // Canvas renders the role of an enrollment with the name of its role
+    // (`lib/api/v1/user.rb:304`).
+    assert_eq!(
+        arr.iter()
+            .filter(|e| e["role"] == "StudentEnrollment")
+            .count(),
+        2
+    );
     assert!(arr
         .iter()
         .all(|e| e["course_id"] == course && e["course_section_id"] == section));

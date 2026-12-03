@@ -4,7 +4,7 @@
 
 use axum::{
     extract::{Path, Query, RawQuery, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
     Json, Router,
@@ -111,9 +111,11 @@ impl CallerRights {
     }
 
     /// Canvas renders the activity fields for the enrolled user and for
-    /// callers who may read course reports.
-    fn sees_activity(&self, enrollment_user_id: i64, caller_id: i64) -> bool {
-        enrollment_user_id == caller_id || self.admin
+    /// callers who may read course reports
+    /// (`enrollment.course.grants_right?(user, session, :read_reports)`,
+    /// `lib/api/v1/user.rb:307`).
+    fn sees_activity(&self, enrollment_user_id: i64, caller_id: i64, course_id: i64) -> bool {
+        enrollment_user_id == caller_id || self.admin || self.taught_courses.contains(&course_id)
     }
 
     /// Canvas renders the SIS ids for callers who may read SIS data.
@@ -133,19 +135,46 @@ impl CallerRights {
     }
 
     /// The options of one enrollment row.
+    ///
+    /// `include_user_sis` says whether the nested user is rendered in a
+    /// context whose SIS ids the caller may read: the course, section and
+    /// account routes render it in the course context, the user route renders
+    /// it in the user context (`lib/api/v1/user.rb:71-78`).
     fn options(
         &self,
         row: &EnrollmentApiRow,
         caller_id: i64,
         include_user: bool,
+        include_user_sis: bool,
     ) -> EnrollmentJsonOptions {
         EnrollmentJsonOptions {
             include_user,
-            include_activity: self.sees_activity(row.user_id, caller_id),
+            include_activity: self.sees_activity(row.user_id, caller_id, row.course_id),
             include_sis: self.reads_sis(row.course_id),
             grade_rights: self.grade_rights(row.user_id, caller_id, row.course_id),
+            include_user_sis,
         }
     }
+}
+
+/// The `scheme://host` Canvas prefixes the enrollment URL with.
+///
+/// Canvas builds the enrollment URL with the `course_user_url` route helper
+/// (`lib/api/v1/user.rb:336`), and the `_url` helpers take the host from the
+/// request. The port does the same, the way star-courses derives its course
+/// URLs (`crates/star-courses/src/lib.rs:136-148`).
+fn request_base_url(headers: &HeaderMap) -> String {
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(',').next().unwrap_or("http").trim().to_string())
+        .unwrap_or_else(|| "http".to_string());
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "localhost".to_string());
+    format!("{scheme}://{host}")
 }
 
 /// The select of the enrollment rows, with the where clause and the order
@@ -177,6 +206,9 @@ pub struct UserEnrollmentFilter {
 struct EnrollmentStateRow {
     user_id: i64,
     workflow_state: String,
+    /// Canvas refuses to accept a self-enrolled membership
+    /// (`enrollments.self_enrolled`, app/models/enrollment.rb:1000).
+    self_enrolled: Option<bool>,
 }
 
 /// Query params for `PUT /courses/{courseId}/users/{userId}/last_attended`.
@@ -202,24 +234,48 @@ const DEFAULT_ROOT_ACCOUNT_ID: i64 = 1;
 /// Resolve the account context for a temporary-enrollment status request and
 /// check the `temporary_enrollments` flag on it.
 ///
-/// Canvas ships `temporary_enrollments` as a standard root-account option
-/// that is on unless an account explicitly opts out, so an absent override
-/// means enabled and only an explicit `disabled` state turns the status
-/// endpoints off. `None` means "feature disabled for this account".
+/// Canvas reads the flag on the *domain root account*
+/// (`@domain_root_account&.feature_enabled?(:temporary_enrollments)`,
+/// `app/controllers/enrollments_api_controller.rb:1097` and `:1130`), and the
+/// flag is off unless an account turns it on: `FeatureFlags#feature_enabled?`
+/// is `!!lookup_feature_flag(feature)&.enabled?` (`lib/feature_flags.rb:26-37`)
+/// and a feature with no flag row has no lookup to enable. The
+/// `temporary_enrollments` flag ships `state: hidden`
+/// (`config/feature_flags/app_fundamentals_release_flags.yml:24`), so it is
+/// off until an account sets it to `on`.
+///
+/// Canvas' flag lookup walks the account chain
+/// (`Account#feature_flag_account_ids`, `app/models/account.rb:1181-1195`), so
+/// a flag set on an ancestor of the account counts as well. The port reads it
+/// on the account the request names — the domain root account when the
+/// request names none — and on that account's ancestors.
+///
+/// `None` means "feature disabled", which is what the recorded corpus shows:
+/// the bulk route answers `{}` and the single-user route answers 204.
 async fn temporary_enrollment_account_or_none(
     pool: &PgPool,
     requested: Option<i64>,
 ) -> Result<Option<i64>, ApiError> {
     let account_id = requested.unwrap_or(DEFAULT_ROOT_ACCOUNT_ID);
 
-    let (disabled,): (bool,) = sqlx::query_as(
+    let (enabled,): (bool,) = sqlx::query_as(
         r#"
+        WITH RECURSIVE chain AS (
+            SELECT id, parent_account_id, 0 AS depth
+            FROM accounts
+            WHERE id = $1
+            UNION ALL
+            SELECT parent.id, parent.parent_account_id, chain.depth + 1
+            FROM accounts parent
+            JOIN chain ON parent.id = chain.parent_account_id
+            WHERE chain.depth < 10
+        )
         SELECT EXISTS (
-            SELECT 1 FROM feature_flags
-            WHERE context_type = 'Account'
-              AND context_id = $1
-              AND feature = 'temporary_enrollments'
-              AND state = 'disabled'
+            SELECT 1 FROM feature_flags f
+            JOIN chain c ON c.id = f.context_id
+            WHERE f.context_type = 'Account'
+              AND f.feature = 'temporary_enrollments'
+              AND f.state IN ('enabled', 'on', 'default_on')
         )
         "#,
     )
@@ -228,10 +284,10 @@ async fn temporary_enrollment_account_or_none(
     .await
     .map_err(ApiError::from)?;
 
-    if disabled {
-        Ok(None)
-    } else {
+    if enabled {
         Ok(Some(account_id))
+    } else {
+        Ok(None)
     }
 }
 
@@ -608,6 +664,7 @@ pub fn router() -> Router<AppState> {
 async fn create_enrollment(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Json(payload): Json<CreateEnrollmentRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let auth_role = get_user_role(&state.db, auth.id).await?;
@@ -670,7 +727,8 @@ async fn create_enrollment(
         StatusCode::CREATED,
         Json(port_enrollment_json(
             &enrollment,
-            &rights.options(&enrollment, auth.id, false),
+            &rights.options(&enrollment, auth.id, false, false),
+            Some(&request_base_url(&headers)),
         )),
     ))
 }
@@ -680,6 +738,7 @@ async fn create_enrollment(
 async fn list_enrollments(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Query(filter): Query<EnrollmentFilter>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let auth_role = get_user_role(&state.db, auth.id).await?;
@@ -730,10 +789,14 @@ async fn list_enrollments(
 
     let course_ids: Vec<i64> = rows.iter().map(|row| row.course_id).collect();
     let rights = CallerRights::load(&state.db, auth.id, is_admin(&auth_role), &course_ids).await?;
+    let base_url = request_base_url(&headers);
 
     let payload: Vec<serde_json::Value> = rows
         .iter()
-        .map(|row| port_enrollment_json(row, &rights.options(row, auth.id, true)))
+        .map(|row| {
+            let options = rights.options(row, auth.id, true, rights.reads_sis(row.course_id));
+            port_enrollment_json(row, &options, Some(&base_url))
+        })
         .collect();
 
     Ok(Json(payload))
@@ -805,6 +868,7 @@ async fn delete_enrollment(
 async fn list_section_enrollments(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(section_id): Path<i64>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let section = load_section(&state.db, section_id).await?;
@@ -847,10 +911,17 @@ async fn list_section_enrollments(
 
     let course_ids: Vec<i64> = rows.iter().map(|row| row.course_id).collect();
     let rights = CallerRights::load(&state.db, auth.id, is_admin(&auth_role), &course_ids).await?;
+    let base_url = request_base_url(&headers);
 
     let payload: Vec<serde_json::Value> = rows
         .iter()
-        .map(|row| row.to_json(&rights.options(row, auth.id, true)))
+        .map(|row| {
+            // The section listing renders the nested user in the section
+            // context, where the SIS ids of the user are readable like the
+            // ones of the course.
+            let options = rights.options(row, auth.id, true, rights.reads_sis(row.course_id));
+            row.to_json(&options, Some(&base_url))
+        })
         .collect();
 
     Ok(Json(payload))
@@ -863,6 +934,7 @@ async fn list_section_enrollments(
 async fn create_section_enrollment(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(section_id): Path<i64>,
     ApiJson(payload): ApiJson<CreateSectionEnrollmentRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
@@ -921,7 +993,8 @@ async fn create_section_enrollment(
         StatusCode::CREATED,
         Json(port_enrollment_json(
             &enrollment,
-            &rights.options(&enrollment, auth.id, false),
+            &rights.options(&enrollment, auth.id, false, false),
+            Some(&request_base_url(&headers)),
         )),
     ))
 }
@@ -941,7 +1014,7 @@ async fn load_course_enrollment(
 ) -> Result<EnrollmentStateRow, ApiError> {
     sqlx::query_as(
         r#"
-        SELECT user_id, workflow_state
+        SELECT user_id, workflow_state, self_enrolled
         FROM enrollments
         WHERE id = $1 AND course_id = $2 AND workflow_state != 'deleted'
         "#,
@@ -957,9 +1030,19 @@ async fn load_course_enrollment(
 /// POST /courses/{courseId}/enrollments/{id}/accept — accept a pending course
 /// invitation.
 ///
-/// Canvas returns 200 `{ success: true }` for an already-active membership,
-/// 400 for an inactive one, and lets a previously rejected invitation be
-/// accepted (it is flipped back to invited before activating).
+/// Canvas (`app/controllers/enrollments_api_controller.rb:990-1005`) answers in
+/// this order:
+///
+/// 1. the enrollment of the course, 404 when it is not there;
+/// 2. the invitation is the caller's own, 403 otherwise;
+/// 3. an already active membership, 200 `{ success: true }`;
+/// 4. an inactive membership, 400 `{ error: "membership not activated" }`;
+/// 5. a rejected invitation is flipped back to `invited` first, in its own
+///    write;
+/// 6. a self-enrolled membership, 400 `{ error: "self enroll" }`;
+/// 7. anything but an invitation, 400 `{ error: "no current invitation" }`;
+/// 8. otherwise the membership is activated and the answer is 200
+///    `{ success: true }`.
 async fn accept_enrollment(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -974,17 +1057,32 @@ async fn accept_enrollment(
 
     match enrollment.workflow_state.as_str() {
         "active" => return Ok(Json(json!({ "success": true }))),
-        "invited" | "rejected" => {}
         "inactive" => {
             return Err(EnrollmentActionError::Invalid(
                 "membership not activated".to_string(),
             ))
         }
+        "rejected" => {
+            // Canvas writes the flip back to `invited` before it accepts
+            // (enrollments_api_controller.rb:996-999).
+            sqlx::query(
+                "UPDATE enrollments SET workflow_state = 'invited', updated_at = now() WHERE id = $1",
+            )
+            .bind(enrollment_id)
+            .execute(&state.db)
+            .await
+            .map_err(ApiError::from)?;
+        }
+        "invited" => {}
         _ => {
             return Err(EnrollmentActionError::Invalid(
                 "no current invitation".to_string(),
             ))
         }
+    }
+
+    if enrollment.self_enrolled.unwrap_or(false) {
+        return Err(EnrollmentActionError::Invalid("self enroll".to_string()));
     }
 
     sqlx::query(
@@ -999,7 +1097,14 @@ async fn accept_enrollment(
 }
 
 /// POST /courses/{courseId}/enrollments/{id}/reject — reject a pending course
-/// invitation. Rejecting an already-rejected invitation is still a success.
+/// invitation.
+///
+/// Canvas (`app/controllers/enrollments_api_controller.rb:1019-1029`) answers:
+/// an already rejected invitation is a 200 `{ success: true }`, an inactive
+/// membership a 400 `{ error: "membership not activated" }`, a self-enrolled
+/// membership a 400 `{ error: "self enroll" }`, anything but an invitation a 400
+/// `{ error: "no current invitation" }`, and the rejection itself a 200
+/// `{ success: true }`.
 async fn reject_enrollment(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1013,17 +1118,21 @@ async fn reject_enrollment(
 
     match enrollment.workflow_state.as_str() {
         "rejected" => return Ok(Json(json!({ "success": true }))),
-        "invited" => {}
         "inactive" => {
             return Err(EnrollmentActionError::Invalid(
                 "membership not activated".to_string(),
             ))
         }
+        "invited" => {}
         _ => {
             return Err(EnrollmentActionError::Invalid(
                 "no current invitation".to_string(),
             ))
         }
+    }
+
+    if enrollment.self_enrolled.unwrap_or(false) {
+        return Err(EnrollmentActionError::Invalid("self enroll".to_string()));
     }
 
     sqlx::query(
@@ -1045,6 +1154,7 @@ async fn reject_enrollment(
 async fn reactivate_enrollment(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path((course_id, enrollment_id)): Path<(i64, i64)>,
 ) -> Result<Json<serde_json::Value>, EnrollmentActionError> {
     let enrollment = load_course_enrollment(&state.db, course_id, enrollment_id).await?;
@@ -1111,9 +1221,10 @@ async fn reactivate_enrollment(
     )
     .await?;
 
-    Ok(Json(
-        updated.to_json(&rights.options(&updated, auth.id, false)),
-    ))
+    Ok(Json(updated.to_json(
+        &rights.options(&updated, auth.id, false, false),
+        Some(&request_base_url(&headers)),
+    )))
 }
 
 /// Valid `state` values for `GET /users/{userId}/enrollments`, mirroring the
@@ -1145,6 +1256,7 @@ fn state_filter(state: &str) -> Option<Vec<String>> {
 async fn list_user_enrollments(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(user_ref): Path<String>,
     Query(filter): Query<UserEnrollmentFilter>,
 ) -> Result<Json<Vec<serde_json::Value>>, EnrollmentActionError> {
@@ -1220,10 +1332,13 @@ async fn list_user_enrollments(
     let rights = CallerRights::load(&state.db, auth.id, is_admin(&auth_role), &course_ids).await?;
 
     // The index action of `EnrollmentsApiController` renders every
-    // enrollment with the nested user.
+    // enrollment with the nested user. The context of this route is the user
+    // (`/api/v1/users/:user_id/enrollments`), so the SIS ids of the nested
+    // user are not readable the way they are in the course context.
+    let base_url = request_base_url(&headers);
     let payload: Vec<serde_json::Value> = rows
         .iter()
-        .map(|row| row.to_json(&rights.options(row, auth.id, true)))
+        .map(|row| row.to_json(&rights.options(row, auth.id, true, false), Some(&base_url)))
         .collect();
 
     Ok(Json(payload))
@@ -1305,15 +1420,19 @@ async fn temporary_enrollment_status(
 /// enrollment flags. A caller may read their own status; other users require
 /// admin, mirroring Canvas `grants_right?(:api_show_user)`.
 ///
-/// Canvas (enrollments_api_controller.rb:1096): when the `temporary_enrollments`
-/// feature flag is disabled for the domain root account (or the `account_id`
-/// the request names), nothing is rendered — an empty 200 object here.
+/// Canvas (`app/controllers/enrollments_api_controller.rb:1094-1120`) guards
+/// the whole answer on two conditions: the user must exist and the
+/// `temporary_enrollments` flag must be on for the domain root account. When
+/// the flag is off, Canvas renders nothing at all — an empty 204, not an empty
+/// object — and the permission check inside the guard never runs. The order
+/// matters: a caller without the right gets Canvas' 403 only while the flag
+/// is on.
 async fn show_temporary_enrollment_status(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(user_ref): Path<String>,
     Query(params): Query<TemporaryEnrollmentStatusParams>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let target_user_id = if user_ref == "self" {
         auth.id
     } else {
@@ -1324,6 +1443,15 @@ async fn show_temporary_enrollment_status(
         return Err(ApiError::NotFound);
     }
 
+    // Canvas checks `@domain_root_account&.feature_enabled?(:temporary_enrollments)`
+    // before the permission check; when the flag is off nothing is rendered,
+    // which is an empty 204.
+    let account_id =
+        match temporary_enrollment_account_or_none(&state.db, params.account_id).await? {
+            Some(id) => id,
+            None => return Ok(StatusCode::NO_CONTENT.into_response()),
+        };
+
     let auth_role = get_user_role(&state.db, auth.id)
         .await?
         .unwrap_or_else(|| "student".to_string());
@@ -1332,19 +1460,10 @@ async fn show_temporary_enrollment_status(
         return Err(ApiError::Forbidden);
     }
 
-    // Canvas checks `@domain_root_account&.feature_enabled?(:temporary_enrollments)`
-    // before anything else; when the flag is off nothing is rendered, which is
-    // an empty 200 object here so the response can never be mistaken for a
-    // valid status object.
-    let account_id =
-        match temporary_enrollment_account_or_none(&state.db, params.account_id).await? {
-            Some(id) => id,
-            None => return Ok(Json(json!({}))),
-        };
-
-    Ok(Json(
-        temporary_enrollment_status(&state.db, target_user_id, account_id).await?,
-    ))
+    Ok(
+        Json(temporary_enrollment_status(&state.db, target_user_id, account_id).await?)
+            .into_response(),
+    )
 }
 
 /// GET /temporary_enrollment_status?user_ids=1,2 — statuses for many users.
@@ -1567,6 +1686,7 @@ async fn account_chain_ids(pool: &PgPool, account_id: i64) -> Result<Vec<i64>, A
 async fn show_account_enrollment(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path((account_id, enrollment_id)): Path<(i64, i64)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let account = load_account(&state.db, account_id).await?;
@@ -1629,11 +1749,10 @@ async fn show_account_enrollment(
     )
     .await?;
 
-    Ok(Json(enrollment.to_json(&rights.options(
-        &enrollment,
-        auth.id,
-        false,
-    ))))
+    Ok(Json(enrollment.to_json(
+        &rights.options(&enrollment, auth.id, false, false),
+        Some(&request_base_url(&headers)),
+    )))
 }
 
 /// Request to create an enrollment.
