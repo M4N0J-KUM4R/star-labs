@@ -80,6 +80,41 @@ class ObservationTests(unittest.TestCase):
         )
         self.assertIsNone(seen.unobservable())
 
+    def test_the_ports_stamp_is_read_and_the_edges_is_kept_apart(self):
+        # The answer carries `x-star-edge-backend` TWICE: the port stamps
+        # who ANSWERED and the edge stamps which upstream it CHOSE, and
+        # nginx adds its own stamp AFTER the port's. The proofs are about
+        # who answered, so the FIRST value is the one they read — and the
+        # edge's own value is kept, so a verdict can show both.
+        seen = check.Observation.from_answer(
+            status=200,
+            headers=[
+                ("x-star-edge-backend", "canvas"),
+                ("x-star-edge-identity", "delegated"),
+                ("x-star-edge-backend", "rust"),
+            ],
+            upstream_hits=1,
+        )
+        self.assertEqual(seen.backend, "canvas")
+        self.assertEqual(seen.edge_backend, "rust")
+        self.assertEqual(seen.identity, "delegated")
+
+    def test_a_delegated_answer_is_not_read_as_the_edges_routing_stamp(self):
+        # The negative control for the rule: a delegated caller's answer
+        # carries 'rust' from the edge and 'canvas' from the port, and the
+        # proof must fail if it reads the edge's value.
+        seen = check.Observation.from_answer(
+            status=200,
+            headers=[
+                ("x-star-edge-backend", "rust"),
+                ("x-star-edge-identity", "delegated"),
+                ("x-star-edge-backend", "rust"),
+            ],
+            upstream_hits=1,
+        )
+        reasons = check.rails_reasons(seen, identity="delegated")
+        self.assertTrue(reasons)
+
 
 class RustAssertionTests(unittest.TestCase):
     def test_a_rust_answer_holds_every_rule(self):

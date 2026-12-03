@@ -65,6 +65,7 @@ import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 TOOLS = pathlib.Path(__file__).resolve().parent
 if str(TOOLS) not in sys.path:
@@ -143,6 +144,31 @@ EXIT_FAILED = 1
 # ---------------------------------------------------------------------------
 
 
+def _header_values(headers: Any, name: str) -> list[str]:
+    """Every value a header carries, in the order it was sent.
+
+    A live answer is an `email.message.Message`, whose `items()` yields every
+    value of a repeated header in order; a dict (what the unit tests build)
+    and a list of pairs are read the same way, and both keep the ORDER: the
+    port's stamp comes first, the edge's comes last.
+    """
+    wanted = name.lower()
+    pairs = headers.items() if hasattr(headers, "items") else headers
+    return [str(value) for key, value in pairs if str(key).lower() == wanted]
+
+
+def first_header(headers: Any, name: str) -> str:
+    """The first value of a header: the one the PORT stamped."""
+    values = _header_values(headers, name)
+    return values[0] if values else ""
+
+
+def last_header(headers: Any, name: str) -> str:
+    """The last value of a header: the one the EDGE stamped."""
+    values = _header_values(headers, name)
+    return values[-1] if values else ""
+
+
 @dataclasses.dataclass(frozen=True)
 class Observation:
     """What one request to the deployed edge showed.
@@ -159,25 +185,44 @@ class Observation:
     marker: str
     upstream_hits: int
     upstream_authorization: str
+    edge_backend: str = ""
 
     @classmethod
     def from_answer(
         cls,
         status: int,
-        headers: dict[str, str],
+        headers: Any,
         upstream_hits: int,
         upstream_authorization: str = "",
     ) -> "Observation":
-        """An observation from an answer and what the upstream saw."""
-        lowered = {str(key).lower(): str(value) for key, value in headers.items()}
+        """An observation from an answer and what the upstream saw.
+
+        The answer carries `x-star-edge-backend` TWICE, and the two values
+        answer different questions:
+
+        * the PORT stamps the one that says who ANSWERED — `rust` when the
+          port answered from its own copy, `canvas` when it delegated;
+        * the EDGE stamps the one that says which upstream it CHOSE, and it
+          adds its stamp AFTER the port's, because nginx appends the
+          headers it adds to the ones the upstream sent.
+
+        So the port's stamp is the FIRST value of the header and the edge's
+        is the last. The proofs are about who answered, so they read the
+        first — the same way every sibling check reads it
+        (`star_edge_freshness_check.py` says so in words: "the edge's
+        `x-star-edge-backend` stamp names the upstream NGINX chose, not the
+        backend that answered"). The edge's own stamp is kept as well, so a
+        verdict can show both and a reader can see which is which.
+        """
         return cls(
             status=status,
-            backend=lowered.get(BACKEND_HEADER, ""),
-            identity=lowered.get(IDENTITY_HEADER, ""),
-            freshness=lowered.get(FRESHNESS_HEADER, ""),
-            marker=lowered.get(front.MARKER_HEADER.lower(), ""),
+            backend=first_header(headers, BACKEND_HEADER),
+            identity=first_header(headers, IDENTITY_HEADER),
+            freshness=first_header(headers, FRESHNESS_HEADER),
+            marker=first_header(headers, front.MARKER_HEADER.lower()),
             upstream_hits=upstream_hits,
             upstream_authorization=upstream_authorization,
+            edge_backend=last_header(headers, BACKEND_HEADER),
         )
 
     def unobservable(self) -> str | None:
@@ -210,7 +255,9 @@ def rust_reasons(
     if observation.status != 200:
         reasons.append(f"the status was {observation.status}, not 200")
     if observation.backend != "rust":
-        reasons.append(f"the edge stamped {observation.backend!r}, not 'rust'")
+        reasons.append(
+            f"the port stamped {observation.backend!r}, not 'rust'"
+        )
     if observation.identity != identity:
         reasons.append(
             f"the identity verdict is {observation.identity!r}, {identity!r} expected"
@@ -246,7 +293,9 @@ def rails_reasons(
     if observation.status != 200:
         reasons.append(f"the status was {observation.status}, not 200")
     if observation.backend != "canvas":
-        reasons.append(f"the edge stamped {observation.backend!r}, not 'canvas'")
+        reasons.append(
+            f"the port stamped {observation.backend!r}, not 'canvas'"
+        )
     if observation.identity != identity:
         reasons.append(
             f"the identity verdict is {observation.identity!r}, {identity!r} expected"
@@ -738,10 +787,10 @@ def observe(edge_url: str, token: str | None) -> Observation:
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             status = response.status
-            response_headers = {k.lower(): v for k, v in response.headers.items()}
+            response_headers = response.headers
     except urllib.error.HTTPError as error:
         status = error.code
-        response_headers = {k.lower(): v for k, v in error.headers.items()}
+        response_headers = error.headers
     return Observation.from_answer(
         status=status,
         headers=response_headers,
@@ -762,7 +811,8 @@ def prove_pilot_actor_reaches_rust(edge_url: str, token: str) -> Proof:
     return Proof(
         name,
         PASS,
-        "200, the upstream consulted 0 times, no marker header, identity pilot",
+        "200, the upstream consulted 0 times, no marker header, identity pilot, "
+        "and the port stamped the answer",
     )
 
 
@@ -782,7 +832,8 @@ def prove_ordinary_caller_is_delegated(
         name,
         PASS,
         "200, the upstream consulted exactly once, identity delegated, and the "
-        "caller's own bearer reached the upstream",
+        "caller's own bearer reached the upstream; the port stamped the answer "
+        "and the edge's own routing stamp came after it",
     )
 
 
