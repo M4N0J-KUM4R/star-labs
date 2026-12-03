@@ -112,6 +112,11 @@ binary in the pilot posture the shipped unit states.
 | `a-query-string-stays-on-rails` | `GET /api/v1/courses?per_page=2` is a different pair: it reaches the upstream, query string and all, and the port is never asked |
 | `the-stopped-candidate-fails-with-the-edge-502` | with the port down, the edge's own 502 — never a silent answer from Rails |
 | `the-rollback-answers-while-the-candidate-is-stopped` | the **shipped** rollback script, run while the port is down, sends the same URL to Rails |
+| `the-running-process-received-the-exact-route-value` | the check starts the **shipped unit through systemd** (Linux CI), and reads the **running** process's own environment under `/proc/<MainPID>/environ`: exactly one `STAR_EDGE_RUST_ROUTES` entry, byte-for-byte `GET /api/v1/courses`, and no stray `/api/v1/courses` assignment. An unquoted `Environment=` would reach the service split at the space — systemd refuses the second word as an invalid assignment and ignores it — so the proof reads the process, never a re-parse of the file |
+
+The check runs the same nine proofs twice: once against the binary it starts
+itself, and once (`--systemd`) against the **shipped unit started by systemd**,
+which is the shape the deployment actually has.
 
 The posture the check runs is read out of `infra/star-lms-pilot.service`,
 so the deployment, the unit and the proof cannot drift apart; a unit test
