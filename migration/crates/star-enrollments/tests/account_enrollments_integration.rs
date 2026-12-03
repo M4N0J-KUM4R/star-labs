@@ -221,7 +221,9 @@ async fn show_own_enrollment_via_root_account_returns_200() {
     assert_eq!(body["user_id"].as_i64(), Some(student));
     assert_eq!(body["course_id"].as_i64(), Some(course));
     assert_eq!(body["enrollment_state"], json!("active"));
-    assert_eq!(body["role"], json!("student"));
+    // Canvas renders the role of an enrollment with the name of its role
+    // (`lib/api/v1/user.rb:304`).
+    assert_eq!(body["role"], json!("StudentEnrollment"));
     assert!(
         body.get("workflow_state").is_none(),
         "Canvas renames workflow_state to enrollment_state"
@@ -286,7 +288,7 @@ async fn show_enrollment_as_site_admin_via_root_account_returns_200() {
 }
 
 #[tokio::test]
-async fn show_enrollment_of_other_user_without_roster_right_is_401() {
+async fn show_enrollment_of_other_user_without_roster_right_is_403() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -304,7 +306,7 @@ async fn show_enrollment_of_other_user_without_roster_right_is_401() {
         .await;
     assert_eq!(
         resp.status_code(),
-        401,
+        403,
         "Canvas render_unauthorized_action; body: {}",
         resp.text()
     );
