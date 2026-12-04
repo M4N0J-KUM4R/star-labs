@@ -23,6 +23,12 @@
 # creates files in that group in other cases.
 files-get-groups-files
 
+# GET /api/v1/global/outcome_groups/2/outcomes answers 404 in the recorded
+# order -- the group is gone by then -- and 200 in another order, where
+# the case that deletes it has not run yet. The recording's own answer
+# depends on the order the session ran in.
+outcome-groups-api-get-global-outcome-groups-outcomes
+
 # GET /api/v1/global/outcome_groups/2/outcomes resolves the outcome group by
 # id alone, so it reaches course 1's outcome group (id 2) — the port's other
 # global routes resolve the group in the global scope, this one does not.
