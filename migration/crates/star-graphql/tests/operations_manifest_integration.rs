@@ -419,6 +419,49 @@ async fn manifest_pass_operations_are_answered() {
     assert_eq!(nodes[0]["user"]["id"], student.to_string(), "{body}");
     assert_eq!(nodes[0]["user"]["name"], "Student", "{body}");
 
+    // GetStudentAssignment: the assignment the student screen shows, and the
+    // submission that belongs to the caller.
+    //
+    // The operation asks for one assignment and one submission
+    // (`ui/shared/assignments/graphql/student/Queries.js:96`). The answer
+    // must carry the assignment's own fields and the submission's
+    // `SubmissionInterface` fields — the grade and the state are the two the
+    // manifest's PASS rests on
+    // (`app/graphql/interfaces/submission_interface.rb:261-264` and `:304`).
+    // The negative half — that a caller who is not the student gets nothing
+    // — is proved in tests/student_assignment_parity.rs.
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GetStudentAssignment",
+        GETSTUDENTASSIGNMENT_DOCUMENT,
+        json!({
+            "assignmentLid": assignment.to_string(),
+            "submissionID": submission.to_string(),
+        }),
+        Outcome::Answered,
+    )
+    .await;
+
+    assert_eq!(
+        body["data"]["assignment"]["_id"],
+        assignment.to_string(),
+        "{body}"
+    );
+    assert_eq!(
+        body["data"]["assignment"]["name"], "Manifest Assignment",
+        "{body}"
+    );
+    assert_eq!(
+        body["data"]["submission"]["_id"],
+        submission.to_string(),
+        "{body}"
+    );
+    assert_eq!(body["data"]["submission"]["grade"], "88", "{body}");
+    assert_eq!(body["data"]["submission"]["score"], 88.0, "{body}");
+    assert_eq!(body["data"]["submission"]["state"], "graded", "{body}");
+
     // PostAssignmentGrades: the progress of the posting, and the grades it
     // released.
     //
@@ -593,11 +636,6 @@ async fn manifest_fail_operations_are_rejected() {
                 "myConversations": false,
                 "includeAllConversations": false
             }),
-        ),
-        (
-            "GetStudentAssignment",
-            GETSTUDENTASSIGNMENT_DOCUMENT,
-            json!({ "assignmentLid": "1", "submissionID": "1" }),
         ),
         (
             "GetDiscussionsQuery",
@@ -848,6 +886,7 @@ async fn every_manifest_entry_is_exercised() {
         "GetCourseUserQuery",
         "GetSubmissionByAssignmentQuery",
         "PostAssignmentGrades",
+        "GetStudentAssignment",
         // FAIL
         "GetAssignments",
         "GetAssignmentsQuery",
@@ -863,7 +902,6 @@ async fn every_manifest_entry_is_exercised() {
         "SaveAssignment",
         "CreateSubmission",
         "GetConversationsQuery",
-        "GetStudentAssignment",
         "GetDiscussionsQuery",
         "getCoursePeopleQuery",
     ];

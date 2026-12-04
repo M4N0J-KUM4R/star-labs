@@ -51,6 +51,49 @@ PASS_REASONS = {
         "::the_same_query_never_exposes_another_students_submission and "
         "::an_actor_outside_the_course_gets_a_null_node."
     ),
+    "GetStudentAssignment": (
+        "Run against the mounted schema and answered. The gap was every field and "
+        "every type the Canvas frontend operation selects "
+        "(ui/shared/assignments/graphql/student/Queries.js:96): the assignment's "
+        "student screen fields (allowedAttempts, allowedExtensions, "
+        "assignmentGroup, expectsSubmission, gradeGroupStudentsIndividually, "
+        "gradingType, groupCategoryId, groupSet, lockAt, lockInfo, modules, "
+        "nonDigitalSubmission, originalityReportVisibility, rubric, "
+        "rubricAssociation, rubricSelfAssessmentEnabled, submissionTypes, unlockAt "
+        "— app/graphql/types/assignment_type.rb), the submission's "
+        "SubmissionInterface fields (attempt, body, deductedPoints, enteredGrade, "
+        "gradedAnonymously, hideGradeFromStudent, extraAttempts, grade, "
+        "gradeHidden, gradingStatus, customGradeStatus, latePolicyStatus, "
+        "mediaObject, originalityData, proxySubmitter, resourceLinkLookupUuid, "
+        "score, state, sticker, submissionDraft, submissionStatus, submissionType, "
+        "submittedAt, turnitinData, feedbackForCurrentAttempt, unreadCommentCount, "
+        "url, assignedAssessments, attachment, attachments — "
+        "app/graphql/interfaces/submission_interface.rb), the File fields "
+        "(submissionPreviewUrl, thumbnailUrl, url — app/graphql/types/file_type.rb), "
+        "the GroupSet's currentGroup (app/graphql/types/group_set_type.rb), the "
+        "MediaObject's _id and mediaSources and the MediaTrack's _id "
+        "(app/graphql/types/media_object_type.rb, media_track_type.rb), the "
+        "ExternalTool's _id and settings "
+        "(app/graphql/types/external_tool_type.rb), the SubmissionDraft's fields "
+        "including body(rewriteUrls:) (app/graphql/types/submission_draft_type.rb) "
+        "— and the five types AssessmentRequest, LockInfo, MediaSource, "
+        "SubmissionInterface and TurnitinData. The port now carries all of them "
+        "with Canvas' names, types and nullability: SubmissionInterface is the "
+        "interface Canvas declares the submission on, with Submission as its only "
+        "implementer, so the frontend's fragment spread validates; the values "
+        "come from the port's own tables, and the grade-bearing ones keep "
+        "Canvas' protect_submission_grades guard "
+        "(app/graphql/interfaces/submission_interface.rb:116-121). Canvas' "
+        "authorization is carried over: Query.assignment resolves through the "
+        "node loader's read check (app/graphql/graphql_node_loader.rb:41-42) and "
+        "Query.submission through the submission's read permission "
+        "(app/graphql/graphql_node_loader.rb:213-220), so a caller who is not "
+        "the student gets nothing. Covered by "
+        "tests/student_assignment_parity.rs::the_student_gets_the_assignment_and_their_own_submission, "
+        "::another_student_does_not_get_the_submission, "
+        "::an_actor_outside_the_course_gets_nothing and "
+        "::a_student_does_not_see_a_grade_that_is_not_posted_yet."
+    ),
     "PostAssignmentGrades": (
         "Run against the mounted schema and answered. The gap was the two "
         "things the Canvas frontend operation selects — `gradedOnly` on the "
@@ -171,6 +214,36 @@ for entry in manifest["operations"]:
     else:
         entry["verdict"] = "FAIL"
         entry["reason"] = "Run against the mounted schema and rejected. " + describe(block["errors"]) + "."
+
+
+def summarise(entries: list[dict]) -> dict:
+    """The summary, derived from the entries so it cannot drift away from them."""
+    counts = {"PASS": 0, "FAIL": 0, "UNVERIFIED": 0}
+    for entry in entries:
+        counts[entry["verdict"]] = counts.get(entry["verdict"], 0) + 1
+    answered = [e["operation"] for e in entries if e["verdict"] == "PASS"]
+    remaining = counts["FAIL"]
+    note = (
+        "Run against the mounted schema and answered: "
+        + ", ".join(answered)
+        + ". Each PASS entry names, in its own reason, what the port carries and where "
+        "Canvas answers it. The "
+        + str(remaining)
+        + " FAIL entries are unchanged and each still names the exact remaining gap "
+        "— the field, argument or type the frontend asks for that the mounted schema "
+        "still does not have. The verdict of every entry is re-checked against the "
+        "mounted schema by tests/operations_manifest_integration.rs."
+    )
+    return {
+        "total": len(entries),
+        "PASS": counts["PASS"],
+        "FAIL": counts["FAIL"],
+        "UNVERIFIED": counts["UNVERIFIED"],
+        "note": note,
+    }
+
+
+manifest["summary"] = summarise(manifest["operations"])
 
 MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 print("rewritten", MANIFEST)

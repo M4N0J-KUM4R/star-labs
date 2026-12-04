@@ -112,6 +112,29 @@ async fn seed_assignment(pool: &PgPool, course_id: i64, title: &str) -> i64 {
     .expect("seed assignment")
 }
 
+/// A graded submission, shaped the way Canvas leaves one behind.
+async fn seed_submission(
+    pool: &PgPool,
+    assignment_id: i64,
+    user_id: i64,
+    score: f64,
+    grade: &str,
+) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO submissions (assignment_id, user_id, body, score, grade, \
+         submission_type, workflow_state, graded_at, posted_at) \
+         VALUES ($1, $2, 'answer', $3, $4, 'online_text_entry', 'graded', now(), now()) \
+         RETURNING id",
+    )
+    .bind(assignment_id)
+    .bind(user_id)
+    .bind(score)
+    .bind(grade)
+    .fetch_one(pool)
+    .await
+    .expect("seed submission")
+}
+
 fn auth(user_id: i64, role: &str) -> String {
     let token = star_auth::create_token(user_id, role, "test-jwt-secret").expect("mint token");
     format!("Bearer {token}")
@@ -124,6 +147,10 @@ async fn probe_prints_every_manifest_outcome() {
     let course = seed_course(&pool, &prefix, "ProbeCourse").await;
     seed_enrollment(&pool, teacher, course, "teacher").await;
     let assignment = seed_assignment(&pool, course, "Probe Assignment").await;
+    // The student's own submission: `GetStudentAssignment` asks for the
+    // assignment and the submission together, so the probe runs it against
+    // rows that exist rather than against ids that do not.
+    let submission = seed_submission(&pool, assignment, teacher, 88.0, "88").await;
     let token = auth(teacher, "teacher");
 
     let id = course.to_string();
@@ -231,7 +258,10 @@ async fn probe_prints_every_manifest_outcome() {
         (
             "GetStudentAssignment",
             GETSTUDENTASSIGNMENT_DOCUMENT,
-            json!({ "assignmentLid": "1", "submissionID": "1" }),
+            json!({
+                "assignmentLid": assignment.to_string(),
+                "submissionID": submission.to_string(),
+            }),
         ),
         (
             "GetSubmissionByAssignmentQuery",

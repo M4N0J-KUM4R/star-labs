@@ -383,17 +383,18 @@ impl SubmissionInterfaceFields for Submission {
         &self,
         _ctx: &Context<'_>,
     ) -> Result<Option<SubmissionGradingStatus>, async_graphql::Error> {
-        // Canvas `Submission#grading_status` (`app/models/submission.rb:3546-3558`).
+        // Canvas `Submission#grading_status` (`app/models/submission.rb:3546-3558`):
+        // excused, then needs review, then needs grading, then graded.
         if self.excused.unwrap_or(false) {
             return Ok(Some(SubmissionGradingStatus::Excused));
         }
         if self.state == "pending_review" {
             return Ok(Some(SubmissionGradingStatus::NeedsReview));
         }
-        if self.needs_grading() {
+        if self.score.is_none() && self.state != "unsubmitted" {
             return Ok(Some(SubmissionGradingStatus::NeedsGrading));
         }
-        if self.state == "graded" {
+        if self.score.is_some() {
             return Ok(Some(SubmissionGradingStatus::Graded));
         }
         Ok(None)
