@@ -871,11 +871,11 @@ impl AttachmentRow {
             created_at: self
                 .created_at
                 .map(|at| DateTime::<Utc>::from_naive_utc_and_offset(at, Utc))
-                .unwrap_or_else(DateTime::<Utc>::UNIX_EPOCH),
+                .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
             updated_at: self
                 .updated_at
                 .map(|at| DateTime::<Utc>::from_naive_utc_and_offset(at, Utc))
-                .unwrap_or_else(DateTime::<Utc>::UNIX_EPOCH),
+                .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
         }
     }
 }
