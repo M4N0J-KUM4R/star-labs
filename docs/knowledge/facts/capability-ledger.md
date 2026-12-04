@@ -21,9 +21,8 @@ verdict, not a passing one.
 | Canvas capabilities (controllers with API routes) | 222 |
 | Capabilities with a recorded answer | 30 |
 | Capabilities with no recorded answer | 192 |
-| Recorded cases the port reproduces | 206 |
-| Recorded cases the port does not reproduce | 241 |
-| Recorded cases the committed report has not measured | 5 |
+| Recorded cases the port reproduces | 215 |
+| Recorded cases the port does not reproduce | 237 |
 | Recorded cases not attributed to a capability | 24 |
 
 ## Every capability
@@ -107,7 +106,7 @@ verdict, not a passing one.
 | folders | app/controllers/folders_controller.rb | star-files | 34 | 35 | 12 | 23 | differs — body ×10, header cache-control ×5 |
 | grade_change_audit_api | app/controllers/grade_change_audit_api_controller.rb | star-audit | 12 | 0 | 0 | 0 | not covered by the corpus |
 | gradebook_filters_api | app/controllers/gradebook_filters_api_controller.rb | star-courses | 5 | 0 | 0 | 0 | not covered by the corpus |
-| gradebook_history_api | app/controllers/gradebook_history_api_controller.rb | star-audit | 4 | 10 | 1 | 4 | differs — header link (missing key) ×3, header link (length) ×1 |
+| gradebook_history_api | app/controllers/gradebook_history_api_controller.rb | star-audit | 4 | 10 | 7 | 3 | differs — header link (value) ×1, body $[0].id (value) ×1 |
 | gradebook_settings | app/controllers/gradebook_settings_controller.rb | star-gradebook | 1 | 0 | 0 | 0 | not covered by the corpus |
 | gradebooks | app/controllers/gradebooks_controller.rb | star-gradebook | 2 | 0 | 0 | 0 | not covered by the corpus |
 | grading_period_sets | app/controllers/grading_period_sets_controller.rb | star-grading-standards | 4 | 0 | 0 | 0 | not covered by the corpus |
@@ -233,7 +232,7 @@ verdict, not a passing one.
 | smart_search | app/controllers/smart_search_controller.rb | star-search | 3 | 0 | 0 | 0 | not covered by the corpus |
 | study_assist | app/controllers/study_assist_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | sub_accounts | app/controllers/sub_accounts_controller.rb | star-accounts | 2 | 1 | 0 | 1 | differs — header link (missing key) ×1, body $ (length) ×1 |
-| submission_comments_api | app/controllers/submission_comments_api_controller.rb | star-submission-comments | 4 | 6 | 2 | 4 | differs — status (200→404) ×2, header cache-control (missing key) ×2 |
+| submission_comments_api | app/controllers/submission_comments_api_controller.rb | star-submission-comments | 4 | 6 | 5 | 1 | differs — body $.author (value) ×1 |
 | submissions | app/controllers/submissions_controller.rb | star-assignments, star-ui | 2 | 2 | 0 | 2 | differs — body $[0] (value) ×2 |
 | submissions_api | app/controllers/submissions_api_controller.rb | star-assignments, star-ui | 44 | 42 | 28 | 14 | differs — body $ (value) ×4, body $[0] (value) ×2 |
 | support_helpers/asset_processor | app/controllers/support_helpers/asset_processor_controller.rb | star-lti | 3 | 0 | 0 | 0 | not covered by the corpus |
