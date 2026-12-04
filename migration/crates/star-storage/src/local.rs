@@ -116,11 +116,15 @@ impl LocalFileStore {
             .metadata()
             .map_err(|e| StorageError::Io(format!("stat {}: {e}", path.display())))?
             .len();
-        let start = start.min(length);
-        let end = end.min(length).max(start);
+        if length == 0 {
+            return Ok(Vec::new());
+        }
+        // The range is inclusive on both ends, the way an HTTP byte range is.
+        let start = start.min(length - 1);
+        let end = end.min(length - 1).max(start);
         file.seek(SeekFrom::Start(start))
             .map_err(|e| StorageError::Io(format!("seek {}: {e}", path.display())))?;
-        let mut out = vec![0u8; (end - start) as usize];
+        let mut out = vec![0u8; (end - start + 1) as usize];
         file.read_exact(&mut out)
             .map_err(|e| StorageError::Io(format!("read {}: {e}", path.display())))?;
         Ok(out)

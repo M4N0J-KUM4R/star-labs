@@ -141,9 +141,13 @@ pub trait ObjectStore: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<u8>, StorageError>> {
         Box::pin(async move {
             let bytes = self.get(key).await?;
-            let start = start.min(bytes.len() as u64) as usize;
-            let end = (end.max(start as u64) as usize).min(bytes.len());
-            Ok(bytes[start..end].to_vec())
+            if bytes.is_empty() {
+                return Ok(Vec::new());
+            }
+            let length = bytes.len() as u64;
+            let start = start.min(length - 1);
+            let end = end.min(length - 1).max(start);
+            Ok(bytes[start as usize..=end as usize].to_vec())
         })
     }
 }
