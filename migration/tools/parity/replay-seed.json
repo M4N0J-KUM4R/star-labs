@@ -50,7 +50,7 @@
    {
     "id": 6,
     "name": "Parity Account",
-    "parent_account_id": 5,
+    "parent_account_id": null,
     "settings": "{}",
     "workflow_state": "active"
    },

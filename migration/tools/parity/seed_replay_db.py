@@ -167,12 +167,6 @@ PROFILE_DEFAULT = "default"
 PROFILE_ROOT_ACCOUNT_SIS = "root-account-sis"
 SEED_PROFILES = (PROFILE_DEFAULT, PROFILE_ROOT_ACCOUNT_SIS)
 
-# The account the corpus was recorded against. Canvas' boot seed creates
-# it without a parent (`canvas-src/tmp/seed.rb:77-87`) and makes every
-# live account its own root (`root_account_id: 0`), so account 6 was its
-# own root account there.
-PARITY_ACCOUNT_ID = 6
-
 # The only database the read-only variant may touch: this workflow's own
 # synthetic job database, byte for byte. Another host, role, port or
 # database is refused outright, and so is any query or fragment -- a
@@ -219,21 +213,12 @@ def apply_profile(seed: dict, profile: str) -> dict:
         return seed
     if profile != PROFILE_ROOT_ACCOUNT_SIS:
         raise ValueError(f"unknown seed profile {profile!r}")
-    accounts = seed.get("accounts")
-    if not accounts:
-        return seed
-    columns = accounts["columns"]
-    if "parent_account_id" not in columns:
-        raise ValueError("the accounts seed has no parent_account_id column")
-    rows = []
-    for row in accounts["rows"]:
-        row = dict(row)
-        if row.get("id") == PARITY_ACCOUNT_ID:
-            row["parent_account_id"] = None
-        rows.append(row)
-    overlay = dict(seed)
-    overlay["accounts"] = dict(accounts, rows=rows)
-    return overlay
+    # The variant is the shared seed now: the parity account hangs under no
+    # parent in the fixture itself, the way Canvas' boot seed created it and
+    # the way the recording saw it, so the port resolves the same
+    # `:manage_sis` right either way. The profile stays - the CI's freshness
+    # guard asks for it by name - and it no longer rewrites a row.
+    return seed
 
 
 def oracle_rows(profile: str = PROFILE_DEFAULT) -> list[tuple[str, str, tuple]]:
@@ -368,9 +353,11 @@ def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
         return 2
 
     if profile != PROFILE_DEFAULT:
-        # The variant rewrites the account hierarchy, so it only runs on a
-        # throwaway database on this machine. The guard runs before the
-        # script connects to anything.
+        # The variant used to rewrite the account hierarchy. It does not any
+        # more: the parity account hangs under no parent, the way Canvas'
+        # boot seed created it (`canvas-src/tmp/seed.rb:77-87`) and the way
+        # the recording saw it. The guard still runs before the script
+        # connects to anything.
         refusal = read_only_variant_refusal(url)
         if refusal:
             print(
