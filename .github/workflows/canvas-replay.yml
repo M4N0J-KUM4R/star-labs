@@ -75,6 +75,16 @@ jobs:
       - name: Test the replay gate
         run: python3 -m unittest discover -s tools/parity -p test_compare_replay.py
 
+      - name: Test the cookie comparison
+        # The `set-cookie` header is compared by what it means: the cookie
+        # set, the names, the multiplicity and the stable attributes are a
+        # contract, and only the value of a rotating cookie may differ.
+        # The controls here prove the comparison can fail: a missing
+        # cookie, an extra cookie, a changed path, a toggled Secure or
+        # HttpOnly flag, a changed SameSite and a changed multiplicity all
+        # have to be reported, and a rotating token's new value has to pass.
+        run: python3 -m unittest discover -s tools/parity -p test_cookie_tool.py
+
       - name: Check replay fixture role references
         run: python3 -m unittest discover -s tools/parity -p test_replay_seed_roles.py
 
@@ -366,6 +376,50 @@ jobs:
           # wrong controller (`n`) or the wrong context (`t`, `i`) for a
           # number of routes, and that is a parity gap to close rather than
           # a gate to trip on. The replay's failing set is the gate.
+          exit 0
+
+      - name: Check the recorded cookies
+        # The `set-cookie` header is compared by meaning here, not by the
+        # replay's string differ: the cookie set, the names, the
+        # multiplicity and the stable attributes (path, domain, the expiry
+        # semantics, Secure, HttpOnly, SameSite) are the contract, and
+        # only the value of a rotating cookie -- Rails' masked CSRF token
+        # and the session id -- may differ.
+        #
+        # The check needs the recorded cookie, which the replay's
+        # preparation moved into the side files, and the live port's
+        # cookies, so it runs before the token is restored.
+        #
+        # It reports, it does not gate: the recording holds no cookie
+        # contract for most of the corpus (the recorder wildcarded the
+        # whole header), and the contract it does hold is not
+        # self-consistent -- Canvas derives the CSRF cookie's HttpOnly flag
+        # from `HostUrl.is_file_host?` (a deployment setting) and writes
+        # the session cookies only when the request carried a session, so
+        # the recorded cases disagree with each other. A gate that tripped
+        # on that would fail the build on a recording artifact rather than
+        # on a port defect. The differences it reports are the evidence
+        # for the port's own cookie gap.
+        if: always() && steps.replay.outputs.exit_code != ''
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_CANVAS_DOMAIN: 54.252.48.186
+          STAR_PORT: "8100"
+        run: |
+          set +e
+          ./target/release/star-http &
+          server_pid=$!
+          for _ in $(seq 1 120); do
+            if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          python3 tools/parity/cookie_tool.py check rust/app-cases/http \
+            --url http://127.0.0.1:8100
+          status=$?
+          kill "$server_pid" || true
+          wait "$server_pid" 2>/dev/null || true
+          echo "cookie differences: $status" >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
       - name: Restore the placeholder token and the recorded meta
