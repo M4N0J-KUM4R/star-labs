@@ -29,7 +29,9 @@ use star_common::{ApiError, AppState, Claims};
 
 pub mod access_token;
 
-pub use access_token::{hashed_token, is_api_request, AccessTokenAuth, HINT_LENGTH};
+pub use access_token::{
+    hashed_token, is_api_request, AccessTokenAuth, TokenCredential, HINT_LENGTH,
+};
 
 // ---------------------------------------------------------------------------
 // Login attempt throttling (issue #106 security pass)
@@ -249,13 +251,34 @@ pub async fn resolve_bearer(
     }
 
     if access_token::is_api_request(path) {
-        if let Some(auth) = access_token::authenticate(db, secret, token).await? {
-            return Ok(Some(BearerAuth {
-                user_id: auth.user_id,
-                role: auth.role,
-                access_token_id: Some(auth.id),
-                developer_key_id: auth.developer_key_id,
-            }));
+        match access_token::credential(db, secret, token).await? {
+            Some(access_token::TokenCredential::Usable(auth)) => {
+                return Ok(Some(BearerAuth {
+                    user_id: auth.user_id,
+                    role: auth.role,
+                    access_token_id: Some(auth.id),
+                    developer_key_id: auth.developer_key_id,
+                }));
+            }
+            // Canvas answers each unusable credential with its own body
+            // (`app/controllers/application_controller.rb:2297-2305`), and
+            // all three are a 401 (`config/application.rb:53-55`).
+            Some(access_token::TokenCredential::Expired {
+                permanent_expires_at,
+            }) => {
+                return Err(access_token::expired_access_token(permanent_expires_at));
+            }
+            Some(access_token::TokenCredential::Revoked) => {
+                return Err(access_token::revoked_access_token());
+            }
+            Some(access_token::TokenCredential::Unusable) => {
+                return Err(access_token::invalid_access_token());
+            }
+            // No `access_tokens` row names this token. Canvas would answer
+            // "Invalid access token." here (`lib/authentication_methods.rb:157`),
+            // but the port also accepts its own signed session token, so the
+            // lookup falls through to it before the token is refused.
+            None => {}
         }
     }
 
