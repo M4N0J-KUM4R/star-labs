@@ -1,0 +1,162 @@
+{
+  "recorded_from": {
+    "canvas": "the pinned Canvas, seeded from migration/tools/parity/replay-seed.json",
+    "method": "GET",
+    "path": "/api/v1/courses"
+  },
+  "cases": [
+    {
+      "identity": "pilot",
+      "status": 200,
+      "body": [
+        {
+          "id": 1,
+          "name": "Parity Course",
+          "course_code": "PARITY",
+          "account_id": 6,
+          "created_at": "[..]",
+          "start_at": null,
+          "default_view": "modules",
+          "enrollment_term_id": 6,
+          "is_public": null,
+          "grading_standard_id": null,
+          "root_account_id": 6,
+          "uuid": "[..]",
+          "license": null,
+          "grade_passback_setting": null,
+          "end_at": null,
+          "public_syllabus": false,
+          "public_syllabus_to_auth": false,
+          "storage_quota_mb": 500,
+          "is_public_to_auth_users": false,
+          "homeroom_course": false,
+          "course_color": null,
+          "friendly_name": null,
+          "apply_assignment_group_weights": false,
+          "calendar": {
+            "ics": "http://127.0.0.1:53080/feeds/calendars/course_[..].ics"
+          },
+          "time_zone": "America/Denver",
+          "blueprint": false,
+          "template": false,
+          "sis_course_id": null,
+          "sis_import_id": null,
+          "integration_id": null,
+          "enrollments": [
+            {
+              "type": "teacher",
+              "role": "TeacherEnrollment",
+              "role_id": 44,
+              "user_id": 1,
+              "enrollment_state": "active",
+              "limit_privileges_to_course_section": false
+            }
+          ],
+          "hide_final_grades": false,
+          "workflow_state": "available",
+          "restrict_enrollments_to_course_dates": false
+        }
+      ]
+    },
+    {
+      "identity": "student",
+      "status": 200,
+      "body": [
+        {
+          "id": 1,
+          "name": "Parity Course",
+          "course_code": "PARITY",
+          "account_id": 6,
+          "created_at": "[..]",
+          "start_at": null,
+          "default_view": "modules",
+          "enrollment_term_id": 6,
+          "is_public": null,
+          "grading_standard_id": null,
+          "root_account_id": 6,
+          "uuid": "[..]",
+          "license": null,
+          "grade_passback_setting": null,
+          "end_at": null,
+          "public_syllabus": false,
+          "public_syllabus_to_auth": false,
+          "storage_quota_mb": 500,
+          "is_public_to_auth_users": false,
+          "homeroom_course": false,
+          "course_color": null,
+          "friendly_name": null,
+          "apply_assignment_group_weights": false,
+          "calendar": {
+            "ics": "http://127.0.0.1:53080/feeds/calendars/course_[..].ics"
+          },
+          "time_zone": "America/Denver",
+          "blueprint": false,
+          "template": false,
+          "enrollments": [
+            {
+              "type": "student",
+              "role": "StudentEnrollment",
+              "role_id": 43,
+              "user_id": 3,
+              "enrollment_state": "active",
+              "limit_privileges_to_course_section": false
+            }
+          ],
+          "hide_final_grades": false,
+          "workflow_state": "available",
+          "restrict_enrollments_to_course_dates": false
+        }
+      ]
+    },
+    {
+      "identity": "observer",
+      "status": 200,
+      "body": [
+        {
+          "id": 1,
+          "name": "Parity Course",
+          "course_code": "PARITY",
+          "account_id": 6,
+          "created_at": "[..]",
+          "start_at": null,
+          "default_view": "modules",
+          "enrollment_term_id": 6,
+          "is_public": null,
+          "grading_standard_id": null,
+          "root_account_id": 6,
+          "uuid": "[..]",
+          "license": null,
+          "grade_passback_setting": null,
+          "end_at": null,
+          "public_syllabus": false,
+          "public_syllabus_to_auth": false,
+          "storage_quota_mb": 500,
+          "is_public_to_auth_users": false,
+          "homeroom_course": false,
+          "course_color": null,
+          "friendly_name": null,
+          "apply_assignment_group_weights": false,
+          "calendar": {
+            "ics": "http://127.0.0.1:53080/feeds/calendars/course_[..].ics"
+          },
+          "time_zone": "America/Denver",
+          "blueprint": false,
+          "template": false,
+          "enrollments": [
+            {
+              "type": "student",
+              "role": "StudentEnrollment",
+              "role_id": 43,
+              "user_id": 8,
+              "enrollment_state": "active",
+              "limit_privileges_to_course_section": false
+            }
+          ],
+          "hide_final_grades": false,
+          "workflow_state": "available",
+          "restrict_enrollments_to_course_dates": false
+        }
+      ]
+    }
+  ]
+}

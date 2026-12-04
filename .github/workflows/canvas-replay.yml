@@ -289,6 +289,84 @@ jobs:
           path: migration/pilot-posture-verdict.json
           if-no-files-found: warn
 
+      - name: Prove the pilot posture behind the shipped edge, started by systemd
+        # The deployment is a systemd unit, so the proof starts it the way
+        # the deployment starts it. The check renders the SHIPPED unit
+        # (infra/star-lms-pilot.service) with this run's paths — the
+        # release binary, the port, the stand-in Rails, the runner's own
+        # user, and an EnvironmentFile in the run's own prefix — installs
+        # it, starts it with systemctl, and reads the route value out of
+        # the RUNNING PROCESS's own environment (/proc/<pid>/environ).
+        #
+        # That is the point: a Python re-parse of the unit file is what
+        # read the unquoted `STAR_EDGE_RUST_ROUTES=GET /api/v1/courses`
+        # as one value, while systemd splits an unquoted assignment at
+        # the whitespace and hands the service `GET`. Only the running
+        # process can say which one happened.
+        #
+        # The nine proofs run against the systemd-started service: a fresh
+        # generation is served by Rust with the upstream consulted 0
+        # times, a stale one is served by Rails with the upstream consulted
+        # exactly once, and the shipped rollback answers while the service
+        # is stopped.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          # The bearer the check acts as. It is seeded into the port's own
+          # access_tokens table, hashed the way the port hashes it.
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          # The check writes the generation row and seeds the port's
+          # credential rows, so it refuses to run against anything that
+          # does not look disposable.
+          STAR_EDGE_FRESHNESS_DISPOSABLE: "1"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx-light
+          python3 tools/parity/pilot_posture_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET" \
+            --token "$STAR_REPLAY_TOKEN" \
+            --systemd \
+            --verdict-file pilot-posture-systemd-verdict.json
+
+      - name: Archive the systemd posture verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-posture-systemd-verdict
+          path: migration/pilot-posture-systemd-verdict.json
+          if-no-files-found: warn
+
+      - name: "Prove the negative control: systemd splits an unquoted value"
+        # The defect the owner found, proved against real systemd. The
+        # shipped unit with the route value left UNQUOTED is split by
+        # systemd at the whitespace: the service receives `GET` and never
+        # the path, and the port would answer nothing it was asked to
+        # answer. The control starts that unit and reads the running
+        # process's own environment, so the check's assertion is known to
+        # be able to fail — a test that cannot fail proves nothing.
+        #
+        # It needs no edge, no bearer and no database writes.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+        run: |
+          python3 tools/parity/pilot_posture_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET" \
+            --negative-control \
+            --verdict-file pilot-posture-control-verdict.json
+
+      - name: Archive the negative control verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-posture-control-verdict
+          path: migration/pilot-posture-control-verdict.json
+          if-no-files-found: warn
+
       - name: Inject the replay token and wildcard the volatile meta fields
         env:
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
