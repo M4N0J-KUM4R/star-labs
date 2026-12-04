@@ -450,6 +450,27 @@ async fn manifest_pass_operations_are_answered() {
     assert_eq!(nodes[0]["user"]["id"], student.to_string(), "{body}");
     assert_eq!(nodes[0]["user"]["name"], "Student", "{body}");
 
+    // The four operations lane M closed: the connections took no filter
+    // argument, and the probe measured these four ANSWERED against the
+    // mounted schema.
+    for (name, document) in [
+        ("GetAssignmentsQuery", GETASSIGNMENTSQUERY_DOCUMENT),
+        ("GetQuizzesQuery", GETQUIZZESQUERY_DOCUMENT),
+        ("GetPagesQuery", GETPAGESQUERY_DOCUMENT),
+        ("GetDiscussionsQuery", GETDISCUSSIONSQUERY_DOCUMENT),
+    ] {
+        assert_verdict(
+            &server,
+            &manifest,
+            &token,
+            name,
+            document,
+            json!({ "courseId": course.to_string(), "searchTerm": null, "after": null }),
+            Outcome::Answered,
+        )
+        .await;
+    }
+
     // GetStudentAssignment: the assignment the student screen shows, and the
     // submission that belongs to the caller.
     //
@@ -715,10 +736,13 @@ async fn manifest_pass_operations_are_answered() {
     // `Types::OnlineSubmissionType` enum (`:22-33`), and a payload whose
     // `submission` is Canvas' `Types::SubmissionType` (`:60`) and whose
     // `errors` is Canvas' `Types::ValidationError` (`:61`).
+    // The mutation runs as the student, so it upserts the seeded submission
+    // of that student (the port upserts on (assignment_id, user_id)) and
+    // answers that row.
     let body = assert_verdict(
         &server,
         &manifest,
-        &token,
+        &auth(student, "student"),
         "CreateSubmission",
         CREATESUBMISSION_DOCUMENT,
         json!({
@@ -776,21 +800,6 @@ async fn manifest_fail_operations_are_rejected() {
             json!({ "courseID": id, "gradingPeriodID": null, "studentId": id, "after": null }),
         ),
         (
-            "GetAssignmentsQuery",
-            GETASSIGNMENTSQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "after": null }),
-        ),
-        (
-            "GetQuizzesQuery",
-            GETQUIZZESQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "after": null }),
-        ),
-        (
-            "GetPagesQuery",
-            GETPAGESQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "after": null }),
-        ),
-        (
             "GetCourseQuery",
             GETCOURSEQUERY_DOCUMENT,
             json!({ "courseId": id }),
@@ -824,11 +833,6 @@ async fn manifest_fail_operations_are_rejected() {
                 "myConversations": false,
                 "includeAllConversations": false
             }),
-        ),
-        (
-            "GetDiscussionsQuery",
-            GETDISCUSSIONSQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "after": null }),
         ),
         (
             "getCoursePeopleQuery",
