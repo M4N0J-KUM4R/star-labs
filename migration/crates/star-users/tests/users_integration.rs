@@ -758,7 +758,12 @@ async fn admin_delete_user_removes_row_and_invalidates_token() {
         .delete(&format!("/users/{victim}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
-    assert_eq!(resp.status_code(), 204, "body: {}", resp.text());
+    // Canvas `users#destroy` renders `{"deleted": true, "status": "ok"}`
+    // (`app/controllers/users_controller.rb:3035-3036`).
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(body["deleted"], true);
+    assert_eq!(body["status"], "ok");
 
     // The row is really gone from the database.
     assert!(db_user(&pool, victim).await.is_none());

@@ -579,10 +579,11 @@ async fn acceptable_use_policy_content_field_when_no_external_url() {
 // DEFECT-1 (minor): blank-name validation returns 422. Canvas returns 400.
 // The crate documents this as an intentional deviation, not a bug.
 //
-// DEFECT-2 (behavioural): DELETE hard-deletes the user row. Canvas soft-deletes
-// (User#destroy sets workflow_state to 'deleted').  The pre-delete user object
-// is returned by both, but the actual deletion semantics differ for audit trails
-// and multi-tenant scenarios.
+// DEFECT-2 (behavioural, FIXED): DELETE used to hard-delete the user row.
+// Canvas removes the user FROM THE ACCOUNT -- the account's logins,
+// memberships and enrollments go and the user row stays
+// (`User#remove_from_root_account`, `app/models/user.rb:1275-1328`) -- so the
+// wrong-tenant removal is gone and the user object is returned.
 //
 // DEFECT-3 (contract): `can_access_account` on DELETE may overreject callers
 // whose only association is a course enrollment (not an account_users grant).

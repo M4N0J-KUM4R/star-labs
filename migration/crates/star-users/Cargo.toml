@@ -15,6 +15,7 @@ argon2 = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+star-canvas-response = { path = "../star-canvas-response" }
 star-db = { path = "../star-db" }
 tokio = { workspace = true }
 axum-test = { workspace = true }
