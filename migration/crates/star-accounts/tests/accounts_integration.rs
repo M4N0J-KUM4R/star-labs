@@ -409,6 +409,10 @@ async fn list_accounts_pagination_clamps_out_of_range_params() {
     };
 
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
+    // The listing answers the caller's own accounts
+    // (`app/models/user.rb:3749-3753`), so the caller has to administer one.
+    let account = seed_account(&pool, &format!("{prefix}-Account"), None, "active").await;
+    seed_account_user(&pool, account, admin, chrono::Utc::now()).await;
 
     // per_page is clamped to 100, page floors at 1; both echoed back.
     let resp = server
@@ -678,14 +682,23 @@ async fn get_account_as_account_admin_returns_200_with_account_fields() {
         assert_eq!(resp.status_code(), expected, "path {path}: {}", resp.text());
     }
 
+    // Canvas has no authorization check on the listing itself
+    // (`app/controllers/accounts_controller.rb:346-364`): the answer is the
+    // caller's own accounts, so an account admin gets them, not a 403.
     let resp = server
         .get("/accounts")
         .add_header(axum::http::header::AUTHORIZATION, auth(viewer, "teacher"))
         .await;
-    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let listed: Value = resp.json();
+    let listed = listed.as_array().expect("accounts array");
+    assert!(
+        listed.iter().any(|a| a["id"].as_i64() == Some(parent)),
+        "the account admin's own accounts are listed: {listed:?}"
+    );
 
-    // Permission is checked before existence, so the missing account above
-    // yielded 403 (not 404); the global admin does get 404 for it.
+    // The missing account above yielded 404 (not 403): Canvas' `api_find`
+    // looks the account up first.
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let resp = server
         .get("/accounts/999999999")
