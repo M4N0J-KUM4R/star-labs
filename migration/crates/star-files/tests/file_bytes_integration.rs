@@ -330,14 +330,22 @@ async fn uploaded_bytes_come_back_on_download() {
     .await;
 
     // The row records where the bytes are and what they are.
-    let row: (Option<String>, Option<String>, i64, String, String, Option<String>) =
-        sqlx::query_as(
-            "SELECT storage_key, md5, size, content_type, file_state, filename FROM files WHERE id = $1",
-        )
-        .bind(file)
-        .fetch_one(&pool)
-        .await
-        .expect("read the file row");
+    let row: (
+        Option<String>,
+        Option<String>,
+        i64,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT storage_key, md5, size, content_type, file_state, filename, display_name \
+         FROM files WHERE id = $1",
+    )
+    .bind(file)
+    .fetch_one(&pool)
+    .await
+    .expect("read the file row");
 
     // Canvas renames the file when the bytes land, so that the bytes of an
     // overwrite never land on the bytes of the file they replace
@@ -347,6 +355,9 @@ async fn uploaded_bytes_come_back_on_download() {
         filename.ends_with("__report.txt"),
         "the uploaded name carries the upload prefix: {filename}"
     );
+    // The display name stays the name the client asked for.
+    let display_name = row.6.clone().expect("the file keeps a display name");
+    assert_eq!(display_name, "report.txt");
 
     // Canvas keys the bytes by the attachment id
     // (`gems/attachment_fu/lib/attachment_fu/backends/file_system_backend.rb:38-58`).
@@ -384,8 +395,11 @@ async fn uploaded_bytes_come_back_on_download() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_string();
+    // Canvas sends the display name in the disposition
+    // (`send_file(..., filename: attachment.display_name)`,
+    // `app/helpers/attachment_helper.rb:228`).
     assert!(
-        disposition.contains(&format!("filename=\"{filename}\"")),
+        disposition.contains(&format!("filename=\"{display_name}\"")),
         "{disposition}"
     );
     assert_eq!(resp.text(), String::from_utf8_lossy(contents));

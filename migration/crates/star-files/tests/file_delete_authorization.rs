@@ -236,6 +236,50 @@ fn canvas_key(attachment_id: i64, filename: &str) -> String {
     format!("{}/{filename}", chunks.join("/"))
 }
 
+/// Grant the right to add a file to the student role of a course.
+///
+/// The student role is role id 1 (`StudentEnrollment`).
+async fn grant_manage_files_add(pool: &PgPool, course_id: i64) {
+    sqlx::query(
+        "INSERT INTO role_overrides (permission, enabled, locked, context_type, context_id, role_id) \
+         VALUES ('manage_files_add', true, false, 'Course', $1, 1) \
+         ON CONFLICT (context_type, context_id, role_id, permission) DO UPDATE \
+         SET enabled = true",
+    )
+    .bind(course_id)
+    .execute(pool)
+    .await
+    .expect("grant manage_files_add");
+}
+
+/// The directory the store put the bytes of an attachment in.
+fn attachment_dir(attachment_id: i64) -> std::path::PathBuf {
+    let id = format!("{attachment_id:08}");
+    let chunks: Vec<&str> = id
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or("0000"))
+        .collect();
+    let mut path = storage_dir();
+    for chunk in chunks {
+        path = path.join(chunk);
+    }
+    path
+}
+
+/// The name the bytes of an attachment are stored under.
+///
+/// Canvas renames an uploaded file when the bytes land
+/// (`gems/attachment_fu/lib/attachment_fu.rb:363-367`), so the name in the
+/// row is not the name the client asked for.
+async fn stored_filename(pool: &PgPool, file_id: i64) -> String {
+    sqlx::query_scalar("SELECT filename FROM files WHERE id = $1")
+        .bind(file_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the stored name")
+}
+
 /// The full files row, as the "metadata unchanged" assertions read it.
 async fn file_row(
     pool: &PgPool,
@@ -293,8 +337,8 @@ async fn cleanup(pool: &PgPool, prefix: &str, files: &[(i64, &str)]) {
         .bind(format!("{prefix}%@test.local"))
         .execute(pool)
         .await;
-    for (file, filename) in files {
-        let _ = std::fs::remove_file(storage_dir().join(canvas_key(*file, filename)));
+    for (file, _) in files {
+        let _ = std::fs::remove_dir_all(attachment_dir(*file));
     }
 }
 
@@ -346,7 +390,7 @@ async fn recorded_mismatch_folder_context_denies_the_uploading_teacher() {
     .expect("set the oracle's context");
 
     let before = file_row(&pool, file).await;
-    let bytes_path = storage_dir().join(canvas_key(file, "parity-file.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
     let jobs_before = jobs_count(&pool).await;
 
     let resp = server
@@ -411,7 +455,7 @@ async fn submission_associated_file_answers_403_and_survives() {
     .expect("seed the submission association");
 
     let before = file_row(&pool, file).await;
-    let bytes_path = storage_dir().join(canvas_key(file, "submission.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
     let jobs_before = jobs_count(&pool).await;
 
     let resp = server
@@ -463,7 +507,7 @@ async fn authorized_teacher_deletes_the_course_file() {
     )
     .await;
 
-    let bytes_path = storage_dir().join(canvas_key(file, "deletable.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
 
     let resp = server
         .delete(&format!("/files/{file}"))
@@ -473,7 +517,17 @@ async fn authorized_teacher_deletes_the_course_file() {
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
     assert_eq!(body["id"], file);
-    assert_eq!(body["filename"], "deletable.txt");
+    // Canvas renames an uploaded file when the bytes land
+    // (`gems/attachment_fu/lib/attachment_fu.rb:363-367`); the display name
+    // stays the name the client asked for.
+    assert!(
+        body["filename"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("__deletable.txt"),
+        "{}",
+        body["filename"]
+    );
     assert_eq!(body["display_name"], "deletable.txt");
 
     let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM files WHERE id = $1")
@@ -568,7 +622,7 @@ async fn a_teacher_of_another_account_is_denied() {
     .await;
 
     let before = file_row(&pool, file).await;
-    let bytes_path = storage_dir().join(canvas_key(file, "isolated.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
     let jobs_before = jobs_count(&pool).await;
 
     let resp = server
@@ -605,6 +659,11 @@ async fn the_uploader_alone_is_not_authorized() {
     let course = seed_course_in_account(&pool, &prefix, "Course", account).await;
     let student = seed_user(&pool, &prefix, "Student", "student").await;
     seed_enrollment(&pool, student, course, "student").await;
+    // The right to add a file is a course right, and the student role does
+    // not carry it (`manage_files_add`,
+    // `config/initializers/permissions_registry.rb`); Canvas hands it to a
+    // student through a role override (`app/models/role_override.rb:79`).
+    grant_manage_files_add(&pool, course).await;
 
     let contents = b"student bytes";
     let file = upload_file(
@@ -618,7 +677,7 @@ async fn the_uploader_alone_is_not_authorized() {
     .await;
 
     let before = file_row(&pool, file).await;
-    let bytes_path = storage_dir().join(canvas_key(file, "student-file.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
 
     let resp = server
         .delete(&format!("/files/{file}"))

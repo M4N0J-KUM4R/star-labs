@@ -253,6 +253,34 @@ fn canvas_key(attachment_id: i64, filename: &str) -> String {
     format!("{}/{filename}", chunks.join("/"))
 }
 
+/// The directory the store put the bytes of an attachment in.
+fn attachment_dir(attachment_id: i64) -> std::path::PathBuf {
+    let id = format!("{attachment_id:08}");
+    let chunks: Vec<&str> = id
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or("0000"))
+        .collect();
+    let mut path = storage_dir();
+    for chunk in chunks {
+        path = path.join(chunk);
+    }
+    path
+}
+
+/// The name the bytes of an attachment are stored under.
+///
+/// Canvas renames an uploaded file when the bytes land
+/// (`gems/attachment_fu/lib/attachment_fu.rb:363-367`), so the name in the
+/// row is not the name the client asked for.
+async fn stored_filename(pool: &PgPool, file_id: i64) -> String {
+    sqlx::query_scalar("SELECT filename FROM files WHERE id = $1")
+        .bind(file_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the stored name")
+}
+
 async fn cleanup(pool: &PgPool, prefix: &str, files: &[(i64, &str)]) {
     let _ = sqlx::query(
         "DELETE FROM attachment_associations WHERE attachment_id IN \
@@ -287,8 +315,8 @@ async fn cleanup(pool: &PgPool, prefix: &str, files: &[(i64, &str)]) {
         .bind(format!("{prefix}%@test.local"))
         .execute(pool)
         .await;
-    for (file, filename) in files {
-        let _ = std::fs::remove_file(storage_dir().join(canvas_key(*file, filename)));
+    for (file, _) in files {
+        let _ = std::fs::remove_dir_all(attachment_dir(*file));
     }
 }
 
@@ -328,7 +356,15 @@ async fn authorized_teacher_reads_the_course_file_with_canvas_shape() {
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
     assert_eq!(body["id"], file);
-    assert_eq!(body["filename"], "readable.txt");
+    // The uploaded file carries the upload prefix; the display name does not.
+    assert!(
+        body["filename"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("__readable.txt"),
+        "{}",
+        body["filename"]
+    );
     assert_eq!(body["display_name"], "readable.txt");
     // Canvas key is the hyphenated one (`lib/api/v1/attachment.rb:122`).
     assert_eq!(body["content-type"], "text/plain");
@@ -447,7 +483,7 @@ async fn a_teacher_of_another_account_is_denied_without_bytes_or_url() {
         contents,
     )
     .await;
-    let bytes_path = storage_dir().join(canvas_key(file, "isolated.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
 
     // The show.
     let resp = server
@@ -516,7 +552,10 @@ async fn a_file_id_equal_to_the_callers_user_id_is_not_authorization() {
     let uploaded = upload_file(&server, owner, "teacher", course, "collision.txt", contents).await;
     // The bytes stay under the store key the upload wrote (the old id); only
     // the row's id moves.
-    let bytes_path = storage_dir().join(canvas_key(uploaded, "collision.txt"));
+    let bytes_path = storage_dir().join(canvas_key(
+        uploaded,
+        &stored_filename(&pool, uploaded).await,
+    ));
     // Move the row under the caller's id: same file, id == caller's user id.
     sqlx::query("UPDATE files SET id = $2 WHERE id = $1")
         .bind(uploaded)
