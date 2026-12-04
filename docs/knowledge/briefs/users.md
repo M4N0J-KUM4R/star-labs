@@ -39,14 +39,14 @@ names. Do not explore the repo.
 | GET | `/api/v1/users/self/activity_stream` | yes | `200` | pass |
 | GET | `/api/v1/users/self/activity_stream/summary` | yes | `200` | pass |
 | GET | `/api/v1/users/self/todo` | yes | `200` | **FAIL** |
-| GET | `/api/v1/users/self/todo_item_count` | yes | `200` | pass |
+| GET | `/api/v1/users/self/todo_item_count` | yes | `200` | **FAIL** |
 | GET | `/api/v1/users/self/upcoming_events` | yes | `200` | pass |
 | POST | `/api/v1/accounts/:account_id/self_registration` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/users` | yes | - | - |
 | POST | `/api/v1/users/:id/clear_cache` | yes | - | - |
 | POST | `/api/v1/users/:id/split` | yes | - | - |
 | POST | `/api/v1/users/:user_id/files` | yes | - | - |
-| POST | `/api/v1/users/self/pandata_events_token` | yes | `403` | **FAIL** |
+| POST | `/api/v1/users/self/pandata_events_token` | yes | `403` | pass |
 | PUT | `/api/v1/users/:id` | yes | - | - |
 | PUT | `/api/v1/users/:id/colors/:asset_string` | yes | - | - |
 | PUT | `/api/v1/users/:id/dashboard_positions` | yes | - | - |
