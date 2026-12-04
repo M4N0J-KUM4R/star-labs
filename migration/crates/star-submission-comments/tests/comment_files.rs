@@ -193,42 +193,6 @@ async fn comment_state(pool: &PgPool, comment_id: i64) -> Option<(String, String
     .expect("comment row")
 }
 
-/// The whole stored row of a comment, for the "a refusal changes nothing"
-/// proof.
-async fn comment_row(pool: &PgPool, comment_id: i64) -> Option<(String, String, bool)> {
-    sqlx::query_as(
-        "SELECT comment, author_name::TEXT, edited_at IS NOT NULL FROM submission_comments WHERE id = $1",
-    )
-    .bind(comment_id)
-    .fetch_optional(pool)
-    .await
-    .expect("comment row")
-}
-
-/// The `updated_at` of a comment, so a refusal can be shown not to move it.
-async fn comment_updated_at(
-    pool: &PgPool,
-    comment_id: i64,
-) -> Option<chrono::DateTime<chrono::Utc>> {
-    sqlx::query_scalar("SELECT updated_at FROM submission_comments WHERE id = $1")
-        .bind(comment_id)
-        .fetch_optional(pool)
-        .await
-        .expect("comment row")
-}
-
-/// Attachment ids linked to a comment, oldest first.
-async fn attached_ids(pool: &PgPool, comment_id: i64) -> Vec<i64> {
-    let rows: Vec<(i64,)> = sqlx::query_as(
-        "SELECT id FROM submission_comment_attachments WHERE comment_id = $1 ORDER BY id",
-    )
-    .bind(comment_id)
-    .fetch_all(pool)
-    .await
-    .expect("attachment rows");
-    rows.into_iter().map(|(id,)| id).collect()
-}
-
 /// The stored bytes of an attachment, read back out of the object store.
 async fn stored_bytes(pool: &PgPool, attachment_id: i64) -> Option<Vec<u8>> {
     let key: Option<(String,)> =
