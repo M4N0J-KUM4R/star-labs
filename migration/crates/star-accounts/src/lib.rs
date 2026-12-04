@@ -22,7 +22,7 @@ mod account_gaps;
 mod shared_brand_configs;
 
 use star_auth::AuthUser;
-use star_common::{ApiError, AppState};
+use star_common::{ApiError, ApiJson, AppState};
 
 pub mod brand_configs_api;
 pub mod career;
@@ -2890,7 +2890,11 @@ async fn update_account(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
-    Json(payload): Json<Value>,
+    // Canvas reads the attributes out of whatever the client sent
+    // (`app/controllers/accounts_controller.rb:730-756`), so a request with
+    // no content type is a request with no attributes -- not a 415
+    // (`docs/knowledge/traps/axum-json-extractor-415.md`).
+    ApiJson(payload): ApiJson<Value>,
 ) -> Result<Json<AccountTreeJson>, ApiError> {
     if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
         return Err(ApiError::Forbidden);
