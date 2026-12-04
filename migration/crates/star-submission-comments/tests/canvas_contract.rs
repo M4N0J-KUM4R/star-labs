@@ -190,6 +190,22 @@ fn auth(user_id: i64, role: &str) -> String {
     format!("Bearer {token}")
 }
 
+/// Canvas' `user.id.to_s(36)` — the `anonymous_id` of a user
+/// (`lib/api/v1/user.rb:235`).
+fn to_base36(mut value: i64) -> String {
+    if value == 0 {
+        return "0".to_string();
+    }
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = Vec::new();
+    while value > 0 {
+        out.push(DIGITS[(value % 36) as usize]);
+        value /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
 fn nested_path(course: i64, assignment: i64, user: i64) -> String {
     format!("/courses/{course}/assignments/{assignment}/submissions/{user}/comments")
 }
@@ -533,7 +549,11 @@ async fn the_comment_json_is_canvases_shape() {
     // (lib/api/v1/user.rb:222-246).
     let author = &body["author"];
     assert_eq!(author["id"].as_i64(), Some(teacher));
-    assert_eq!(author["anonymous_id"].as_str(), Some("1"));
+    assert_eq!(
+        author["anonymous_id"].as_str(),
+        Some(to_base36(teacher).as_str()),
+        "Canvas' anonymous_id is the user id in base 36"
+    );
     assert_eq!(author["display_name"].as_str(), Some("Teacher"));
     assert!(author["avatar_image_url"]
         .as_str()

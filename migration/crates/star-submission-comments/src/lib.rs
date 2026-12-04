@@ -826,12 +826,8 @@ async fn upload_comment_file_for(
     };
 
     // Canvas infer_display_name: display_name ||= filename.
-    let display_name = match upload
-        .field("display_name")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(value) => value.to_string(),
+    let display_name = match upload_field(&upload, "display_name") {
+        Some(value) => value,
         None => filename.clone(),
     };
     let content_type = upload
@@ -911,25 +907,39 @@ async fn upload_comment_file_for(
 /// uploaded part. A multipart body that carries only a file part therefore
 /// has no file name in Canvas' sense, and its preflight raises.
 fn upload_filename(upload: &UploadRequest) -> Option<String> {
+    upload_field(upload, "filename").or_else(|| upload_field(upload, "name"))
+}
+
+/// One plain field of the upload, the way Canvas reads `params`.
+///
+/// A multipart body keeps every field in `fields`; a JSON body carries the
+/// same parameters in the metadata (`star-files`' upload extractor parses the
+/// JSON body into it).
+fn upload_field(upload: &UploadRequest, name: &str) -> Option<String> {
     let candidate = upload
-        .field("filename")
-        .or_else(|| upload.field("name"))
+        .field(name)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     if candidate.is_some() {
         return candidate;
     }
-    // A JSON body carries the same parameters Canvas reads; a multipart body
-    // keeps every field in `fields`, so this only fires for JSON.
-    if upload.fields.is_empty() {
-        return upload
-            .metadata
-            .as_ref()
-            .map(|meta| meta.filename.trim().to_string())
-            .filter(|value| !value.is_empty());
+    if !upload.fields.is_empty() {
+        return None;
     }
-    None
+    // A JSON body: the metadata carries the same parameters Canvas reads.
+    let metadata = upload.metadata.as_ref()?;
+    let value = match name {
+        "filename" => metadata.filename.trim().to_string(),
+        "display_name" => metadata.display_name.as_deref()?.trim().to_string(),
+        "content_type" => metadata.content_type.as_deref()?.trim().to_string(),
+        _ => return None,
+    };
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 /// The id of the error report the port names in the body of a Canvas 500.
