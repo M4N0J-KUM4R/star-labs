@@ -266,6 +266,13 @@ def oracle_rows(profile: str = PROFILE_DEFAULT) -> list[tuple[str, str, tuple]]:
         "discussion_topics",
         "discussion_entries",
         "discussion_topic_summaries",
+        # The version rows come before the submissions they belong to: the
+        # port's `0281` trigger versions a submission as it is inserted, and
+        # a submission that already has a version keeps it. Load them the
+        # other way round and the trigger adds a second index row for a
+        # submission that already has one.
+        "versions",
+        "submission_versions",
         "submissions",
         "calendar_events",
         "external_tools",
