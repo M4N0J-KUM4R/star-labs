@@ -149,6 +149,19 @@ def _query(conn, sql: str) -> Any:
     return row[0] if row else None
 
 
+def _as_json(value: Any) -> Any:
+    """A JSON value, whether the driver decoded it for us or not.
+
+    psycopg decodes a column of type json/jsonb into a Python object, but a
+    function that RETURNS json (json_build_object, json_agg) arrives as the
+    text of the document. So the same helper must accept both, and parsing
+    a value that is already a dict is a TypeError, not a no-op.
+    """
+    if isinstance(value, (str, bytes, bytearray)):
+        return json.loads(value)
+    return value
+
+
 def snapshot(url: str) -> dict[str, Any]:
     """The live schema, in the source shape, plus the sequences."""
     conn = connect(url)
@@ -156,9 +169,9 @@ def snapshot(url: str) -> dict[str, Any]:
         document = _query(conn, SNAPSHOT_SQL)
         if not document:
             raise SchemaError("the catalog query returned no snapshot")
-        document = json.loads(document)
+        document = _as_json(document)
         sequences = _query(conn, SEQUENCES_SQL)
-        document["sequences"] = json.loads(sequences) if sequences else []
+        document["sequences"] = _as_json(sequences) if sequences else []
         document["_measured_from"] = "a running Canvas database"
     finally:
         conn.rollback()
