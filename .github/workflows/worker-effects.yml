@@ -5,8 +5,9 @@ name: worker-effects
 #
 # This workflow is the gate for that claim. It runs the export slice's suite
 # against a real PostgreSQL and a real byte store, and it then measures the
-# same effect through the binaries the release ships, so the worker that runs
-# the jobs is the worker that is released.
+# same effect through real executables. PRs exercise debug builds; main,
+# merge queue and dispatch exercise release builds. Identical DB and byte
+# store assertions in both paths; debug results are not release evidence.
 #
 # The suites here are the ones that prove the operational properties:
 # - a request queues a job, the worker produces an archive, an authorized
@@ -38,11 +39,6 @@ name: worker-effects
 # is therefore set in the STEPS that use it, where the runner context is
 # available.
 #
-# The build cache is an optimisation, not a requirement, and it is left out
-# on purpose: the runner could not resolve the action for this workflow, and
-# a job that cannot start proves nothing. The same suites, the same build
-# and the same binary run without it.
-
 on:
   push:
     branches: [main]
@@ -66,16 +62,10 @@ jobs:
   # The effect: the queue -> run -> archive -> download path, against a real
   # PostgreSQL and a real byte store.
   # ---------------------------------------------------------------------------
-  export-effects:
-    name: Course export effects
+  export-suites:
+    name: Worker effect suites
     runs-on: ubuntu-latest
-    # The release build of the two binaries is the long pole: the workspace
-    # links with `lto = "thin"` and this job has no cache step, so a cold
-    # release build on a hosted runner is minutes, not seconds. The job also
-    # runs the whole slice: fmt, clippy, the two suites, the release build
-    # and the effect proof. The timeout is the ceiling for all of that on a
-    # slow runner, not a target.
-    timeout-minutes: 60
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -102,6 +92,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: migration -> target
+          shared-key: worker-effect-suites
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Formatting
         run: cargo fmt --all -- --check
@@ -146,28 +141,63 @@ jobs:
       - name: The queue suite
         run: cargo test --locked -p star-jobs -- --test-threads=1
 
-      - name: Build the binaries the release ships
-        # The release builds both binaries from one commit
-        # (`.github/workflows/production-build.yml`); this is the same build,
-        # from the same workspace manifest, so the binaries measured below
-        # are the binaries that ship.
-        run: cargo build --locked --release --bin star-http --bin star-worker --bin mint_token
+  export-binaries:
+    name: Worker binary effects
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: star
+          POSTGRES_PASSWORD: star-test-only
+          POSTGRES_DB: star_lms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U star -d star_lms_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://star:star-test-only@localhost:5432/star_lms_test
+      STAR_JWT_SECRET: github-actions-test-secret
+      STAR_STORAGE_BACKEND: local
+    defaults:
+      run:
+        working-directory: migration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      # Restore the browser debug or native release dependency pool; never write from here.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: migration -> target
+          shared-key: ${{ github.event_name == 'pull_request' && 'browser-smoke-browser-smoke' || 'release-glibc' }}
+          save-if: false
 
-      - name: The shipped binaries produce the archive
-        # The suite above proves the effect inside the process. This step
-        # proves it through the binaries that ship: `star-http` takes the
-        # request and serves the download, `star-worker` does the work, and
-        # the bytes land in the real byte store on disk.
-        #
-        # It fails when it cannot measure. Every check below is a real
-        # request against a real binary over a real PostgreSQL, and a check
-        # that cannot be made fails the step, which fails the job, which
-        # leaves the pull request without its required check.
+      - name: Build and identify the worker proof binaries
+        run: |
+          set -euo pipefail
+          args=()
+          profile=debug
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            args=(--release)
+            profile=release
+          fi
+          cargo build --locked "${args[@]}" --bin star-http --bin star-worker --bin mint_token
+          echo "Worker effects profile: $profile" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "HTTP_BIN=target/$profile/star-http"
+            echo "WORKER_BIN=target/$profile/star-worker"
+            echo "MINT_BIN=target/$profile/mint_token"
+          } >> "$GITHUB_ENV"
+
+      - name: Prove the running binaries produce the archive
         env:
           STAR_STORAGE_DIR: ${{ runner.temp }}/star-worker-effects
-          HTTP_BIN: target/release/star-http
-          WORKER_BIN: target/release/star-worker
-          MINT_BIN: target/release/mint_token
           STAR_PORT: "18080"
         run: |
           set -euo pipefail
@@ -176,7 +206,7 @@ jobs:
           python3 -m pip install --quiet "psycopg[binary]"
           python3 - <<'PY'
           #!/usr/bin/env python3
-          """Measure the export effect through the binaries the release ships.
+          """Measure the export effect through the selected CI profile binaries.
 
           The integration suite proves the effect inside the process. This proves it
           through the shipped binaries: `star-http` takes the request and serves the
@@ -515,3 +545,21 @@ jobs:
           if __name__ == "__main__":
               sys.exit(main())
           PY
+
+  export-effects:
+    name: Course export effects
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [export-suites, export-binaries]
+    if: always()
+    steps:
+      - name: Require both independent proofs
+        env:
+          SUITES: ${{ needs.export-suites.result }}
+          BINARIES: ${{ needs.export-binaries.result }}
+        run: |
+          printf 'Worker effect suites: %s\nWorker binary effects: %s\n' "$SUITES" "$BINARIES"
+          if [[ "$SUITES" != success || "$BINARIES" != success ]]; then
+            echo '::error::Worker suites and binary effects must both pass'
+            exit 1
+          fi

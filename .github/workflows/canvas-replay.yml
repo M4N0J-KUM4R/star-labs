@@ -11,6 +11,9 @@ name: Canvas parity replay
 # failing case IDs, not volatile response details. Known mismatches are debt;
 # a green run means the committed baseline was reproduced, not full parity.
 #
+# PRs replay a debug binary for fast behavioral feedback; main, merge queue
+# and dispatch replay the release profile. Same cases and assertions on both.
+#
 # The oracle (a booted Canvas) is NOT needed here: the recorded cases are
 # the artifact of having run it once. This job only replays.
 #
@@ -49,7 +52,87 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  replay-build:
+    name: Build shared replay candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: migration -> target
+          shared-key: ${{ github.event_name == 'pull_request' && 'shard-1' || 'replay-release-deps' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build once and identify the binary
+        working-directory: migration
+        env:
+          GATE_EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          args=()
+          profile=debug
+          if [[ "$GATE_EVENT" != pull_request ]]; then
+            args=(--release)
+            profile=release
+          fi
+          cargo build --locked "${args[@]}" --bin star-http
+          mkdir -p target/replay-runtime
+          install -m 755 "target/$profile/star-http" target/replay-runtime/star-http
+          cd target/replay-runtime
+          sha256sum star-http > replay.sha256
+          printf '%s\n' "$GITHUB_SHA" > replay.commit
+          printf '%s\n' "$profile" > replay.profile
+          echo "Replay profile: $profile" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-bin-${{ github.run_id }}-${{ github.sha }}
+          path: |
+            migration/target/replay-runtime/star-http
+            migration/target/replay-runtime/replay.sha256
+            migration/target/replay-runtime/replay.commit
+            migration/target/replay-runtime/replay.profile
+          overwrite: true
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+  replay-cli:
+    name: Prepare pinned replay CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify and install the pinned upstream Linux CLI
+        # Source: https://github.com/erkamyaman/rust-anything/releases/tag/v5.0.1
+        # Pin the archive itself; do not accept runtime metadata as a checksum.
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          dir="$RUNNER_TEMP/replay-cli"
+          mkdir -p "$dir/bin"
+          archive="$dir/cli.tar.gz"
+          curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 45 --retry 2 \
+            https://github.com/erkamyaman/rust-anything/releases/download/v5.0.1/rust-anything-v5.0.1-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' faad2232f171c6a3a2f6d5c1b4c2f838d2db70d8a9cb1073c11323cff07b717d "$archive" | sha256sum --check
+          member="$(tar -tzf "$archive" | grep -E '(^|/)rust-anything$')"
+          test "$(printf '%s\n' "$member" | wc -l)" -eq 1
+          tar -xOzf "$archive" -- "$member" > "$dir/bin/rust-anything"
+          chmod 755 "$dir/bin/rust-anything"
+          "$dir/bin/rust-anything" --version | grep -E '(^| )5[.]0[.]1$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-cli-${{ github.run_id }}-${{ github.sha }}
+          path: ${{ runner.temp }}/replay-cli/bin/rust-anything
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+
   replay:
+    needs: [replay-build, replay-cli]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -70,6 +153,11 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
+      - name: Require successful producers
+        working-directory: .
+        env:
+          PRODUCERS: ${{ join(needs.*.result, ',') }}
+        run: '[[ "$PRODUCERS" =~ ^success(,success)*$ ]]'
       - uses: actions/checkout@v4
 
       - name: Test the replay gate
@@ -142,13 +230,29 @@ jobs:
             --cases rust/app-cases/http \
             --baseline /tmp/committed-replay-report.md
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-cli-${{ github.run_id }}-${{ github.sha }}
+          path: ${{ runner.temp }}/replay-cli
+      - name: Enable pinned replay CLI
+        run: |
+          chmod 755 "$RUNNER_TEMP/replay-cli/rust-anything"
+          echo "$RUNNER_TEMP/replay-cli" >> "$GITHUB_PATH"
 
-      - name: Install rust-anything
-        run: cargo install rust-anything --version 5.0.1 --locked
-
-      - name: Build the migration binary
-        run: cargo build --locked --release --bin star-http
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-bin-${{ github.run_id }}-${{ github.sha }}
+          path: migration/target/replay-runtime
+      - name: Verify and use the exact shared candidate
+        working-directory: migration/target/replay-runtime
+        run: |
+          set -euo pipefail
+          test "$(cat replay.commit)" = "$GITHUB_SHA"
+          expected=release
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then expected=debug; fi
+          test "$(cat replay.profile)" = "$expected"
+          sha256sum -c replay.sha256
+          chmod 755 star-http
 
       - name: Prepare the replay database
         env:
@@ -162,7 +266,7 @@ jobs:
           # The schema comes from the binary itself: it runs star_db::MIGRATOR
           # on start. Start it once so the migrations are applied, wait for it
           # to answer, and stop it again.
-          ./target/release/star-http &
+          ./target/replay-runtime/star-http &
           server_pid=$!
           for _ in $(seq 1 180); do
             if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
@@ -180,7 +284,7 @@ jobs:
       - name: Check the cutover front door
         # The front door is the cutover mechanism: with STAR_CANVAS_ORIGIN
         # set, the port answers the routes it owns and sends the rest to the
-        # Canvas instance the deployment still runs. This starts the release
+        # Canvas instance the deployment still runs. This starts the candidate
         # binary against a mock upstream and checks both halves — a path the
         # port does not own comes from the upstream, a path it does own is
         # answered by the port, and with no origin the port delegates
@@ -190,7 +294,7 @@ jobs:
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
         run: |
           python3 tools/parity/front_door_check.py \
-            --binary target/release/star-http \
+            --binary target/replay-runtime/star-http \
             --database-url "$DATABASE_URL" \
             --jwt-secret "$STAR_JWT_SECRET"
 
@@ -202,7 +306,7 @@ jobs:
         # before request handling, STAR_EDGE_MODE=rails-all is the one-switch
         # rollback that sends every pair back to the upstream, and unsetting
         # STAR_CANVAS_ORIGIN disables forwarding rather than rolling back.
-        # This starts the release binary against the same mock upstream, run
+        # This starts the candidate binary against the same mock upstream, run
         # by run, and checks every half. The default (STAR_EDGE_MODE unset)
         # is the historical posture, which is what the replay below measures
         # — the two checks together prove both postures of one binary.
@@ -211,7 +315,7 @@ jobs:
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
         run: |
           python3 tools/parity/rails_default_edge_check.py \
-            --binary target/release/star-http \
+            --binary target/replay-runtime/star-http \
             --database-url "$DATABASE_URL" \
             --jwt-secret "$STAR_JWT_SECRET"
 
@@ -233,7 +337,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx-light
           python3 tools/parity/star_edge_check.py \
-            --binary target/release/star-http \
+            --binary target/replay-runtime/star-http \
             --database-url "$DATABASE_URL" \
             --jwt-secret "$STAR_JWT_SECRET"
 
@@ -275,7 +379,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx-light
           python3 tools/parity/pilot_posture_check.py \
-            --binary target/release/star-http \
+            --binary target/replay-runtime/star-http \
             --database-url "$DATABASE_URL" \
             --jwt-secret "$STAR_JWT_SECRET" \
             --token "$STAR_REPLAY_TOKEN" \
@@ -327,7 +431,7 @@ jobs:
           # below reports as a broken run instead of a pass.
           rm -f rust/app-cases/replay-report.md
           set +e
-          rust-anything app replay . --build "target/release/star-http"
+          rust-anything app replay . --build "target/replay-runtime/star-http"
           status=$?
           set -e
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
@@ -350,7 +454,7 @@ jobs:
           STAR_PORT: "8099"
         run: |
           set +e
-          ./target/release/star-http &
+          ./target/replay-runtime/star-http &
           server_pid=$!
           for _ in $(seq 1 120); do
             if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
@@ -412,6 +516,8 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
   edge-freshness:
+    needs: replay-build
+    if: ${{ !cancelled() }}
     name: Edge freshness guard
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -452,6 +558,11 @@ jobs:
       # anything that does not look disposable.
       STAR_EDGE_FRESHNESS_DISPOSABLE: "1"
     steps:
+      - name: Require successful producers
+        working-directory: .
+        env:
+          PRODUCERS: ${{ join(needs.*.result, ',') }}
+        run: '[[ "$PRODUCERS" =~ ^success(,success)*$ ]]'
       - uses: actions/checkout@v4
 
       - name: Gate the freshness check's own logic
@@ -460,10 +571,20 @@ jobs:
         # means. No network, no nginx, no binary, no database.
         run: python3 -m unittest discover -s tools/parity -p 'test_star_edge_freshness_check.py'
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Build the migration binary
-        run: cargo build --locked --release --bin star-http
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-bin-${{ github.run_id }}-${{ github.sha }}
+          path: migration/target/replay-runtime
+      - name: Verify and use the exact shared candidate
+        working-directory: migration/target/replay-runtime
+        run: |
+          set -euo pipefail
+          test "$(cat replay.commit)" = "$GITHUB_SHA"
+          expected=release
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then expected=debug; fi
+          test "$(cat replay.profile)" = "$expected"
+          sha256sum -c replay.sha256
+          chmod 755 star-http
 
       - name: Install the check's database driver
         # The seed and the check talk to PostgreSQL through psycopg,
@@ -480,7 +601,7 @@ jobs:
           # own database so the migrations are applied, wait for it to
           # answer, and stop it again — the template copy below needs
           # the database to have no connections open.
-          ./target/release/star-http &
+          ./target/replay-runtime/star-http &
           server_pid=$!
           for _ in $(seq 1 180); do
             if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
@@ -546,7 +667,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx-light
           python3 tools/parity/star_edge_freshness_check.py \
-            --binary target/release/star-http \
+            --binary target/replay-runtime/star-http \
             --port-database-url "$PORT_DATABASE_URL" \
             --source-database-url "$SOURCE_DATABASE_URL" \
             --refresh-samples 12 \
