@@ -142,30 +142,21 @@ fn ruby_to_i(raw: &str) -> i64 {
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct GradedSubmission {
     id: i64,
-    user_id: i64,
     assignment_id: i64,
     grader_id: Option<i64>,
-    grade: Option<String>,
-    score: Option<f64>,
     graded_at: Option<DateTime<Utc>>,
-    workflow_state: Option<String>,
-    submitted_at: Option<DateTime<Utc>>,
 }
 
 /// One `submission_versions` index row, joined to the `versions` snapshot it
 /// points at and to the submission that snapshot belongs to.
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct IndexedVersion {
-    /// `submission_versions.version_id` — the `versions` row's id, and
-    /// Canvas' ordering key for the feed.
-    version_id: i64,
     /// `versions.number` — the version's number within its submission.
     number: i32,
     /// `versions.yaml` — the snapshot, as JSON.
     snapshot: String,
     /// The submission the version belongs to (`versions.versionable_id`).
     submission_id: i64,
-    user_id: i64,
     assignment_id: i64,
     user_name: String,
     assignment_name: String,
@@ -435,9 +426,7 @@ async fn graded_submissions(
 
     let rows: Vec<GradedSubmission> = sqlx::query_as(
         r#"
-        SELECT s.id, s.user_id, s.assignment_id, s.grader_id, s.grade,
-               s.score::double precision AS score, s.graded_at,
-               s.workflow_state, s.submitted_at
+        SELECT s.id, s.assignment_id, s.grader_id, s.graded_at
         FROM submissions s
         JOIN assignments a ON a.id = s.assignment_id
         WHERE a.course_id = $1
@@ -851,8 +840,8 @@ async fn gradebook_history_days(
     require_manage_grades(&state, &auth, course_id).await?;
 
     let pagination = Pagination {
-        page: Pagination::page(param(&raw, "page").as_deref()),
-        per_page: Pagination::per_page(param(&raw, "per_page").as_deref()),
+        page: Pagination::page(param(raw.as_deref(), "page").as_deref()),
+        per_page: Pagination::per_page(param(raw.as_deref(), "per_page").as_deref()),
     };
     let (rows, total) =
         graded_submissions(&state.db, course_id, None, None, None, pagination).await?;
@@ -921,8 +910,8 @@ async fn gradebook_history_day_details(
     let date = parse_history_date(&date).await?;
 
     let pagination = Pagination {
-        page: Pagination::page(param(&raw, "page").as_deref()),
-        per_page: Pagination::per_page(param(&raw, "per_page").as_deref()),
+        page: Pagination::page(param(raw.as_deref(), "page").as_deref()),
+        per_page: Pagination::per_page(param(raw.as_deref(), "per_page").as_deref()),
     };
     let (rows, total) =
         graded_submissions(&state.db, course_id, Some(date), None, None, pagination).await?;
@@ -976,8 +965,8 @@ async fn gradebook_history_submissions(
     };
 
     let pagination = Pagination {
-        page: Pagination::page(param(&raw, "page").as_deref()),
-        per_page: Pagination::per_page(param(&raw, "per_page").as_deref()),
+        page: Pagination::page(param(raw.as_deref(), "page").as_deref()),
+        per_page: Pagination::per_page(param(raw.as_deref(), "per_page").as_deref()),
     };
     let (rows, total) = graded_submissions(
         &state.db,
@@ -1155,8 +1144,8 @@ async fn load_versions(
     }
     let rows: Vec<IndexedVersion> = sqlx::query_as(
         r#"
-        SELECT v.id AS version_id, v.number AS number, v.yaml AS snapshot,
-               s.id AS submission_id, s.user_id AS user_id, s.assignment_id AS assignment_id,
+        SELECT v.number AS number, v.yaml AS snapshot,
+               s.id AS submission_id, s.assignment_id AS assignment_id,
                u.name AS user_name, a.title AS assignment_name,
                s.grade AS current_grade, s.graded_at AS current_graded_at,
                s.grader_id AS current_grader_id,
@@ -1231,8 +1220,8 @@ async fn gradebook_history_feed(
 
     let rows: Vec<IndexedVersion> = sqlx::query_as(&format!(
         r#"
-        SELECT sv.version_id AS version_id, v.number AS number, v.yaml AS snapshot,
-               s.id AS submission_id, s.user_id AS user_id, s.assignment_id AS assignment_id,
+        SELECT v.number AS number, v.yaml AS snapshot,
+               s.id AS submission_id, s.assignment_id AS assignment_id,
                u.name AS user_name, a.title AS assignment_name,
                s.grade AS current_grade, s.graded_at AS current_graded_at,
                s.grader_id AS current_grader_id,
@@ -1345,8 +1334,8 @@ async fn gradebook_history_feed(
 // ---------------------------------------------------------------------------
 
 /// One query parameter from the raw query string.
-fn param(raw: &Option<String>, key: &str) -> Option<String> {
-    let raw = raw.as_deref()?;
+fn param(raw: Option<&str>, key: &str) -> Option<String> {
+    let raw = raw?;
     raw.split('&')
         .filter_map(|pair| pair.split_once('='))
         .find(|(name, _)| *name == key)
