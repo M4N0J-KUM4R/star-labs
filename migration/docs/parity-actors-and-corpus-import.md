@@ -93,6 +93,24 @@ So: each alias is one row, and each row is one recorded answer that would
 have to be re-recorded. The AUTH-01 slice can pick the ones it needs; the
 rule is that the row and the re-recording land together.
 
+Two notes for AUTH-01, both from Canvas' own rule
+(`app/controllers/users_controller.rb`, the `destroy` action):
+
+* **The account admin is not a site admin.** Canvas looks the user up
+  globally and checks `:manage_site_settings` on the **domain root
+  account**. An admin of account 6 - the parity account - is not an admin of
+  account 5, the site-admin account, so the account admin answers 403 on
+  the account-scoped user removal, exactly as the parity teacher does in the
+  recording. The `account_admin` alias is therefore safe to grant in the
+  disposable oracle.
+* **A site admin is dangerous in the replay oracle.** The same rule means a
+  site admin may delete any user, so a `site_admin` actor in the disposable
+  oracle can delete the parity student - the recorded fixture - mid-replay.
+  The alias is fine for an impersonation case about a **disposable** user
+  (a user the oracle seeds for that case alone); it must not be given to
+  the parity teacher, and the oracle's seed must not hand it out by
+  default.
+
 ### What the corpus says
 
 The 471 cases recorded before this change carry no `[case]` table. Their
