@@ -137,6 +137,19 @@ struct Preflight {
     params: Vec<(String, String)>,
 }
 
+/// The attachment the upload redirect names.
+///
+/// The redirect is the success url — `/api/v1/files/<id>/create_success?uuid=…`
+/// — so the id is the segment behind the last `/files/`.
+fn attachment_id_from_location(location: &str) -> i64 {
+    location
+        .split("/files/")
+        .last()
+        .and_then(|rest| rest.split(['/', '?']).next())
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| panic!("the redirect names the attachment: {location}"))
+}
+
 /// The first step of the upload handshake: ask where the bytes go.
 async fn preflight(
     server: &TestServer,
@@ -249,12 +262,7 @@ async fn upload(
         .expect("the upload redirects to the success url")
         .to_string();
     // The redirect carries the id and the uuid of the pending attachment.
-    let file: i64 = location
-        .split("/files/")
-        .nth(1)
-        .and_then(|rest| rest.split('?').next())
-        .and_then(|id| id.parse().ok())
-        .expect("the redirect names the attachment");
+    let file = attachment_id_from_location(&location);
     let uuid = location
         .split("uuid=")
         .nth(1)
@@ -540,12 +548,7 @@ async fn a_replaced_file_keeps_its_history() {
         .and_then(|v| v.to_str().ok())
         .expect("the upload redirects")
         .to_string();
-    let second: i64 = location
-        .split("/files/")
-        .nth(1)
-        .and_then(|rest| rest.split('?').next())
-        .and_then(|id| id.parse().ok())
-        .expect("the redirect names the attachment");
+    let second = attachment_id_from_location(&location);
     let uuid = location
         .split("uuid=")
         .nth(1)
