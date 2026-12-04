@@ -181,8 +181,22 @@ pub async fn canvas_response(State(state): State<AppState>, req: Request, next: 
 /// and no `last` one
 /// (`migration/rust/app-cases/http/accounts-get-accounts-courses.toml`), so
 /// its handler owns the header and the generic one is skipped.
+///
+/// The gradebook history routes are the same kind of case: Canvas paginates
+/// them over a collection the generic paginator cannot see (the course's
+/// graded submissions, and the `submission_versions` index), and the `feed`
+/// route's own URL carries `course_id` and `format`
+/// (`canvas-src/app/controllers/gradebook_history_api_controller.rb:306`),
+/// which the generic builder cannot put together from the request path.
 fn handler_owns_pagination(route: &Route) -> bool {
-    route.controller == "accounts" && route.action == "courses_api"
+    if route.controller == "accounts" && route.action == "courses_api" {
+        return true;
+    }
+    route.controller == "gradebook_history_api"
+        && matches!(
+            route.action,
+            "days" | "day_details" | "submissions" | "feed"
+        )
 }
 
 /// Everything the middleware needs to know about the request it is
