@@ -182,7 +182,6 @@ pub struct ModeratedComment {
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct CommentRow {
     id: i64,
-    submission_id: i64,
     author_id: i64,
     /// `submission_comments.author_name` — Canvas denormalizes the author's
     /// name onto the comment row — falling back to the user's name.
@@ -469,7 +468,7 @@ async fn delete_comment_for(
 
     // Canvas renders the comment **before** it destroys it
     // (app/controllers/submission_comments_api_controller.rb:67-79).
-    let moderated = moderated_comment(&row, &auth);
+    let moderated = moderated_comment(&row, auth);
 
     sqlx::query(r#"DELETE FROM submission_comments WHERE id = $1 AND submission_id = $2"#)
         .bind(comment_id)
@@ -485,10 +484,8 @@ async fn delete_comment_nested(
     State(state): State<AppState>,
     Path((course_id, assignment_id, user_id, comment_id)): Path<(i64, i64, i64, i64)>,
     auth: AuthUser,
-    headers: HeaderMap,
 ) -> Result<Json<ModeratedComment>, ApiError> {
     let submission_id = resolve_submission_id(&state.db, course_id, assignment_id, user_id).await?;
-    let _ = request_base_url(&headers);
     delete_comment_for(&state, submission_id, comment_id, &auth).await
 }
 
@@ -525,7 +522,7 @@ async fn fetch_comment_row(
 ) -> Result<CommentRow, ApiError> {
     let row: Option<CommentRow> = sqlx::query_as(
         r#"
-        SELECT c.id, c.submission_id, c.author_id,
+        SELECT c.id, c.author_id,
                COALESCE(c.author_name, u.name, '') AS author_name,
                c.comment, c.workflow_state, c.draft, c.attempt, c.anonymous,
                c.edited_at, c.created_at
