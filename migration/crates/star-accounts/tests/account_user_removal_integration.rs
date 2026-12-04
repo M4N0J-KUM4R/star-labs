@@ -126,6 +126,16 @@ async fn seed_account_admin(pool: &PgPool, account_id: i64, user_id: i64) {
         .expect("seed account admin");
 }
 
+/// A plain member of the account -- the association Canvas' gate 3 asks about.
+async fn seed_account_member(pool: &PgPool, account_id: i64, user_id: i64) {
+    sqlx::query("INSERT INTO account_users (account_id, user_id, role) VALUES ($1, $2, 'member')")
+        .bind(account_id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .expect("seed account membership");
+}
+
 /// A login (pseudonym) for the user in the account -- the thing the caller
 /// must be able to delete.
 async fn seed_pseudonym(pool: &PgPool, user_id: i64, account_id: i64, unique_id: &str) {
@@ -224,6 +234,9 @@ async fn the_caller_who_owns_the_login_may_remove_the_user() {
     let admin_id = seed_user(&pool, &prefix, "Account Admin", "teacher").await;
     let student_id = seed_user(&pool, &prefix, "Student", "student").await;
     seed_account_admin(&pool, account_id, admin_id).await;
+    // The student is associated with the account (gate 3) and its login is in
+    // the account too, so the caller may delete it (gate 4).
+    seed_account_member(&pool, account_id, student_id).await;
     seed_pseudonym(&pool, student_id, account_id, &format!("{prefix}-owned")).await;
 
     let res = server
