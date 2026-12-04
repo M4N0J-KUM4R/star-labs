@@ -294,10 +294,12 @@ async fn list_all_accounts(server: &TestServer, token: &str) -> Vec<Value> {
             .await;
         assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
         let body: Value = resp.json();
-        let data = body["data"].as_array().expect("data array").clone();
-        let total = body["total"].as_i64().expect("total");
+        // Canvas renders the collection itself: the body is the bare array
+        // (`app/controllers/accounts_controller.rb:364`).
+        let data = body.as_array().expect("accounts array").clone();
+        let count = data.len();
         collected.extend(data);
-        if (collected.len() as i64) >= total {
+        if count < 100 {
             break;
         }
         assert!(page < 200, "pagination did not converge");
@@ -343,6 +345,11 @@ async fn list_accounts_as_admin_includes_seeded_accounts() {
     let parent = seed_account(&pool, &format!("{prefix}-Parent"), None, "active").await;
     let child = seed_account(&pool, &format!("{prefix}-Child"), Some(parent), "active").await;
     let standalone = seed_account(&pool, &format!("{prefix}-Standalone"), None, "active").await;
+    // Canvas answers the caller's own accounts: the ones the caller has an
+    // active `account_users` row on (`app/models/user.rb:3749-3753`).
+    for account_id in [parent, child, standalone] {
+        seed_account_user(&pool, account_id, admin, chrono::Utc::now()).await;
+    }
 
     let all = list_all_accounts(&server, &auth(admin, "admin")).await;
     let ours: Vec<&Value> = all
@@ -362,16 +369,22 @@ async fn list_accounts_as_admin_includes_seeded_accounts() {
             .unwrap_or_else(|| panic!("account {id} not listed"))
     };
 
-    // Full Canvas API v1 shape is echoed for each row.
+    // Canvas renders each account with `account_json`
+    // (`lib/api/v1/account.rb:38-56`): the attributes, the quota methods and
+    // the time zone -- and no created_at.
     let p = by_id(parent);
     assert_eq!(p["name"], format!("{prefix}-Parent"));
     assert_eq!(p["workflow_state"], "active");
-    assert!(p["created_at"].is_string());
-    assert!(p["updated_at"].is_string());
     assert!(
-        p.get("parent_account_id").is_none(),
-        "root account must omit parent_account_id: {p}"
+        p.get("created_at").is_none(),
+        "account_json has no created_at: {p}"
     );
+    assert!(
+        p.get("updated_at").is_none(),
+        "account_json has no updated_at: {p}"
+    );
+    assert!(p["parent_account_id"].is_null(), "root account: {p}");
+    assert!(p["default_time_zone"].is_string(), "account_json: {p}");
 
     let c = by_id(child);
     assert_eq!(c["parent_account_id"], parent, "child echoes parent id");
@@ -403,13 +416,12 @@ async fn list_accounts_pagination_clamps_out_of_range_params() {
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
-    assert_eq!(body["per_page"], 100, "per_page must clamp to 100");
-    assert_eq!(body["page"], 1, "page must floor at 1");
+    // The body is the bare array; the page and per page are in the `Link`
+    // header, and the collection never holds more than a hundred rows.
     assert!(
-        body["data"].as_array().map(|d| d.len()).unwrap_or(0) <= 100,
+        body.as_array().map(|d| d.len()).unwrap_or(0) <= 100,
         "never more than 100 rows per page"
     );
-    assert!(body["total"].as_i64().is_some(), "total is reported");
 
     // A tiny page really returns a single row.
     let resp = server
@@ -433,12 +445,18 @@ async fn list_accounts_as_non_admin_is_403() {
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let student = seed_user(&pool, &prefix, "Student", "student").await;
 
+    // Canvas has no authorization check on the action itself: the answer is
+    // the caller's own adminable accounts
+    // (`app/controllers/accounts_controller.rb:346-364`), so a teacher who
+    // administers no account gets an empty list, not a 403.
     for (user, role) in [(teacher, "teacher"), (student, "student")] {
         let resp = server
             .get("/accounts")
             .add_header(axum::http::header::AUTHORIZATION, auth(user, role))
             .await;
-        assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+        assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+        let body: Value = resp.json();
+        assert_eq!(body.as_array().map(|a| a.len()), Some(0), "body: {body}");
     }
 
     // The extractor loads the role from the DB, so a token whose role claim
@@ -469,11 +487,17 @@ async fn list_accounts_includes_non_active_workflow_state() {
 
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let deleted = seed_account(&pool, &format!("{prefix}-Deleted"), None, "deleted").await;
+    seed_account_user(&pool, deleted, admin, chrono::Utc::now()).await;
 
+    // Canvas lists the active accounts (`Account.active`,
+    // `app/models/user.rb:3752`), so a deleted account is not listed -- but
+    // the single account still answers it.
     let all = list_all_accounts(&server, &auth(admin, "admin")).await;
     let listed = all.iter().find(|a| a["id"].as_i64() == Some(deleted));
-    assert!(listed.is_some(), "deleted account must appear in the list");
-    assert_eq!(listed.unwrap()["workflow_state"], "deleted");
+    assert!(
+        listed.is_none(),
+        "deleted account must not appear in the list"
+    );
 
     let resp = server
         .get(&format!("/accounts/{deleted}"))
@@ -510,12 +534,15 @@ async fn get_account_as_admin_returns_full_fields() {
     assert_eq!(body["id"], parent);
     assert_eq!(body["name"], format!("{prefix}-Parent"));
     assert_eq!(body["workflow_state"], "active");
+    // `account_json` (`lib/api/v1/account.rb:38-56`) renders the attributes,
+    // the quota methods and the time zone -- and no created_at.
+    assert!(body["parent_account_id"].is_null(), "root account: {body}");
+    assert!(body.get("created_at").is_none(), "account_json: {body}");
+    assert!(body.get("updated_at").is_none(), "account_json: {body}");
     assert!(
-        body.get("parent_account_id").is_none(),
-        "root account omits parent_account_id: {body}"
+        body["default_time_zone"].is_string(),
+        "account_json: {body}"
     );
-    assert!(body["created_at"].is_string());
-    assert!(body["updated_at"].is_string());
 
     let resp = server
         .get(&format!("/accounts/{child}"))
@@ -620,8 +647,8 @@ async fn get_account_as_account_admin_returns_200_with_account_fields() {
         assert_eq!(body["id"], account_id);
         assert_eq!(body["name"], expected_name);
         assert_eq!(body["workflow_state"], "active");
-        assert!(body["created_at"].is_string());
-        assert!(body["updated_at"].is_string());
+        assert!(body.get("created_at").is_none(), "account_json: {body}");
+        assert!(body.get("updated_at").is_none(), "account_json: {body}");
     }
 
     // Denials still work: sibling (unrelated tree) and missing accounts are
