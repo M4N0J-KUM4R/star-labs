@@ -89,7 +89,9 @@ jobs:
         GET /fonts/{family}/{file}, GET /fonts/{family}/{variant}/{file},
         GET /images/{file}, GET /images/{dir}/{file},
         GET /api/v1/auth/me, GET /api/v1/users/self/todo,
-        GET /api/v1/dashboard/dashboard_cards, GET /api/v1/conversations/unread_count
+        GET /api/v1/dashboard/dashboard_cards, GET /api/v1/conversations/unread_count,
+        POST /api/v1/courses/{courseId}/files, POST /files_api,
+        GET /api/v1/files/{id}/download, DELETE /api/v1/files/{id}
     steps:
       - uses: actions/checkout@v4
 

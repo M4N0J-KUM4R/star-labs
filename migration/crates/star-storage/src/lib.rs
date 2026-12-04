@@ -22,6 +22,7 @@
 
 pub mod key;
 pub mod local;
+pub mod policy;
 pub mod s3;
 
 use std::sync::{Arc, OnceLock, RwLock};
@@ -33,6 +34,7 @@ pub use key::{
     submission_filesystem_key,
 };
 pub use local::LocalFileStore;
+pub use policy::{sign_policy, verify_policy, PolicyCondition, UploadPolicy};
 pub use s3::{S3Config, S3Store};
 
 /// The backend that failed.
@@ -108,6 +110,42 @@ pub trait ObjectStore: Send + Sync {
 
     /// The size of the object stored under `key`.
     fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<u64, StorageError>>;
+
+    /// Where the object stored under `key` lives.
+    ///
+    /// Canvas hands the client the place the bytes belong in the upload
+    /// handshake: the local backend answers the **absolute path** of the file
+    /// (`app/models/attachment.rb:700` — the `key` condition of the signed
+    /// policy is `Rails.root.join(path_prefix, *partitioned_path(name))`,
+    /// `gems/attachment_fu/lib/attachment_fu/backends/file_system_backend.rb:38-47`),
+    /// while the S3 backend answers the key inside the bucket
+    /// (`gems/attachment_fu/lib/attachment_fu/backends/s3_backend.rb:206-229`).
+    ///
+    /// The default is the key itself, which is what the S3 backend wants.
+    fn object_path(&self, key: &str) -> String {
+        key.to_string()
+    }
+
+    /// The bytes of the object stored under `key` between `start` and
+    /// `end` (both inclusive) — the HTTP `Range` request Canvas' download
+    /// answers with a `206 Partial Content` for.
+    ///
+    /// The default reads the whole object and slices it, which is what a
+    /// backend without range support does; a backend that can read a slice
+    /// without reading the whole object overrides it.
+    fn get_range<'a>(
+        &'a self,
+        key: &'a str,
+        start: u64,
+        end: u64,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StorageError>> {
+        Box::pin(async move {
+            let bytes = self.get(key).await?;
+            let start = start.min(bytes.len() as u64) as usize;
+            let end = (end.max(start as u64) as usize).min(bytes.len());
+            Ok(bytes[start..end].to_vec())
+        })
+    }
 }
 
 /// The MD5 hex digest of `bytes`.

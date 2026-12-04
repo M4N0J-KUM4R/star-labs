@@ -162,15 +162,81 @@ pub async fn download_file(
     };
 
     let store = global_store().map_err(|_| ApiError::canvas_internal_error())?;
-    let bytes = match store.get(&storage_key).await {
-        Ok(bytes) => bytes,
-        Err(StorageError::NotFound(_)) => {
-            return Err(ApiError::canvas_message(
-                StatusCode::NOT_FOUND,
-                "File data could not be found",
-            ))
+
+    // A range request answers a slice of the bytes: `206 Partial Content` with
+    // the `Content-Range` of the slice. Canvas serves the bytes with
+    // `send_file`/`send_data` (`app/helpers/attachment_helper.rb:226-228`),
+    // which answers a byte range the same way.
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_range);
+    let total = store.size(&storage_key).await.unwrap_or(0);
+
+    let (status, body, content_range) = match range {
+        Some(RangeRequest::Suffix { length }) => {
+            let length = length.min(total);
+            let start = total.saturating_sub(length);
+            let bytes = read_range(&store, &storage_key, start, total.saturating_sub(1)).await?;
+            (
+                StatusCode::PARTIAL_CONTENT,
+                bytes,
+                Some(format!("bytes {start}-{}/{total}", total.saturating_sub(1))),
+            )
         }
-        Err(_) => return Err(ApiError::canvas_internal_error()),
+        Some(RangeRequest::From { start }) => {
+            if start >= total {
+                return Ok(Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(CONTENT_TYPE, row.content_type.clone())
+                    .header(
+                        axum::http::header::CONTENT_RANGE,
+                        format!("bytes */{total}"),
+                    )
+                    .body(Body::empty())
+                    .map_err(|_| ApiError::canvas_internal_error())?);
+            }
+            let end = total.saturating_sub(1);
+            let bytes = read_range(&store, &storage_key, start, end).await?;
+            (
+                StatusCode::PARTIAL_CONTENT,
+                bytes,
+                Some(format!("bytes {start}-{end}/{total}")),
+            )
+        }
+        Some(RangeRequest::FromTo { start, end }) => {
+            if start >= total {
+                return Ok(Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(CONTENT_TYPE, row.content_type.clone())
+                    .header(
+                        axum::http::header::CONTENT_RANGE,
+                        format!("bytes */{total}"),
+                    )
+                    .body(Body::empty())
+                    .map_err(|_| ApiError::canvas_internal_error())?);
+            }
+            let end = end.min(total.saturating_sub(1));
+            let bytes = read_range(&store, &storage_key, start, end).await?;
+            (
+                StatusCode::PARTIAL_CONTENT,
+                bytes,
+                Some(format!("bytes {start}-{end}/{total}")),
+            )
+        }
+        None => {
+            let bytes = match store.get(&storage_key).await {
+                Ok(bytes) => bytes,
+                Err(StorageError::NotFound(_)) => {
+                    return Err(ApiError::canvas_message(
+                        StatusCode::NOT_FOUND,
+                        "File data could not be found",
+                    ))
+                }
+                Err(_) => return Err(ApiError::canvas_internal_error()),
+            };
+            (StatusCode::OK, bytes, None)
+        }
     };
 
     let content_type = match row.encoding.as_deref() {
@@ -188,16 +254,79 @@ pub async fn download_file(
         disposition_filename(&row.display_name)
     );
 
-    Response::builder()
-        .status(StatusCode::OK)
+    let mut builder = Response::builder()
+        .status(status)
         .header(CONTENT_TYPE, content_type)
-        .header(CONTENT_LENGTH, bytes.len().to_string())
+        .header(CONTENT_LENGTH, body.len().to_string())
         .header(CONTENT_DISPOSITION, disposition)
         // Canvas keeps these pages out of the search engines
         // (`app/controllers/files_controller.rb:667`).
-        .header("x-robots-tag", "noindex, nofollow")
-        .body(Body::from(bytes))
+        .header("x-robots-tag", "noindex, nofollow");
+    if let Some(content_range) = content_range {
+        builder = builder.header(axum::http::header::CONTENT_RANGE, content_range);
+    }
+    builder
+        .body(Body::from(body))
         .map_err(|_| ApiError::canvas_internal_error())
+}
+
+/// A byte range the client asked for.
+#[derive(Debug, Clone, Copy)]
+enum RangeRequest {
+    /// `bytes=5-` — from an offset to the end.
+    From { start: u64 },
+    /// `bytes=5-9` — a closed range.
+    FromTo { start: u64, end: u64 },
+    /// `bytes=-5` — the last bytes.
+    Suffix { length: u64 },
+}
+
+/// Parse a `Range` header.
+///
+/// Only the `bytes` unit is understood, the way a byte-range server reads it.
+fn parse_range(value: &str) -> Option<RangeRequest> {
+    let value = value.trim();
+    let rest = value.strip_prefix("bytes=")?;
+    let rest = rest.split(',').next()?.trim();
+    if let Some((start, end)) = rest.split_once('-') {
+        let start = start.trim();
+        let end = end.trim();
+        if start.is_empty() {
+            let length = end.parse::<u64>().ok()?;
+            return Some(RangeRequest::Suffix { length });
+        }
+        let start = start.parse::<u64>().ok()?;
+        if end.is_empty() {
+            return Some(RangeRequest::From { start });
+        }
+        let end = end.parse::<u64>().ok()?;
+        if end < start {
+            return None;
+        }
+        return Some(RangeRequest::FromTo { start, end });
+    }
+    None
+}
+
+/// Read the bytes of `key` between `start` and `end` (both inclusive).
+async fn read_range(
+    store: &std::sync::Arc<dyn star_storage::ObjectStore>,
+    key: &str,
+    start: u64,
+    end: u64,
+) -> Result<Vec<u8>, ApiError> {
+    if end < start {
+        return Ok(Vec::new());
+    }
+    store
+        .get_range(key, start, end)
+        .await
+        .map_err(|error| match error {
+            StorageError::NotFound(_) => {
+                ApiError::canvas_message(StatusCode::NOT_FOUND, "File data could not be found")
+            }
+            _ => ApiError::canvas_internal_error(),
+        })
 }
 
 /// POST /files/{id}/attachment_jwt — mint the token that lets a browser

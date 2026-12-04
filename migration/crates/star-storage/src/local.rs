@@ -101,6 +101,30 @@ impl LocalFileStore {
                 _ => StorageError::Io(format!("stat {}: {e}", path.display())),
             })
     }
+
+    /// The bytes of the object stored under `key` between `start` and `end`
+    /// (both inclusive).
+    pub fn range_of(&self, key: &str, start: u64, end: u64) -> Result<Vec<u8>, StorageError> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let path = self.path_for(key)?;
+        let mut file = fs::File::open(&path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => StorageError::NotFound(key.to_string()),
+            _ => StorageError::Io(format!("open {}: {e}", path.display())),
+        })?;
+        let length = file
+            .metadata()
+            .map_err(|e| StorageError::Io(format!("stat {}: {e}", path.display())))?
+            .len();
+        let start = start.min(length);
+        let end = end.min(length).max(start);
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| StorageError::Io(format!("seek {}: {e}", path.display())))?;
+        let mut out = vec![0u8; (end - start) as usize];
+        file.read_exact(&mut out)
+            .map_err(|e| StorageError::Io(format!("read {}: {e}", path.display())))?;
+        Ok(out)
+    }
 }
 
 impl ObjectStore for LocalFileStore {
@@ -137,6 +161,26 @@ impl ObjectStore for LocalFileStore {
 
     fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<u64, StorageError>> {
         Box::pin(async move { self.size_of(key) })
+    }
+
+    /// The local backend answers the **absolute path** of the file — the
+    /// `key` condition of the signed upload policy
+    /// (`gems/attachment_fu/lib/attachment_fu/backends/file_system_backend.rb:38-47`
+    /// joins `Rails.root` with the `path_prefix`).
+    fn object_path(&self, key: &str) -> String {
+        match self.path_for(key) {
+            Ok(path) => path.to_string_lossy().to_string(),
+            Err(_) => key.to_string(),
+        }
+    }
+
+    fn get_range<'a>(
+        &'a self,
+        key: &'a str,
+        start: u64,
+        end: u64,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StorageError>> {
+        Box::pin(async move { self.range_of(key, start, end) })
     }
 }
 

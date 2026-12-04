@@ -287,6 +287,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // (disable_post_to_sis_api_controller) — root-mounted like the sets
         // above; the route strings carry their full paths.
         .merge(star_courses::root_routes())
+        // Canvas' upload step lives at the top level: `post "files_api" =>
+        // "files#api_create"` (config/routes.rb:3085). The upload preflight
+        // answers that URL, so the port serves it at the same place.
+        .merge(star_files::root_routes())
         // Canvas' browser code authenticates the web session, not an API token:
         // `AnnouncementsApiController < ApplicationController`
         // (app/controllers/announcements_api_controller.rb:26) and `window.ENV`

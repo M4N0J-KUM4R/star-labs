@@ -74,7 +74,14 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         db: pool.clone(),
         jwt_secret: JWT_SECRET.to_string(),
     };
-    let server = TestServer::new(star_files::router().with_state(state)).expect("build TestServer");
+    // Canvas serves the upload step at the top level (`post "files_api"`,
+    // `config/routes.rb:3085`), so the root routes travel with the API ones.
+    let server = TestServer::new(
+        star_files::router()
+            .merge(star_files::root_routes())
+            .with_state(state),
+    )
+    .expect("build TestServer");
     Some((server, pool, run_prefix()))
 }
 
@@ -144,21 +151,12 @@ fn auth(user_id: i64, role: &str) -> String {
     format!("Bearer {token}")
 }
 
-/// A multipart body with one file part.
-fn multipart_body(boundary: &str, filename: &str, content_type: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(
-        format!("Content-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n")
-            .as_bytes(),
-    );
-    body.extend_from_slice(format!("Content-Type: {content_type}\r\n\r\n").as_bytes());
-    body.extend_from_slice(bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    body
-}
-
 /// Upload a file into `course` as `uploader`, returning the files id.
+///
+/// Canvas' upload is three steps: the preflight answers where the bytes go,
+/// the client sends them there, and the success route finalises the upload
+/// (`lib/api/v1/attachment.rb:301-470`,
+/// `app/controllers/files_controller.rb:1051-1079`, `:1228-1246`).
 async fn upload_file(
     server: &TestServer,
     uploader: i64,
@@ -167,19 +165,79 @@ async fn upload_file(
     filename: &str,
     contents: &[u8],
 ) -> i64 {
-    let body = multipart_body("starboundary", filename, "text/plain", contents);
+    // 1. The preflight.
     let resp = server
         .post(&format!("/courses/{course}/files"))
         .add_header(
             axum::http::header::AUTHORIZATION,
             auth(uploader, uploader_role),
         )
+        .content_type("application/x-www-form-urlencoded")
+        .bytes(axum::body::Bytes::from(format!(
+            "filename={filename}&content_type=text/plain&size={}",
+            contents.len()
+        )))
+        .await;
+    assert_eq!(resp.status_code(), 200, "preflight failed: {}", resp.text());
+    let preflight = resp.json::<Value>();
+
+    // 2. The bytes, with the signed policy.
+    let boundary = "starboundary";
+    let mut body: Vec<u8> = Vec::new();
+    if let Some(params) = preflight["upload_params"].as_object() {
+        for (key, value) in params {
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{key}\"\r\n\r\n").as_bytes(),
+            );
+            body.extend_from_slice(value.as_str().unwrap_or_default().as_bytes());
+            body.extend_from_slice(b"\r\n");
+        }
+    }
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"{}\"; filename=\"{filename}\"\r\n",
+            preflight["file_param"]
+                .as_str()
+                .unwrap_or("attachment[uploaded_data]")
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(b"Content-Type: text/plain\r\n\r\n");
+    body.extend_from_slice(contents);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let resp = server
+        .post("/files_api")
         .content_type("multipart/form-data; boundary=starboundary")
         .bytes(axum::body::Bytes::from(body))
         .await;
-    assert_eq!(resp.status_code(), 201, "upload failed: {}", resp.text());
-    let json: Value = resp.json();
-    json["id"].as_i64().expect("the upload answers an id")
+    assert_eq!(resp.status_code(), 302, "upload failed: {}", resp.text());
+    let location = resp
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .expect("the upload answers the success url")
+        .to_string();
+
+    // 3. The success route.
+    let resp = server
+        .post(&location)
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(uploader, uploader_role),
+        )
+        .await;
+    assert_eq!(
+        resp.status_code(),
+        200,
+        "create_success failed: {}",
+        resp.text()
+    );
+    resp.json::<Value>()["id"]
+        .as_i64()
+        .expect("the upload answers an id")
 }
 
 /// The key Canvas derives from an attachment id — where the store put the

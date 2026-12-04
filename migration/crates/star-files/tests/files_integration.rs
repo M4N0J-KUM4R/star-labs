@@ -499,12 +499,32 @@ async fn create_success_answers_canvas_open_cors_headers() {
     let teacher = seed_user(&pool, &prefix, "teacher", "teacher").await;
     let course = seed_course(&pool, &prefix, "course").await;
     seed_enrollment(&pool, teacher, course, "teacher").await;
-    let file = seed_file(&pool, course, teacher, &format!("{prefix}-f.txt")).await;
+    // The success route only answers for a **pending** upload — an attachment
+    // whose `file_state` is "deleted" (`files#api_create_success`,
+    // `app/controllers/files_controller.rb:1229-1230`).
+    let file: i64 = sqlx::query_scalar(
+        "INSERT INTO files (course_id, uploader_id, filename, display_name, content_type, \
+         size, folder, file_state, workflow_state) \
+         VALUES ($1, $2, $3, $3, 'text/plain', 0, 'unfiled', 'deleted', 'unattached') \
+         RETURNING id",
+    )
+    .bind(course)
+    .bind(teacher)
+    .bind(format!("{prefix}-f.txt"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed a pending upload");
+    let uuid: String = sqlx::query_scalar("SELECT uuid FROM files WHERE id = $1")
+        .bind(file)
+        .fetch_one(&pool)
+        .await
+        .expect("read the uuid");
 
     // GET with an Origin: reflected origin + credentials + methods.
     let resp = server
         .get(&format!("/files/{file}/create_success"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .add_query_param("uuid", uuid.clone())
         .add_header(axum::http::header::ORIGIN, "https://files.example.com")
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
@@ -533,6 +553,7 @@ async fn create_success_answers_canvas_open_cors_headers() {
     let resp = server
         .post(&format!("/files/{file}/create_success"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .add_query_param("uuid", uuid.clone())
         .add_header(axum::http::header::ORIGIN, "https://files.example.com")
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
@@ -561,14 +582,29 @@ async fn create_success_answers_canvas_open_cors_headers() {
         Some("https://files.example.com")
     );
 
-    // Without an Origin header no allow-origin is emitted (Canvas echoes
-    // the request's origin header, which is absent here).
+    // Without an Origin header Canvas answers an **empty** allow-origin: it
+    // echoes the request's origin header, which is absent here
+    // (`open_cors`, `app/controllers/files_controller.rb:1812-1818`).
     let resp = server
         .get(&format!("/files/{file}/create_success"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .add_query_param("uuid", uuid.clone())
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    assert!(resp.headers().get("access-control-allow-origin").is_none());
+    assert_eq!(
+        resp.headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("")
+    );
+
+    // A file that is not a pending upload is refused with a bare 400.
+    let resp = server
+        .post(&format!("/files/{file}/create_success"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
+    assert_eq!(resp.text(), "");
 
     cleanup(&pool, &prefix).await;
 }

@@ -81,6 +81,7 @@ use star_permissions::{can as can_permission, PermissionContext};
 mod content;
 mod file_gaps;
 mod folders_api;
+pub mod handshake;
 pub mod submission_attachments;
 pub mod ui;
 pub mod upload;
@@ -528,7 +529,7 @@ fn mime_class(content_type: &str) -> &'static str {
 
 /// Canvas Attachment.get_quota: a context quota of `nil` becomes the 50 MB
 /// default; an explicit 0 stays 0 (Ruby truthiness).
-fn effective_quota(storage_quota: Option<i64>) -> i64 {
+pub(crate) fn effective_quota(storage_quota: Option<i64>) -> i64 {
     storage_quota.unwrap_or(DEFAULT_STORAGE_QUOTA)
 }
 
@@ -592,16 +593,23 @@ pub struct FileResponse {
 
 /// Request body for creating a file record.
 ///
-/// Metadata only — no upload. display_name defaults to filename when absent
-/// (Canvas `infer_display_name` behavior).
+/// The metadata Canvas reads out of the **top-level** parameters of the
+/// request (`lib/api/v1/attachment.rb:244-256`): `name`/`filename`,
+/// `content_type`, `size`, the folder and `on_duplicate`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateFileRequest {
     pub filename: String,
+    /// Canvas reads `params[:name]` before `params[:filename]`
+    /// (`infer_upload_filename`, `lib/api/v1/attachment.rb:247`).
+    pub name: Option<String>,
     pub display_name: Option<String>,
     pub content_type: Option<String>,
     pub size: Option<i64>,
     pub folder: Option<String>,
     pub folder_id: Option<i64>,
+    /// What to do with a file of the same name: `overwrite`, `rename` or
+    /// `error` (`validate_on_duplicate`, `lib/api/v1/attachment.rb:283-291`).
+    pub on_duplicate: Option<String>,
 }
 
 /// Query params for GET /folders (list children or all context folders).
@@ -1094,8 +1102,7 @@ pub fn router() -> axum::Router<AppState> {
             get(submission_attachments::download_submission_attachment),
         )
         .route("/files/{id}/create_success", get(create_success_get))
-        .route("/files/{id}/create_success", post(create_success_post))
-        .route(
+        .route("/files/{id}/create_success", post(create_success_post))        .route(
             "/files/{id}/create_success",
             options(create_success_options),
         )
@@ -1237,6 +1244,15 @@ pub fn router() -> axum::Router<AppState> {
         )
 }
 
+/// The file routes Canvas serves **outside** `/api/v1`.
+///
+/// Canvas' upload step lives at the top level: `post "files_api" =>
+/// "files#api_create"` (`config/routes.rb:3085`). The upload preflight
+/// answers that URL, so the port has to serve it at the same place.
+pub fn root_routes() -> axum::Router<AppState> {
+    axum::Router::new().route("/files_api", post(handshake::upload_bytes))
+}
+
 // ─── file handlers ─────────────────────────────────────────────────────────
 
 /// GET /courses/{courseId}/files — list files for a course (enrolled or admin)
@@ -1317,138 +1333,79 @@ async fn list_course_files(
     Ok(Json(files.into_iter().map(FileResponse::from).collect()))
 }
 
-/// POST /courses/{courseId}/files — create a file (enrolled or admin).
+/// POST /courses/{courseId}/files — the **first step** of Canvas' upload
+/// handshake.
 ///
-/// A multipart body carries the bytes: they are stored under the key Canvas
-/// derives from the attachment id (`star-storage`), and the row records the
-/// key, the digest and the size. A JSON or form-encoded body keeps the
-/// metadata-only behaviour. display_name defaults to filename if not
-/// provided, mirroring Canvas infer_display_name.
+/// Canvas does not take the bytes of an upload in this request. It answers the
+/// signed upload parameters, and the client sends the bytes to the upload URL
+/// afterwards (`app/controllers/courses_controller.rb:1092-1101` →
+/// `Api::V1::Attachment#api_attachment_preflight`,
+/// `lib/api/v1/attachment.rb:301-470`).
+///
+/// The answer is therefore **not** a file: it is `{upload_url, upload_params,
+/// file_param}`. A single-shot form post is not what Canvas does, and the port
+/// does not accept one either.
 async fn create_file(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
     upload: upload::UploadRequest,
-) -> Result<(StatusCode, Json<FileResponse>), ApiError> {
-    let allowed = user_enrolled_or_admin(&state.db, auth.id, course_id, &auth.role).await?;
+    headers: HeaderMap,
+) -> Result<Json<handshake::PreflightResponse>, ApiError> {
+    // Canvas checks the permission on the attachment it is about to create
+    // (`authorized_action(@attachment, @current_user, :create)`,
+    // `app/controllers/courses_controller.rb:1099`).
+    let allowed = can_permission(
+        &state.db,
+        auth.id,
+        &PermissionContext::Course { course_id },
+        "manage_files_add",
+    )
+    .await?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
 
-    let payload = upload.metadata.clone().unwrap_or_default();
-    let filename = upload
-        .file_name()
-        .map(str::to_string)
-        .unwrap_or_else(|| payload.filename.clone());
-
-    if filename.trim().is_empty() {
-        // Canvas runs the upload preflight after the permission check and
-        // raises there when the request carries no file; its exception
-        // handler answers the generic 500
-        // (app/controllers/application_controller.rb:2325).
-        return Err(ApiError::canvas_internal_error());
-    }
-
-    // Canvas infer_display_name: display_name ||= filename (empty -> filename).
-    let display_name = match payload.display_name {
-        Some(ref d) if !d.trim().is_empty() => d.trim().to_string(),
-        _ => filename.clone(),
-    };
-    let content_type = upload
-        .file_content_type()
-        .map(str::to_string)
-        .unwrap_or_else(|| "application/octet-stream".into());
-
-    // The bytes, when the client sent them.
-    let data = upload.data.as_deref();
-    let size = match data {
-        Some(bytes) => bytes.len() as i64,
-        None => payload.size.unwrap_or(0),
-    };
-    let md5 = data.map(star_storage::md5_hex);
-    let encoding = match data {
-        Some(bytes) if content_type.contains("text") => Some(infer_encoding(bytes)),
-        _ => None,
-    };
-    // A row without bytes has no file data; Canvas marks such an attachment
-    // as errored (`app/models/attachment.rb`).
-    let file_state = if data.is_some() {
-        "available"
-    } else {
-        "errored"
-    };
+    let params = handshake::UploadParams::from_request(&upload, auth.id);
 
     // A folder_id, when given, must be an active folder in this course. The
     // legacy `folder` text path is derived from the folder's full_name.
-    let (folder, folder_id) = if let Some(folder_id) = payload.folder_id {
-        let found: Option<(i64, String, String, i64)> = sqlx::query_as(
-            "SELECT id, full_name, context_type, context_id FROM folders \
-             WHERE id = $1 AND workflow_state <> 'deleted'",
-        )
-        .bind(folder_id)
-        .fetch_optional(&state.db)
-        .await?;
-        let (id, full_name, context_type, context_id) = found.ok_or(ApiError::NotFound)?;
-        if context_type != "Course" || context_id != course_id {
-            return Err(ApiError::Validation(
-                "folder does not belong to this course".into(),
-            ));
+    let folder = match params.parent_folder_id {
+        Some(folder_id) => {
+            let found: Option<(i64, String, String, i64)> = sqlx::query_as(
+                "SELECT id, full_name, context_type, context_id FROM folders \
+                 WHERE id = $1 AND workflow_state <> 'deleted'",
+            )
+            .bind(folder_id)
+            .fetch_optional(&state.db)
+            .await?;
+            let (id, full_name, context_type, context_id) = found.ok_or(ApiError::NotFound)?;
+            if context_type != "Course" || context_id != course_id {
+                return Err(ApiError::Validation(
+                    "folder does not belong to this course".into(),
+                ));
+            }
+            Some((full_name, Some(id)))
         }
-        (full_name, Some(id))
-    } else {
-        (
-            payload.folder.unwrap_or_else(|| UNFILED_FOLDER_NAME.into()),
-            None,
-        )
+        None => None,
     };
 
-    let row = sqlx::query_as::<_, FileRow>(
-        r#"
-        INSERT INTO files (course_id, uploader_id, filename, display_name, content_type, size, folder, folder_id, md5, file_state, encoding, context_type, context_id, modified_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'Course', $1, now())
-        RETURNING id, course_id, folder, folder_id, filename, display_name, content_type, size, created_at, updated_at
-        "#,
+    let preflight = handshake::preflight(
+        &state,
+        handshake::UploadContext::Course(course_id),
+        &params,
+        folder,
+        true,
+        &headers,
     )
-    .bind(course_id)
-    .bind(auth.id)
-    .bind(&filename)
-    .bind(&display_name)
-    .bind(&content_type)
-    .bind(size)
-    .bind(&folder)
-    .bind(folder_id)
-    .bind(&md5)
-    .bind(file_state)
-    .bind(&encoding)
-    .fetch_one(&state.db)
     .await?;
 
-    // Store the bytes under the key Canvas derives from the attachment id
-    // (`gems/attachment_fu/lib/attachment_fu/backends/file_system_backend.rb:38-58`).
-    if let Some(bytes) = upload.data.as_deref() {
-        let store = star_storage::global_store().map_err(|_| ApiError::canvas_internal_error())?;
-        let key = store.attachment_key(row.id, &filename);
-        if store.put(&key, bytes, Some(&content_type)).await.is_err() {
-            // The row would point at bytes that are not there; drop it.
-            let _ = sqlx::query("DELETE FROM files WHERE id = $1")
-                .bind(row.id)
-                .execute(&state.db)
-                .await;
-            return Err(ApiError::canvas_internal_error());
-        }
-        sqlx::query("UPDATE files SET storage_key = $1 WHERE id = $2")
-            .bind(&key)
-            .bind(row.id)
-            .execute(&state.db)
-            .await?;
-    }
-
-    Ok((StatusCode::CREATED, Json(FileResponse::from(row))))
+    Ok(Json(preflight.response))
 }
 
 /// Canvas infers the encoding of a text file: UTF-8 when the bytes decode,
 /// empty otherwise (`app/models/attachment.rb:302-344`).
-fn infer_encoding(bytes: &[u8]) -> String {
+pub(crate) fn infer_encoding(bytes: &[u8]) -> String {
     if std::str::from_utf8(bytes).is_ok() {
         "UTF-8".to_string()
     } else {
@@ -1629,7 +1586,7 @@ pub(crate) async fn caller_can_view_hidden_files(
 /// (`Rails.application.routes.url_helpers` reads the request's host). The
 /// replay compares the recorded `http://127.0.0.1:[..]/...` with the port's
 /// own wildcarded port, so the host has to come off the request.
-fn request_base_url(headers: &HeaderMap) -> String {
+pub(crate) fn request_base_url(headers: &HeaderMap) -> String {
     let scheme = headers
         .get("x-forwarded-proto")
         .and_then(|value| value.to_str().ok())
@@ -1946,6 +1903,116 @@ async fn context_grants_manage_files_delete(
         // folder-context attachment denies delete for every caller — the
         // uploader included. This is the branch the recorded case
         // `files-delete-files` exercises.
+        _ => Ok(false),
+    }
+}
+
+/// Does the context of a file grant `manage_files_edit` to `user_id`?
+///
+/// The rule is the one Canvas' attachment policy uses for `:update`
+/// (`authorized_action(@attachment, @current_user, :update)`,
+/// `app/controllers/files_controller.rb:1370`): the **context** of the
+/// attachment grants the right. A `Folder` context grants no file right at
+/// all (`app/models/folder.rb:596-635`), so a file that belongs to a folder
+/// is not editable by anybody — not even by the teacher of the course that
+/// owns the folder.
+pub(crate) async fn context_grants_manage_files_edit(
+    db: &PgPool,
+    user_id: i64,
+    context_type: Option<&str>,
+    context_id: Option<i64>,
+    course_id: i64,
+) -> Result<bool, ApiError> {
+    match context_type.unwrap_or("Course") {
+        "Course" => {
+            let course_id = context_id.unwrap_or(course_id);
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Course { course_id },
+                "manage_files_edit",
+            )
+            .await
+        }
+        "Account" => {
+            let Some(account_id) = context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Account { account_id },
+                "manage_files_edit",
+            )
+            .await
+        }
+        "Group" => {
+            let Some(group_id) = context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Group { group_id },
+                "manage_files_edit",
+            )
+            .await
+        }
+        // Canvas' User policy grants the granular file permissions to the
+        // user themself and to nobody else (`app/models/user.rb:1470`).
+        "User" => Ok(context_id == Some(user_id)),
+        // Canvas' Folder policy declares no file right.
+        _ => Ok(false),
+    }
+}
+
+/// Does the context of a file grant `manage_files_delete` to `user_id`?
+///
+/// The twin of [`context_grants_manage_files_edit`] for the delete right
+/// (`app/models/attachment.rb:1501-1506`).
+pub(crate) async fn context_grants_manage_files_delete_permission(
+    db: &PgPool,
+    user_id: i64,
+    context_type: Option<&str>,
+    context_id: Option<i64>,
+    course_id: i64,
+) -> Result<bool, ApiError> {
+    match context_type.unwrap_or("Course") {
+        "Course" => {
+            let course_id = context_id.unwrap_or(course_id);
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Course { course_id },
+                "manage_files_delete",
+            )
+            .await
+        }
+        "Account" => {
+            let Some(account_id) = context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Account { account_id },
+                "manage_files_delete",
+            )
+            .await
+        }
+        "Group" => {
+            let Some(group_id) = context_id else {
+                return Ok(false);
+            };
+            can_permission(
+                db,
+                user_id,
+                &PermissionContext::Group { group_id },
+                "manage_files_delete",
+            )
+            .await
+        }
+        "User" => Ok(context_id == Some(user_id)),
         _ => Ok(false),
     }
 }
@@ -2376,7 +2443,20 @@ async fn update_file(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    let allowed = user_teacher_of_course(&state.db, auth.id, file.course_id, &auth.role).await?;
+    // Canvas checks the permission on the attachment's own context
+    // (`authorized_action(@attachment, @current_user, :update)`,
+    // `app/controllers/files_controller.rb:1370`): the context has to grant
+    // `manage_files_edit`. A file that belongs to a folder has no context
+    // that grants it — Canvas' Folder policy declares no file right
+    // (`app/models/folder.rb:596-635`) — so the request is refused.
+    let allowed = context_grants_manage_files_edit(
+        &state.db,
+        auth.id,
+        file.context_type.as_deref(),
+        file.context_id,
+        file.course_id,
+    )
+    .await?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
@@ -2624,10 +2704,10 @@ async fn get_user_file(
     Path((user_id, file_id)): Path<(i64, i64)>,
     auth: AuthUser,
 ) -> Result<Json<AttachmentResponse>, ApiError> {
-    if auth.id != user_id && !is_admin(&auth) {
-        return Err(ApiError::Forbidden);
-    }
-
+    // Canvas looks the file up in the user's own context first
+    // (`attachment_or_replacement(@context, params[:id])`,
+    // `app/controllers/files_controller.rb:690`) — a file that is not one of
+    // the user's files is a 404, not a 403.
     let sql = format!(
         "{ATTACHMENT_SELECT} WHERE f.id = $1 AND f.uploader_id = $2 AND f.workflow_state <> 'deleted'"
     );
@@ -2637,6 +2717,10 @@ async fn get_user_file(
         .fetch_optional(&state.db)
         .await?
         .ok_or(ApiError::NotFound)?;
+
+    if auth.id != user_id && !is_admin(&auth) {
+        return Err(ApiError::Forbidden);
+    }
 
     Ok(Json(AttachmentResponse::from_row(file, true)))
 }
@@ -2668,30 +2752,11 @@ async fn post_file(
 async fn create_success_get(
     State(state): State<AppState>,
     Path(file_id): Path<i64>,
-    Query(_params): Query<CreateSuccessQuery>,
+    Query(query): Query<CreateSuccessQuery>,
     headers: HeaderMap,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
-    let sql = format!("{ATTACHMENT_SELECT} WHERE f.id = $1 AND f.workflow_state <> 'deleted'");
-    let row = sqlx::query_as::<_, AttachmentRow>(&sql)
-        .bind(file_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-
-    let can_manage = user_teacher_of_course(&state.db, auth.id, row.course_id, &auth.role).await?
-        || is_admin(&auth);
-    let attachment = AttachmentResponse::from_row(row, can_manage);
-
-    Ok(open_cors(
-        Json(CreateSuccessResponse {
-            attachment,
-            preview_url: None,
-            enhanced_preview_url: None,
-        })
-        .into_response(),
-        &headers,
-    ))
+    handshake::create_success(state, file_id, query, headers, auth).await
 }
 
 /// POST /files/{id}/create_success — Canvas files#api_create_success (POST).
@@ -2699,22 +2764,11 @@ async fn create_success_get(
 async fn create_success_post(
     State(state): State<AppState>,
     Path(file_id): Path<i64>,
+    Query(query): Query<CreateSuccessQuery>,
     headers: HeaderMap,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
-    let sql = format!("{ATTACHMENT_SELECT} WHERE f.id = $1 AND f.workflow_state <> 'deleted'");
-    let row = sqlx::query_as::<_, AttachmentRow>(&sql)
-        .bind(file_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-
-    let can_manage = user_teacher_of_course(&state.db, auth.id, row.course_id, &auth.role).await?
-        || is_admin(&auth);
-    Ok(open_cors(
-        Json(AttachmentResponse::from_row(row, can_manage)).into_response(),
-        &headers,
-    ))
+    handshake::create_success(state, file_id, query, headers, auth).await
 }
 
 /// The CORS headers Canvas puts on the upload finalisation routes
@@ -2723,17 +2777,20 @@ async fn create_success_post(
 /// The Origin is reflected (Canvas echoes the request origin rather than
 /// keeping a whitelist) together with credentials, so the browser — which
 /// just POSTed the S3 upload completion — can read the JSON reply.
-fn open_cors(mut response: Response, headers: &HeaderMap) -> Response {
+pub(crate) fn open_cors(mut response: Response, headers: &HeaderMap) -> Response {
+    // Canvas echoes the request origin rather than keeping a whitelist
+    // (`open_cors`, app/controllers/files_controller.rb:1812-1818). A request
+    // without an origin carries the header with an empty value — Canvas
+    // assigns the (absent) request header to it, and the recorded answer
+    // keeps the key with an empty value.
     let origin = headers
         .get(axum::http::header::ORIGIN)
-        .and_then(|value| value.to_str().ok());
-    if let Some(origin) = origin {
-        if let Ok(value) = HeaderValue::from_str(origin) {
-            response
-                .headers_mut()
-                .insert("access-control-allow-origin", value);
-        }
-    }
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    response.headers_mut().insert(
+        "access-control-allow-origin",
+        HeaderValue::from_str(origin).unwrap_or_else(|_| HeaderValue::from_static("")),
+    );
     response.headers_mut().insert(
         "access-control-allow-credentials",
         HeaderValue::from_static("true"),
@@ -2774,18 +2831,45 @@ async fn reset_verifier(
     Path(file_id): Path<i64>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let row: (i64, i64) = sqlx::query_as(
-        "SELECT course_id, uploader_id FROM files WHERE id = $1 AND workflow_state <> 'deleted'",
+    let row: (i64, i64) =
+        sqlx::query_as("SELECT course_id FROM files WHERE id = $1 AND workflow_state <> 'deleted'")
+            .bind(file_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+
+    let (course_id,) = row;
+    // Canvas refuses the reset unless the caller may replace the file
+    // (`can_replace_file?`, `app/controllers/files_controller.rb:1575-1596`):
+    // the file's context has to grant `manage_files_edit` or
+    // `manage_files_delete`, **and** the caller has to be an account admin
+    // (`become_user` on the root account). A course teacher is not enough —
+    // the recorded case `files-post-files-reset-verifier` answers 403 for the
+    // teacher of the course that owns the file.
+    let context_grants = sqlx::query_as::<_, (Option<String>, Option<i64>)>(
+        "SELECT context_type, context_id FROM files WHERE id = $1",
     )
     .bind(file_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or(ApiError::NotFound)?;
-
-    let (course_id, uploader_id) = row;
-    let can_manage =
-        user_teacher_of_course(&state.db, auth.id, course_id, &auth.role).await? || is_admin(&auth);
-    if !can_manage && uploader_id != auth.id {
+    .fetch_one(&state.db)
+    .await?;
+    let (context_type, context_id) = context_grants;
+    let may_edit = context_grants_manage_files_edit(
+        &state.db,
+        auth.id,
+        context_type.as_deref(),
+        context_id,
+        course_id,
+    )
+    .await?;
+    let may_delete = context_grants_manage_files_delete_permission(
+        &state.db,
+        auth.id,
+        context_type.as_deref(),
+        context_id,
+        course_id,
+    )
+    .await?;
+    if !(may_edit || may_delete) || !is_admin(&auth) {
         return Err(ApiError::Forbidden);
     }
 
@@ -2967,11 +3051,26 @@ async fn get_group_files_quota(
         return Err(ApiError::Forbidden);
     }
 
-    // star-lms: no group-level storage_quota; return zero quota.
-    // Canvas api_quota renders { quota, quota_used } (files_controller.rb:255).
+    // Canvas api_quota renders { quota, quota_used } (files_controller.rb:255)
+    // and the quota of a group context is the group's `storage_quota`, with
+    // the default of 50 MB when it carries none
+    // (`Attachment.get_quota`, `app/models/attachment.rb:776-798`).
+    let storage_quota: Option<i64> =
+        sqlx::query_scalar("SELECT storage_quota::bigint FROM groups WHERE id = $1")
+            .bind(group_id_val)
+            .fetch_optional(&state.db)
+            .await?;
+    let (used,): (i64,) = sqlx::query_as(
+        "SELECT COALESCE(SUM(GREATEST(size, $2)), 0)::bigint FROM files          WHERE context_type = 'Group' AND context_id = $1            AND file_state = 'available' AND root_attachment_id IS NULL",
+    )
+    .bind(group_id_val)
+    .bind(MINIMUM_SIZE_FOR_QUOTA)
+    .fetch_one(&state.db)
+    .await?;
+
     Ok(Json(QuotaResponse {
-        quota: 0,
-        quota_used: 0,
+        quota: effective_quota(storage_quota),
+        quota_used: used,
     }))
 }
 
@@ -3028,8 +3127,19 @@ async fn get_user_files_quota(
     .fetch_one(&state.db)
     .await?;
 
-    // Default 50 MB quota; courses.storage_quota is not user-scoped in star-lms.
-    let quota: i64 = 52_428_800; // 50 MiB
+    // The quota of a user context is the quota of the accounts the user
+    // belongs to (`User#quota`, `app/models/user.rb:3257-3265`), with the
+    // default of 50 MB when there is no account
+    // (`Attachment::CONTEXT_DEFAULT_QUOTA`, `app/models/attachment.rb:774`).
+    let account_quota: Option<i64> = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(a.default_user_storage_quota_mb), 0)::bigint * 1000000          FROM account_users au JOIN accounts a ON a.id = au.account_id          WHERE au.user_id = $1 AND au.workflow_state = 'active'",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let quota = account_quota
+        .filter(|quota| *quota > 0)
+        .unwrap_or(DEFAULT_STORAGE_QUOTA);
 
     Ok(Json(QuotaResponse {
         quota,
@@ -3763,11 +3873,19 @@ async fn files_quota(
         return Err(ApiError::Forbidden);
     }
 
+    // Canvas counts the attachments of the **context** — a file that belongs
+    // to a folder of the course is not one of the course's attachments
+    // (`context.attachments.active.where(root_attachment_id: nil)`,
+    // `app/models/attachment.rb:786-793`; `active` is `file_state:
+    // "available"`, `app/models/attachment.rb:2303`).
     let (used,): (i64,) = sqlx::query_as(
         r#"
         SELECT COALESCE(SUM(GREATEST(size, $2)), 0)::bigint
         FROM files
-        WHERE course_id = $1 AND workflow_state <> 'deleted'
+        WHERE ((context_type = 'Course' AND context_id = $1)
+               OR (context_type IS NULL AND course_id = $1))
+          AND file_state = 'available'
+          AND root_attachment_id IS NULL
         "#,
     )
     .bind(course_id)
@@ -4766,13 +4884,19 @@ async fn context_folders_and_files(
 }
 
 /// POST /folders/{id}/files — Canvas FoldersController#create_file.
-/// Metadata only: no binary upload (out of scope).
+///
+/// The first step of the upload handshake, like every other file upload:
+/// Canvas answers the signed upload parameters and the client sends the bytes
+/// to the upload URL afterwards
+/// (`app/controllers/folders_controller.rb:637-645` →
+/// `Api::V1::Attachment#api_attachment_preflight`).
 async fn create_folder_file(
     State(state): State<AppState>,
     Path(folder_id): Path<i64>,
     auth: AuthUser,
-    ApiJson(payload): ApiJson<CreateFolderFileRequest>,
-) -> Result<Json<AttachmentResponse>, ApiError> {
+    upload: upload::UploadRequest,
+    headers: HeaderMap,
+) -> Result<Json<handshake::PreflightResponse>, ApiError> {
     let folder = fetch_folder(&state.db, folder_id)
         .await?
         .ok_or(ApiError::NotFound)?;
@@ -4780,48 +4904,31 @@ async fn create_folder_file(
     // Canvas: creating an attachment requires manage_files_add (teacher).
     // The permission check runs before the preflight validates the filename
     // (app/controllers/folders_controller.rb:637-645).
-    let allowed = user_teacher_of_course(&state.db, auth.id, course_id, &auth.role).await?;
+    let allowed = can_permission(
+        &state.db,
+        auth.id,
+        &PermissionContext::Course { course_id },
+        "manage_files_add",
+    )
+    .await?;
     if !allowed {
         return Err(ApiError::Forbidden);
     }
 
-    if payload.filename.trim().is_empty() {
-        return Err(ApiError::Validation("filename is required".into()));
-    }
-
-    let display_name = match payload.display_name {
-        Some(ref d) if !d.trim().is_empty() => d.trim().to_string(),
-        _ => payload.filename.clone(),
-    };
-    let content_type = payload
-        .content_type
-        .unwrap_or_else(|| "application/octet-stream".into());
-
-    let file_id: i64 = sqlx::query_scalar(
-        r#"
-        INSERT INTO files (course_id, uploader_id, filename, display_name,
-                           content_type, size, folder, folder_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        RETURNING id
-        "#,
+    let params = handshake::UploadParams::from_request(&upload, auth.id);
+    // `folder_course_id` refuses a folder that is not a course's, so the
+    // context is the course.
+    let preflight = handshake::preflight(
+        &state,
+        handshake::UploadContext::Course(course_id),
+        &params,
+        Some((folder.full_name.clone(), Some(folder.id))),
+        true,
+        &headers,
     )
-    .bind(course_id)
-    .bind(auth.id)
-    .bind(&payload.filename)
-    .bind(&display_name)
-    .bind(&content_type)
-    .bind(payload.size.unwrap_or(0))
-    .bind(&folder.full_name)
-    .bind(folder.id)
-    .fetch_one(&state.db)
     .await?;
 
-    let sql = format!("{ATTACHMENT_SELECT} WHERE f.id = $1");
-    let row = sqlx::query_as::<_, AttachmentRow>(&sql)
-        .bind(file_id)
-        .fetch_one(&state.db)
-        .await?;
-    Ok(Json(AttachmentResponse::from_row(row, true)))
+    Ok(Json(preflight.response))
 }
 
 /// POST /accounts/{accountId}/folders — Canvas
@@ -5817,42 +5924,42 @@ impl From<FileRow> for FileResponse {
 /// Raw files row for the attachment_json listing (column order must match
 /// ATTACHMENT_SELECT).
 #[derive(Debug, sqlx::FromRow)]
-struct AttachmentRow {
-    id: i64,
-    course_id: i64,
+pub(crate) struct AttachmentRow {
+    pub(crate) id: i64,
+    pub(crate) course_id: i64,
     /// Canvas `attachments.context_type`. The port's own writes leave it
     /// NULL, which reads as "Course" — the port's files are course files by
     /// construction (`files.course_id` is NOT NULL); the Canvas-authored
     /// rows (migration 0231) carry what Canvas carried.
-    context_type: Option<String>,
+    pub(crate) context_type: Option<String>,
     /// Canvas `attachments.context_id`.
-    context_id: Option<i64>,
+    pub(crate) context_id: Option<i64>,
     /// Canvas `attachments.file_state` — 'public' is a read/download grant
     /// in its own right (`app/models/attachment.rb:1519`).
-    file_state: Option<String>,
-    folder_id: Option<i64>,
-    folder: String,
-    filename: String,
-    display_name: String,
-    content_type: String,
-    size: i64,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    uuid: Option<String>,
-    hidden: bool,
-    locked: bool,
-    lock_at: Option<DateTime<Utc>>,
-    unlock_at: Option<DateTime<Utc>>,
-    modified_at: DateTime<Utc>,
-    category: Option<String>,
-    visibility_level: Option<String>,
+    pub(crate) file_state: Option<String>,
+    pub(crate) folder_id: Option<i64>,
+    pub(crate) folder: String,
+    pub(crate) filename: String,
+    pub(crate) display_name: String,
+    pub(crate) content_type: String,
+    pub(crate) size: i64,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) uuid: Option<String>,
+    pub(crate) hidden: bool,
+    pub(crate) locked: bool,
+    pub(crate) lock_at: Option<DateTime<Utc>>,
+    pub(crate) unlock_at: Option<DateTime<Utc>>,
+    pub(crate) modified_at: DateTime<Utc>,
+    pub(crate) category: Option<String>,
+    pub(crate) visibility_level: Option<String>,
     /// Where the store put the bytes (`attachment_fu`'s file key).
-    storage_key: Option<String>,
+    pub(crate) storage_key: Option<String>,
     /// Canvas' inferred text encoding (`Attachment#encoding`).
     encoding: Option<String>,
 }
 
-const ATTACHMENT_SELECT: &str = r#"
+pub(crate) const ATTACHMENT_SELECT: &str = r#"
 SELECT f.id, f.course_id, f.context_type, f.context_id, f.file_state,
        f.folder_id, f.folder, f.filename, f.display_name,
        f.content_type, f.size, f.created_at, f.updated_at,
