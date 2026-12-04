@@ -276,7 +276,12 @@ async fn probe_prints_every_manifest_outcome() {
         (
             "getCoursePeopleQuery",
             GETCOURSEPEOPLEQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "enrollmentRoleIds": null, "sortField": "name", "sortDirection": null, "enrollmentsSortField": "userName", "enrollmentsSortDirection": null }),
+            // `EnrollmentsSortFieldType` has three members in Canvas
+            // (`app/graphql/types/enrollments_sort_input_type.rb:22-28`):
+            // `role`, `section_name`, `last_activity_at`. A value outside
+            // them is rejected by the validation, not by the schema, so the
+            // probe would measure the variable and not the port.
+            json!({ "courseId": id, "searchTerm": null, "enrollmentRoleIds": null, "sortField": "name", "sortDirection": null, "enrollmentsSortField": "role", "enrollmentsSortDirection": null }),
         ),
     ];
 
