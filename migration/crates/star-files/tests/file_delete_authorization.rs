@@ -22,8 +22,8 @@
 //!   through the shared evaluator's account-membership path;
 //! - cross-account isolation: a teacher of another course in another account
 //!   is denied, state untouched;
-//! - uploader identity alone no longer grants: a student who uploaded the file
-//!   cannot delete it.
+//! - uploader identity alone no longer grants: an observer who uploaded the
+//!   file cannot delete it.
 //!
 //! Skipped cleanly when DATABASE_URL is not set. Run with:
 //! DATABASE_URL=postgres://... cargo test -p star-files --test file_delete_authorization
@@ -72,7 +72,14 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
         db: pool.clone(),
         jwt_secret: JWT_SECRET.to_string(),
     };
-    let server = TestServer::new(star_files::router().with_state(state)).expect("build TestServer");
+    // Canvas serves the upload step at the top level (`post "files_api"`,
+    // `config/routes.rb:3085`), so the root routes travel with the API ones.
+    let server = TestServer::new(
+        star_files::router()
+            .merge(star_files::root_routes())
+            .with_state(state),
+    )
+    .expect("build TestServer");
     Some((server, pool, run_prefix()))
 }
 
@@ -127,21 +134,12 @@ fn auth(user_id: i64, role: &str) -> String {
     format!("Bearer {token}")
 }
 
-/// A multipart body with one file part.
-fn multipart_body(boundary: &str, filename: &str, content_type: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(
-        format!("Content-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n")
-            .as_bytes(),
-    );
-    body.extend_from_slice(format!("Content-Type: {content_type}\r\n\r\n").as_bytes());
-    body.extend_from_slice(bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    body
-}
-
 /// Upload a file into `course` as `uploader`, returning the files id.
+///
+/// Canvas' upload is three steps: the preflight answers where the bytes go,
+/// the client sends them there, and the success route finalises the upload
+/// (`lib/api/v1/attachment.rb:301-470`,
+/// `app/controllers/files_controller.rb:1051-1079`, `:1228-1246`).
 async fn upload_file(
     server: &TestServer,
     uploader: i64,
@@ -150,19 +148,80 @@ async fn upload_file(
     filename: &str,
     contents: &[u8],
 ) -> i64 {
-    let body = multipart_body("starboundary", filename, "text/plain", contents);
+    // 1. The preflight.
     let resp = server
         .post(&format!("/courses/{course}/files"))
         .add_header(
             axum::http::header::AUTHORIZATION,
             auth(uploader, uploader_role),
         )
+        .content_type("application/x-www-form-urlencoded")
+        .bytes(axum::body::Bytes::from(format!(
+            "filename={filename}&content_type=text/plain&size={}",
+            contents.len()
+        )))
+        .await;
+    assert_eq!(resp.status_code(), 200, "preflight failed: {}", resp.text());
+    let preflight = resp.json::<Value>();
+
+    // 2. The bytes, with the signed policy.
+    let boundary = "starboundary";
+    let mut body: Vec<u8> = Vec::new();
+    if let Some(params) = preflight["upload_params"].as_object() {
+        for (key, value) in params {
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{key}\"\r\n\r\n").as_bytes(),
+            );
+            body.extend_from_slice(value.as_str().unwrap_or_default().as_bytes());
+            body.extend_from_slice(b"\r\n");
+        }
+    }
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"{}\"; filename=\"{filename}\"\r\n",
+            preflight["file_param"]
+                .as_str()
+                .unwrap_or("attachment[uploaded_data]")
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(b"Content-Type: text/plain\r\n\r\n");
+    body.extend_from_slice(contents);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let resp = server
+        .post("/files_api")
         .content_type("multipart/form-data; boundary=starboundary")
         .bytes(axum::body::Bytes::from(body))
         .await;
-    assert_eq!(resp.status_code(), 201, "upload failed: {}", resp.text());
-    let json: Value = resp.json();
-    json["id"].as_i64().expect("the upload answers an id")
+    assert_eq!(resp.status_code(), 302, "upload failed: {}", resp.text());
+    let location = resp
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .expect("the upload answers the success url")
+        .to_string();
+
+    // 3. The success route. The redirect carries the `/api/v1` prefix the
+    // app nests the router under; the test server mounts it at the root.
+    let resp = server
+        .post(&location.replace("/api/v1", ""))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(uploader, uploader_role),
+        )
+        .await;
+    assert_eq!(
+        resp.status_code(),
+        200,
+        "create_success failed: {}",
+        resp.text()
+    );
+    resp.json::<Value>()["id"]
+        .as_i64()
+        .expect("the upload answers an id")
 }
 
 /// The key Canvas derives from an attachment id — where the store put the
@@ -175,6 +234,58 @@ fn canvas_key(attachment_id: i64, filename: &str) -> String {
         .map(|chunk| std::str::from_utf8(chunk).unwrap_or("0000"))
         .collect();
     format!("{}/{filename}", chunks.join("/"))
+}
+
+/// Grant the right to add a file to the observer role of a course.
+///
+/// The observer role is role id 5 (`ObserverEnrollment`).
+///
+/// The observer role does not carry `manage_files_add` by default — the
+/// registry's `true_for` names Ta, Designer, Teacher and AccountAdmin
+/// (`config/initializers/permissions_registry.rb:1058-1068`) — but it *may*
+/// be overridden, because `available_to` names `ObserverEnrollment`. A
+/// student role could not be given the right at all: `StudentEnrollment` is
+/// in neither list, so Canvas locks the value to the default
+/// (`app/models/role_override.rb:344`, and the early return at `:368`).
+async fn grant_manage_files_add(pool: &PgPool, course_id: i64) {
+    sqlx::query(
+        "INSERT INTO role_overrides (permission, enabled, locked, context_type, context_id, role_id) \
+         VALUES ('manage_files_add', true, false, 'Course', $1, 5) \
+         ON CONFLICT (context_type, context_id, role_id, permission) DO UPDATE \
+         SET enabled = true",
+    )
+    .bind(course_id)
+    .execute(pool)
+    .await
+    .expect("grant manage_files_add");
+}
+
+/// The directory the store put the bytes of an attachment in.
+fn attachment_dir(attachment_id: i64) -> std::path::PathBuf {
+    let id = format!("{attachment_id:08}");
+    let chunks: Vec<&str> = id
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or("0000"))
+        .collect();
+    let mut path = storage_dir();
+    for chunk in chunks {
+        path = path.join(chunk);
+    }
+    path
+}
+
+/// The name the bytes of an attachment are stored under.
+///
+/// Canvas renames an uploaded file when the bytes land
+/// (`gems/attachment_fu/lib/attachment_fu.rb:363-367`), so the name in the
+/// row is not the name the client asked for.
+async fn stored_filename(pool: &PgPool, file_id: i64) -> String {
+    sqlx::query_scalar("SELECT filename FROM files WHERE id = $1")
+        .bind(file_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the stored name")
 }
 
 /// The full files row, as the "metadata unchanged" assertions read it.
@@ -234,8 +345,8 @@ async fn cleanup(pool: &PgPool, prefix: &str, files: &[(i64, &str)]) {
         .bind(format!("{prefix}%@test.local"))
         .execute(pool)
         .await;
-    for (file, filename) in files {
-        let _ = std::fs::remove_file(storage_dir().join(canvas_key(*file, filename)));
+    for (file, _) in files {
+        let _ = std::fs::remove_dir_all(attachment_dir(*file));
     }
 }
 
@@ -287,7 +398,7 @@ async fn recorded_mismatch_folder_context_denies_the_uploading_teacher() {
     .expect("set the oracle's context");
 
     let before = file_row(&pool, file).await;
-    let bytes_path = storage_dir().join(canvas_key(file, "parity-file.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
     let jobs_before = jobs_count(&pool).await;
 
     let resp = server
@@ -352,7 +463,7 @@ async fn submission_associated_file_answers_403_and_survives() {
     .expect("seed the submission association");
 
     let before = file_row(&pool, file).await;
-    let bytes_path = storage_dir().join(canvas_key(file, "submission.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
     let jobs_before = jobs_count(&pool).await;
 
     let resp = server
@@ -404,7 +515,7 @@ async fn authorized_teacher_deletes_the_course_file() {
     )
     .await;
 
-    let bytes_path = storage_dir().join(canvas_key(file, "deletable.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
 
     let resp = server
         .delete(&format!("/files/{file}"))
@@ -414,7 +525,17 @@ async fn authorized_teacher_deletes_the_course_file() {
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
     assert_eq!(body["id"], file);
-    assert_eq!(body["filename"], "deletable.txt");
+    // Canvas renames an uploaded file when the bytes land
+    // (`gems/attachment_fu/lib/attachment_fu.rb:363-367`); the display name
+    // stays the name the client asked for.
+    assert!(
+        body["filename"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("__deletable.txt"),
+        "{}",
+        body["filename"]
+    );
     assert_eq!(body["display_name"], "deletable.txt");
 
     let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM files WHERE id = $1")
@@ -509,7 +630,7 @@ async fn a_teacher_of_another_account_is_denied() {
     .await;
 
     let before = file_row(&pool, file).await;
-    let bytes_path = storage_dir().join(canvas_key(file, "isolated.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
     let jobs_before = jobs_count(&pool).await;
 
     let resp = server
@@ -533,8 +654,8 @@ async fn a_teacher_of_another_account_is_denied() {
 
 /// Uploader identity is not authorization: before the fix the port answered
 /// 204 for the uploader regardless of the policy; Canvas never grants
-/// `:delete` for being the uploader of a course file — a student who
-/// uploaded it is still a student in the file's context.
+/// `:delete` for being the uploader of a course file — an observer who
+/// uploaded it is still an observer in the file's context.
 #[tokio::test]
 async fn the_uploader_alone_is_not_authorized() {
     let Some((server, pool, prefix)) = setup().await else {
@@ -544,26 +665,37 @@ async fn the_uploader_alone_is_not_authorized() {
 
     let account = seed_account(&pool, &prefix, "Account").await;
     let course = seed_course_in_account(&pool, &prefix, "Course", account).await;
-    let student = seed_user(&pool, &prefix, "Student", "student").await;
-    seed_enrollment(&pool, student, course, "student").await;
+    let observer = seed_user(&pool, &prefix, "Observer", "observer").await;
+    seed_enrollment(&pool, observer, course, "observer").await;
+    // The right to add a file is a course right that the observer role does
+    // not carry (`manage_files_add`,
+    // `config/initializers/permissions_registry.rb`); Canvas hands it to an
+    // observer through a role override, because `ObserverEnrollment` is in
+    // the permission's `available_to` (`app/models/role_override.rb:79`).
+    // A student could not be given it this way — see
+    // `grant_manage_files_add`.
+    grant_manage_files_add(&pool, course).await;
 
-    let contents = b"student bytes";
+    let contents = b"observer bytes";
     let file = upload_file(
         &server,
-        student,
-        "student",
+        observer,
+        "observer",
         course,
-        "student-file.txt",
+        "observer-file.txt",
         contents,
     )
     .await;
 
     let before = file_row(&pool, file).await;
-    let bytes_path = storage_dir().join(canvas_key(file, "student-file.txt"));
+    let bytes_path = storage_dir().join(canvas_key(file, &stored_filename(&pool, file).await));
 
     let resp = server
         .delete(&format!("/files/{file}"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(observer, "observer"),
+        )
         .await;
 
     assert_eq!(resp.status_code(), 401, "body: {}", resp.text());
@@ -576,5 +708,5 @@ async fn the_uploader_alone_is_not_authorized() {
         contents
     );
 
-    cleanup(&pool, &prefix, &[(file, "student-file.txt")]).await;
+    cleanup(&pool, &prefix, &[(file, "observer-file.txt")]).await;
 }

@@ -33,7 +33,7 @@ Canvas's long tail is LTI, AI surfaces, master templates, reporting and admin.
 |---|---:|
 | `folders` | 3 |
 
-### Routes the port registers that Canvas does not mount (188)
+### Routes the port registers that Canvas does not mount (189)
 
 - `/`  (star-graphql, star-ui)
 - `/account_notifications/{}`  (star-accounts)

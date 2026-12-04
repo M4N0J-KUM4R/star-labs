@@ -155,6 +155,12 @@ impl UploadRequest {
                 "filename" | "attachment[filename]" => {
                     metadata.filename = text;
                 }
+                "name" => {
+                    metadata.name = Some(text);
+                }
+                "on_duplicate" => {
+                    metadata.on_duplicate = Some(text);
+                }
                 "display_name" | "attachment[display_name]" => {
                     metadata.display_name = Some(text);
                 }
@@ -167,7 +173,7 @@ impl UploadRequest {
                 "folder" => {
                     metadata.folder = Some(text);
                 }
-                "folder_id" | "attachment[folder_id]" => {
+                "folder_id" | "attachment[folder_id]" | "parent_folder_id" => {
                     metadata.folder_id = text.trim().parse::<i64>().ok();
                 }
                 _ => {}
@@ -211,6 +217,12 @@ fn parse_metadata(bytes: &[u8]) -> Result<Option<CreateFileRequest>, ApiError> {
             "filename" | "attachment[filename]" => {
                 map.insert("filename".into(), value);
             }
+            "name" => {
+                map.insert("name".into(), value);
+            }
+            "on_duplicate" => {
+                map.insert("on_duplicate".into(), value);
+            }
             "display_name" | "attachment[display_name]" => {
                 map.insert("display_name".into(), value);
             }
@@ -223,7 +235,7 @@ fn parse_metadata(bytes: &[u8]) -> Result<Option<CreateFileRequest>, ApiError> {
             "folder" => {
                 map.insert("folder".into(), value);
             }
-            "folder_id" | "attachment[folder_id]" => {
+            "folder_id" | "attachment[folder_id]" | "parent_folder_id" => {
                 map.insert("folder_id".into(), value);
             }
             _ => {}
