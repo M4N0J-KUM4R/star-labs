@@ -11,7 +11,7 @@
 //! |---|---|
 //! | `Content-Security-Policy` | `app/controllers/application_controller.rb:1236` (`set_response_headers`) |
 //! | `X-Canvas-User-Id` | `app/controllers/application_controller.rb:1172` (`set_user_id_header`) |
-//! | `Pragma`, `Cache-Control` | `app/controllers/application_controller.rb:1944` (`set_no_cache_headers`) |
+//! | `Pragma`, `Cache-Control` | `app/controllers/application_controller.rb:1944` (`set_no_cache_headers`), and Rails' `Rack::ETag` for the answers that carry no cache policy of their own |
 //! | `X-Request-Cost`, `X-Rate-Limit-Remaining` | `app/middleware/request_throttle.rb:91-98` |
 //! | `X-Session-Id`, `X-Request-Context-Id`, `X-Canvas-Meta` | `gems/request_context/lib/request_context/generator.rb:80-86` |
 //! | `Referrer-Policy` | `config/application.rb:60` |
@@ -61,6 +61,14 @@ const GLOBAL_ID_OFFSET: i64 = 10_000_000_000_000;
 
 /// `application/json; charset=utf-8` — what Canvas answers with.
 const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+
+/// `text/html` — the content type of Canvas' own error page.
+///
+/// Canvas answers a path its router cannot route with an empty HTML page
+/// (`app/controllers/application_controller.rb:2192`,
+/// `rescue_action_in_public`), and the recorded answers carry `text/html`
+/// without a charset (`migration/rust/app-cases/http/groups-patch-groups.toml`).
+const HTML_CONTENT_TYPE: &str = "text/html";
 
 /// The Canvas response middleware.
 ///
@@ -130,28 +138,40 @@ pub async fn canvas_response(State(state): State<AppState>, req: Request, next: 
     // ------------------------------------------------------------------
     // Canvas answers JSON with `application/json; charset=utf-8`.
     // ------------------------------------------------------------------
-    if is_json(header_value(response.headers(), header::CONTENT_TYPE).as_deref()) {
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(JSON_CONTENT_TYPE),
-        );
-    } else if header_value(response.headers(), header::CONTENT_TYPE).is_none()
-        && (response.status().is_client_error() || response.status().is_server_error())
-    {
-        // Canvas puts the JSON content type on every error answer, even one
-        // that carries no body (`app/controllers/application_controller.rb`
-        // renders the error bodies as JSON). A handler that answers a bare
-        // `StatusCode` would otherwise leave the header out entirely.
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(JSON_CONTENT_TYPE),
-        );
+    let content_type = header_value(response.headers(), header::CONTENT_TYPE);
+    // A 404 that carries no content type of its own is not an API answer: it
+    // is Canvas' HTML error page — the answer to a path its router cannot
+    // route (`app/controllers/application_controller.rb:2192`,
+    // `rescue_action_in_public`). That page has an empty body and is
+    // `text/html`; the recorded answers say so
+    // (`migration/rust/app-cases/http/groups-patch-groups.toml`).
+    //
+    // Two things tell it apart. A controller that renders its own error
+    // carries a content type, so it never lands here. And a 404 is the only
+    // status that means "Canvas' router cannot route this": the port's front
+    // door answers 404 for a path it does not own, and Canvas answers the
+    // same path with its HTML error page. Any other error status is a port
+    // answer that stands on its own — a 503 says "this endpoint is not
+    // served here", which is not something Canvas answers a path it cannot
+    // route with.
+    let html_error_page = is_html_error_page(response.status(), content_type.as_deref());
+    if let Some(content_type) = canvas_content_type(response.status(), content_type.as_deref()) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     }
 
     // ------------------------------------------------------------------
     // Headers Canvas sets on every answer.
     // ------------------------------------------------------------------
-    apply_canvas_headers(&mut response, &request, &before, &after, elapsed);
+    apply_canvas_headers(
+        &mut response,
+        &request,
+        &before,
+        &after,
+        elapsed,
+        html_error_page,
+    );
 
     // ------------------------------------------------------------------
     // RFC-5988 pagination links for list answers.
@@ -285,6 +305,7 @@ fn apply_canvas_headers(
     before: &ProcSample,
     after: &ProcSample,
     elapsed: std::time::Duration,
+    html_error_page: bool,
 ) {
     let status = response.status();
     let no_cache_headers = response
@@ -320,18 +341,36 @@ fn apply_canvas_headers(
     // `public, max-age=31536000, immutable`, and Rails only adds the
     // no-cache headers when the controller asks for them. Overwriting them
     // would make every immutable asset revalidate on every page view.
+    //
+    // The value is a RULE, not a constant, and it has two sources:
+    //
+    // * Canvas sets the header itself in `set_no_cache_headers`
+    //   (`application_controller.rb:1944-1947`): `no-store` together with
+    //   the legacy `pragma: no-cache`.
+    // * Every other answer is left to Rails' `Rack::ETag`
+    //   (`rack-3.2.6/lib/rack/etag.rb:36-49`, mounted by Rails at
+    //   `railties-8.0.5/lib/rails/application/default_middleware_stack.rb:91`
+    //   as `use ::Rack::ETag, "no-cache"`). It digests the body of a 200 and
+    //   a 201 and gives those `max-age=0, private, must-revalidate`; every
+    //   other answer keeps the `no-cache` Rails passed to it.
     if !headers.contains_key("cache-control") {
         if no_cache_headers {
             // `render_unauthorized_action` ran `set_no_cache_headers`.
             set_no_cache_headers(headers);
-        } else if status == StatusCode::OK {
+        } else if html_error_page {
+            // Canvas' HTML error page. `cache_buster`
+            // (`application_controller.rb:1866-1873`) is an `after_action` on
+            // every answer, and it ran `set_no_cache_headers` on this one.
+            set_no_cache_headers(headers);
+        } else if matches!(status, StatusCode::OK | StatusCode::CREATED) {
+            // `Rack::ETag`'s own default: the two statuses it digests.
             set(
                 headers,
                 "cache-control",
                 "max-age=0, private, must-revalidate",
             );
         } else {
-            // Rails' default for an error the controller did not mark.
+            // The `no-cache` Rails handed to `Rack::ETag`.
             set(headers, "cache-control", "no-cache");
         }
     }
@@ -574,6 +613,42 @@ fn set(headers: &mut axum::http::HeaderMap, name: &'static str, value: &str) {
     }
 }
 
+/// Is this answer Canvas' HTML error page?
+///
+/// Canvas answers a path its router cannot route with an empty HTML page
+/// (`app/controllers/application_controller.rb:2192`,
+/// `rescue_action_in_public`). The port's front door answers such a path
+/// with a 404 that carries no content type of its own — that is what tells
+/// the two apart, because a controller that renders its own error carries a
+/// content type.
+///
+/// The status has to be a 404 as well: Canvas' error page is the answer to a
+/// path it cannot route, and nothing else. A 503 says "this endpoint is not
+/// served here", which is a port answer, not a Canvas one.
+fn is_html_error_page(status: StatusCode, content_type: Option<&str>) -> bool {
+    content_type.is_none() && status == StatusCode::NOT_FOUND
+}
+
+/// The content type Canvas puts on an answer.
+///
+/// * a JSON answer is `application/json; charset=utf-8`;
+/// * Canvas' HTML error page is `text/html`, without a charset;
+/// * every other error answer is JSON, even one that carries no body —
+///   `app/controllers/application_controller.rb` renders the error bodies as
+///   JSON, so a handler that answers a bare `StatusCode` would otherwise
+///   leave the header out entirely.
+fn canvas_content_type(status: StatusCode, content_type: Option<&str>) -> Option<&'static str> {
+    if is_json(content_type) {
+        Some(JSON_CONTENT_TYPE)
+    } else if is_html_error_page(status, content_type) {
+        Some(HTML_CONTENT_TYPE)
+    } else if content_type.is_none() && (status.is_client_error() || status.is_server_error()) {
+        Some(JSON_CONTENT_TYPE)
+    } else {
+        None
+    }
+}
+
 /// Canvas' `set_no_cache_headers` (`app/controllers/application_controller.rb:1944`).
 ///
 /// `render_unauthorized_action` calls it before rendering the 403, so that
@@ -581,6 +656,10 @@ fn set(headers: &mut axum::http::HeaderMap, name: &'static str, value: &str) {
 /// `pragma: no-cache`. Controllers that render their own error keep Rails'
 /// plain `no-cache`, which is why the middleware keys off the render path
 /// (the [`star_common::NoCacheHeaders`] marker) and not off the status code.
+///
+/// `cache_buster` (`application_controller.rb:1866-1873`) calls it too, on
+/// every answer that is neither an XHR nor an `/api/` path — which is what
+/// puts the headers on Canvas' HTML error page.
 pub fn set_no_cache_headers(headers: &mut axum::http::HeaderMap) {
     headers.insert("cache-control", HeaderValue::from_static("no-store"));
     headers.insert("pragma", HeaderValue::from_static("no-cache"));
@@ -606,6 +685,12 @@ mod tests {
 
     /// Run an error response through the middleware the way axum does.
     fn rendered(error: ApiError) -> axum::http::HeaderMap {
+        rendered_with(error, false)
+    }
+
+    /// Run a response through the middleware the way axum does, saying
+    /// whether it is Canvas' HTML error page.
+    fn rendered_with(error: ApiError, html_error_page: bool) -> axum::http::HeaderMap {
         use axum::response::IntoResponse;
         let mut response: Response = error.into_response();
         let before = crate::procinfo::ProcSample::capture();
@@ -616,6 +701,7 @@ mod tests {
             &before,
             &after,
             std::time::Duration::ZERO,
+            html_error_page,
         );
         response.headers().clone()
     }
@@ -646,5 +732,115 @@ mod tests {
         let headers = rendered(ApiError::Unauthorized);
         assert_eq!(headers["cache-control"], "no-cache");
         assert!(!headers.contains_key("pragma"));
+    }
+
+    /// Run a bare answer of a given status through the middleware.
+    fn rendered_status(status: StatusCode) -> axum::http::HeaderMap {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = status;
+        let before = crate::procinfo::ProcSample::capture();
+        let after = crate::procinfo::ProcSample::capture();
+        apply_canvas_headers(
+            &mut response,
+            &facts(),
+            &before,
+            &after,
+            std::time::Duration::ZERO,
+            false,
+        );
+        response.headers().clone()
+    }
+
+    /// `Rack::ETag` digests the body of a 200 and a 201, and only those two
+    /// (`rack-3.2.6/lib/rack/etag.rb:57-59`,
+    /// `etag_status?`). Both get `max-age=0, private, must-revalidate`; every
+    /// other answer keeps the `no-cache` Rails passed to the middleware.
+    ///
+    /// The corpus has two 201s with that value
+    /// (`migration/rust/app-cases/http/discussion-topics-api-post-courses-discussion-topics-entries.toml`),
+    /// so a rule that only knows 200 is wrong.
+    #[test]
+    fn the_two_digested_statuses_share_the_etag_default() {
+        for status in [StatusCode::OK, StatusCode::CREATED] {
+            let headers = rendered_status(status);
+            assert_eq!(
+                headers["cache-control"], "max-age=0, private, must-revalidate",
+                "status {status} must carry Rack::ETag's default"
+            );
+            assert!(!headers.contains_key("pragma"));
+        }
+
+        for status in [
+            StatusCode::NO_CONTENT,
+            StatusCode::FOUND,
+            StatusCode::BAD_REQUEST,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ] {
+            let headers = rendered_status(status);
+            assert_eq!(
+                headers["cache-control"], "no-cache",
+                "status {status} must keep Rails' no-cache"
+            );
+            assert!(!headers.contains_key("pragma"));
+        }
+    }
+
+    /// Canvas' HTML error page — the answer to a path its router cannot
+    /// route — carries `cache-control: no-store` and `pragma: no-cache`,
+    /// because `cache_buster` (`application_controller.rb:1866-1873`) ran
+    /// `set_no_cache_headers` on it.
+    ///
+    /// The recorded answers say so:
+    /// `migration/rust/app-cases/http/groups-patch-groups.toml`.
+    #[test]
+    fn the_html_error_page_carries_the_no_cache_headers() {
+        let headers = rendered_with(ApiError::NotFound, true);
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(headers["pragma"], "no-cache");
+    }
+
+    /// A 404 that carries no content type of its own is Canvas' HTML error
+    /// page: `text/html`, and the no-cache headers.
+    ///
+    /// Any other error answer is a port answer that stands on its own and
+    /// keeps the JSON content type — a 503 says "this endpoint is not served
+    /// here", which is not what Canvas answers a path it cannot route with.
+    #[test]
+    fn only_a_bare_404_is_the_html_error_page() {
+        assert!(is_html_error_page(StatusCode::NOT_FOUND, None));
+        assert_eq!(
+            canvas_content_type(StatusCode::NOT_FOUND, None),
+            Some(HTML_CONTENT_TYPE)
+        );
+
+        for status in [
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_REQUEST,
+        ] {
+            assert!(
+                !is_html_error_page(status, None),
+                "status {status} is not Canvas' HTML error page"
+            );
+            assert_eq!(
+                canvas_content_type(status, None),
+                Some(JSON_CONTENT_TYPE),
+                "status {status} keeps the JSON content type"
+            );
+        }
+
+        // A controller that renders its own error carries a content type, so
+        // it is never mistaken for the error page.
+        assert!(!is_html_error_page(
+            StatusCode::NOT_FOUND,
+            Some("application/json; charset=utf-8")
+        ));
+        assert_eq!(
+            canvas_content_type(
+                StatusCode::NOT_FOUND,
+                Some("application/json; charset=utf-8")
+            ),
+            Some(JSON_CONTENT_TYPE)
+        );
     }
 }
