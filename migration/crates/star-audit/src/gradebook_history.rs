@@ -175,6 +175,11 @@ struct IndexedVersion {
     current_grade: Option<String>,
     current_graded_at: Option<DateTime<Utc>>,
     current_grader_id: Option<i64>,
+    /// The assignment's due date and submission types. Canvas' `late` and
+    /// `missing` are computed from them
+    /// (`canvas-src/app/models/submission.rb:2816-2859`).
+    due_at: Option<DateTime<Utc>>,
+    submission_types: Option<String>,
 }
 
 /// Assignment fields needed for the `graders[].assignments[]` entries.
@@ -578,25 +583,27 @@ async fn graders_for_submissions(
 // The version JSON
 // ---------------------------------------------------------------------------
 
+/// A timestamp in the snapshot, as an instant.
+fn parse_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let raw = value.and_then(Value::as_str)?;
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+        .or_else(|| {
+            NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f")
+                .ok()
+                .map(|naive| Utc.from_utc_datetime(&naive))
+        })
+        .or_else(|| {
+            NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S%.f")
+                .ok()
+                .map(|naive| Utc.from_utc_datetime(&naive))
+        })
+}
+
 /// A timestamp in Canvas' JSON shape: UTC, second precision, `Z` suffix.
 fn canvas_time(value: Option<&Value>) -> Value {
-    let Some(raw) = value.and_then(Value::as_str) else {
-        return Value::Null;
-    };
-    let parsed = DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc));
-    let parsed = parsed.or_else(|| {
-        NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f")
-            .ok()
-            .map(|naive| Utc.from_utc_datetime(&naive))
-    });
-    let parsed = parsed.or_else(|| {
-        NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S%.f")
-            .ok()
-            .map(|naive| Utc.from_utc_datetime(&naive))
-    });
-    match parsed {
+    match parse_time(value) {
         Some(dt) => json!(dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
         None => Value::Null,
     }
@@ -637,6 +644,8 @@ fn version_json(
     current_grade: Option<&str>,
     current_graded_at: Option<DateTime<Utc>>,
     current_grader: &str,
+    due_at: Option<DateTime<Utc>>,
+    submission_types: Option<&str>,
     host: &str,
 ) -> Value {
     let user_id = snapshot
@@ -652,9 +661,6 @@ fn version_json(
         .get("excused")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let custom_grade_status_id = snapshot
-        .get("custom_grade_status_id")
-        .is_some_and(|value| !value.is_null());
     let late_policy_status = snapshot
         .get("late_policy_status")
         .and_then(Value::as_str)
@@ -662,34 +668,41 @@ fn version_json(
     let submitted_at = canvas_time(snapshot.get("submitted_at"));
     let graded_at = canvas_time(snapshot.get("graded_at"));
     let grader_id = snapshot.get("grader_id").and_then(Value::as_i64);
+    let submitted_at_instant = parse_time(snapshot.get("submitted_at"));
 
-    // Canvas `Submission#late?`
-    // (`canvas-src/app/models/submission.rb:2816`).
+    // Canvas' `late`, `missing`, `entered_grade` and `entered_score` are
+    // computed methods, not columns
+    // (`canvas-src/app/models/submission.rb:2816-2859`, `:1904`). The rule is
+    // the one the port already applies to a submission answer
+    // (`migration/crates/star-assignments/src/lib.rs:345-373`).
+
+    // Canvas `Submission#late?`.
     let late = if excused {
         false
-    } else if custom_grade_status_id {
-        false
-    } else if let Some(status) = late_policy_status.as_deref() {
-        status == "late"
+    } else if late_policy_status.is_some() {
+        late_policy_status.as_deref() == Some("late")
     } else {
-        // `submitted_at.present? && past_due?` — the port has no per-course
-        // due-date rule here, so an ungraded, unexcused submission that was
-        // submitted is not late.
-        false
+        match (submitted_at_instant, due_at) {
+            (Some(submitted), Some(due)) => submitted > due,
+            _ => false,
+        }
     };
 
-    // Canvas `Submission#missing?`
-    // (`canvas-src/app/models/submission.rb:2825`).
-    let missing = if excused {
+    // Canvas `Submission#missing?`.
+    let missing = if excused || (grader_id.is_some() && late_policy_status.is_none()) {
         false
-    } else if custom_grade_status_id {
-        false
-    } else if grader_id.is_some() && late_policy_status.is_none() {
-        false
-    } else if let Some(status) = late_policy_status.as_deref() {
-        status == "missing"
+    } else if late_policy_status.is_some() {
+        late_policy_status.as_deref() == Some("missing")
     } else {
-        false
+        submitted_at_instant.is_none()
+            && due_at.is_some_and(|due| due <= Utc::now())
+            && submission_types.is_some_and(|types| {
+                !types.is_empty()
+                    && !matches!(
+                        types,
+                        "on_paper" | "external_tool" | "none" | "not_graded" | "wiki_page"
+                    )
+            })
     };
 
     // Canvas `Submission#seconds_late`
@@ -708,7 +721,12 @@ fn version_json(
     let (entered_score, entered_grade) = match score.as_f64() {
         Some(raw_score) => {
             let entered = raw_score + points_deducted;
-            (json!(entered), snapshot_field(snapshot, "grade"))
+            let entered_grade = if points_deducted == 0.0 {
+                snapshot_field(snapshot, "grade")
+            } else {
+                json!(format!("{entered}"))
+            };
+            (json!(entered), entered_grade)
         }
         None => (Value::Null, Value::Null),
     };
@@ -1041,6 +1059,8 @@ async fn gradebook_history_submissions(
                     version.current_grade.as_deref(),
                     version.current_graded_at,
                     &current_grader,
+                    version.due_at,
+                    version.submission_types.as_deref(),
                     &host,
                 );
                 // Canvas `PREVIOUS_VERSION_ATTRS` / `NEW_ATTRS`
@@ -1139,7 +1159,8 @@ async fn load_versions(
                s.id AS submission_id, s.user_id AS user_id, s.assignment_id AS assignment_id,
                u.name AS user_name, a.title AS assignment_name,
                s.grade AS current_grade, s.graded_at AS current_graded_at,
-               s.grader_id AS current_grader_id
+               s.grader_id AS current_grader_id,
+               a.due_at AS due_at, a.submission_types AS submission_types
         FROM versions v
         JOIN submissions s ON s.id = v.versionable_id AND v.versionable_type = 'Submission'
         JOIN users u ON u.id = s.user_id
@@ -1214,7 +1235,8 @@ async fn gradebook_history_feed(
                s.id AS submission_id, s.user_id AS user_id, s.assignment_id AS assignment_id,
                u.name AS user_name, a.title AS assignment_name,
                s.grade AS current_grade, s.graded_at AS current_graded_at,
-               s.grader_id AS current_grader_id
+               s.grader_id AS current_grader_id,
+               a.due_at AS due_at, a.submission_types AS submission_types
         FROM submission_versions sv
         JOIN versions v ON v.id = sv.version_id AND v.versionable_type = 'Submission'
         JOIN submissions s ON s.id = v.versionable_id
@@ -1282,6 +1304,8 @@ async fn gradebook_history_feed(
                 row.current_grade.as_deref(),
                 row.current_graded_at,
                 &current_grader,
+                row.due_at,
+                row.submission_types.as_deref(),
                 &host,
             ))
         })
