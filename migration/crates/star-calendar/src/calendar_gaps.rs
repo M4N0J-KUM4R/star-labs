@@ -82,11 +82,13 @@ async fn reserve_for_participant(
 // ---------------------------------------------------------------------------
 
 /// Context columns of a calendar event needed for the participants gate.
+///
+/// The workflow state is not among them: Canvas finds a deleted event just
+/// the same (`app/controllers/calendar_events_api_controller.rb:1590-1598`).
 #[derive(Debug, sqlx::FromRow)]
 struct EventContextRow {
     appointment_group_id: Option<i64>,
     course_id: Option<i64>,
-    workflow_state: String,
 }
 
 /// GET /calendar_events/{id}/participants — Canvas:
@@ -105,13 +107,11 @@ async fn appointment_participants(
     Path(id): Path<i64>,
     auth: AuthUser,
 ) -> Result<Json<Value>, ApiError> {
-    let event: Option<EventContextRow> = sqlx::query_as(
-        "SELECT appointment_group_id, course_id, workflow_state \
-         FROM calendar_events WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?;
+    let event: Option<EventContextRow> =
+        sqlx::query_as("SELECT appointment_group_id, course_id FROM calendar_events WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
     let Some(row) = event else {
         return Err(ApiError::NotFound);
     };
