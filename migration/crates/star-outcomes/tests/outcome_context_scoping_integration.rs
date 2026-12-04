@@ -464,8 +464,13 @@ async fn the_course_outcome_group_delete_refuses_the_root_group_and_keeps_it() {
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
+    // Canvas renders the deleted group through `outcome_group_json`
+    // (`app/controllers/outcome_groups_api_controller.rb:325`).
     assert_eq!(body["id"], serde_json::json!(child));
-    assert_eq!(body["workflow_state"], serde_json::json!("deleted"));
+    assert_eq!(
+        body["url"],
+        serde_json::json!(format!("/api/v1/courses/{course}/outcome_groups/{child}"))
+    );
 
     assert_eq!(
         group_state(&pool, child).await.as_deref(),

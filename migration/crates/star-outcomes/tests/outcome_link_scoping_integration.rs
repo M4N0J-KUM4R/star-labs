@@ -320,7 +320,7 @@ async fn account_path_named_link_answers() {
         .await;
     assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
     let body: Value = resp.json();
-    assert_eq!(body["outcome_id"], json!(outcome));
+    assert_eq!(body["outcome"]["id"], json!(outcome));
     assert_eq!(body["context_type"], json!("Account"));
     assert_eq!(body["context_id"], json!(account));
 
@@ -359,8 +359,11 @@ async fn global_path_named_link_answers_for_a_global_group() {
         .await;
     assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
     let body: Value = resp.json();
-    assert_eq!(body["outcome_id"], json!(outcome));
-    assert_eq!(body["outcome_group_id"], json!(group));
+    // Canvas renders the link through `outcome_link_json`
+    // (`lib/api/v1/outcome.rb:153-190`).
+    assert_eq!(body["outcome"]["id"], json!(outcome));
+    assert_eq!(body["outcome_group"]["id"], json!(group));
+    assert_eq!(body["can_unlink"], json!(true));
 
     cleanup(&pool, &prefix).await;
 }
@@ -388,7 +391,7 @@ async fn course_path_named_link_scopes_the_group_to_the_course() {
         .await;
     assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
     let body: Value = resp.json();
-    assert_eq!(body["outcome_id"], json!(outcome));
+    assert_eq!(body["outcome"]["id"], json!(outcome));
     assert_eq!(body["context_type"], json!("Course"));
 
     // A global group is not in this course's context → 404, as Canvas

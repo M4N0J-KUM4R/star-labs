@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use axum::{
     extract::{Path, Query, State},
     http::{header::LOCATION, StatusCode},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{get, post, put},
     Json, Router,
 };
@@ -502,59 +502,423 @@ async fn ensure_root_outcome_group(
     Ok(row)
 }
 
-/// Canvas `outcome_group_json`: the stored group plus the opaque URLs and
-/// `can_edit` flag that the API contract exposes.
-fn group_json(group: &LearningOutcomeGroup, can_edit: bool) -> serde_json::Value {
-    // Canvas routes the group under its owning context: courses, accounts, or
-    // the global namespace for global (context-less) groups.
-    let base = match (
-        group.course_id,
-        group.context_type.as_str(),
-        group.context_id,
-    ) {
-        (Some(course_id), _, _) => {
-            format!("/api/v1/courses/{course_id}/outcome_groups/{}", group.id)
-        }
-        (None, "Account", Some(account_id)) => {
-            format!("/api/v1/accounts/{account_id}/outcome_groups/{}", group.id)
-        }
-        _ => format!("/api/v1/outcome_groups/{}", group.id),
-    };
-    let url = base.clone();
-    let subgroups_url = format!("{base}/subgroups");
-    let outcomes_url = format!("{base}/outcomes");
-    let import_url = format!("{base}/import");
+/// The root group of a context, read the way Canvas reads it.
+///
+/// Canvas `LearningOutcomeGroup.find_or_create_root(context, force)`
+/// (`app/models/learning_outcome_group.rb:306-325`) takes the first ACTIVE
+/// group of `LearningOutcomeGroup.for_context(context)` (`:302-304`) whose
+/// parent is nil (`scope :root`, `:300`). The port's global scope is
+/// `context_type = 'Global'`, the equivalent of Canvas' `context_id IS NULL`
+/// (`:298`), so the global scope is read by `context_type` alone.
+///
+/// The lowest id wins when the scope holds more than one root, so the answer
+/// does not depend on the order the rows come back in.
+async fn fetch_context_root_outcome_group(
+    pool: &PgPool,
+    context_type: &str,
+    context_id: Option<i64>,
+) -> Result<Option<LearningOutcomeGroup>, ApiError> {
+    let row: Option<LearningOutcomeGroup> = sqlx::query_as(
+        r#"
+        SELECT id, course_id, context_type, context_id, parent_outcome_group_id,
+               title, description, vendor_guid, workflow_state, created_at, updated_at
+        FROM outcome_groups
+        WHERE context_type = $1
+          AND ($2::bigint IS NULL OR context_id = $2)
+          AND parent_outcome_group_id IS NULL
+          AND workflow_state <> 'deleted'
+        ORDER BY id ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(context_type)
+    .bind(context_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
 
-    serde_json::json!({
-        "id": group.id,
-        "course_id": group.course_id,
-        "context_type": group.context_type,
-        "context_id": group.context_id,
-        "parent_outcome_group_id": group.parent_outcome_group_id,
-        "title": group.title,
-        "description": group.description,
-        "vendor_guid": group.vendor_guid,
-        "workflow_state": group.workflow_state,
-        "url": url,
-        "subgroups_url": subgroups_url,
-        "outcomes_url": outcomes_url,
-        "import_url": import_url,
-        "can_edit": can_edit,
-        "created_at": group.created_at,
-        "updated_at": group.updated_at,
+/// The root group of a context, created only when the scope holds none.
+///
+/// The READ comes first on purpose. Canvas builds the root when the scope has
+/// none (`app/models/learning_outcome_group.rb:311-322`), but a root the port
+/// builds gets its id from the sequence, and the sequence moves with whatever
+/// else the session inserted — so the redirect's target would move with the
+/// order the corpus runs in. Reading the seeded row keeps the answer the same
+/// in every order.
+pub(crate) async fn fetch_or_create_context_root_outcome_group(
+    pool: &PgPool,
+    context_type: &str,
+    context_id: Option<i64>,
+    title: &str,
+) -> Result<LearningOutcomeGroup, ApiError> {
+    if let Some(group) = fetch_context_root_outcome_group(pool, context_type, context_id).await? {
+        return Ok(group);
+    }
+    ensure_root_outcome_group(pool, context_type, context_id.unwrap_or(0), title).await
+}
+
+// ---------------------------------------------------------------------------
+// Canvas' outcome-group and outcome-link JSON
+//
+// Canvas renders an outcome group through `outcome_group_json`
+// (`lib/api/v1/outcome.rb:114-136`) and an outcome link through
+// `outcome_link_json` (`:153-190`). The port answered its own row shape
+// before; the bodies below are the ones Canvas sends, field for field.
+//
+// The field ORDER is part of the contract, and `serde_json` is built here
+// without its `preserve_order` feature — a `serde_json::Value` would be
+// serialized with its keys in alphabetical order. These are therefore
+// derived structs, whose field order is the declaration order, and the
+// handlers return them typed rather than boxed into a `Value`.
+// ---------------------------------------------------------------------------
+
+/// Canvas `outcome_group_json` in the abbreviated style: the group's id,
+/// title and vendor guid, the three URLs, and `can_edit`
+/// (`lib/api/v1/outcome.rb:114-125`).
+///
+/// The abbreviated style is what a group is rendered as when it is nested in
+/// another object — a link's `outcome_group` (`:160-165`) and a subgroup
+/// (`app/controllers/outcome_groups_api_controller.rb:610`).
+#[derive(Debug, Clone, Serialize)]
+pub struct OutcomeGroupAbbrevJson {
+    pub id: i64,
+    pub title: String,
+    pub vendor_guid: Option<String>,
+    pub url: String,
+    pub subgroups_url: String,
+    pub outcomes_url: String,
+    pub can_edit: bool,
+}
+
+/// Canvas `outcome_group_json` in the full style: the abbreviated fields plus
+/// `import_url`, the parent group (only when the group has one), the context
+/// and the description (`lib/api/v1/outcome.rb:126-134`).
+#[derive(Debug, Clone, Serialize)]
+pub struct OutcomeGroupJson {
+    pub id: i64,
+    pub title: String,
+    pub vendor_guid: Option<String>,
+    pub url: String,
+    pub subgroups_url: String,
+    pub outcomes_url: String,
+    pub can_edit: bool,
+    pub import_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_outcome_group: Option<OutcomeGroupAbbrevJson>,
+    pub context_id: Option<i64>,
+    pub context_type: Option<String>,
+    pub description: Option<String>,
+}
+
+/// The learning outcome columns Canvas' `outcome_json` reads
+/// (`lib/api/v1/outcome.rb:70-74`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct OutcomeJsonRow {
+    pub id: i64,
+    pub context_type: Option<String>,
+    pub context_id: Option<i64>,
+    pub vendor_guid: Option<String>,
+    pub display_name: Option<String>,
+    pub title: String,
+}
+
+/// Canvas `outcome_json` in the abbreviated style: the id, the context, the
+/// vendor guid, the display name and the title, then the URL, `can_edit` and
+/// `has_updateable_rubrics` (`lib/api/v1/outcome.rb:61-74`).
+#[derive(Debug, Clone, Serialize)]
+pub struct OutcomeJson {
+    pub id: i64,
+    pub context_type: Option<String>,
+    pub context_id: Option<i64>,
+    pub vendor_guid: Option<String>,
+    pub display_name: Option<String>,
+    pub title: String,
+    pub url: String,
+    pub can_edit: bool,
+    pub has_updateable_rubrics: bool,
+}
+
+/// Canvas `outcome_link_json` (`lib/api/v1/outcome.rb:153-190`).
+///
+/// `quiz_lti` is not a column of the link: `ContentTag#as_json` always adds
+/// it (`app/models/content_tag.rb:795-806`), and it is false for a link to
+/// an outcome, because the tag's content is a `LearningOutcome` and not an
+/// `Assignment`.
+///
+/// `can_unlink` is only present while the link is alive: Canvas sets it
+/// `unless outcome_link.deleted?` (`:176-183`), so the answer to an unlink
+/// carries no `can_unlink` key at all.
+#[derive(Debug, Clone, Serialize)]
+pub struct OutcomeLinkJson {
+    pub context_type: Option<String>,
+    pub context_id: Option<i64>,
+    pub quiz_lti: bool,
+    pub url: String,
+    pub outcome_group: OutcomeGroupAbbrevJson,
+    pub outcome: OutcomeJson,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_unlink: Option<bool>,
+    pub assessed: bool,
+}
+
+/// Canvas routes a group under the context that owns it
+/// (`lib/api/v1/outcome.rb:115-119`): a course, an account, or the global
+/// scope when the group has no context.
+///
+/// The port's global scope is `context_type = 'Global'`, the equivalent of
+/// Canvas' `context_id IS NULL` (`app/models/learning_outcome_group.rb:298`),
+/// so a global group is addressed under `/api/v1/global/outcome_groups`.
+fn outcome_group_url_prefix(group: &LearningOutcomeGroup) -> String {
+    match group.context_type.as_str() {
+        "Course" => match group.context_id.or(group.course_id) {
+            Some(course_id) => format!("/api/v1/courses/{course_id}/outcome_groups"),
+            None => "/api/v1/global/outcome_groups".to_string(),
+        },
+        "Account" => match group.context_id {
+            Some(account_id) => format!("/api/v1/accounts/{account_id}/outcome_groups"),
+            None => "/api/v1/global/outcome_groups".to_string(),
+        },
+        _ => "/api/v1/global/outcome_groups".to_string(),
+    }
+}
+
+/// The four URLs Canvas builds for a group: the group itself, its subgroups,
+/// its outcomes and its import (`lib/api/v1/outcome.rb:117-119,127`).
+fn outcome_group_urls(group: &LearningOutcomeGroup) -> (String, String, String, String) {
+    let base = format!("{}/{}", outcome_group_url_prefix(group), group.id);
+    (
+        base.clone(),
+        format!("{base}/subgroups"),
+        format!("{base}/outcomes"),
+        format!("{base}/import"),
+    )
+}
+
+/// The context Canvas reports for a group (`lib/api/v1/outcome.rb:131-132`):
+/// a course or an account names itself, and a global group has none — its
+/// `context_type` and `context_id` columns are NULL in Canvas
+/// (`app/models/learning_outcome_group.rb:311-322` builds the global root
+/// without a context).
+fn outcome_group_context(group: &LearningOutcomeGroup) -> (Option<i64>, Option<String>) {
+    match group.context_type.as_str() {
+        "Course" => (
+            group.context_id.or(group.course_id),
+            Some("Course".to_string()),
+        ),
+        "Account" => (group.context_id, Some("Account".to_string())),
+        _ => (None, None),
+    }
+}
+
+/// Canvas' account chain entry
+/// (`app/controllers/outcome_groups_api_controller.rb:388-398`).
+///
+/// This is not an `outcome_group_json`: the chain answers the account's own
+/// name, a fixed description and `dontImport`.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountChainJson {
+    pub id: i64,
+    pub title: String,
+    pub description: String,
+    #[serde(rename = "dontImport")]
+    pub dont_import: bool,
+    pub url: String,
+    pub subgroups_url: String,
+    pub outcomes_url: String,
+}
+
+/// The account chain, the way Canvas builds it: the account itself and then
+/// its ancestors (`Account.account_chain`, `app/models/account.rb:1173-1196`).
+async fn fetch_account_chain(
+    pool: &PgPool,
+    account_id: i64,
+) -> Result<Vec<(i64, String)>, ApiError> {
+    let mut chain: Vec<(i64, String)> = Vec::new();
+    let mut current = Some(account_id);
+    while let Some(id) = current {
+        let row: Option<(i64, String, Option<i64>)> =
+            sqlx::query_as("SELECT id, name, parent_account_id FROM accounts WHERE id = $1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?;
+        let Some((id, name, parent_account_id)) = row else {
+            break;
+        };
+        chain.push((id, name));
+        current = parent_account_id;
+    }
+    Ok(chain)
+}
+
+/// The account chain rendered the way Canvas renders it.
+///
+/// Each entry carries the account's ROOT outcome group
+/// (`root_outcome_group`, `lib/learning_outcome_context.rb:84-86`).
+async fn account_chain_json(
+    pool: &PgPool,
+    chain: &[(i64, String)],
+) -> Result<Vec<AccountChainJson>, ApiError> {
+    let mut rows = Vec::with_capacity(chain.len());
+    for (account_id, name) in chain {
+        let root =
+            fetch_or_create_context_root_outcome_group(pool, "Account", Some(*account_id), name)
+                .await?;
+        let base = format!("/api/v1/accounts/{account_id}/outcome_groups/{}", root.id);
+        rows.push(AccountChainJson {
+            id: root.id,
+            title: name.clone(),
+            description: "Account level outcomes group.".to_string(),
+            dont_import: true,
+            url: base.clone(),
+            subgroups_url: format!("{base}/subgroups"),
+            outcomes_url: format!("{base}/outcomes"),
+        });
+    }
+    Ok(rows)
+}
+
+/// Canvas `outcome_group_json` in the abbreviated style.
+fn outcome_group_abbrev_json(
+    group: &LearningOutcomeGroup,
+    can_edit: bool,
+) -> OutcomeGroupAbbrevJson {
+    let (url, subgroups_url, outcomes_url, _) = outcome_group_urls(group);
+    OutcomeGroupAbbrevJson {
+        id: group.id,
+        title: group.title.clone(),
+        vendor_guid: group.vendor_guid.clone(),
+        url,
+        subgroups_url,
+        outcomes_url,
+        can_edit,
+    }
+}
+
+/// A group by id, including the soft-deleted ones.
+///
+/// Canvas' `belongs_to :learning_outcome_group` carries no default scope, so
+/// a parent that was deleted is still rendered in its child's JSON.
+async fn fetch_outcome_group_including_deleted(
+    pool: &PgPool,
+    group_id: i64,
+) -> Result<LearningOutcomeGroup, ApiError> {
+    let row: Option<LearningOutcomeGroup> = sqlx::query_as(
+        r#"
+        SELECT id, course_id, context_type, context_id, parent_outcome_group_id,
+               title, description, vendor_guid, workflow_state, created_at, updated_at
+        FROM outcome_groups
+        WHERE id = $1
+        "#,
+    )
+    .bind(group_id)
+    .fetch_optional(pool)
+    .await?;
+    row.ok_or(ApiError::NotFound)
+}
+
+/// Canvas `outcome_group_json` in the full style.
+///
+/// The parent group is read from the database and rendered in the abbreviated
+/// style, the way Canvas does (`lib/api/v1/outcome.rb:128-130`).
+pub(crate) async fn outcome_group_json(
+    pool: &PgPool,
+    group: &LearningOutcomeGroup,
+    can_edit: bool,
+) -> Result<OutcomeGroupJson, ApiError> {
+    let (url, subgroups_url, outcomes_url, import_url) = outcome_group_urls(group);
+    let parent_outcome_group = match group.parent_outcome_group_id {
+        Some(parent_id) => {
+            let parent = fetch_outcome_group_including_deleted(pool, parent_id).await?;
+            Some(outcome_group_abbrev_json(&parent, can_edit))
+        }
+        None => None,
+    };
+    let (context_id, context_type) = outcome_group_context(group);
+    Ok(OutcomeGroupJson {
+        id: group.id,
+        title: group.title.clone(),
+        vendor_guid: group.vendor_guid.clone(),
+        url,
+        subgroups_url,
+        outcomes_url,
+        can_edit,
+        import_url,
+        parent_outcome_group,
+        context_id,
+        context_type,
+        description: group.description.clone(),
     })
 }
 
-/// Canvas `outcome_link_json`: the link plus its abbreviated group and outcome.
-fn link_json(
+/// Canvas `outcome_json` in the abbreviated style.
+fn outcome_json(row: &OutcomeJsonRow, can_edit: bool, has_updateable_rubrics: bool) -> OutcomeJson {
+    OutcomeJson {
+        id: row.id,
+        context_type: row.context_type.clone(),
+        context_id: row.context_id,
+        vendor_guid: row.vendor_guid.clone(),
+        display_name: row.display_name.clone(),
+        title: row.title.clone(),
+        url: format!("/api/v1/outcomes/{}", row.id),
+        can_edit,
+        has_updateable_rubrics,
+    }
+}
+
+/// Canvas' `can_edit` for an outcome: `manage_outcomes` on the outcome's own
+/// context, or the site admin's `manage_global_outcomes` for an outcome that
+/// has no context (`lib/api/v1/outcome.rb:62-68`).
+async fn outcome_can_edit(
+    pool: &PgPool,
+    auth: &AuthUser,
+    outcome: &OutcomeJsonRow,
+) -> Result<bool, ApiError> {
+    match (outcome.context_type.as_deref(), outcome.context_id) {
+        (Some("Course"), Some(course_id)) => {
+            check_teacher_or_admin(pool, auth.id, course_id, auth).await
+        }
+        (Some("Account"), Some(account_id)) => {
+            can_access_account(pool, auth.id, account_id, auth).await
+        }
+        _ => Ok(is_global_admin(auth)),
+    }
+}
+
+/// Canvas `outcome.updateable_rubrics?` (`app/models/learning_outcome.rb:534-536`)
+/// asks whether a rubric is aligned to the outcome. The port's alignment is
+/// the `rubric_associations` row whose association is the outcome, so that
+/// row is what the port counts.
+async fn outcome_has_updateable_rubrics(pool: &PgPool, outcome_id: i64) -> Result<bool, ApiError> {
+    let has: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM rubric_associations ra
+            JOIN rubrics r ON r.id = ra.rubric_id
+            WHERE ra.association_type = 'LearningOutcome'
+              AND ra.association_id = $1
+              AND r.workflow_state = 'active'
+        )
+        "#,
+    )
+    .bind(outcome_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(has)
+}
+
+/// Canvas `outcome_link_json` (`lib/api/v1/outcome.rb:153-190`).
+///
+/// The link's URL is built from the context that owns it, so a course link
+/// resolves under `/courses` and an account link under `/accounts`.
+fn outcome_link_json(
     link: &LearningOutcomeLink,
-    group: &serde_json::Value,
-    outcome: &LearningOutcome,
-    can_unlink: bool,
+    group: &OutcomeGroupAbbrevJson,
+    outcome: &OutcomeJson,
+    can_unlink: Option<bool>,
     assessed: bool,
-) -> serde_json::Value {
-    // Canvas builds the link URL from the owning context, so account links
-    // resolve under /accounts and global links under /outcome_groups.
+) -> OutcomeLinkJson {
     let url = match (link.context_type.as_str(), link.context_id) {
         ("Course", Some(context_id)) => format!(
             "/api/v1/courses/{context_id}/outcome_groups/{}/outcomes/{}",
@@ -565,24 +929,20 @@ fn link_json(
             link.outcome_group_id, link.outcome_id
         ),
         _ => format!(
-            "/api/v1/outcome_groups/{}/outcomes/{}",
+            "/api/v1/global/outcome_groups/{}/outcomes/{}",
             link.outcome_group_id, link.outcome_id
         ),
     };
-
-    serde_json::json!({
-        "id": link.id,
-        "outcome_id": link.outcome_id,
-        "outcome_group_id": link.outcome_group_id,
-        "context_type": link.context_type,
-        "context_id": link.context_id,
-        "workflow_state": link.workflow_state,
-        "url": url,
-        "outcome_group": group,
-        "outcome": outcome,
-        "can_unlink": can_unlink,
-        "assessed": assessed,
-    })
+    OutcomeLinkJson {
+        context_type: Some(link.context_type.clone()),
+        context_id: link.context_id,
+        quiz_lti: false,
+        url,
+        outcome_group: group.clone(),
+        outcome: outcome.clone(),
+        can_unlink,
+        assessed,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -597,7 +957,7 @@ async fn create_outcome_group(
     Path(course_id): Path<i64>,
     auth: AuthUser,
     ApiJson(payload): ApiJson<CreateOutcomeGroup>,
-) -> Result<(StatusCode, Json<LearningOutcomeGroup>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeGroupJson>), ApiError> {
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -605,11 +965,32 @@ async fn create_outcome_group(
         return Err(ApiError::Validation("title is required".into()));
     }
 
+    // Canvas has no `POST /courses/{id}/outcome_groups` route. Every group it
+    // creates is a CHILD of an existing group
+    // (`app/controllers/outcome_groups_api_controller.rb:654`,
+    // `@outcome_group.child_outcome_groups.build`), so the port's route
+    // creates the group under the course's ROOT group.
+    //
+    // That is what makes the update's parentage rule
+    // (`app/controllers/outcome_groups_api_controller.rb:275-278`) safe here:
+    // a group without a parent is the root, and the root is the one group
+    // Canvas refuses to update. A group the port creates is never parentless,
+    // so the port can still rename a group it created itself.
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM courses WHERE id = $1")
+        .bind(course_id)
+        .fetch_optional(&state.db)
+        .await?;
+    let name = name.ok_or(ApiError::NotFound)?;
+    let root =
+        fetch_or_create_context_root_outcome_group(&state.db, "Course", Some(course_id), &name)
+            .await?;
+
     let row: LearningOutcomeGroup = sqlx::query_as(
         r#"
         INSERT INTO outcome_groups
-            (course_id, context_type, context_id, title, description, vendor_guid)
-        VALUES ($1, 'Course', $1, $2, $3, $4)
+            (course_id, context_type, context_id, parent_outcome_group_id,
+             title, description, vendor_guid)
+        VALUES ($1, 'Course', $1, $5, $2, $3, $4)
         RETURNING id, course_id, context_type, context_id, parent_outcome_group_id,
                   title, description, vendor_guid, workflow_state, created_at, updated_at
         "#,
@@ -618,10 +999,15 @@ async fn create_outcome_group(
     .bind(&payload.title)
     .bind(&payload.description)
     .bind(&payload.vendor_guid)
+    .bind(root.id)
     .fetch_one(&state.db)
     .await?;
 
-    Ok((StatusCode::CREATED, Json(row)))
+    let can_edit = check_group_manage_access(&state.db, auth.id, &row, &auth).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(outcome_group_json(&state.db, &row, can_edit).await?),
+    ))
 }
 
 /// GET /courses/{courseId}/outcome_groups (enrolled)
@@ -629,7 +1015,7 @@ async fn list_outcome_groups(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<LearningOutcomeGroup>>, ApiError> {
+) -> Result<Json<Vec<OutcomeGroupJson>>, ApiError> {
     if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -647,7 +1033,16 @@ async fn list_outcome_groups(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(rows))
+    // Canvas' `can_edit` for a group is `manage_outcomes` on the group's own
+    // context (`lib/api/v1/outcome.rb:120-125`), so a student who may read the
+    // course's groups still gets `can_edit: false`.
+    let can_edit = check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await?;
+
+    let mut payload = Vec::with_capacity(rows.len());
+    for group in &rows {
+        payload.push(outcome_group_json(&state.db, group, can_edit).await?);
+    }
+    Ok(Json(payload))
 }
 
 /// GET /accounts/{accountId}/outcome_groups (account admin)
@@ -659,7 +1054,7 @@ async fn list_account_outcome_groups(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeGroupJson>>, ApiError> {
     // Canvas resolves the context first, so an unknown account is 404 even
     // for admins.
     let account_exists: bool = sqlx::query_scalar(
@@ -696,11 +1091,11 @@ async fn list_account_outcome_groups(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(
-        rows.iter()
-            .map(|group| group_json(group, can_manage))
-            .collect(),
-    ))
+    let mut payload = Vec::with_capacity(rows.len());
+    for group in &rows {
+        payload.push(outcome_group_json(&state.db, group, can_manage).await?);
+    }
+    Ok(Json(payload))
 }
 
 /// GET /outcome_groups/{id} (enrolled)
@@ -708,13 +1103,13 @@ async fn show_outcome_group(
     State(state): State<AppState>,
     Path(group_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     let group = fetch_outcome_group(&state.db, group_id).await?;
     if !check_group_read_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
     }
     let can_edit = check_group_manage_access(&state.db, auth.id, &group, &auth).await?;
-    Ok(Json(group_json(&group, can_edit)))
+    Ok(Json(outcome_group_json(&state.db, &group, can_edit).await?))
 }
 
 /// GET /courses/{courseId}/outcome_groups/{id} (enrolled)
@@ -725,7 +1120,7 @@ async fn show_course_outcome_group(
     State(state): State<AppState>,
     Path((course_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -733,17 +1128,19 @@ async fn show_course_outcome_group(
     let group = fetch_course_outcome_group(&state.db, course_id, group_id).await?;
 
     let can_edit = check_group_manage_access(&state.db, auth.id, &group, &auth).await?;
-    Ok(Json(group_json(&group, can_edit)))
+    Ok(Json(outcome_group_json(&state.db, &group, can_edit).await?))
 }
 
 /// GET /courses/{courseId}/root_outcome_group (enrolled)
 ///
-/// Canvas `OutcomeGroupsApiController#redirect`: 302 to the root group's
-/// canonical URL. The group JSON is included in the body so clients that do
-/// not follow redirects can still consume the response.
+/// Canvas `OutcomeGroupsApiController#redirect`
+/// (`app/controllers/outcome_groups_api_controller.rb:154-163`) answers 302
+/// with the root group's canonical URL and an empty body. Rails' `redirect_to`
+/// makes the location absolute with the host the request arrived on.
 async fn root_outcome_group(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
+    headers: axum::http::HeaderMap,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
     if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
@@ -756,16 +1153,25 @@ async fn root_outcome_group(
         .await?;
     let name = name.ok_or(ApiError::NotFound)?;
 
-    let group = ensure_root_outcome_group(&state.db, "Course", course_id, &name).await?;
+    let group =
+        fetch_or_create_context_root_outcome_group(&state.db, "Course", Some(course_id), &name)
+            .await?;
     let can_edit = check_group_manage_access(&state.db, auth.id, &group, &auth).await?;
-    let location = format!("/api/v1/courses/{course_id}/outcome_groups/{}", group.id);
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    let location = format!(
+        "http://{host}/api/v1/courses/{course_id}/outcome_groups/{}",
+        group.id
+    );
 
-    Ok((
-        StatusCode::FOUND,
-        [(LOCATION, location)],
-        Json(group_json(&group, can_edit)),
-    )
-        .into_response())
+    Ok(Response::builder()
+        .status(StatusCode::FOUND)
+        .header(LOCATION, location)
+        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(axum::body::Body::empty())
+        .expect("the redirect response is well formed"))
 }
 
 /// PUT /outcome_groups/{id} (teacher)
@@ -792,18 +1198,24 @@ async fn apply_outcome_group_update(
     pool: &PgPool,
     group: LearningOutcomeGroup,
     payload: UpdateOutcomeGroup,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     let group_id = group.id;
 
-    // NOTE: Canvas' `update` carries the same root-group refusal as `destroy`
-    // (`app/controllers/outcome_groups_api_controller.rb:275-278`). The port
-    // does not refuse here yet: its group rows may be parentless for reasons
-    // Canvas has no counterpart for (the port's own `POST
-    // /courses/{id}/outcome_groups` creates a group without a parent, and
-    // Canvas has no such route — every group Canvas creates is a child,
-    // `outcome_groups_api_controller.rb:654`). Refusing here would make the
-    // port refuse to rename a group the port itself created. The delete path
-    // is the one the recorded corpus covers, and it refuses.
+    // Canvas' `update` refuses a group without a parent before it writes
+    // anything (`app/controllers/outcome_groups_api_controller.rb:275-278`):
+    //
+    //   @outcome_group = context_outcome_groups.find(params[:id])
+    //   if @outcome_group.learning_outcome_group_id.nil?
+    //     render json: "error".to_json, status: :bad_request
+    //     return
+    //   end
+    //
+    // The refusal is the same rule the delete uses: a group without a parent
+    // is the context's ROOT, and the root is the one group Canvas will not
+    // rename. It is safe here because the port's own creation makes a CHILD
+    // of the course's root (`create_outcome_group`), so the port can still
+    // rename a group it created itself.
+    refuse_root_group_change(&group)?;
 
     if payload
         .title
@@ -881,7 +1293,7 @@ async fn apply_outcome_group_update(
     .await?;
 
     let row = row.ok_or(ApiError::NotFound)?;
-    Ok(Json(group_json(&row, true)))
+    Ok(Json(outcome_group_json(pool, &row, true).await?))
 }
 
 /// Does the account exist and is it not deleted?
@@ -971,7 +1383,7 @@ fn refuse_root_group_change(group: &LearningOutcomeGroup) -> Result<(), ApiError
 async fn destroy_scoped_outcome_group(
     pool: &PgPool,
     group: LearningOutcomeGroup,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     refuse_root_group_change(&group)?;
 
     let row: Option<LearningOutcomeGroup> = sqlx::query_as(
@@ -987,7 +1399,7 @@ async fn destroy_scoped_outcome_group(
     .fetch_optional(pool)
     .await?;
     let row = row.ok_or(ApiError::NotFound)?;
-    Ok(Json(group_json(&row, true)))
+    Ok(Json(outcome_group_json(pool, &row, true).await?))
 }
 
 /// GET /accounts/{accountId}/outcome_groups/{id} (account admin)
@@ -995,7 +1407,7 @@ async fn show_account_outcome_group(
     State(state): State<AppState>,
     Path((account_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -1008,7 +1420,9 @@ async fn show_account_outcome_group(
     let can_manage = can_access_account(&state.db, auth.id, account_id, &auth).await?;
 
     let group = fetch_account_outcome_group(&state.db, account_id, group_id).await?;
-    Ok(Json(group_json(&group, can_manage)))
+    Ok(Json(
+        outcome_group_json(&state.db, &group, can_manage).await?,
+    ))
 }
 
 /// PUT /accounts/{accountId}/outcome_groups/{id} (account admin)
@@ -1054,7 +1468,7 @@ async fn list_account_outcome_subgroups(
     State(state): State<AppState>,
     Path((account_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeGroupAbbrevJson>>, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -1080,11 +1494,14 @@ async fn list_account_outcome_subgroups(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(
-        rows.iter()
-            .map(|child| group_json(child, can_manage))
-            .collect(),
-    ))
+    // Canvas' `subgroups` action renders each child in the ABBREVIATED style
+    // (`app/controllers/outcome_groups_api_controller.rb:610`).
+    let rows: Vec<OutcomeGroupAbbrevJson> = rows
+        .iter()
+        .map(|child| outcome_group_abbrev_json(child, can_manage))
+        .collect();
+
+    Ok(Json(rows))
 }
 
 /// PUT /courses/{courseId}/outcome_groups/{id} (teacher)
@@ -1223,7 +1640,7 @@ async fn link_outcome_by_group_id(
     if !check_group_manage_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    link_outcome_core(&state, group, payload).await
+    link_outcome_core(&state, group, payload, &auth).await
 }
 
 /// Shared link/create-and-link body for the outcome-link routes.
@@ -1244,7 +1661,8 @@ async fn link_outcome_core(
     state: &AppState,
     group: LearningOutcomeGroup,
     payload: LinkOutcome,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    auth: &AuthUser,
+) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
     let group_id = group.id;
     let outcome_id = match payload.outcome_id {
         Some(outcome_id) => {
@@ -1305,7 +1723,7 @@ async fn link_outcome_core(
         .fetch_optional(&state.db)
         .await?;
         let link = moved.ok_or_else(|| ApiError::BadRequest("outcome link not found".into()))?;
-        let json = link_response(&state.db, &group, &link, true).await?;
+        let json = link_response(&state.db, &group, &link, true, Some(true), auth).await?;
         return Ok((StatusCode::OK, Json(json)));
     }
 
@@ -1325,7 +1743,7 @@ async fn link_outcome_core(
     .fetch_one(&state.db)
     .await?;
 
-    let json = link_response(&state.db, &group, &link, true).await?;
+    let json = link_response(&state.db, &group, &link, true, Some(true), auth).await?;
     Ok((StatusCode::CREATED, Json(json)))
 }
 
@@ -1352,7 +1770,7 @@ async fn link_outcome_by_group_id_in_account(
         return Err(ApiError::Forbidden);
     }
     let group = fetch_account_outcome_group(&state.db, account_id, group_id).await?;
-    link_outcome_core(&state, group, payload).await
+    link_outcome_core(&state, group, payload, &auth).await
 }
 
 /// PUT /global/outcome_groups/{id}/outcomes/{outcomeId}
@@ -1374,7 +1792,7 @@ async fn link_global_outcome_path(
     }
     let mut payload = payload.map(|Json(inner)| inner).unwrap_or_default();
     payload.outcome_id = Some(outcome_id);
-    link_outcome_core(&state, group, payload).await
+    link_outcome_core(&state, group, payload, &auth).await
 }
 
 /// PUT /accounts/{accountId}/outcome_groups/{id}/outcomes/{outcomeId}
@@ -1396,7 +1814,7 @@ async fn link_account_outcome_path(
     let group = fetch_account_outcome_group(&state.db, account_id, group_id).await?;
     let mut payload = payload.map(|Json(inner)| inner).unwrap_or_default();
     payload.outcome_id = Some(outcome_id);
-    link_outcome_core(&state, group, payload).await
+    link_outcome_core(&state, group, payload, &auth).await
 }
 
 /// PUT /courses/{courseId}/outcome_groups/{id}/outcomes/{outcomeId}
@@ -1416,19 +1834,26 @@ async fn link_course_outcome_path(
     let group = fetch_course_outcome_group(&state.db, course_id, group_id).await?;
     let mut payload = payload.map(|Json(inner)| inner).unwrap_or_default();
     payload.outcome_id = Some(outcome_id);
-    link_outcome_core(&state, group, payload).await
+    link_outcome_core(&state, group, payload, &auth).await
 }
 
-/// Build the Canvas `OutcomeLink` payload for a stored link.
+/// Build the Canvas `outcome_link_json` payload for a stored link.
+///
+/// Canvas renders the link's group in the abbreviated style and the link's
+/// outcome in the abbreviated style (`lib/api/v1/outcome.rb:160-167`), and it
+/// leaves `can_unlink` out once the link has been deleted (`:176-183`) — which
+/// is what the answer to an unlink carries.
 async fn link_response(
     pool: &PgPool,
     group: &LearningOutcomeGroup,
     link: &LearningOutcomeLink,
-    can_unlink: bool,
-) -> Result<serde_json::Value, ApiError> {
-    let outcome: Option<LearningOutcome> = sqlx::query_as(
+    can_manage: bool,
+    can_unlink: Option<bool>,
+    auth: &AuthUser,
+) -> Result<OutcomeLinkJson, ApiError> {
+    let outcome: Option<OutcomeJsonRow> = sqlx::query_as(
         r#"
-        SELECT id, title, description, display_name, workflow_state, created_at, updated_at
+        SELECT id, context_type, context_id, vendor_guid, display_name, title
         FROM learning_outcomes
         WHERE id = $1
         "#,
@@ -1444,13 +1869,80 @@ async fn link_response(
     .fetch_one(pool)
     .await?;
 
-    Ok(link_json(
+    let can_edit = outcome_can_edit(pool, auth, &outcome).await?;
+    let has_updateable_rubrics = outcome_has_updateable_rubrics(pool, outcome.id).await?;
+
+    Ok(outcome_link_json(
         link,
-        &group_json(group, can_unlink),
-        &outcome,
+        &outcome_group_abbrev_json(group, can_manage),
+        &outcome_json(&outcome, can_edit, has_updateable_rubrics),
         can_unlink,
         assessed,
     ))
+}
+
+/// Build the Canvas link payload for a set of links.
+///
+/// Canvas' `outcome_links_json` (`lib/api/v1/outcome.rb:141-151`) renders each
+/// link with the abbreviated group and the abbreviated outcome.
+async fn outcome_links_json(
+    pool: &PgPool,
+    links: &[LearningOutcomeLink],
+    groups: &HashMap<i64, LearningOutcomeGroup>,
+    can_manage: bool,
+    auth: &AuthUser,
+) -> Result<Vec<OutcomeLinkJson>, ApiError> {
+    let outcome_ids: Vec<i64> = links.iter().map(|link| link.outcome_id).collect();
+    let outcomes: Vec<OutcomeJsonRow> = if outcome_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            r#"
+            SELECT id, context_type, context_id, vendor_guid, display_name, title
+            FROM learning_outcomes
+            WHERE id = ANY($1) AND workflow_state = 'active'
+            "#,
+        )
+        .bind(&outcome_ids)
+        .fetch_all(pool)
+        .await?
+    };
+    let outcomes: HashMap<i64, OutcomeJsonRow> = outcomes
+        .into_iter()
+        .map(|outcome| (outcome.id, outcome))
+        .collect();
+
+    let assessed_ids: Vec<i64> = if outcome_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar(
+            "SELECT DISTINCT outcome_id FROM learning_outcome_results WHERE outcome_id = ANY($1)",
+        )
+        .bind(&outcome_ids)
+        .fetch_all(pool)
+        .await?
+    };
+    let assessed: HashSet<i64> = assessed_ids.into_iter().collect();
+
+    let mut rows = Vec::with_capacity(links.len());
+    for link in links {
+        let Some(group) = groups.get(&link.outcome_group_id) else {
+            continue;
+        };
+        let Some(outcome) = outcomes.get(&link.outcome_id) else {
+            continue;
+        };
+        let can_edit = outcome_can_edit(pool, auth, outcome).await?;
+        let has_updateable_rubrics = outcome_has_updateable_rubrics(pool, outcome.id).await?;
+        rows.push(outcome_link_json(
+            link,
+            &outcome_group_abbrev_json(group, can_manage),
+            &outcome_json(outcome, can_edit, has_updateable_rubrics),
+            Some(can_manage),
+            assessed.contains(&outcome.id),
+        ));
+    }
+    Ok(rows)
 }
 
 /// GET /outcome_groups/{id}/outcomes (enrolled) — Canvas `OutcomeLink` list.
@@ -1458,7 +1950,7 @@ async fn list_group_outcome_links(
     State(state): State<AppState>,
     Path(group_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeLinkJson>>, ApiError> {
     let group = fetch_outcome_group(&state.db, group_id).await?;
     if !check_group_read_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -1478,7 +1970,7 @@ async fn list_account_group_outcome_links(
     State(state): State<AppState>,
     Path((account_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeLinkJson>>, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -1505,7 +1997,7 @@ async fn list_global_group_outcome_links(
     State(state): State<AppState>,
     Path(group_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeLinkJson>>, ApiError> {
     let group = fetch_global_outcome_group(&state.db, group_id).await?;
     if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -1519,67 +2011,35 @@ async fn list_group_outcome_links_core(
     state: &AppState,
     group: LearningOutcomeGroup,
     auth: &AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeLinkJson>>, ApiError> {
     let group_id = group.id;
     let can_manage = check_group_manage_access(&state.db, auth.id, &group, auth).await?;
 
+    // Canvas' `outcomes` action orders the links by the OUTCOME's title
+    // (`@outcome_group.child_outcome_links.active.order_by_outcome_title`,
+    // `app/controllers/outcome_groups_api_controller.rb:349`), and the title
+    // it orders by is the outcome's short description
+    // (`ContentTag.outcome_title_order_by_clause`,
+    // `app/models/content_tag.rb:678-684`).
     let links: Vec<LearningOutcomeLink> = sqlx::query_as(
         r#"
-        SELECT id, outcome_id, outcome_group_id, context_type, context_id, workflow_state
-        FROM outcome_links
-        WHERE outcome_group_id = $1 AND workflow_state = 'active'
-        ORDER BY id ASC
-        "#,
-    )
-    .bind(group_id)
-    .fetch_all(&state.db)
-    .await?;
-
-    let outcomes: Vec<LearningOutcome> = sqlx::query_as(
-        r#"
-        SELECT lo.id, lo.title, lo.description, lo.display_name, lo.workflow_state,
-               lo.created_at, lo.updated_at
-        FROM learning_outcomes lo
-        JOIN outcome_links ol ON ol.outcome_id = lo.id
+        SELECT ol.id, ol.outcome_id, ol.outcome_group_id,
+               ol.context_type, ol.context_id, ol.workflow_state
+        FROM outcome_links ol
+        JOIN learning_outcomes lo ON lo.id = ol.outcome_id
         WHERE ol.outcome_group_id = $1
           AND ol.workflow_state = 'active'
           AND lo.workflow_state = 'active'
-        ORDER BY lo.title ASC, lo.id ASC
+        ORDER BY COALESCE(lo.short_description, lo.title) ASC, ol.id ASC
         "#,
     )
     .bind(group_id)
     .fetch_all(&state.db)
     .await?;
 
-    let outcome_ids: Vec<i64> = outcomes.iter().map(|outcome| outcome.id).collect();
-    let assessed_ids: Vec<i64> = if outcome_ids.is_empty() {
-        Vec::new()
-    } else {
-        sqlx::query_scalar(
-            "SELECT DISTINCT outcome_id FROM learning_outcome_results WHERE outcome_id = ANY($1)",
-        )
-        .bind(outcome_ids)
-        .fetch_all(&state.db)
-        .await?
-    };
-    let assessed: HashSet<i64> = assessed_ids.into_iter().collect();
-
-    let group_payload = group_json(&group, can_manage);
-    let rows: Vec<serde_json::Value> = outcomes
-        .iter()
-        .filter_map(|outcome| {
-            let link = links
-                .iter()
-                .find(|link| link.outcome_id == outcome.id && link.workflow_state == "active")?;
-            Some(link_json(
-                link,
-                &group_payload,
-                outcome,
-                can_manage,
-                assessed.contains(&outcome.id),
-            ))
-        })
-        .collect();
+    let mut groups = HashMap::new();
+    groups.insert(group.id, group.clone());
+    let rows = outcome_links_json(&state.db, &links, &groups, can_manage, auth).await?;
 
     Ok(Json(rows))
 }
@@ -1594,7 +2054,7 @@ async fn list_course_outcome_group_links(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeLinkJson>>, ApiError> {
     if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -1634,46 +2094,8 @@ async fn list_course_outcome_group_links(
     let groups: HashMap<i64, LearningOutcomeGroup> =
         groups.into_iter().map(|group| (group.id, group)).collect();
 
-    let outcome_ids: Vec<i64> = links.iter().map(|link| link.outcome_id).collect();
-    let outcomes: Vec<LearningOutcome> = sqlx::query_as(
-        r#"
-        SELECT id, title, description, display_name, workflow_state, created_at, updated_at
-        FROM learning_outcomes
-        WHERE id = ANY($1) AND workflow_state = 'active'
-        "#,
-    )
-    .bind(&outcome_ids)
-    .fetch_all(&state.db)
-    .await?;
-    let outcomes: HashMap<i64, LearningOutcome> = outcomes
-        .into_iter()
-        .map(|outcome| (outcome.id, outcome))
-        .collect();
-
-    let assessed_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT outcome_id FROM learning_outcome_results WHERE outcome_id = ANY($1)",
-    )
-    .bind(&outcome_ids)
-    .fetch_all(&state.db)
-    .await?;
-    let assessed: HashSet<i64> = assessed_ids.into_iter().collect();
-
     let can_manage = check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await?;
-
-    let rows: Vec<serde_json::Value> = links
-        .iter()
-        .filter_map(|link| {
-            let group = groups.get(&link.outcome_group_id)?;
-            let outcome = outcomes.get(&link.outcome_id)?;
-            Some(link_json(
-                link,
-                &group_json(group, can_manage),
-                outcome,
-                can_manage,
-                assessed.contains(&outcome.id),
-            ))
-        })
-        .collect();
+    let rows = outcome_links_json(&state.db, &links, &groups, can_manage, &auth).await?;
 
     Ok(Json(rows))
 }
@@ -1726,7 +2148,7 @@ async fn list_group_outcomes(
     State(state): State<AppState>,
     Path((course_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<Json<Vec<LearningOutcome>>, ApiError> {
+) -> Result<Json<Vec<OutcomeLinkJson>>, ApiError> {
     if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -1743,23 +2165,14 @@ async fn list_group_outcomes(
         return Err(ApiError::NotFound);
     }
 
-    let rows: Vec<LearningOutcome> = sqlx::query_as(
-        r#"
-        SELECT lo.id, lo.title, lo.description, lo.display_name, lo.workflow_state,
-               lo.created_at, lo.updated_at
-        FROM learning_outcomes lo
-        JOIN outcome_links ol ON ol.outcome_id = lo.id
-        WHERE ol.outcome_group_id = $1
-          AND ol.workflow_state = 'active'
-          AND lo.workflow_state = 'active'
-        ORDER BY lo.created_at ASC
-        "#,
-    )
-    .bind(group_id)
-    .fetch_all(&state.db)
-    .await?;
-
-    Ok(Json(rows))
+    // Canvas' `outcomes` action answers the group's LINKS, not the outcomes
+    // themselves (`app/controllers/outcome_groups_api_controller.rb:343-352`):
+    //
+    //   link_scope = @outcome_group.child_outcome_links.active.order_by_outcome_title
+    //   ...
+    //   render json: outcome_links_json(links, @current_user, session, outcome_params)
+    let group = fetch_course_outcome_group(&state.db, course_id, group_id).await?;
+    list_group_outcome_links_core(&state, group, &auth).await
 }
 
 // --- Results ---
@@ -1905,7 +2318,8 @@ async fn global_root_outcome_group(
     headers: axum::http::HeaderMap,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
-    let group = ensure_root_outcome_group(&state.db, "Global", 0, "Global Root").await?;
+    let group =
+        fetch_or_create_context_root_outcome_group(&state.db, "Global", None, "ROOT").await?;
 
     if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -1993,7 +2407,7 @@ async fn account_outcome_group_account_chain(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<AccountChainJson>>, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -2002,23 +2416,14 @@ async fn account_outcome_group_account_chain(
         return Err(ApiError::Forbidden);
     }
 
-    // Return the account's own groups only (account chain = this account's groups).
-    let rows: Vec<LearningOutcomeGroup> = sqlx::query_as(
-        r#"
-        SELECT id, course_id, context_type, context_id, parent_outcome_group_id,
-               title, description, vendor_guid, workflow_state, created_at, updated_at
-        FROM outcome_groups
-        WHERE context_type = 'Account' AND context_id = $1 AND workflow_state = 'active'
-        ORDER BY id ASC
-        "#,
-    )
-    .bind(account_id)
-    .fetch_all(&state.db)
-    .await?;
+    // Canvas answers the account's chain — the account and its ancestors
+    // (`Account.account_chain`, `app/models/account.rb:1173-1196`) — and drops
+    // the account itself: `@context.account_chain[1..]`
+    // (`app/controllers/outcome_groups_api_controller.rb:384`).
+    let chain = fetch_account_chain(&state.db, account_id).await?;
+    let rows = account_chain_json(&state.db, &chain[1..]).await?;
 
-    Ok(Json(
-        rows.iter().map(|g| group_json(g, can_manage)).collect(),
-    ))
+    Ok(Json(rows))
 }
 
 /// GET /courses/{courseId}/outcome_groups/account_chain
@@ -2026,7 +2431,7 @@ async fn course_outcome_group_account_chain(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<AccountChainJson>>, ApiError> {
     // Canvas `OutcomeGroupsApiController#account_chain` needs
     // `manage_outcomes` on the context
     // (`app/controllers/outcome_groups_api_controller.rb:380`), not the
@@ -2035,24 +2440,19 @@ async fn course_outcome_group_account_chain(
         return Err(ApiError::Forbidden);
     }
 
-    // Return the course's own groups only.
-    let rows: Vec<LearningOutcomeGroup> = sqlx::query_as(
-        r#"
-        SELECT id, course_id, context_type, context_id, parent_outcome_group_id,
-               title, description, vendor_guid, workflow_state, created_at, updated_at
-        FROM outcome_groups
-        WHERE course_id = $1 AND workflow_state = 'active'
-        ORDER BY id ASC
-        "#,
-    )
-    .bind(course_id)
-    .fetch_all(&state.db)
-    .await?;
+    // Canvas answers the course's ACCOUNT chain: `@context.account.account_chain`
+    // (`app/controllers/outcome_groups_api_controller.rb:386`).
+    let account_id: Option<i64> =
+        sqlx::query_scalar("SELECT account_id FROM courses WHERE id = $1")
+            .bind(course_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let account_id = account_id.ok_or(ApiError::NotFound)?;
 
-    let can_manage = check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await?;
-    Ok(Json(
-        rows.iter().map(|g| group_json(g, can_manage)).collect(),
-    ))
+    let chain = fetch_account_chain(&state.db, account_id).await?;
+    let rows = account_chain_json(&state.db, &chain).await?;
+
+    Ok(Json(rows))
 }
 
 // --- Global outcome group show / update / destroy ---
@@ -2062,13 +2462,13 @@ async fn show_global_outcome_group(
     State(state): State<AppState>,
     Path(group_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     let group = fetch_global_outcome_group(&state.db, group_id).await?;
     if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
     }
     let can_edit = check_global_group_manage_access(&state.db, auth.id, &group, &auth).await?;
-    Ok(Json(group_json(&group, can_edit)))
+    Ok(Json(outcome_group_json(&state.db, &group, can_edit).await?))
 }
 
 /// PUT /global/outcome_groups/{id} (global admin)
@@ -2129,7 +2529,7 @@ async fn list_global_outcome_subgroups(
     State(state): State<AppState>,
     Path(group_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeGroupAbbrevJson>>, ApiError> {
     let group = fetch_global_outcome_group(&state.db, group_id).await?;
     if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -2149,11 +2549,14 @@ async fn list_global_outcome_subgroups(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(
-        rows.iter()
-            .map(|child| group_json(child, can_manage))
-            .collect(),
-    ))
+    // Canvas' `subgroups` action renders each child in the ABBREVIATED style
+    // (`app/controllers/outcome_groups_api_controller.rb:610`).
+    let rows: Vec<OutcomeGroupAbbrevJson> = rows
+        .iter()
+        .map(|child| outcome_group_abbrev_json(child, can_manage))
+        .collect();
+
+    Ok(Json(rows))
 }
 
 /// POST /global/outcome_groups/{id}/subgroups → 201
@@ -2162,7 +2565,7 @@ async fn create_global_outcome_subgroup(
     Path(group_id): Path<i64>,
     auth: AuthUser,
     ApiJson(payload): ApiJson<CreateOutcomeGroup>,
-) -> Result<(StatusCode, Json<LearningOutcomeGroup>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeGroupJson>), ApiError> {
     // Canvas checks `can_manage_outcomes` before it looks the group up
     // (app/controllers/outcome_groups_api_controller.rb:650-651).
     if !is_global_admin(&auth) {
@@ -2192,7 +2595,13 @@ async fn create_global_outcome_subgroup(
     .fetch_one(&state.db)
     .await?;
 
-    Ok((StatusCode::CREATED, Json(row)))
+    // Canvas renders the new child through `outcome_group_json`
+    // (`app/controllers/outcome_groups_api_controller.rb:657`).
+    let can_edit = check_global_group_manage_access(&state.db, auth.id, &parent, &auth).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(outcome_group_json(&state.db, &row, can_edit).await?),
+    ))
 }
 
 /// GET /courses/{courseId}/outcome_groups/{id}/subgroups (enrolled)
@@ -2200,7 +2609,7 @@ async fn list_course_outcome_subgroups(
     State(state): State<AppState>,
     Path((course_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeGroupAbbrevJson>>, ApiError> {
     if !check_enrolled_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -2221,11 +2630,14 @@ async fn list_course_outcome_subgroups(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(
-        rows.iter()
-            .map(|child| group_json(child, can_manage))
-            .collect(),
-    ))
+    // Canvas' `subgroups` action renders each child in the ABBREVIATED style
+    // (`app/controllers/outcome_groups_api_controller.rb:610`).
+    let rows: Vec<OutcomeGroupAbbrevJson> = rows
+        .iter()
+        .map(|child| outcome_group_abbrev_json(child, can_manage))
+        .collect();
+
+    Ok(Json(rows))
 }
 
 /// POST /courses/{courseId}/outcome_groups/{id}/subgroups → 201 (teacher)
@@ -2234,7 +2646,7 @@ async fn create_course_outcome_subgroup(
     Path((course_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
     ApiJson(payload): ApiJson<CreateOutcomeGroup>,
-) -> Result<(StatusCode, Json<LearningOutcomeGroup>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeGroupJson>), ApiError> {
     // Canvas' `manage_outcomes` check runs before the group lookup
     // (app/controllers/outcome_groups_api_controller.rb:650-651).
     if !can_manage_outcomes(&auth) {
@@ -2263,7 +2675,13 @@ async fn create_course_outcome_subgroup(
     .fetch_one(&state.db)
     .await?;
 
-    Ok((StatusCode::CREATED, Json(row)))
+    // Canvas renders the new child through `outcome_group_json`
+    // (`app/controllers/outcome_groups_api_controller.rb:657`).
+    let can_edit = check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(outcome_group_json(&state.db, &row, can_edit).await?),
+    ))
 }
 
 // --- Import (no-op, returns empty) ---
@@ -2315,33 +2733,47 @@ async fn import_course_outcome_group(
 
 // --- Unlink ---
 
+/// Canvas' `unlink` (`app/controllers/outcome_groups_api_controller.rb:571-587`):
+/// the link is destroyed and the DESTROYED link is rendered, so the answer
+/// carries no `can_unlink` key (`lib/api/v1/outcome.rb:176-183`).
+async fn unlink_outcome_core(
+    state: &AppState,
+    group: LearningOutcomeGroup,
+    outcome_id: i64,
+    auth: &AuthUser,
+) -> Result<Json<OutcomeLinkJson>, ApiError> {
+    let link: Option<LearningOutcomeLink> = sqlx::query_as(
+        r#"
+        UPDATE outcome_links
+        SET workflow_state = 'deleted', updated_at = now()
+        WHERE outcome_group_id = $1 AND outcome_id = $2 AND workflow_state = 'active'
+        RETURNING id, outcome_id, outcome_group_id, context_type, context_id, workflow_state
+        "#,
+    )
+    .bind(group.id)
+    .bind(outcome_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let link = link.ok_or(ApiError::NotFound)?;
+
+    link_response(&state.db, &group, &link, true, None, auth).await
+}
+
 /// DELETE /global/outcome_groups/{id}/outcomes/{outcomeId} — global admin.
 async fn unlink_global_outcome(
     State(state): State<AppState>,
     Path((group_id, outcome_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<OutcomeLinkJson>, ApiError> {
     // Canvas checks `manage_outcomes` on the site-admin account *before* it
     // looks the group up (`authorized_action(@context, @current_user, ...)`),
     // so a caller without the right gets 403 even for a missing group.
     if !check_global_manage_access(&auth) {
         return Err(ApiError::Forbidden);
     }
-    let _group = fetch_global_outcome_group(&state.db, group_id).await?;
+    let group = fetch_global_outcome_group(&state.db, group_id).await?;
 
-    let result = sqlx::query(
-        "UPDATE outcome_links SET workflow_state = 'deleted', updated_at = now() WHERE outcome_group_id = $1 AND outcome_id = $2 AND workflow_state = 'active'",
-    )
-    .bind(group_id)
-    .bind(outcome_id)
-    .execute(&state.db)
-    .await?;
-
-    if result.rows_affected() == 0 {
-        return Err(ApiError::NotFound);
-    }
-
-    Ok(StatusCode::NO_CONTENT)
+    unlink_outcome_core(&state, group, outcome_id, &auth).await
 }
 
 /// DELETE /accounts/{accountId}/outcome_groups/{id}/outcomes/{outcomeId} — account admin.
@@ -2349,28 +2781,16 @@ async fn unlink_account_outcome(
     State(state): State<AppState>,
     Path((account_id, group_id, outcome_id)): Path<(i64, i64, i64)>,
     auth: AuthUser,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<OutcomeLinkJson>, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
     if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    fetch_account_outcome_group(&state.db, account_id, group_id).await?;
+    let group = fetch_account_outcome_group(&state.db, account_id, group_id).await?;
 
-    let result = sqlx::query(
-        "UPDATE outcome_links SET workflow_state = 'deleted', updated_at = now() WHERE outcome_group_id = $1 AND outcome_id = $2 AND workflow_state = 'active'",
-    )
-    .bind(group_id)
-    .bind(outcome_id)
-    .execute(&state.db)
-    .await?;
-
-    if result.rows_affected() == 0 {
-        return Err(ApiError::NotFound);
-    }
-
-    Ok(StatusCode::NO_CONTENT)
+    unlink_outcome_core(&state, group, outcome_id, &auth).await
 }
 
 /// DELETE /courses/{courseId}/outcome_groups/{id}/outcomes/{outcomeId} — teacher.
@@ -2378,25 +2798,13 @@ async fn unlink_course_outcome(
     State(state): State<AppState>,
     Path((course_id, group_id, outcome_id)): Path<(i64, i64, i64)>,
     auth: AuthUser,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<OutcomeLinkJson>, ApiError> {
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    fetch_course_outcome_group(&state.db, course_id, group_id).await?;
+    let group = fetch_course_outcome_group(&state.db, course_id, group_id).await?;
 
-    let result = sqlx::query(
-        "UPDATE outcome_links SET workflow_state = 'deleted', updated_at = now() WHERE outcome_group_id = $1 AND outcome_id = $2 AND workflow_state = 'active'",
-    )
-    .bind(group_id)
-    .bind(outcome_id)
-    .execute(&state.db)
-    .await?;
-
-    if result.rows_affected() == 0 {
-        return Err(ApiError::NotFound);
-    }
-
-    Ok(StatusCode::NO_CONTENT)
+    unlink_outcome_core(&state, group, outcome_id, &auth).await
 }
 
 // --- Account outcome_group_links ---
@@ -2406,7 +2814,7 @@ async fn list_account_outcome_group_links(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<Vec<OutcomeLinkJson>>, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -2453,41 +2861,7 @@ async fn list_account_outcome_group_links(
     let groups: HashMap<i64, LearningOutcomeGroup> =
         groups.into_iter().map(|g| (g.id, g)).collect();
 
-    let outcome_ids: Vec<i64> = links.iter().map(|l| l.outcome_id).collect();
-    let outcomes: Vec<LearningOutcome> = sqlx::query_as(
-        r#"
-        SELECT id, title, description, display_name, workflow_state, created_at, updated_at
-        FROM learning_outcomes
-        WHERE id = ANY($1) AND workflow_state = 'active'
-        "#,
-    )
-    .bind(&outcome_ids)
-    .fetch_all(&state.db)
-    .await?;
-    let outcomes: HashMap<i64, LearningOutcome> = outcomes.into_iter().map(|o| (o.id, o)).collect();
-
-    let assessed_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT outcome_id FROM learning_outcome_results WHERE outcome_id = ANY($1)",
-    )
-    .bind(&outcome_ids)
-    .fetch_all(&state.db)
-    .await?;
-    let assessed: HashSet<i64> = assessed_ids.into_iter().collect();
-
-    let rows: Vec<serde_json::Value> = links
-        .iter()
-        .filter_map(|link| {
-            let group = groups.get(&link.outcome_group_id)?;
-            let outcome = outcomes.get(&link.outcome_id)?;
-            Some(link_json(
-                link,
-                &group_json(group, can_manage),
-                outcome,
-                can_manage,
-                assessed.contains(&outcome.id),
-            ))
-        })
-        .collect();
+    let rows = outcome_links_json(&state.db, &links, &groups, can_manage, &auth).await?;
 
     Ok(Json(rows))
 }
@@ -2525,9 +2899,9 @@ async fn link_outcome_by_group(
     state: AppState,
     group: LearningOutcomeGroup,
     group_id: i64,
-    _auth: AuthUser,
+    auth: AuthUser,
     payload: LinkOutcome,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
     let outcome_id = match payload.outcome_id {
         Some(outcome_id) => {
             let exists: bool = sqlx::query_scalar(
@@ -2587,7 +2961,7 @@ async fn link_outcome_by_group(
         .fetch_optional(&state.db)
         .await?;
         let link = moved.ok_or_else(|| ApiError::BadRequest("outcome link not found".into()))?;
-        let json = link_response(&state.db, &group, &link, true).await?;
+        let json = link_response(&state.db, &group, &link, true, Some(true), &auth).await?;
         return Ok((StatusCode::OK, Json(json)));
     }
 
@@ -2607,7 +2981,7 @@ async fn link_outcome_by_group(
     .fetch_one(&state.db)
     .await?;
 
-    let json = link_response(&state.db, &group, &link, true).await?;
+    let json = link_response(&state.db, &group, &link, true, Some(true), &auth).await?;
     Ok((StatusCode::CREATED, Json(json)))
 }
 
@@ -2887,7 +3261,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn group_json_exposes_canvas_urls_and_can_edit() {
+    fn outcome_group_json_exposes_canvas_urls_and_can_edit() {
         let created_at = Utc::now();
         let group = LearningOutcomeGroup {
             id: 7,
@@ -2903,33 +3277,85 @@ mod tests {
             updated_at: created_at,
         };
 
-        let json = group_json(&group, true);
-        assert_eq!(json["id"], 7);
-        assert_eq!(json["url"], "/api/v1/courses/3/outcome_groups/7");
+        let json = outcome_group_abbrev_json(&group, true);
+        assert_eq!(json.id, 7);
+        assert_eq!(json.url, "/api/v1/courses/3/outcome_groups/7");
         assert_eq!(
-            json["subgroups_url"],
+            json.subgroups_url,
             "/api/v1/courses/3/outcome_groups/7/subgroups"
         );
         assert_eq!(
-            json["outcomes_url"],
+            json.outcomes_url,
             "/api/v1/courses/3/outcome_groups/7/outcomes"
         );
-        assert_eq!(
-            json["import_url"],
-            "/api/v1/courses/3/outcome_groups/7/import"
-        );
-        assert_eq!(json["description"], "desc");
-        assert_eq!(json["can_edit"], true);
+        assert!(json.can_edit);
 
+        let (url, subgroups_url, outcomes_url, import_url) = outcome_group_urls(&group);
+        assert_eq!(url, "/api/v1/courses/3/outcome_groups/7");
+        assert_eq!(
+            subgroups_url,
+            "/api/v1/courses/3/outcome_groups/7/subgroups"
+        );
+        assert_eq!(outcomes_url, "/api/v1/courses/3/outcome_groups/7/outcomes");
+        assert_eq!(import_url, "/api/v1/courses/3/outcome_groups/7/import");
+        assert_eq!(
+            outcome_group_context(&group),
+            (Some(3), Some("Course".to_string()))
+        );
+
+        // A global group is addressed under /global and has no context — its
+        // `context_type` and `context_id` columns are NULL in Canvas.
         let global = LearningOutcomeGroup {
             course_id: None,
-            context_type: "Account".to_string(),
+            context_type: "Global".to_string(),
             context_id: None,
             ..group
         };
-        let json = group_json(&global, false);
-        assert_eq!(json["url"], "/api/v1/outcome_groups/7");
-        assert_eq!(json["can_edit"], false);
+        let json = outcome_group_abbrev_json(&global, false);
+        assert_eq!(json.url, "/api/v1/global/outcome_groups/7");
+        assert!(!json.can_edit);
+        assert_eq!(outcome_group_context(&global), (None, None));
+    }
+
+    /// The field ORDER is part of the Canvas answer, and `serde_json` is
+    /// built without its `preserve_order` feature — so the serializer must
+    /// stay a derived struct, never a `serde_json::Value`.
+    #[test]
+    fn outcome_group_json_keeps_canvas_field_order() {
+        let created_at = Utc::now();
+        let group = LearningOutcomeGroup {
+            id: 7,
+            course_id: Some(3),
+            context_type: "Course".to_string(),
+            context_id: Some(3),
+            parent_outcome_group_id: None,
+            title: "Group".to_string(),
+            description: Some("desc".to_string()),
+            vendor_guid: None,
+            workflow_state: "active".to_string(),
+            created_at,
+            updated_at: created_at,
+        };
+
+        let json = OutcomeGroupJson {
+            id: group.id,
+            title: group.title.clone(),
+            vendor_guid: group.vendor_guid.clone(),
+            url: outcome_group_urls(&group).0,
+            subgroups_url: outcome_group_urls(&group).1,
+            outcomes_url: outcome_group_urls(&group).2,
+            can_edit: true,
+            import_url: outcome_group_urls(&group).3,
+            parent_outcome_group: None,
+            context_id: Some(3),
+            context_type: Some("Course".to_string()),
+            description: group.description.clone(),
+        };
+        let body = serde_json::to_string(&json).expect("the group serializes");
+        assert_eq!(
+            body,
+            r#"{"id":7,"title":"Group","vendor_guid":null,"url":"/api/v1/courses/3/outcome_groups/7","subgroups_url":"/api/v1/courses/3/outcome_groups/7/subgroups","outcomes_url":"/api/v1/courses/3/outcome_groups/7/outcomes","can_edit":true,"import_url":"/api/v1/courses/3/outcome_groups/7/import","context_id":3,"context_type":"Course","description":"desc"}"#
+        );
     }
 
     async fn test_pool() -> Option<PgPool> {
