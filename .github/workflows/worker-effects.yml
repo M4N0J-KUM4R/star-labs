@@ -38,11 +38,6 @@ name: worker-effects
 # is therefore set in the STEPS that use it, where the runner context is
 # available.
 #
-# The build cache is an optimisation, not a requirement, and it is left out
-# on purpose: the runner could not resolve the action for this workflow, and
-# a job that cannot start proves nothing. The same suites, the same build
-# and the same binary run without it.
-
 on:
   push:
     branches: [main]
@@ -66,16 +61,10 @@ jobs:
   # The effect: the queue -> run -> archive -> download path, against a real
   # PostgreSQL and a real byte store.
   # ---------------------------------------------------------------------------
-  export-effects:
-    name: Course export effects
+  export-suites:
+    name: Worker effect suites
     runs-on: ubuntu-latest
-    # The release build of the two binaries is the long pole: the workspace
-    # links with `lto = "thin"` and this job has no cache step, so a cold
-    # release build on a hosted runner is minutes, not seconds. The job also
-    # runs the whole slice: fmt, clippy, the two suites, the release build
-    # and the effect proof. The timeout is the ceiling for all of that on a
-    # slow runner, not a target.
-    timeout-minutes: 60
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -102,6 +91,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: migration -> target
+          shared-key: worker-effect-suites
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Formatting
         run: cargo fmt --all -- --check
@@ -145,6 +139,43 @@ jobs:
 
       - name: The queue suite
         run: cargo test --locked -p star-jobs -- --test-threads=1
+
+  export-binaries:
+    name: Worker release binary effects
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: star
+          POSTGRES_PASSWORD: star-test-only
+          POSTGRES_DB: star_lms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U star -d star_lms_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://star:star-test-only@localhost:5432/star_lms_test
+      STAR_JWT_SECRET: github-actions-test-secret
+      STAR_STORAGE_BACKEND: local
+    defaults:
+      run:
+        working-directory: migration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      # Read the native release dependency pool; Production build is its only writer.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: migration -> target
+          shared-key: release-glibc
+          save-if: false
 
       - name: Build the binaries the release ships
         # The release builds both binaries from one commit
@@ -515,3 +546,21 @@ jobs:
           if __name__ == "__main__":
               sys.exit(main())
           PY
+
+  export-effects:
+    name: Course export effects
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [export-suites, export-binaries]
+    if: always()
+    steps:
+      - name: Require both independent proofs
+        env:
+          SUITES: ${{ needs.export-suites.result }}
+          BINARIES: ${{ needs.export-binaries.result }}
+        run: |
+          printf 'Worker effect suites: %s\nWorker release binary effects: %s\n' "$SUITES" "$BINARIES"
+          if [[ "$SUITES" != success || "$BINARIES" != success ]]; then
+            echo '::error::Worker suites and release binary effects must both pass'
+            exit 1
+          fi
