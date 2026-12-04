@@ -943,7 +943,7 @@ Canvas source: `app/controllers/enrollments_api_controller.rb`  ·  routes: 14  
 | GET | `/api/v1/accounts/:account_id/enrollments/:id` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/enrollments` | yes | - | - |
 | GET | `/api/v1/sections/:section_id/enrollments` | yes | - | - |
-| GET | `/api/v1/temporary_enrollment_status` | yes | `200` | **FAIL** |
+| GET | `/api/v1/temporary_enrollment_status` | yes | `200` | pass |
 | GET | `/api/v1/users/:user_id/enrollments` | yes | - | - |
 | GET | `/api/v1/users/:user_id/temporary_enrollment_status` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/bulk_enrollment` | yes | - | - |
@@ -1021,7 +1021,7 @@ Canvas source: `app/controllers/external_tools_controller.rb`  ·  routes: 25  �
 | GET | `/api/v1/courses/:course_id/external_tools/sessionless_launch` | yes | - | - |
 | GET | `/api/v1/groups/:group_id/external_tools` | yes | - | - |
 | GET | `/courses/:course_id/external_tools/visible_course_nav_tools` | yes | - | - |
-| GET | `/external_tools/visible_course_nav_tools` | yes | `404` | **FAIL** |
+| GET | `/external_tools/visible_course_nav_tools` | yes | `404` | pass |
 | POST | `/accounts/:account_id/external_tools/rce_favorites/:id` | yes | - | - |
 | POST | `/accounts/:account_id/external_tools/top_nav_favorites/:id` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/create_tool_with_verification` | yes | - | - |
