@@ -91,7 +91,27 @@ SELECT json_build_object(
           JOIN pg_class sf ON sf.oid = con.conrelid
           JOIN pg_namespace n ON n.oid = sf.relnamespace
           JOIN pg_class f ON f.oid = con.confrelid
-          WHERE con.contype = 'f' AND n.nspname = current_schema())
+          WHERE con.contype = 'f' AND n.nspname = current_schema()),
+  'sequences', (SELECT COALESCE(json_agg(json_build_object(
+                    'name', s.relname,
+                    'table', t.relname,
+                    'column', a.attname,
+                    'start', sq.seqstart,
+                    'increment', sq.seqincrement,
+                    'min', sq.seqmin,
+                    'max', sq.seqmax,
+                    'cycle', sq.seqcycle,
+                    'owned_by', d.refobjid::text || ':' || d.refobjsubid::text)
+                    ORDER BY s.relname), '[]'::json)
+               FROM pg_class s
+               JOIN pg_namespace n ON n.oid = s.relnamespace
+                    AND n.nspname = current_schema()
+               LEFT JOIN pg_sequence sq ON sq.seqrelid = s.oid
+               LEFT JOIN pg_depend d ON d.objid = s.oid AND d.deptype = 'a'
+               LEFT JOIN pg_class t ON t.oid = d.refobjid
+               LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid
+                    AND a.attnum = d.refobjsubid
+               WHERE s.relkind = 'S')
 ) AS snapshot;
 """
 
