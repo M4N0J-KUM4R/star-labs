@@ -35,12 +35,13 @@
 //! `Course.allowFinalGradeOverride`, `User.uuid`, `User.shortName`,
 //! `User.pronouns`, `User.loginId`, `User.sisId`/`integrationId`.
 
-use async_graphql::{ComplexObject, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::{
-    db_err, decode_cursor, encode_cursor, PageInfo, User, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
+    db_err, decode_cursor, encode_cursor, GraphQLContext, PageInfo, User, DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
 };
 
 // ---------------------------------------------------------------------------
@@ -50,7 +51,9 @@ use crate::{
 /// Canvas GraphQL `Account` (subset of `app/graphql/types/account_type.rb`
 /// limited to the columns of the `accounts` table). Method names are
 /// camelCased by the Object derive: `id`, `name`, `state`, `createdAt`,
-/// `updatedAt`.
+/// `updatedAt`, `outcomeProficiency`, `rootOutcomeGroup`,
+/// `parentAccountsConnection`.
+#[derive(Debug, Clone)]
 pub struct Account {
     pub(crate) id: i64,
     pub(crate) name: String,
@@ -93,6 +96,93 @@ impl Account {
 
     async fn updated_at(&self) -> DateTime<Utc> {
         self.updated_at
+    }
+
+    /// Canvas `Account.outcomeProficiency`
+    /// (`app/graphql/types/account_type.rb:33-38`).
+    ///
+    /// Canvas answers `account.resolved_outcome_proficiency`
+    /// (`app/models/account.rb:256-267`): the account's own active
+    /// proficiency scale, or — when it has none — the nearest ancestor
+    /// account's, walking up `accounts.parent_account_id`.
+    async fn outcome_proficiency(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<crate::root_types::OutcomeProficiency>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        crate::outcomes_media::fetch_account_outcome_proficiency(&gctx.pool, self.id).await
+    }
+
+    /// Canvas `Account.rootOutcomeGroup`
+    /// (`app/graphql/types/account_type.rb:106`).
+    ///
+    /// Canvas answers `LearningOutcomeGroup.find_or_create_root(account,
+    /// true)` (`app/models/learning_outcome_group.rb:306-325`): the first
+    /// ACTIVE group of the account's scope whose parent is nil
+    /// (`scope :active`, `:294`; `scope :root`, `:300`;
+    /// `for_context`, `:302-304`).
+    ///
+    /// Deviation: Canvas CREATES that group on first access (`:311-322`).
+    /// The port's GraphQL layer is read-only, so an account with no root
+    /// group row resolves null here instead of a newly created group.
+    async fn root_outcome_group(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<crate::root_types::LearningOutcomeGroup>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        crate::outcomes_media::fetch_account_root_outcome_group(&gctx.pool, self.id).await
+    }
+
+    /// Canvas `Account.parentAccountsConnection`
+    /// (`app/graphql/types/account_type.rb:108-112`).
+    ///
+    /// Canvas answers `account.account_chain - [account]`
+    /// (`app/models/account.rb:1306-1324`): the account's ancestors, nearest
+    /// parent first, walked up `accounts.parent_account_id`
+    /// (`Account.account_chain`, `:1173-1197`).
+    async fn parent_accounts_connection(
+        &self,
+        ctx: &Context<'_>,
+        after: Option<String>,
+    ) -> Result<AccountConnection, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        crate::outcomes_media::fetch_account_chain_page(&gctx.pool, self.id, after.as_deref()).await
+    }
+}
+
+/// Relay edge of the account chain: `edges { cursor node }`.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct AccountEdge {
+    pub cursor: String,
+    pub node: Account,
+}
+
+/// Canvas `AccountConnection` — `edges: [AccountEdge]`, `nodes: [Account]`,
+/// `pageInfo: PageInfo!`.
+///
+/// Canvas' `AccountType.connection_type` is the default relay connection
+/// (`app/graphql/types/account_type.rb:108`), so the port answers the
+/// relay shape.
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
+pub struct AccountConnection {
+    pub edges: Vec<AccountEdge>,
+    pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl AccountConnection {
+    /// Canvas `AccountConnection.nodes` — `nodes: [Account]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection, and its `nodes`
+    /// is the same list as `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<Account>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
     }
 }
 

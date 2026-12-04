@@ -111,6 +111,19 @@ impl Conversation {
         true
     }
 
+    /// Canvas `Conversation.canReply` (conversation_type.rb:41).
+    ///
+    /// Canvas answers `!object.replies_locked_for?(current_user, audience)`
+    /// (`app/graphql/types/conversation_type.rb:41-48`). Canvas only locks
+    /// replies for a conversation that has a COURSE or a GROUP context
+    /// (`app/models/conversation.rb:798-800`: `return false unless
+    /// %w[Course Group].include?(context_type)`), and star-lbs
+    /// conversations have no course or group context (migration 0020 is a
+    /// direct-message inbox), so Canvas' own rule answers TRUE here.
+    async fn can_reply(&self) -> bool {
+        true
+    }
+
     /// Canvas `Conversation.conversationMessagesConnection`
     /// (conversation_type.rb:44) — participants only.
     async fn conversation_messages_connection(
@@ -245,6 +258,19 @@ impl ConversationParticipant {
         crate::fetch_user(&gctx.pool, self.user_id).await
     }
 
+    /// Canvas `ConversationParticipant.label`
+    /// (`app/graphql/types/conversation_participant_type.rb:31`).
+    ///
+    /// Canvas reads the `label` column of `conversation_participants`, which
+    /// holds `"starred"` for a starred participant and NULL otherwise
+    /// (`app/models/conversation_participant.rb:39`, `:201`, `:402`). The
+    /// port's `conversation_participants` table (migration 0020) has no
+    /// `label` column, so the port answers null — the value Canvas answers
+    /// for a participant that is not starred.
+    async fn label(&self) -> Option<&str> {
+        None
+    }
+
     /// Canvas `ConversationParticipant.conversation`
     /// (conversation_participant_type.rb:48).
     async fn conversation(
@@ -338,12 +364,32 @@ impl ConversationMessageConnection {
 // Connection fetches
 // ---------------------------------------------------------------------------
 
-/// Fetch one page of a user's conversation participations
-/// (`User.conversationsConnection`, user_type.rb:431): `LIMIT first+1`
-/// ordered by id.
+/// Canvas `User.conversationsConnection` without the `scope`, `filter` and
+/// `show_horizon_conversations` arguments.
+///
+/// This is the shape `User.conversationsConnection` has in the port today
+/// (`src/lib.rs`). It is kept as a thin wrapper over
+/// `fetch_user_conversations_page_scoped` so the port keeps compiling while
+/// the `scope` / `filter` / `show_horizon_conversations` arguments are added
+/// to the field; when they are, this wrapper goes away with them.
 pub(crate) async fn fetch_user_conversations_page(
     pool: &PgPool,
     user_id: i64,
+    first: Option<i32>,
+    after: Option<&str>,
+) -> Result<ConversationParticipantConnection, async_graphql::Error> {
+    fetch_user_conversations_page_scoped(pool, user_id, None, None, None, first, after).await
+}
+
+/// Fetch one page of a user's conversation participations
+/// (`User.conversationsConnection`, user_type.rb:431): `LIMIT first+1`
+/// ordered by id.
+pub(crate) async fn fetch_user_conversations_page_scoped(
+    pool: &PgPool,
+    user_id: i64,
+    scope: Option<&str>,
+    filter: Option<&[String]>,
+    show_horizon_conversations: Option<bool>,
     first: Option<i32>,
     after: Option<&str>,
 ) -> Result<ConversationParticipantConnection, async_graphql::Error> {
@@ -355,28 +401,99 @@ pub(crate) async fn fetch_user_conversations_page(
         }
     };
 
-    let mut rows: Vec<ConversationParticipantRow> = sqlx::query_as(
-        r#"
-        SELECT id, conversation_id, user_id, workflow_state, last_message_at
-        FROM conversation_participants
-        WHERE user_id = $1
-          AND workflow_state != 'deleted'
-          AND ($2::bigint IS NULL OR id > $2)
-        ORDER BY id
-        LIMIT $3
-        "#,
-    )
-    .bind(user_id)
-    .bind(after_id)
-    .bind((page_size + 1) as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
+    // Canvas `User.conversations_connection`
+    // (`app/graphql/types/user_type.rb:431-479`) picks the scope first:
+    //
+    //   case scope
+    //   when "unread"   then object.conversations.unread
+    //   when "starred"  then object.starred_conversations
+    //   when "sent"     then object.all_conversations.sent
+    //   when "archived" then object.conversations.archived
+    //   else                 object.conversations.default
+    //   end
+    //
+    // and then filters by tag (`filter`) and drops the horizon-course
+    // conversations unless `show_horizon_conversations` is set.
+    //
+    // The port's `conversation_participants` (migration 0020) carries
+    // `workflow_state` in ('active', 'deleted') — not Canvas' ('read',
+    // 'unread', 'archived') — and no `label` column, so the `unread`,
+    // `starred` and `archived` scopes cannot be told apart from the
+    // default inbox and answer the default inbox: documented deviation.
+    // The `sent` scope IS reproducible: Canvas' `scope :sent` is the
+    // participants who authored a visible message
+    // (`app/models/conversation_participant.rb:40`), ordered by the time of
+    // their last authored message and then by conversation id.
+    //
+    // The port carries no conversation tags, so the `filter` argument
+    // cannot narrow the set, and no conversation→course link, so the
+    // horizon filter has nothing to drop: both documented deviations.
+    let sent = scope == Some("sent");
 
-    let has_next_page = rows.len() > page_size;
-    rows.truncate(page_size);
+    let mut rows: Vec<ConversationParticipantRow> = if sent {
+        sqlx::query_as(
+            r#"
+            SELECT cp.id, cp.conversation_id, cp.user_id, cp.workflow_state, cp.last_message_at
+            FROM conversation_participants cp
+            WHERE cp.user_id = $1
+              AND cp.workflow_state != 'deleted'
+              AND EXISTS (
+                    SELECT 1
+                      FROM conversation_messages m
+                     WHERE m.conversation_id = cp.conversation_id
+                       AND m.author_id = $1
+              )
+            ORDER BY (
+                SELECT MAX(m.created_at)
+                  FROM conversation_messages m
+                 WHERE m.conversation_id = cp.conversation_id
+                   AND m.author_id = $1
+            ) DESC NULLS LAST, cp.conversation_id DESC, cp.id
+            "#,
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?
+    } else {
+        sqlx::query_as(
+            r#"
+            SELECT id, conversation_id, user_id, workflow_state, last_message_at
+            FROM conversation_participants
+            WHERE user_id = $1
+              AND workflow_state != 'deleted'
+              AND ($2::bigint IS NULL OR id > $2)
+            ORDER BY id
+            LIMIT $3
+            "#,
+        )
+        .bind(user_id)
+        .bind(after_id)
+        .bind((page_size + 1) as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?
+    };
 
-    let edges: Vec<ConversationParticipantEdge> = rows
+    // The cursor is the id of the participant row of the previous page.
+    let start = match after_id {
+        None => 0,
+        Some(id) => rows
+            .iter()
+            .position(|row| row.id == id)
+            .map(|index| index + 1)
+            .unwrap_or(0),
+    };
+    let remaining = rows.len().saturating_sub(start);
+    let window: Vec<ConversationParticipantRow> = rows.drain(start..).take(page_size).collect();
+    let has_next_page = remaining > window.len();
+
+    // The port carries no conversation tags and no conversation→course link,
+    // so the `filter` and `show_horizon_conversations` arguments have nothing
+    // to act on: documented deviations.
+    let _ = (filter, show_horizon_conversations);
+
+    let edges: Vec<ConversationParticipantEdge> = window
         .into_iter()
         .map(|row| {
             let cursor = encode_cursor(row.id);

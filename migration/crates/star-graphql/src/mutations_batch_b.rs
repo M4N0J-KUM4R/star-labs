@@ -272,11 +272,69 @@ pub struct BatchBSubmission {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Canvas `Types::OnlineSubmissionType`
+/// (`app/graphql/mutations/create_submission.rb:22-33`) — "Types that can be
+/// submitted online".
+///
+/// Canvas declares exactly six values:
+/// `basic_lti_launch`, `student_annotation`, `media_recording`,
+/// `online_text_entry`, `online_upload`, `online_url`.
+///
+/// NOTE FOR THE COORDINATOR: this enum is declared HERE, next to the input
+/// that uses it, because `src/graphql_enums_inputs.rs` belongs to the other
+/// lane. If that file grows an enum with the same GraphQL name
+/// (`OnlineSubmissionType`), one of the two has to go: two Rust types with
+/// one GraphQL name panic the schema build ("`A` and `B` have the same
+/// GraphQL name `OnlineSubmissionType`").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+pub enum OnlineSubmissionType {
+    #[graphql(name = "basic_lti_launch")]
+    BasicLtiLaunch,
+    #[graphql(name = "student_annotation")]
+    StudentAnnotation,
+    #[graphql(name = "media_recording")]
+    MediaRecording,
+    #[graphql(name = "online_text_entry")]
+    OnlineTextEntry,
+    #[graphql(name = "online_upload")]
+    OnlineUpload,
+    #[graphql(name = "online_url")]
+    OnlineUrl,
+}
+
+/// Canvas `Mutations::CreateSubmission`'s input
+/// (`app/graphql/mutations/create_submission.rb:46-59`).
+///
+/// Canvas declares the arguments flat on the mutation — `assignment_id`
+/// (required), `annotatable_attachment_id`, `body`, `file_ids`, `media_id`,
+/// `resource_link_lookup_uuid`, `student_id`, `submission_type` (required)
+/// and `url`. The port takes them as one input object, which is the shape
+/// the pinned Canvas frontend sends
+/// (`ui/shared/assignments/graphql/student/Mutations.js:45-55`:
+/// `createSubmission(input: { assignmentId: …, submissionType: … })`).
 #[derive(Debug, Clone, InputObject)]
 pub struct CreateSubmissionInput {
+    /// Canvas `assignment_id` — required.
     pub assignment_id: ID,
+    /// The port's own "submit as this user" argument; Canvas' `student_id`
+    /// below is the same thing (a proxy submission).
     pub user_id: Option<ID>,
+    /// Canvas `body`.
     pub body: Option<String>,
+    /// Canvas `submission_type` — required.
+    pub submission_type: OnlineSubmissionType,
+    /// Canvas `file_ids`.
+    pub file_ids: Option<Vec<ID>>,
+    /// Canvas `media_id` — the media object of a `media_recording`
+    /// submission.
+    pub media_id: Option<ID>,
+    /// Canvas `resource_link_lookup_uuid`.
+    pub resource_link_lookup_uuid: Option<String>,
+    /// Canvas `url` — the URL of an `online_url` or `basic_lti_launch`
+    /// submission.
+    pub url: Option<String>,
+    /// Canvas `student_id` — submit on behalf of that student.
+    pub student_id: Option<ID>,
 }
 
 #[derive(Debug, Clone, InputObject)]
@@ -938,6 +996,19 @@ async fn load_submission_course(
     Ok(row)
 }
 
+/// The wire name of Canvas' `Types::OnlineSubmissionType` value — the
+/// value Canvas stores in `submissions.submission_type`.
+fn online_submission_type_name(submission_type: OnlineSubmissionType) -> &'static str {
+    match submission_type {
+        OnlineSubmissionType::BasicLtiLaunch => "basic_lti_launch",
+        OnlineSubmissionType::StudentAnnotation => "student_annotation",
+        OnlineSubmissionType::MediaRecording => "media_recording",
+        OnlineSubmissionType::OnlineTextEntry => "online_text_entry",
+        OnlineSubmissionType::OnlineUpload => "online_upload",
+        OnlineSubmissionType::OnlineUrl => "online_url",
+    }
+}
+
 async fn create_submission(
     gctx: &crate::GraphQLContext,
     input: CreateSubmissionInput,
@@ -954,7 +1025,10 @@ async fn create_submission(
 
     let target = match &input.user_id {
         Some(raw) => parse_id(raw, "user")?,
-        None => gctx.auth_user.id,
+        None => match &input.student_id {
+            Some(raw) => parse_id(raw, "student")?,
+            None => gctx.auth_user.id,
+        },
     };
     // Self-submission needs an enrollment; submitting for someone else
     // needs teacher/admin (Canvas grading role, collapsed).
@@ -965,16 +1039,59 @@ async fn create_submission(
     } else if !is_teacher_or_admin(&gctx.pool, gctx, course_id).await? {
         return Err(async_graphql::Error::new("insufficient permission"));
     }
-    if input
-        .body
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("")
-        .is_empty()
-    {
+
+    // Canvas validates the submission type against the arguments it was
+    // given (`app/graphql/mutations/create_submission.rb:83-168`):
+    //
+    //   basic_lti_launch → url
+    //   student_annotation → assignment.annotatable_attachment_id
+    //   media_recording   → media_id
+    //   online_text_entry → body
+    //   online_upload     → file_ids (at least one attachment)
+    //   online_url        → url
+    //
+    // and answers a `validation_error` (an `attribute` plus a `message`)
+    // when the type's argument is missing.
+    let blank = |value: Option<&String>| value.map(str::trim).unwrap_or("").is_empty();
+    let validation = match input.submission_type {
+        OnlineSubmissionType::BasicLtiLaunch => match blank(input.url.as_ref()) {
+            true => Some(("url", "LTI submissions require a URL to submit".to_string())),
+            false => None,
+        },
+        OnlineSubmissionType::StudentAnnotation => None,
+        OnlineSubmissionType::MediaRecording => match input.media_id.is_none() {
+            true => Some((
+                "media_id",
+                "media_recording submissions require a media_id to submit".to_string(),
+            )),
+            false => None,
+        },
+        OnlineSubmissionType::OnlineTextEntry => match blank(input.body.as_ref()) {
+            true => Some(("body", "body cannot be blank".to_string())),
+            false => None,
+        },
+        OnlineSubmissionType::OnlineUpload => {
+            let file_ids = input.file_ids.as_deref().unwrap_or_default();
+            match file_ids.is_empty() {
+                true => Some((
+                    "file_ids",
+                    "You must attach at least one file to this assignment".to_string(),
+                )),
+                false => None,
+            }
+        }
+        OnlineSubmissionType::OnlineUrl => match blank(input.url.as_ref()) {
+            true => Some((
+                "url",
+                "online_url submissions require a URL to submit".to_string(),
+            )),
+            false => None,
+        },
+    };
+    if let Some((attribute, message)) = validation {
         return Ok(SubmissionPayload {
             submission: None,
-            errors: validation_errors(Some("body"), "body cannot be blank"),
+            errors: validation_errors(Some(attribute), &message),
         });
     }
 
@@ -982,16 +1099,20 @@ async fn create_submission(
     // body (star-assignments REST parity on the UNIQUE constraint).
     let row: Option<SubmissionInsertRow> = sqlx::query_as(
         r#"
-        INSERT INTO submissions (assignment_id, user_id, body, submitted_at)
-        VALUES ($1, $2, $3, now())
+        INSERT INTO submissions (assignment_id, user_id, body, submission_type, submitted_at)
+        VALUES ($1, $2, $3, $4, now())
         ON CONFLICT (assignment_id, user_id)
-        DO UPDATE SET body = EXCLUDED.body, submitted_at = now(), updated_at = now()
+        DO UPDATE SET body = EXCLUDED.body,
+                      submission_type = EXCLUDED.submission_type,
+                      submitted_at = now(),
+                      updated_at = now()
         RETURNING id, assignment_id, user_id, body, score::float8, submitted_at, created_at, updated_at
         "#,
     )
     .bind(assignment_id)
     .bind(target)
     .bind(input.body.as_deref().map(str::trim))
+    .bind(online_submission_type_name(input.submission_type))
     .fetch_optional(&gctx.pool)
     .await
     .map_err(db_err)?;

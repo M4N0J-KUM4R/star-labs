@@ -306,8 +306,17 @@ impl From<QuizSubmissionRow> for QuizSubmission {
 /// `questionText`, `pointsPossible`, `answers`, `workflowState`,
 /// `createdAt`, `updatedAt`. `answers` is the raw JSON payload Canvas also
 /// stores as text.
+///
+/// Canvas' `Types::QuizItemType`
+/// (`app/graphql/types/quiz_item_type.rb`) declares exactly two fields:
+/// `_id: ID!` and `title: String!`. The port's `QuizItem` is the type
+/// `OutcomeAlignment.quizItems` hands out, so it answers both of them:
+/// `_id` is the question row's id (the port's documented id deviation —
+/// every `_id` is the plain local id) and `title` is the question's name
+/// (`quiz_questions.question_name`), which is what Canvas' quiz item title
+/// carries.
 #[derive(Debug, Clone, SimpleObject)]
-#[graphql(name = "QuizItem")]
+#[graphql(name = "QuizItem", complex)]
 pub struct QuizQuestion {
     pub id: ID,
     pub quiz_id: ID,
@@ -320,6 +329,26 @@ pub struct QuizQuestion {
     pub workflow_state: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[ComplexObject]
+impl QuizQuestion {
+    /// Canvas `QuizItem._id` — the legacy id of the quiz item.
+    ///
+    /// The port's `QuizItem` IS a `quiz_questions` row, so the legacy id is
+    /// the row's id (the port's documented id deviation for every `_id`).
+    async fn _id(&self) -> ID {
+        self.id.clone()
+    }
+
+    /// Canvas `QuizItem.title` — the quiz item's title.
+    ///
+    /// Canvas' `QuizItemType` only declares `_id` and `title`; the title of a
+    /// quiz item is the question's name, which the port stores in
+    /// `quiz_questions.question_name`.
+    async fn title(&self) -> &str {
+        &self.question_name
+    }
 }
 
 impl From<QuizQuestionRow> for QuizQuestion {
