@@ -159,13 +159,26 @@ one path, so the actor matrix is visible in one place:
 | `...-days-teacher-revoked` (new) | revoked credential | 401 `Revoked access token.` | - |
 | `...-days-teacher-expired` (new) | expired credential | 401 `Expired access token.` | - |
 
-The two credential cases are expected to fail against the port: the port
-answers an unusable token with the anonymous 401 body, while Canvas answers
-`Revoked access token.` and `Expired access token.`
-(`app/controllers/application_controller.rb:2297-2303`). That is a real gap.
-Until the replay measures them they count as neither passing nor failing -
-the knowledge facts say "not measured yet" - and the measurement is in the
-committed report.
+The two credential cases were expected to fail against the port, and the
+replay says they do: the port answers an unusable token with the anonymous
+401 body, while Canvas answers `Revoked access token.` and `Expired access
+token.` (`app/controllers/application_controller.rb:2297-2303`). That is a
+real gap in the port - it does not tell a revoked or expired credential
+from no credential at all - and the two cases are recorded as failing.
+
+The measured result of the five cases (the run that produced the committed
+report):
+
+| case | actor | Canvas answered | the port answered | verdict |
+| --- | --- | --- | --- | --- |
+| `...-days-student` | student | 403 | 403 | matched |
+| `...-days-unrelated` | unrelated | 403 | 403 | matched |
+| `...-days-observer` | observer | 403 | 403 | matched |
+| `...-days-teacher-revoked` | revoked credential | 401 `Revoked access token.` | 401 `user authorization required` | differs |
+| `...-days-teacher-expired` | expired credential | 401 `Expired access token.` | 401 `user authorization required` | differs |
+
+Three of the five matched, two differ, and the two that differ are the real
+gap. Nothing was counted as passing before the replay ran it.
 
 ---
 
@@ -270,20 +283,22 @@ passing case. The import records its history in
 many the corpus held before it), and the facts use it:
 
 ```
-| Recorded cases the port reproduces | 184 |
-| Recorded cases the port does not reproduce | 261 |
-| Recorded cases the committed report has not measured | 5 |
+| Recorded cases the port reproduces | 188 |
+| Recorded cases the port does not reproduce | 262 |
 ```
 
 and in `facts/parity-state.md`:
 
 ```
 - recorded cases: **476**
-- replay passed: **185**  ·  failed: **286**  ·  not measured yet: **5**
+- replay passed: **189**  ·  failed: **287**
 ```
 
-The 184 and the 185 are the numbers the committed report measured; the 5 are
-the cases it has not run. They are never blended.
+Before the replay ran, the same facts said "184 reproduces, 261 does not,
+and 5 the committed report has not measured" and "185 passed, 286 failed,
+5 not measured yet". The 184 and the 185 are the numbers the committed
+report measured; the 5 are the cases it has not run. They are never
+blended, and they are never counted as passing.
 
 ### 6. The retention check
 
