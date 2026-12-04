@@ -1,110 +1,110 @@
 {
-  "schema": "star-labs/parity-actors@1",
+  "actors": {
+    "account_admin": {
+      "access_token_id": null,
+      "credential": "active",
+      "developer_key_id": null,
+      "reason": "The oracle has exactly one account admin: account_users id 3 (account 6, user 1, role AccountAdmin). A second one would change the recorded `GET /api/v1/accounts/6/users` answer.",
+      "seedable": false,
+      "user_id": null
+    },
+    "anonymous": {
+      "access_token_id": null,
+      "basis": "No Authorization header at all. Canvas records no access token, so the recorded `x-canvas-meta` carries no `at=`.",
+      "credential": "none",
+      "developer_key_id": null,
+      "seedable": true,
+      "user_id": null
+    },
+    "concluded": {
+      "access_token_id": null,
+      "credential": "active",
+      "developer_key_id": 1,
+      "reason": "the oracle's enrollment 12 (user 9, course 1) is `active`, not concluded, and the replay seed now carries the oracle's own value - it used to carry an invented `completed`, which is exactly the kind of value a dump must not hold. Establishing the alias means concluding that enrollment (`Enrollment#complete`), and that adds a fourth enrollment to `GET /api/v1/courses/1/enrollments`, whose recorded answer lists three - so the alias waits for that answer to be re-recorded.",
+      "seedable": false,
+      "user_id": 9
+    },
+    "designer": {
+      "access_token_id": null,
+      "credential": "active",
+      "developer_key_id": null,
+      "reason": "The disposable oracle has no DesignerEnrollment in course 1. Same obstacle as `ta`: the enrollment list Canvas answers with is part of the recorded corpus.",
+      "seedable": false,
+      "user_id": null
+    },
+    "observer": {
+      "access_token_id": 45,
+      "basis": "User 8 holds the StudentViewEnrollment (id 11) in course 1 - the observer role. The oracle seeds no token row for user 8, so `mint_actor_tokens.py` creates one; the row id is 45 and the corpus records at=10000000000045.",
+      "credential": "active",
+      "developer_key_id": 1,
+      "seedable": true,
+      "user_id": 8
+    },
+    "site_admin": {
+      "access_token_id": null,
+      "credential": "active",
+      "developer_key_id": null,
+      "reason": "The oracle's site-admin account (5) has no active admin: account_users id 2 (account 5, user 1) is `deleted`. The port resolves a site admin from `users.role = 'admin'`, and the seed's users are all `teacher`.",
+      "seedable": false,
+      "user_id": null
+    },
+    "student": {
+      "access_token_id": 10,
+      "basis": "canvas-boot/seed.rb: STUDENT_TOKEN_ID=10, STUDENT_KEY_ID=3. User 3 holds the StudentEnrollment (id 10) in course 1.",
+      "credential": "active",
+      "developer_key_id": 3,
+      "seedable": true,
+      "user_id": 3
+    },
+    "ta": {
+      "access_token_id": null,
+      "credential": "active",
+      "developer_key_id": null,
+      "reason": "The disposable oracle has no TaEnrollment in course 1. Adding one would change the recorded `GET /api/v1/courses/1/enrollments` answer (three enrollments), so the corpus would have to be re-recorded first. The port's permission model already knows the `ta` role (star-audit: teacher, ta or designer).",
+      "seedable": false,
+      "user_id": null
+    },
+    "teacher": {
+      "access_token_id": 7,
+      "basis": "canvas-boot/seed.rb: PARITY_TOKEN_ID=7, PARITY_KEY_ID=1. User 1 holds the TeacherEnrollment (id 9) in course 1. All 471 cases recorded before the per-actor corpus carry at=10000000000007, dk=10000000000001.",
+      "credential": "active",
+      "developer_key_id": 1,
+      "seedable": true,
+      "user_id": 1
+    },
+    "teacher:expired": {
+      "access_token_id": 47,
+      "basis": "Access token 47, user 1, `permanent_expires_at` in the past. Canvas raises ExpiredAccessTokenError (lib/authentication_methods.rb:155) and answers 401 'Expired access token.' (app/controllers/application_controller.rb:2300).",
+      "credential": "expired",
+      "developer_key_id": 1,
+      "seedable": true,
+      "user_id": 1
+    },
+    "teacher:revoked": {
+      "access_token_id": 46,
+      "basis": "Access token 46, user 1, `workflow_state = 'deleted'`. Canvas raises RevokedAccessTokenError (lib/authentication_methods.rb:156) and answers 401 'Revoked access token.' (app/controllers/application_controller.rb:2297).",
+      "credential": "revoked",
+      "developer_key_id": 1,
+      "seedable": true,
+      "user_id": 1
+    },
+    "unrelated": {
+      "access_token_id": 34,
+      "basis": "The oracle's 'Unrelated Key' (developer_keys id 8, user 6) and its 'Parity unrelated' token (access_tokens id 34). User 6 is enrolled in course 3 only (enrollment 5, StudentViewEnrollment) and has nothing in course 1.",
+      "credential": "active",
+      "developer_key_id": 8,
+      "seedable": true,
+      "user_id": 6
+    }
+  },
   "default_actor": "teacher",
   "notes": {
     "alias": "An alias is `<identity>` or `<identity>:<credential>`. A case names exactly one alias in its `[case]` table: `actor = \"student\"`. The alias is what the corpus carries; nothing about the caller is inferred from the request.",
-    "identity": "Who the request acts as. The identity fixes the user, the `access_tokens` row the port resolves the caller from, and the developer key the token was issued under.",
     "credential": "The state of that token. `active` is a working credential; `revoked` and `expired` are the two states Canvas refuses.",
+    "identity": "Who the request acts as. The identity fixes the user, the `access_tokens` row the port resolves the caller from, and the developer key the token was issued under.",
     "legacy": "A case with no `[case]` table predates the per-actor corpus and was recorded as the parity teacher. The default alias is `teacher`, and the recorded `x-canvas-meta` `at=` is checked against the alias's access token id, so a mislabelled case is caught.",
-    "seeding": "The replay seeds one `access_tokens` row per alias the corpus names, and one `developer_keys` row per key those tokens use. The row ids are the ids the corpus recorded (`at=` in `x-canvas-meta`), so the port reproduces the recorded header.",
-    "not_seedable": "An alias with `seedable: false` cannot be used yet. The reason says which Canvas-side grant is missing. The tooling refuses it loudly instead of pretending."
+    "not_seedable": "An alias with `seedable: false` cannot be used yet. The reason says which Canvas-side grant is missing. The tooling refuses it loudly instead of pretending.",
+    "seeding": "The replay seeds one `access_tokens` row per alias the corpus names, and one `developer_keys` row per key those tokens use. The row ids are the ids the corpus recorded (`at=` in `x-canvas-meta`), so the port reproduces the recorded header."
   },
-  "actors": {
-    "teacher": {
-      "user_id": 1,
-      "access_token_id": 7,
-      "developer_key_id": 1,
-      "credential": "active",
-      "seedable": true,
-      "basis": "canvas-boot/seed.rb: PARITY_TOKEN_ID=7, PARITY_KEY_ID=1. User 1 holds the TeacherEnrollment (id 9) in course 1. All 471 cases recorded before the per-actor corpus carry at=10000000000007, dk=10000000000001."
-    },
-    "student": {
-      "user_id": 3,
-      "access_token_id": 10,
-      "developer_key_id": 3,
-      "credential": "active",
-      "seedable": true,
-      "basis": "canvas-boot/seed.rb: STUDENT_TOKEN_ID=10, STUDENT_KEY_ID=3. User 3 holds the StudentEnrollment (id 10) in course 1."
-    },
-    "unrelated": {
-      "user_id": 6,
-      "access_token_id": 34,
-      "developer_key_id": 8,
-      "credential": "active",
-      "seedable": true,
-      "basis": "The oracle's 'Unrelated Key' (developer_keys id 8, user 6) and its 'Parity unrelated' token (access_tokens id 34). User 6 is enrolled in course 3 only (enrollment 5, StudentViewEnrollment) and has nothing in course 1."
-    },
-    "observer": {
-      "user_id": 8,
-      "access_token_id": 45,
-      "developer_key_id": 1,
-      "credential": "active",
-      "seedable": true,
-      "basis": "User 8 holds the StudentViewEnrollment (id 11) in course 1 - the observer role. The oracle seeds no token row for user 8, so `mint_actor_tokens.py` creates one; the row id is 45 and the corpus records at=10000000000045."
-    },
-    "anonymous": {
-      "user_id": null,
-      "access_token_id": null,
-      "developer_key_id": null,
-      "credential": "none",
-      "seedable": true,
-      "basis": "No Authorization header at all. Canvas records no access token, so the recorded `x-canvas-meta` carries no `at=`."
-    },
-    "teacher:revoked": {
-      "user_id": 1,
-      "access_token_id": 46,
-      "developer_key_id": 1,
-      "credential": "revoked",
-      "seedable": true,
-      "basis": "Access token 46, user 1, `workflow_state = 'deleted'`. Canvas raises RevokedAccessTokenError (lib/authentication_methods.rb:156) and answers 401 'Revoked access token.' (app/controllers/application_controller.rb:2297)."
-    },
-    "teacher:expired": {
-      "user_id": 1,
-      "access_token_id": 47,
-      "developer_key_id": 1,
-      "credential": "expired",
-      "seedable": true,
-      "basis": "Access token 47, user 1, `permanent_expires_at` in the past. Canvas raises ExpiredAccessTokenError (lib/authentication_methods.rb:155) and answers 401 'Expired access token.' (app/controllers/application_controller.rb:2300)."
-    },
-    "concluded": {
-      "user_id": 9,
-      "access_token_id": null,
-      "developer_key_id": 1,
-      "credential": "active",
-      "seedable": false,
-      "reason": "The oracle's enrollment 12 (user 9, course 1) is `active`, not concluded. The replay seed carries it as `completed`, so the alias is meaningful to the port but the oracle cannot record a case that distinguishes it, and the two states must not be faked into agreement."
-    },
-    "ta": {
-      "user_id": null,
-      "access_token_id": null,
-      "developer_key_id": null,
-      "credential": "active",
-      "seedable": false,
-      "reason": "The disposable oracle has no TaEnrollment in course 1. Adding one would change the recorded `GET /api/v1/courses/1/enrollments` answer (three enrollments), so the corpus would have to be re-recorded first. The port's permission model already knows the `ta` role (star-audit: teacher, ta or designer)."
-    },
-    "designer": {
-      "user_id": null,
-      "access_token_id": null,
-      "developer_key_id": null,
-      "credential": "active",
-      "seedable": false,
-      "reason": "The disposable oracle has no DesignerEnrollment in course 1. Same obstacle as `ta`: the enrollment list Canvas answers with is part of the recorded corpus."
-    },
-    "account_admin": {
-      "user_id": null,
-      "access_token_id": null,
-      "developer_key_id": null,
-      "credential": "active",
-      "seedable": false,
-      "reason": "The oracle has exactly one account admin: account_users id 3 (account 6, user 1, role AccountAdmin). A second one would change the recorded `GET /api/v1/accounts/6/users` answer."
-    },
-    "site_admin": {
-      "user_id": null,
-      "access_token_id": null,
-      "developer_key_id": null,
-      "credential": "active",
-      "seedable": false,
-      "reason": "The oracle's site-admin account (5) has no active admin: account_users id 2 (account 5, user 1) is `deleted`. The port resolves a site admin from `users.role = 'admin'`, and the seed's users are all `teacher`."
-    }
-  }
+  "schema": "star-labs/parity-actors@1"
 }

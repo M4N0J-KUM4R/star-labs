@@ -68,7 +68,7 @@ TABLES: dict[str, dict] = {
         "columns": ["id", "name", "course_code", "account_id", "created_at", "start_at",
                     "end_at", "default_view", "enrollment_term_id", "is_public", "root_account_id",
                     "uuid", "public_syllabus", "public_syllabus_to_auth", "is_public_to_auth_users",
-                    "time_zone", "storage_quota"],
+                    "time_zone", "storage_quota", "workflow_state"],
         "canvas": "id, name, course_code, account_id, created_at, start_at, end_at, default_view, "
                   "enrollment_term_id, is_public, root_account_id, uuid, public_syllabus, "
                   "public_syllabus_to_auth, is_public_to_auth_users, time_zone, storage_quota",
@@ -86,8 +86,14 @@ TABLES: dict[str, dict] = {
         # submission summary, so it is not one in the port either.
         "columns": ["id", "user_id", "course_id", "role", "workflow_state", "type",
                     "course_section_id", "root_account_id", "role_id"],
+        # The port keeps the role in its own column (`enrollments.role`), and
+        # Canvas keeps it in the enrollment's type, so the role is the type
+        # under the port's names.
         "canvas": "id, user_id, course_id, type, workflow_state, "
-                  "type AS enrollment_type, course_section_id, root_account_id, role_id",
+                  "CASE type WHEN 'TeacherEnrollment' THEN 'teacher' "
+                  "WHEN 'TaEnrollment' THEN 'ta' WHEN 'DesignerEnrollment' THEN 'designer' "
+                  "WHEN 'StudentViewEnrollment' THEN 'observer' ELSE 'student' END AS role, "
+                  "course_section_id, root_account_id, role_id",
         "from": "enrollments",
         "role_from_type": True,
     },

@@ -402,15 +402,15 @@
   ],
   "rows": [
    {
-    "created_at": "2026-11-27T06:20:54Z",
+    "created_at": "2026-11-27T12:19:02.3306",
     "discussion_topic_id": 1,
-    "dynamic_content_hash": "parity-summary-hash",
+    "dynamic_content_hash": "parity-hash",
     "id": 1,
-    "llm_config_version": "discussion_topic_summary_refined",
-    "locale": "en",
+    "llm_config_version": "parity-v1",
+    "locale": null,
     "parent_id": null,
     "summary": "Parity summary.",
-    "updated_at": "2026-11-27T06:20:54Z",
+    "updated_at": "2026-11-27T12:19:02.3306",
     "user_id": 1
    }
   ]
@@ -485,7 +485,7 @@
     "course_section_id": 3,
     "id": 11,
     "role": "observer",
-    "role_id": null,
+    "role_id": 43,
     "root_account_id": 6,
     "type": "StudentViewEnrollment",
     "user_id": 8,
@@ -496,11 +496,11 @@
     "course_section_id": 3,
     "id": 12,
     "role": "student",
-    "role_id": null,
+    "role_id": 43,
     "root_account_id": 6,
     "type": "StudentEnrollment",
     "user_id": 9,
-    "workflow_state": "completed"
+    "workflow_state": "active"
    }
   ]
  },
@@ -1121,15 +1121,15 @@
   "rows": [
    {
     "association_id": 1,
-    "association_type": "Assignment",
+    "association_type": "Course",
     "bookmarked": true,
     "context_id": 1,
     "context_type": "Course",
     "id": 1,
     "purpose": "grading",
     "rubric_id": 1,
-    "title": "Parity Assignment",
-    "use_for_grading": false,
+    "title": "Parity Course",
+    "use_for_grading": true,
     "workflow_state": "active"
    }
   ]

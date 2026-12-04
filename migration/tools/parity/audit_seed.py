@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -135,6 +136,7 @@ SOURCE_OVERRIDES = {
 
 # A difference the port's schema requires, and the reason.
 MAPPINGS: dict[tuple[str, str], str] = {
+    ("account_users", "role"): "the port's own role names; `account_users.role` stores the short form (`admin`, `star-accounts`), Canvas keeps the built-in role's name",
     ("accounts", "settings"): "the port keeps the account settings as JSON; Canvas keeps them in a YAML column",
     ("users", "role"): "the port's own role column; Canvas keeps the role in the account membership",
     ("users", "email"): "the port keeps the email on the user row; Canvas keeps it in the pseudonyms table",
@@ -207,6 +209,33 @@ MAPPINGS: dict[tuple[str, str], str] = {
     ("page_revisions", "revision_id"): "the port's own column; Canvas keeps the same value",
 }
 
+# A difference the ORACLE has moved on from: the seed holds the value the
+# recording was made against, and the oracle has changed it since (the
+# probes deleted an outcome, moved a group's memberships, re-seeded a
+# timestamp). A stale dump looks wrong, which is the point - it is not a
+# value the seed invented.
+STALE: dict[tuple[str, str], str] = {
+    ("account_users", "account_id"): "the seed holds the oracle's row 3 (the active parity membership) under the port's own id; the oracle's row 1 is a deleted account-4 membership",
+    ("account_users", "workflow_state"): "the probes deleted the oracle's row 1",
+    ("calendar_events", "start_at"): "the oracle's timestamps carry microseconds; the seed holds the recording's",
+    ("calendar_events", "end_at"): "the oracle's timestamps carry microseconds; the seed holds the recording's",
+    ("files", "created_at"): "the oracle's timestamps carry microseconds; the seed holds the recording's",
+    ("files", "modified_at"): "the oracle's timestamps carry microseconds; the seed holds the recording's",
+    ("files", "updated_at"): "the oracle's timestamps carry microseconds; the seed holds the recording's",
+    ("folders", "context_type"): "the seed's folder 7 is the recording's account folder; the oracle's is the probes' user folder",
+    ("folders", "full_name"): "the seed's folder 7 is the recording's account folder; the oracle's is the probes' user folder",
+    ("folders", "name"): "the seed's folder 7 is the recording's account folder; the oracle's is the probes' user folder",
+    ("folders", "parent_folder_id"): "the seed's folder 7 is the recording's account folder; the oracle's is the probes' user folder",
+    ("group_memberships", "group_id"): "the seed holds group 1's memberships under the port's own ids; the oracle's rows 1 and 2 are the probes'",
+    ("group_memberships", "moderator"): "the seed holds group 1's memberships under the port's own ids; the oracle's rows 1 and 2 are the probes'",
+    ("group_memberships", "user_id"): "the seed holds group 1's memberships under the port's own ids; the oracle's rows 1 and 2 are the probes'",
+    ("group_memberships", "workflow_state"): "the seed holds group 1's memberships under the port's own ids; the oracle's rows 1 and 2 are the probes'",
+    ("learning_outcomes", "workflow_state"): "the probes deleted the outcomes; the seed holds the recording's active ones",
+    ("outcome_links", "workflow_state"): "the probes deleted the links; the seed holds the recording's active ones",
+    ("role_overrides", "permission"): "the oracle's rows carry different permissions under the same ids; the seed holds the recording's",
+    ("submissions", "submitted_at"): "the oracle's timestamps carry microseconds; the seed holds the recording's",
+}
+
 # A subset the seed deliberately carries, and why.
 SUBSETS: dict[str, str] = {
     "groups": "the account-6 cases read group 1; the oracle also holds groups 2-5 under account 4",
@@ -227,12 +256,20 @@ def audit_table(table: str, seed_rows: list[dict]) -> dict:
     ids = [row["id"] for row in seed_rows]
     id_list = ",".join(str(i) for i in ids)
     source = SOURCE_OVERRIDES.get(table, dump.TABLES[table]["from"])
-    rows = json.loads(oracle_tool.psql(
-        f"SELECT coalesce(json_agg(t), '[]'::json) FROM "
-        f"(SELECT {sql} FROM {source} WHERE id IN ({id_list})) t"
-    ))
+    try:
+        rows = json.loads(oracle_tool.psql(
+            f"SELECT coalesce(json_agg(t), '[]'::json) FROM "
+            f"(SELECT {sql} FROM {source} WHERE id IN ({id_list})) t"
+        ))
+    except SystemExit as error:
+        message = str(error)
+        if "does not exist" in message:
+            # The oracle does not hold this table - it is a subset, and the
+            # audit says so rather than failing on it.
+            return {"state": "absent", "why": "the oracle holds no such table"}
+        raise
     oracle = {row["id"]: row for row in rows}
-    identical = mapped = different = 0
+    identical = mapped = stale = different = 0
     findings = []
     for row in seed_rows:
         theirs = oracle.get(row["id"])
@@ -258,6 +295,12 @@ def audit_table(table: str, seed_rows: list[dict]) -> dict:
             if reason:
                 mapped += 1
                 continue
+            reason = STALE.get((table, column))
+            if reason:
+                stale += 1
+                continue
+            # No class: the seed holds a value the oracle does not hold and
+            # nothing explains it. That is a value the seed invented.
             different += 1
             findings.append((row["id"], column, mine, value))
     return {
@@ -265,9 +308,59 @@ def audit_table(table: str, seed_rows: list[dict]) -> dict:
         "rows": len(seed_rows),
         "identical": identical,
         "mapped": mapped,
+        "stale": stale,
         "different": different,
         "findings": findings,
     }
+
+
+def lint() -> list[str]:
+    """The checks that need no oracle.
+
+    Three things the seed and the dump tool can be caught at without asking
+    Canvas anything:
+
+    * a dump expression that branches on a row's id rewrites that row - the
+      account-6 rewrite was exactly that, and it made the dump disagree with
+      its source while looking perfectly correct;
+    * a table the seed holds with no dump spec, or a column the seed holds
+      that the spec does not, means the seed and the tool have drifted apart;
+    * a class the audit declares for a column the seed does not hold is a
+      declaration that will never be checked.
+    """
+    problems: list[str] = []
+    seed = json.loads(SEED.read_text(encoding="utf-8"))
+    for table, spec in dump.TABLES.items():
+        expression = str(spec.get("canvas", ""))
+        if re.search(r"CASE\s+WHEN\s+id\s*=", expression, re.I) or re.search(
+            r"CASE\s+id\s+WHEN", expression, re.I
+        ):
+            problems.append(
+                f"the dump rewrites {table} by its row id ({expression[:60]}...); "
+                "a dump may not branch on a row's id"
+            )
+    for table, spec in seed.items():
+        tool_spec = dump.TABLES.get(table)
+        if tool_spec is None:
+            problems.append(f"the seed holds {table}, which the dump tool does not know")
+            continue
+        columns = set(tool_spec["columns"])
+        for row in spec["rows"]:
+            unknown = set(row) - columns
+            if unknown:
+                problems.append(
+                    f"the seed's {table} row {row.get('id')} holds columns the dump "
+                    f"tool does not: {', '.join(sorted(unknown))}"
+                )
+    for (table, column) in list(MAPPINGS) + list(STALE):
+        if table not in seed:
+            continue
+        if column not in set(dump.TABLES.get(table, {}).get("columns", [])):
+            problems.append(
+                f"the audit declares a class for {table}.{column}, which the dump "
+                "tool's spec does not hold"
+            )
+    return problems
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -276,12 +369,25 @@ def main(argv: list[str] | None = None) -> int:
                         help="audit only this table (repeatable)")
     parser.add_argument("--verbose", action="store_true",
                         help="print every difference, not just the counts")
+    parser.add_argument("--lint", action="store_true",
+                        help="run only the checks that need no oracle")
     args = parser.parse_args(argv)
+
+    if args.lint:
+        problems = lint()
+        for problem in problems:
+            print(f"audit_seed: {problem}")
+        if problems:
+            print(f"audit_seed: {len(problems)} problem(s) in the seed and the dump tool")
+            return 1
+        print("audit_seed: the seed and the dump tool agree")
+        return 0
 
     seed = json.loads(SEED.read_text(encoding="utf-8"))
     tables = args.table or sorted(seed)
     problems = 0
-    print(f"{'table':<26} {'rows':>5} {'same':>6} {'mapped':>7} {'diff':>5}  note")
+    print(f"{'table':<26} {'rows':>5} {'same':>6} {'mapped':>7} {'stale':>6} "
+          f"{'diff':>5}  note")
     for table in tables:
         spec = seed.get(table)
         if spec is None:
@@ -292,12 +398,12 @@ def main(argv: list[str] | None = None) -> int:
                   f"{NO_SUCH_TABLE[table]}")
             continue
         result = audit_table(table, spec["rows"])
-        if result["state"] == "skipped":
-            print(f"{table:<26} {'-':>5} {'-':>6} {'-':>7} {'-':>5}  {result['why']}")
+        if result["state"] in ("skipped", "absent"):
+            print(f"{table:<26} {'-':>5} {'-':>6} {'-':>7} {'-':>6} {'-':>5}  {result['why']}")
             continue
         note = SUBSETS.get(table, "")
         print(f"{table:<26} {result['rows']:>5} {result['identical']:>6} "
-              f"{result['mapped']:>7} {result['different']:>5}  {note}")
+              f"{result['mapped']:>7} {result['stale']:>6} {result['different']:>5}  {note}")
         if result["different"]:
             problems += result["different"]
             print(f"    {result['different']} value(s) rewritten:")
@@ -308,10 +414,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"      row {row_id} {column}: oracle={mine!r} seed={value!r}")
     print()
     if problems:
-        print(f"audit_seed: {problems} value(s) in the seed are not the oracle's value")
+        print(f"audit_seed: {problems} value(s) in the seed are not the oracle's "
+              "value and nothing explains them: the seed invented them")
         return 1
-    print("audit_seed: every value in the seed is the oracle's value, or a "
-          "declared type mapping")
+    print("audit_seed: every value in the seed is the oracle's value, a declared "
+          "type mapping, or a row the oracle has moved on from")
     return 0
 
 

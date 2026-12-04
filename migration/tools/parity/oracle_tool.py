@@ -46,13 +46,23 @@ def find_compose() -> Path:
 
 
 def psql(sql: str, compose: Path | None = None) -> str:
-    """Run SQL against the oracle's database and return its output."""
-    compose = compose or find_compose()
-    result = subprocess.run(
-        ["docker", "compose", "-f", str(compose), "exec", "-T", "postgres",
-         "psql", "-U", DB_USER, "-d", DB, "-At", "-c", sql],
-        capture_output=True, text=True,
-    )
+    """Run SQL against the oracle's database and return its output.
+
+    `ORACLE_PSQL_COMMAND` names the command that reaches the database, with
+    `{sql}` where the query goes. CI has no compose project - the oracle runs
+    as a container on a private network - so the command is supplied there.
+    """
+    command = os.environ.get("ORACLE_PSQL_COMMAND")
+    if command:
+        argv = [part.replace("{sql}", sql) for part in command.split()]
+        result = subprocess.run(argv, capture_output=True, text=True)
+    else:
+        compose = compose or find_compose()
+        result = subprocess.run(
+            ["docker", "compose", "-f", str(compose), "exec", "-T", "postgres",
+             "psql", "-U", DB_USER, "-d", DB, "-At", "-c", sql],
+            capture_output=True, text=True,
+        )
     if result.returncode != 0:
         raise SystemExit(f"oracle_tool: psql failed: {result.stderr.strip()}")
     return result.stdout.strip()

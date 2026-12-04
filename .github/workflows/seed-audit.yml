@@ -1,0 +1,49 @@
+name: The replay seed is the oracle's
+
+# The replay seed is what the port is measured against. If it holds a value
+# the oracle does not hold, the replay measures the seed instead of the
+# port - and a value that was rewritten to work around a port defect is
+# worse than a stale dump, because it looks right.
+#
+# This workflow runs the checks that need no oracle: the seed and the dump
+# tool must agree, and the dump must not rewrite a row by its id. The
+# oracle-side audit - the seed against the live oracle, field by field -
+# runs where an oracle exists: the "Rails oracle bootstrap" workflow, which
+# boots the pinned Canvas and seeds it.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'migration/tools/parity/**'
+      - 'migration/rust/app-cases/replay-seed.json'
+      - 'tools/rails_oracle/**'
+  pull_request:
+    paths:
+      - 'migration/tools/parity/**'
+      - 'migration/rust/app-cases/replay-seed.json'
+      - 'tools/rails_oracle/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seed-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: The seed and the dump tool agree
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: The seed and the dump tool agree
+        working-directory: migration
+        run: python3 tools/parity/audit_seed.py --lint
