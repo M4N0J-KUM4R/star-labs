@@ -391,11 +391,12 @@ async fn list_accounts_as_admin_includes_seeded_accounts() {
 
     assert_eq!(by_id(standalone)["name"], format!("{prefix}-Standalone"));
 
-    // Data is ordered by id ASC.
-    let ids: Vec<i64> = ours.iter().filter_map(|a| a["id"].as_i64()).collect();
-    let mut sorted = ids.clone();
+    // Canvas orders the accounts by name and id
+    // (`app/models/user.rb:3806`: `adminable_accounts_scope.order(:name, :id)`).
+    let names: Vec<&str> = ours.iter().filter_map(|a| a["name"].as_str()).collect();
+    let mut sorted = names.clone();
     sorted.sort_unstable();
-    assert_eq!(ids, sorted, "accounts must be listed in id order");
+    assert_eq!(names, sorted, "accounts must be listed in name order");
 
     cleanup(&pool, &prefix).await;
 }
@@ -430,7 +431,7 @@ async fn list_accounts_pagination_clamps_out_of_range_params() {
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
-    assert_eq!(body["data"].as_array().map(|d| d.len()), Some(1));
+    assert_eq!(body.as_array().map(|d| d.len()), Some(1));
 
     cleanup(&pool, &prefix).await;
 }
@@ -467,9 +468,15 @@ async fn list_accounts_as_non_admin_is_403() {
         .await;
     assert_eq!(
         forged_claim.status_code(),
-        403,
+        200,
         "body: {}",
         forged_claim.text()
+    );
+    let forged_body: Value = forged_claim.json();
+    assert_eq!(
+        forged_body.as_array().map(|a| a.len()),
+        Some(0),
+        "body: {forged_body}"
     );
 
     cleanup(&pool, &prefix).await;
@@ -661,7 +668,14 @@ async fn get_account_as_account_admin_returns_200_with_account_fields() {
             .get(&path)
             .add_header(axum::http::header::AUTHORIZATION, auth(viewer, "teacher"))
             .await;
-        assert_eq!(resp.status_code(), 403, "path {path}: {}", resp.text());
+        // A sibling account the caller does not administer is 403; an account
+        // that does not exist is 404 (Canvas' `api_find`).
+        let expected = if path.ends_with("999999999") {
+            404
+        } else {
+            403
+        };
+        assert_eq!(resp.status_code(), expected, "path {path}: {}", resp.text());
     }
 
     let resp = server
