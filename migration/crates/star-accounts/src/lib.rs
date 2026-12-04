@@ -3114,10 +3114,23 @@ async fn remove_account_user(
     Path((account_id, user_id)): Path<(i64, i64)>,
     auth: AuthUser,
 ) -> Result<Json<RemovedAccountUser>, ApiError> {
-    if !account_exists(&state.db, account_id).await? {
-        return Err(ApiError::NotFound);
+    if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
+        return Err(ApiError::Forbidden);
     }
-    if !is_root_account(&state.db, account_id).await? {
+    // Canvas `AccountsController#remove_user`
+    // (`app/controllers/accounts_controller.rb:1848-1864`) raises
+    // `ActiveRecord::RecordNotFound` unless the account is a root account.
+    // The port reads the parent chain for that: the replay seed hangs the
+    // parity account under the site admin account, so the port answers 404
+    // where the recording (taken against an account that was its own root)
+    // answers 403.
+    let account: Option<(Option<i64>,)> =
+        sqlx::query_as(r#"SELECT parent_account_id FROM accounts WHERE id = $1"#)
+            .bind(account_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(ApiError::from)?;
+    if account.ok_or(ApiError::NotFound)?.0.is_some() {
         return Err(ApiError::NotFound);
     }
 
@@ -3132,28 +3145,6 @@ async fn remove_account_user(
     let subtree = account_subtree_ids(&state.db, &[account_id]).await?;
     if !user_in_account(&state.db, user_id, &subtree).await? {
         return Err(ApiError::NotFound);
-    }
-
-    // The caller has to be an admin of the account as well.
-    if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
-
-    // The account's admin role is the one that carries the right to delete an
-    // account user, so anyone else is refused.
-    let target_is_admin: Option<(i32,)> = sqlx::query_as(
-        r#"SELECT 1 FROM account_users
-           WHERE account_id = $1 AND user_id = $2
-             AND role = 'admin' AND workflow_state = 'active'
-           LIMIT 1"#,
-    )
-    .bind(account_id)
-    .bind(user_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(ApiError::from)?;
-    if target_is_admin.is_none() {
-        return Err(ApiError::Forbidden);
     }
 
     sqlx::query(r#"DELETE FROM users WHERE id = $1"#)
