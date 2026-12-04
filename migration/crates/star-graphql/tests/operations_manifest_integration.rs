@@ -23,7 +23,10 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use star_common::AppState;
 
+// The fixture file holds EVERY pinned frontend document, and each test
+// binary uses a few of them; the rest are simply not read here.
 #[path = "support/frontend_operations.rs"]
+#[allow(dead_code)]
 mod frontend_operations;
 
 use frontend_operations::*;
@@ -537,6 +540,216 @@ async fn manifest_pass_operations_are_answered() {
     assert_eq!(completion, 100, "{body}");
     assert_eq!(context_id, Some(course), "{body}");
 
+    // The outcomes cluster: the account's proficiency scale, the account
+    // chain behind the group tree, and the group's outcomes with their
+    // alignments.
+    //
+    // All three are the pinned Canvas frontend operations:
+    // `ui/shared/outcomes/graphql/MasteryScale.js` (GetAccountOutcome-
+    // Proficiency), `ui/shared/outcomes/graphql/Outcomes.js`
+    // (LearningOutcomesGroupQuery) and `ui/shared/outcomes/graphql/
+    // Management.js` (SearchOutcomeAlignmentsQuery). The answer each one
+    // rests on is Canvas' own rule:
+    //
+    // - `Account.outcomeProficiency` is `account.resolved_outcome_
+    //   proficiency` (`app/models/account.rb:256-267`): the account's own
+    //   active scale, or the nearest ancestor account's;
+    // - `Account.parentAccountsConnection` is `account.account_chain -
+    //   [account]` (`app/models/account.rb:1306-1324`), and
+    //   `Account.rootOutcomeGroup` is `LearningOutcomeGroup.
+    //   find_or_create_root(account, true)`
+    //   (`app/models/learning_outcome_group.rb:306-325`);
+    // - `LearningOutcomeGroup.outcomes` / `.outcomesCount` are
+    //   `LearningOutcomeGroupChildrenService`
+    //   (`app/services/learning_outcome_group_children_service.rb`).
+    //
+    // The values behind them are proved in tests/graphql_outcomes_parity.rs.
+    let parent_account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (name, workflow_state) VALUES ($1, 'active') RETURNING id",
+    )
+    .bind(format!("{prefix}-ManifestParentAccount"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed parent account");
+    let child_account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (name, parent_account_id, workflow_state) \
+         VALUES ($1, $2, 'active') RETURNING id",
+    )
+    .bind(format!("{prefix}-ManifestChildAccount"))
+    .bind(parent_account)
+    .fetch_one(&pool)
+    .await
+    .expect("seed child account");
+
+    // The scale lives on the PARENT account: the child has none of its own,
+    // so Canvas' rule walks up to the parent.
+    let proficiency: i64 = sqlx::query_scalar(
+        "INSERT INTO outcome_proficiencies (context_type, context_id, mastery_points, workflow_state) \
+         VALUES ('Account', $1, 80, 'active') RETURNING id",
+    )
+    .bind(parent_account)
+    .fetch_one(&pool)
+    .await
+    .expect("seed outcome proficiency");
+    sqlx::query(
+        "INSERT INTO outcome_proficiency_ratings \
+         (outcome_proficiency_id, description, points, mastery, color, workflow_state) \
+         VALUES ($1, 'Exceeds', 90, true, '#00ff00', 'active')",
+    )
+    .bind(proficiency)
+    .execute(&pool)
+    .await
+    .expect("seed outcome proficiency rating");
+
+    // The course sits in the CHILD account, so the operation reaches the
+    // account chain through `Course.account`.
+    let outcome_course: i64 = sqlx::query_scalar(
+        "INSERT INTO courses (name, course_code, account_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind("ManifestOutcomesCourse")
+    .bind(format!("{prefix}-ManifestOutcomesCourse"))
+    .bind(child_account)
+    .fetch_one(&pool)
+    .await
+    .expect("seed outcomes course");
+    seed_enrollment(&pool, teacher, outcome_course, "teacher").await;
+
+    let root_group: i64 = sqlx::query_scalar(
+        "INSERT INTO outcome_groups (course_id, context_type, context_id, title, workflow_state) \
+         VALUES ($1, 'Course', $1, 'Manifest Outcomes', 'active') RETURNING id",
+    )
+    .bind(outcome_course)
+    .fetch_one(&pool)
+    .await
+    .expect("seed outcome group");
+    let child_group: i64 = sqlx::query_scalar(
+        "INSERT INTO outcome_groups \
+         (course_id, context_type, context_id, parent_outcome_group_id, title, workflow_state) \
+         VALUES ($1, 'Course', $1, $2, 'Manifest Subgroup', 'active') RETURNING id",
+    )
+    .bind(outcome_course)
+    .bind(root_group)
+    .fetch_one(&pool)
+    .await
+    .expect("seed outcome subgroup");
+    let outcome: i64 = sqlx::query_scalar(
+        "INSERT INTO learning_outcomes (title, short_description, description, workflow_state) \
+         VALUES ('Write clearly', 'Write clearly', 'The student writes clearly', 'active') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed learning outcome");
+    sqlx::query(
+        "INSERT INTO outcome_links (outcome_id, outcome_group_id, context_type, context_id, workflow_state) \
+         VALUES ($1, $2, 'Course', $3, 'active')",
+    )
+    .bind(outcome)
+    .bind(child_group)
+    .bind(outcome_course)
+    .execute(&pool)
+    .await
+    .expect("seed outcome link");
+
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GetAccountOutcomeProficiency",
+        GETACCOUNTOUTCOMEPROFICIENCY_DOCUMENT,
+        json!({ "contextId": child_account.to_string(), "proficiencyRatingsCursor": null }),
+        Outcome::Answered,
+    )
+    .await;
+    assert_eq!(
+        body["data"]["context"]["outcomeProficiency"]["_id"],
+        proficiency.to_string(),
+        "the child account answers the parent's scale: {body}"
+    );
+
+    assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "LearningOutcomesGroupQuery",
+        LEARNINGOUTCOMESGROUPQUERY_DOCUMENT,
+        json!({
+            "id": outcome_course.to_string(),
+            "type": "Course",
+            "rootGroupId": root_group.to_string(),
+            "includeGlobalRootGroup": false,
+            "parentAccountsCursor": null
+        }),
+        Outcome::Answered,
+    )
+    .await;
+
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "SearchOutcomeAlignmentsQuery",
+        SEARCHOUTCOMEALIGNMENTSQUERY_DOCUMENT,
+        json!({
+            "id": root_group.to_string(),
+            "outcomesCursor": null,
+            "outcomesContextId": outcome_course.to_string(),
+            "outcomesContextType": "Course",
+            "searchQuery": null,
+            "searchFilter": null
+        }),
+        Outcome::Answered,
+    )
+    .await;
+    assert_eq!(
+        body["data"]["group"]["outcomesCount"], 1,
+        "the count covers the group's descendants: {body}"
+    );
+
+    // CreateSubmission: the student submits, and the payload answers the
+    // submission at Canvas' own shape.
+    //
+    // The pinned frontend operation is `CreateSubmission`
+    // (`ui/shared/assignments/graphql/student/Mutations.js:33-67`). It needs
+    // the input object with Canvas' argument set
+    // (`app/graphql/mutations/create_submission.rb:46-59`), the
+    // `Types::OnlineSubmissionType` enum (`:22-33`), and a payload whose
+    // `submission` is Canvas' `Types::SubmissionType` (`:60`) and whose
+    // `errors` is Canvas' `Types::ValidationError` (`:61`).
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "CreateSubmission",
+        CREATESUBMISSION_DOCUMENT,
+        json!({
+            "assignmentLid": assignment.to_string(),
+            "submissionID": submission.to_string(),
+            "type": "online_text_entry",
+            "body": "A revised essay",
+            "fileIds": null,
+            "mediaId": null,
+            "resourceLinkLookupUuid": null,
+            "url": null,
+            "studentId": null
+        }),
+        Outcome::Answered,
+    )
+    .await;
+    assert_eq!(
+        body["data"]["createSubmission"]["submission"]["_id"],
+        submission.to_string(),
+        "the payload answers the submission it just wrote: {body}"
+    );
+    assert_eq!(
+        body["data"]["createSubmission"]["submission"]["body"], "A revised essay",
+        "{body}"
+    );
+    assert_eq!(
+        body["data"]["createSubmission"]["errors"],
+        json!([]),
+        "the submission carries no validation error: {body}"
+    );
+
     cleanup(&pool, &prefix).await;
 }
 
@@ -588,34 +801,6 @@ async fn manifest_fail_operations_are_rejected() {
             json!({ "courseID": id, "cursor": null }),
         ),
         (
-            "GetAccountOutcomeProficiency",
-            GETACCOUNTOUTCOMEPROFICIENCY_DOCUMENT,
-            json!({ "contextId": "1", "proficiencyRatingsCursor": null }),
-        ),
-        (
-            "LearningOutcomesGroupQuery",
-            LEARNINGOUTCOMESGROUPQUERY_DOCUMENT,
-            json!({
-                "id": id,
-                "type": "Course",
-                "rootGroupId": "1",
-                "includeGlobalRootGroup": false,
-                "parentAccountsCursor": null
-            }),
-        ),
-        (
-            "SearchOutcomeAlignmentsQuery",
-            SEARCHOUTCOMEALIGNMENTSQUERY_DOCUMENT,
-            json!({
-                "id": "1",
-                "outcomesCursor": null,
-                "outcomesContextId": id,
-                "outcomesContextType": "Course",
-                "searchQuery": null,
-                "searchFilter": null
-            }),
-        ),
-        (
             "SaveAssignment",
             SAVEASSIGNMENT_DOCUMENT,
             json!({
@@ -628,21 +813,6 @@ async fn manifest_fail_operations_are_rejected() {
                 "pointsPossible": 10.0,
                 "state": null,
                 "assignmentOverrides": null
-            }),
-        ),
-        (
-            "CreateSubmission",
-            CREATESUBMISSION_DOCUMENT,
-            json!({
-                "assignmentLid": "1",
-                "submissionID": "1",
-                "type": "online_text_entry",
-                "body": "b",
-                "fileIds": null,
-                "mediaId": null,
-                "resourceLinkLookupUuid": null,
-                "url": null,
-                "studentId": null
             }),
         ),
         (
@@ -803,19 +973,23 @@ async fn proficiency_rating_input_is_mounted_with_canvas_fields() {
 /// `Types::OutcomeAlignmentType.quiz_items`
 /// (`app/graphql/types/outcome_alignment_type.rb:40`).
 ///
-/// The port mounts a type *named* `QuizItem` (`src/quiz.rs`), but it is
-/// star-lms' quiz-question row reached through `Quiz.questionsConnection`,
-/// with a different field set. The port has no `OutcomeAlignment` type at
-/// all: the struct in `src/entities_batch_f.rs` is a schema-orphan that is
-/// never used as a field type, so it is not in the mounted schema.
+/// The port mounts a type *named* `QuizItem` (`src/quiz.rs`), and it is
+/// star-lms' quiz-question row reached through `Quiz.questionsConnection`
+/// — with Canvas' own field set added on top: `_id` (the row's id, the
+/// port's documented id deviation) and `title` (the question's name).
 ///
-/// This is the recorded, proven gap: `QuizItem` exists under the name, but
-/// neither at Canvas' shape nor at Canvas' path. The frontend operation
-/// that reads it — `SearchOutcomeAlignmentsQuery`
-/// (`ui/shared/outcomes/graphql/Management.js`) — is rejected by the
-/// mounted schema, which `manifest_fail_operations_are_rejected` asserts.
+/// Canvas' path to it is mounted too: `OutcomeAlignment` is the type
+/// `LearningOutcome.alignments` hands out
+/// (`app/graphql/types/learning_outcome_type.rb:24-32`).
+///
+/// This test used to record the gap — "mounted under the name, but not at
+/// Canvas' shape and not at Canvas' path" — and it now records the closed
+/// shape instead. The frontend operation that reads it —
+/// `SearchOutcomeAlignmentsQuery` (`ui/shared/outcomes/graphql/Management.js`)
+/// — is answered by the mounted schema, which
+/// `manifest_pass_operations_are_answered` asserts.
 #[tokio::test]
-async fn quiz_item_is_mounted_but_not_at_canvas_shape_or_path() {
+async fn quiz_item_is_mounted_at_canvas_shape_and_on_canvas_path() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -828,7 +1002,7 @@ async fn quiz_item_is_mounted_but_not_at_canvas_shape_or_path() {
         r#"
         query {
           quizItem: __type(name: "QuizItem") { kind name fields { name } }
-          outcomeAlignment: __type(name: "OutcomeAlignment") { kind name }
+          outcomeAlignment: __type(name: "OutcomeAlignment") { kind name fields { name } }
         }
         "#,
         json!({}),
@@ -849,18 +1023,50 @@ async fn quiz_item_is_mounted_but_not_at_canvas_shape_or_path() {
         .iter()
         .map(|f| f["name"].as_str().expect("field name"))
         .collect();
-    // ...but it is the star-lms question row, not Canvas' `_id`/`title` pair.
+    // ...and it now carries Canvas' own pair.
     assert!(
-        !fields.contains(&"_id") || !fields.contains(&"title"),
-        "the port's QuizItem must be distinguishable from Canvas' QuizItemType \
-         (_id, title): {fields:?}"
+        fields.contains(&"_id"),
+        "QuizItem carries Canvas' `_id`: {fields:?}"
+    );
+    assert!(
+        fields.contains(&"title"),
+        "QuizItem carries Canvas' `title`: {fields:?}"
     );
 
-    // ...and Canvas' path to it is missing: there is no OutcomeAlignment.
-    assert!(
-        body["data"]["outcomeAlignment"].is_null(),
-        "the port must not mount OutcomeAlignment while the gap is open: {body}"
+    // ...and Canvas' path to it is mounted: the alignment type.
+    assert_eq!(
+        body["data"]["outcomeAlignment"]["kind"], "OBJECT",
+        "OutcomeAlignment is mounted as an object: {body}"
     );
+    let alignment_fields: Vec<&str> = body["data"]["outcomeAlignment"]["fields"]
+        .as_array()
+        .expect("OutcomeAlignment fields")
+        .iter()
+        .map(|f| f["name"].as_str().expect("field name"))
+        .collect();
+    for field in [
+        "_id",
+        "alignmentsCount",
+        "assignmentContentType",
+        "assignmentWorkflowState",
+        "contentId",
+        "contentType",
+        "contextId",
+        "contextType",
+        "learningOutcomeId",
+        "moduleId",
+        "moduleName",
+        "moduleUrl",
+        "moduleWorkflowState",
+        "quizItems",
+        "title",
+        "url",
+    ] {
+        assert!(
+            alignment_fields.contains(&field),
+            "OutcomeAlignment carries Canvas' `{field}`: {alignment_fields:?}"
+        );
+    }
 
     cleanup(&pool, &prefix).await;
 }
