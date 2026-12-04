@@ -1207,7 +1207,7 @@
       "enqueue_sites": [
         "app/models/discussion_topic/materialized_view.rb:147"
       ],
-      "kind": "delay",
+      "kind": "handle_asynchronously",
       "options": {},
       "port": {
         "enqueued_by": [],

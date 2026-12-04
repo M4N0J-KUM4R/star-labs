@@ -626,6 +626,20 @@ def options_of(text: str) -> dict:
     return options
 
 
+# The kinds, from the shape that declares a job to the shape that only
+# enqueues it.
+KIND_RANK = {
+    "handle_asynchronously": 0,
+    "class_method": 1,
+    "performable_method": 1,
+    "worker": 1,
+    "batch": 1,
+    "progress_process_job": 2,
+    "delay": 3,
+    "dynamic_dispatch": 4,
+}
+
+
 def extract(canvas: pathlib.Path) -> tuple[list[JobFact], list[ScheduledFact]]:
     """Read the pinned Canvas tree and return its jobs and its schedule."""
     jobs: dict[str, JobFact] = {}
@@ -638,6 +652,11 @@ def extract(canvas: pathlib.Path) -> tuple[list[JobFact], list[ScheduledFact]]:
         if fact is None:
             fact = JobFact(tag=tag, kind=kind, defined_at=where)
             jobs[tag] = fact
+        elif KIND_RANK[kind] < KIND_RANK[fact.kind]:
+            # A job can be reached by more than one shape: a model that
+            # declares `handle_asynchronously` is also delayed by a `delay`
+            # call. The kind names the shape that declares it.
+            fact.kind = kind
         if site:
             fact.enqueue_sites.append(where)
         return fact
