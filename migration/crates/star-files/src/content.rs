@@ -186,7 +186,7 @@ pub async fn download_file(
         }
         Some(RangeRequest::From { start }) => {
             if start >= total {
-                return Ok(Response::builder()
+                return Response::builder()
                     .status(StatusCode::RANGE_NOT_SATISFIABLE)
                     .header(CONTENT_TYPE, row.content_type.clone())
                     .header(
@@ -194,7 +194,7 @@ pub async fn download_file(
                         format!("bytes */{total}"),
                     )
                     .body(Body::empty())
-                    .map_err(|_| ApiError::canvas_internal_error())?);
+                    .map_err(|_| ApiError::canvas_internal_error());
             }
             let end = total.saturating_sub(1);
             let bytes = read_range(&store, &storage_key, start, end).await?;
@@ -206,7 +206,7 @@ pub async fn download_file(
         }
         Some(RangeRequest::FromTo { start, end }) => {
             if start >= total {
-                return Ok(Response::builder()
+                return Response::builder()
                     .status(StatusCode::RANGE_NOT_SATISFIABLE)
                     .header(CONTENT_TYPE, row.content_type.clone())
                     .header(
@@ -214,7 +214,7 @@ pub async fn download_file(
                         format!("bytes */{total}"),
                     )
                     .body(Body::empty())
-                    .map_err(|_| ApiError::canvas_internal_error())?);
+                    .map_err(|_| ApiError::canvas_internal_error());
             }
             let end = end.min(total.saturating_sub(1));
             let bytes = read_range(&store, &storage_key, start, end).await?;
