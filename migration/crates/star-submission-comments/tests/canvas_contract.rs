@@ -511,8 +511,11 @@ async fn the_comment_json_is_canvases_shape() {
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "comment": "the edited text" }))
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let body: Value = resp.json();
+    assert_eq!(resp.status_code(), 200);
+    // The raw body: the key order inside the author object is part of the
+    // answer, and a parsed `Value` sorts it.
+    let raw = resp.text();
+    let body: Value = serde_json::from_str(&raw).expect("the answer is JSON");
 
     // Canvas' `submission_comment_json` key set
     // (lib/api/v1/submission_comment.rb:38-75).
@@ -564,6 +567,33 @@ async fn the_comment_json_is_canvases_shape() {
         .unwrap()
         .ends_with(&format!("/courses/{course}/users/{teacher}")));
     assert!(author["pronouns"].is_null());
+
+    // Canvas writes the author object in its own order, and the recorded
+    // answer is compared as it was sent: a map would sort the keys.
+    assert!(
+        raw.contains("\"author\":{\"id\":") && raw.contains("\"anonymous_id\":"),
+        "the author object keeps Canvas' key order: {raw}"
+    );
+    let author_start = raw.find("\"author\":{").expect("the author object");
+    let author = &raw[author_start + 9..];
+    let author = &author[..author.find('}').expect("the author object ends") + 1];
+    let keys: Vec<&str> = author
+        .split(',')
+        .filter_map(|pair| pair.split(':').next())
+        .map(|key| key.trim_matches(|c| c == '"'))
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "id",
+            "anonymous_id",
+            "display_name",
+            "avatar_image_url",
+            "html_url",
+            "pronouns"
+        ],
+        "Canvas' user_display_json key order: {author}"
+    );
 
     // The author's name is the one the comment carries.
     assert_eq!(body["author_name"].as_str(), Some("Teacher"));

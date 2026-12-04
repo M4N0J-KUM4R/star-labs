@@ -165,7 +165,7 @@ pub struct CommentDetail {
     /// Canvas' `user_display_json` of the author
     /// (`lib/api/v1/user.rb:222-246`), or `{}` when the caller may not read
     /// the author.
-    pub author: serde_json::Value,
+    pub author: AuthorDisplay,
 }
 
 /// Canvas' `anonymous_moderated_submission_comments_json`
@@ -244,19 +244,68 @@ fn user_display_json(
     display_name: &str,
     base_url: &str,
     course_id: Option<i64>,
-) -> serde_json::Value {
+) -> UserDisplay {
     let html_url = match course_id {
         Some(course_id) => format!("{base_url}/courses/{course_id}/users/{user_id}"),
         None => format!("{base_url}/users/{user_id}"),
     };
-    serde_json::json!({
-        "id": user_id,
-        "anonymous_id": to_base36(user_id),
-        "display_name": display_name,
-        "avatar_image_url": format!("{base_url}/images/messages/avatar-50.png"),
-        "html_url": html_url,
-        "pronouns": serde_json::Value::Null,
-    })
+    UserDisplay {
+        id: user_id,
+        anonymous_id: to_base36(user_id),
+        display_name: display_name.to_string(),
+        avatar_image_url: format!("{base_url}/images/messages/avatar-50.png"),
+        html_url,
+        pronouns: None,
+    }
+}
+
+/// Canvas' `user_display_json` (`lib/api/v1/user.rb:222-246`).
+///
+/// The field order is the contract: Canvas writes `id`, `anonymous_id`,
+/// `display_name`, `avatar_image_url`, `html_url` and `pronouns` in that
+/// order, and the recorded comment answer is compared as it was sent. A
+/// `serde_json::Map` sorts its keys alphabetically, so this is a struct and
+/// not a map — the map rendered `id` last.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserDisplay {
+    pub id: i64,
+    pub anonymous_id: String,
+    pub display_name: String,
+    pub avatar_image_url: String,
+    pub html_url: String,
+    /// The port's user table carries no pronouns, so this is always `null`
+    /// — the same value Canvas answers for a user without them.
+    pub pronouns: Option<String>,
+}
+
+/// The `author` member of Canvas' `submission_comment_json`.
+///
+/// Either Canvas' `user_display_json` of the author, or `{}` when the caller
+/// may not read the author (`lib/api/v1/submission_comment.rb:62-73`).
+///
+/// It is serialized by hand because the order of the keys is part of the
+/// answer: a `serde_json::Map` sorts its keys, and the recorded comment
+/// answer is compared as it was sent.
+#[derive(Debug, Clone)]
+pub enum AuthorDisplay {
+    User(UserDisplay),
+    Hidden,
+}
+
+impl Serialize for AuthorDisplay {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            AuthorDisplay::User(user) => user.serialize(serializer),
+            AuthorDisplay::Hidden => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(0))?;
+                map.end()
+            }
+        }
+    }
 }
 
 /// The request's `scheme://host` — the base Canvas builds absolute URLs from.
@@ -595,7 +644,7 @@ async fn load_comment_detail(
             attempt: row.attempt,
             comment: row.comment,
             attachments,
-            author: serde_json::json!({}),
+            author: AuthorDisplay::Hidden,
         });
     }
 
@@ -609,7 +658,12 @@ async fn load_comment_detail(
         attempt: row.attempt,
         comment: row.comment,
         attachments,
-        author: user_display_json(row.author_id, &display_name, base_url, Some(course_id)),
+        author: AuthorDisplay::User(user_display_json(
+            row.author_id,
+            &display_name,
+            base_url,
+            Some(course_id),
+        )),
     })
 }
 
