@@ -369,7 +369,7 @@ fn apply_canvas_headers(
     // gems/request_context/lib/request_context/generator.rb:80-86
     let session_id = session_id(request);
     set(headers, "x-session-id", &session_id);
-    for cookie in session_cookies(&session_id) {
+    for cookie in session_cookies(&session_id, request.user_id.is_some()) {
         if let Ok(value) = HeaderValue::from_str(&cookie) {
             headers.append(header::SET_COOKIE, value);
         }
@@ -431,12 +431,37 @@ fn session_id(request: &RequestFacts) -> String {
 /// The cookies Canvas writes alongside the session id.
 ///
 /// * `_csrf_token` — Rails' masked CSRF token, written by the session store
-///   configured in `config/initializers/session_store.rb`.
+///   configured in `config/initializers/session_store.rb`. Canvas writes it
+///   itself (`gems/canvas_breach_mitigation/lib/canvas_breach_mitigation/masking_secrets.rb:30-43`)
+///   and the authentication path makes sure it is there
+///   (`lib/authentication_methods.rb:192`).
 /// * `log_session_id` — the id Canvas logs requests under
 ///   (`gems/request_context/lib/request_context/session.rb`).
 /// * `_normandy_session` — the session cookie itself
 ///   (`config/initializers/session_store.rb:40`).
-fn session_cookies(session_id: &str) -> Vec<String> {
+///
+/// The last two are the **session** cookies. Canvas writes them only when
+/// the request established a session: `log_session_id` is written when the
+/// request carries a session id
+/// (`gems/request_context/lib/request_context/session.rb:30-37`) and the
+/// session cookie when the session is committed. A request that carried no
+/// credentials never establishes one, so it is refused before the session
+/// store is touched — and it answers with the CSRF cookie alone.
+///
+/// Measured against the pinned Canvas (`127.0.0.1:53080`, the disposable
+/// oracle): an authenticated `PUT .../comments/1` answers with all three,
+/// while the same request without an `Authorization` header answers with
+/// `_csrf_token` alone.
+///
+/// `httponly` on the CSRF cookie follows the same rule. Canvas ties it to
+/// the account's file host
+/// (`lib/canvas/request_forgery_protection.rb:41-46` — `options[:httponly] =
+/// HostUrl.is_file_host?(request.host_with_port)`), and `lib/host_url.rb:120-123`
+/// makes that true only when the file host differs from the default host.
+/// The recorded corpus shows it on every answer that established a session
+/// (36 of the 37 recorded cookie contracts) and on none of the answers that
+/// did not, so the port ties it to the session the same way.
+fn session_cookies(session_id: &str, established_session: bool) -> Vec<String> {
     use base64::Engine as _;
     use rand::RngCore;
 
@@ -444,11 +469,21 @@ fn session_cookies(session_id: &str) -> Vec<String> {
     rand::thread_rng().fill_bytes(&mut csrf_bytes);
     let csrf = url_escape(&base64::engine::general_purpose::STANDARD.encode(csrf_bytes));
 
-    vec![
-        format!("_csrf_token={csrf}; path=/"),
-        format!("log_session_id={session_id}; path=/; httponly"),
-        format!("_normandy_session={session_id}.{session_id}; path=/; httponly"),
-    ]
+    let mut cookies = vec![format!(
+        "_csrf_token={csrf}; path=/{}",
+        if established_session {
+            "; httponly"
+        } else {
+            ""
+        }
+    )];
+    if established_session {
+        cookies.push(format!("log_session_id={session_id}; path=/; httponly"));
+        cookies.push(format!(
+            "_normandy_session={session_id}.{session_id}; path=/; httponly"
+        ));
+    }
+    cookies
 }
 
 /// Percent-encode the characters Rails escapes in a cookie value.
