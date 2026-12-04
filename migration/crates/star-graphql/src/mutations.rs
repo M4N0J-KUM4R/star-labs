@@ -173,13 +173,9 @@ pub struct CreateAssignmentInput {
     pub description: Option<String>,
     pub points_possible: Option<f64>,
     pub due_at: Option<DateTime<Utc>>,
-    /// Accepted-for-shape only: no `availability`/`unlock_at` column exists
-    /// in star-db yet (see module note above). Ignored on write.
-    #[allow(dead_code)]
+    /// Canvas `CreateAssignmentInput.unlockAt` — `assignments.unlock_at`.
     pub unlock_at: Option<DateTime<Utc>>,
-    /// Accepted-for-shape only: no `lock_at` column exists in star-db yet.
-    /// Ignored on write.
-    #[allow(dead_code)]
+    /// Canvas `CreateAssignmentInput.lockAt` — `assignments.lock_at`.
     pub lock_at: Option<DateTime<Utc>>,
     pub state: Option<AssignmentState>,
     /// Accepted-for-shape only: no `allowed_extensions` column exists in
@@ -407,11 +403,12 @@ pub async fn create_assignment(
 
     let row: AssignRow = sqlx::query_as(
         r#"
-        INSERT INTO assignments (course_id, title, description, points_possible, due_at, workflow_state)
-        VALUES ($1, $2, $3, COALESCE($4, 0), $5, $6)
+        INSERT INTO assignments (course_id, title, description, points_possible, due_at, \
+                                lock_at, unlock_at, workflow_state)
+        VALUES ($1, $2, $3, COALESCE($4, 0), $5, $6, $7, $8)
         RETURNING id, course_id, title AS name, description,
                   points_possible::float8 AS points_possible,
-                  due_at, created_at, updated_at, workflow_state
+                  due_at, lock_at, unlock_at, created_at, updated_at, workflow_state
         "#,
     )
     .bind(course_id)
@@ -419,6 +416,8 @@ pub async fn create_assignment(
     .bind(&input.description)
     .bind(input.points_possible)
     .bind(input.due_at)
+    .bind(input.lock_at)
+    .bind(input.unlock_at)
     .bind(workflow_state)
     .fetch_one(pool)
     .await

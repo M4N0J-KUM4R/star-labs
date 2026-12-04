@@ -865,6 +865,14 @@ impl AssignmentOverride {
         ID(self.row_id.to_string())
     }
 
+    /// Canvas `AssignmentOverride._id` — the legacy canvas id
+    /// (`Interfaces::LegacyIDInterface`,
+    /// `app/graphql/interfaces/legacy_id_interface.rb:22`).
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        ID(self.row_id.to_string())
+    }
+
     /// Canvas `AssignmentOverride.title`.
     async fn title(&self) -> &str {
         &self.title
