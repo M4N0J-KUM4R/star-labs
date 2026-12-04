@@ -681,8 +681,13 @@ struct OutcomeGroupContextRow {
 /// The tokens of Canvas' `search_query`: Canvas tokenizes the query and
 /// matches ANY token against the outcome's `short_description` or
 /// `description` (`LearningOutcomeGroupChildrenService#search_outcomes`).
-fn search_tokens(search_query: Option<&str>) -> Vec<String> {
-    search_query
+///
+/// `None` means "no search": the query is then absent from the SQL, so the
+/// filter does not narrow the set at all. An empty token list would be bound
+/// as an EMPTY array rather than a null one, and an empty array matches
+/// nothing — which would silently empty the whole connection.
+fn search_tokens(search_query: Option<&str>) -> Option<Vec<String>> {
+    let tokens: Vec<String> = search_query
         .map(|query| {
             query
                 .split_whitespace()
@@ -690,7 +695,12 @@ fn search_tokens(search_query: Option<&str>) -> Vec<String> {
                 .filter(|token| !token.is_empty())
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens)
+    }
 }
 
 /// The group's own context — the `context` Canvas' children service filters
@@ -792,7 +802,7 @@ async fn fetch_group_outcome_rows(
         "#,
     )
     .bind(group_id)
-    .bind(&tokens)
+    .bind(tokens.clone())
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -809,11 +819,11 @@ async fn fetch_group_outcome_rows(
 /// guarantee, so it approximates the similarity by the number of query
 /// tokens the outcome matches, and then falls back to Canvas' own ordering —
 /// documented deviation.
-fn sort_group_outcome_rows(rows: &mut [GroupOutcomeRow], tokens: &[String]) {
+fn sort_group_outcome_rows(rows: &mut [GroupOutcomeRow], tokens: Option<&[String]>) {
     let score = |row: &GroupOutcomeRow| -> usize {
-        if tokens.is_empty() {
+        let Some(tokens) = tokens else {
             return 0;
-        }
+        };
         let haystack = format!(
             "{} {}",
             row.short_description.clone().unwrap_or_default(),
@@ -871,7 +881,8 @@ pub(crate) async fn fetch_group_outcomes_page(
         rows.retain(|row| aligned.contains(&row.id) == (filter == "WITH_ALIGNMENTS"));
     }
 
-    sort_group_outcome_rows(&mut rows, &search_tokens(search_query));
+    let tokens = search_tokens(search_query);
+    sort_group_outcome_rows(&mut rows, tokens.as_deref());
 
     // The cursor is the link id of the last row of the previous page.
     let start = match after_id {
@@ -978,7 +989,7 @@ pub(crate) async fn count_group_outcomes_searched(
         "#,
     )
     .bind(group_id)
-    .bind(&tokens)
+    .bind(tokens.clone())
     .fetch_optional(pool)
     .await
     .map_err(db_err)?;
