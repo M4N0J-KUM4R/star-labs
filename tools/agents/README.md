@@ -11,3 +11,7 @@ Discover the actual tools in the active client. If Firecrawl is connected, colle
 
 ## Context budget
 Give a worker the failing evidence, pinned files and acceptance check, not the full task ledger. Start small; expand once when a dependency is missing. Only select a 500k–1M token context in a host/model that advertises it, leaving output capacity. This helper does not change a provider limit. Run independent read-only tools together, serialize edits per file owner, and deduplicate CI runs by SHA. Use GitHub Actions only for Rust builds and runtime validation.
+
+For a worker with a verified large context window, explicitly opt into a larger packet only when it needs it: add `--max-bytes 1048576 --file-bytes 131072 --workers 8` and select the relevant files. These limits are bytes of file content, not the serialized JSON length or the number of model tokens. Do not change the model context setting to an unsupported value.
+
+Firecrawl readiness check in the agent that actually hosts MCP: list its tools; if a scrape tool is present, request only https://docs.firecrawl.dev/mcp-server and verify its returned title before assigning public upstream research. If absent or unauthorized, continue on gh/git. Do not paste an API key into a prompt. This profile does not install a second server.
