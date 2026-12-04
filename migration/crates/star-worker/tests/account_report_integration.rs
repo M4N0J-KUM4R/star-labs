@@ -158,21 +158,24 @@ async fn release(pool: &PgPool, job: &star_worker::ClaimedJob) {
     .await;
 }
 
-/// Claim the report jobs of the port's queue once.
+/// Claim the report job of one report.
 ///
-/// Only the report jobs of this slice are run; a row of another suite is
-/// released again.
-async fn claim_report_jobs(
+/// Only the job of `report_id` is run; every other row the claim brought is
+/// released again, so a test never runs another test's work.
+async fn claim_report_job(
     pool: &PgPool,
     config: &star_worker::WorkerConfig,
-) -> Vec<star_worker::ClaimedJob> {
+    report_id: i64,
+) -> Option<star_worker::ClaimedJob> {
     let claimed = star_worker::claim(pool, star_worker::Queue::Jobs, config)
         .await
         .expect("claim jobs");
-    let mut mine = Vec::new();
+    let mut mine = None;
     for job in claimed {
-        if job.tag.as_deref() == Some(star_jobs::ACCOUNT_REPORT_JOB_TAG) {
-            mine.push(job);
+        let is_this_report = job.tag.as_deref() == Some(star_jobs::ACCOUNT_REPORT_JOB_TAG)
+            && job.context_id == Some(report_id);
+        if is_this_report && mine.is_none() {
+            mine = Some(job);
         } else {
             release(pool, &job).await;
         }
@@ -180,18 +183,21 @@ async fn claim_report_jobs(
     mine
 }
 
-/// Run the report jobs of the port's queue once.
-async fn run_worker_once(pool: &PgPool, config: &star_worker::WorkerConfig) -> Vec<i64> {
-    let claimed = claim_report_jobs(pool, config).await;
-    let mut ids = Vec::new();
-    for job in claimed {
-        let outcome = star_worker::run_job(pool, &job).await;
-        star_worker::finish(pool, &job, outcome, config)
-            .await
-            .expect("finish job");
-        ids.push(job.id);
-    }
-    ids
+/// Run the report job of one report once.
+async fn run_worker_once(
+    pool: &PgPool,
+    config: &star_worker::WorkerConfig,
+    report_id: i64,
+) -> Vec<i64> {
+    let Some(job) = claim_report_job(pool, config, report_id).await else {
+        return Vec::new();
+    };
+    let id = job.id;
+    let outcome = star_worker::run_job(pool, &job).await;
+    star_worker::finish(pool, &job, outcome, config)
+        .await
+        .expect("finish job");
+    vec![id]
 }
 
 /// The job row of a report.
@@ -353,7 +359,7 @@ async fn a_request_queues_a_job_and_the_worker_produces_the_report() {
     assert_eq!(max_attempts, 1, "Canvas runs the report once");
 
     // The worker does the work.
-    let ran = run_worker_once(&pool, &worker_config("report-worker")).await;
+    let ran = run_worker_once(&pool, &worker_config("report-worker"), report_id).await;
     assert_eq!(ran, vec![job_id], "the worker ran the report job");
 
     // The effect: the report is complete and holds the CSV.
@@ -438,14 +444,14 @@ async fn two_competing_workers_produce_one_report() {
     let first = worker_config("worker-one");
     let second = worker_config("worker-two");
     let (one, two) = tokio::join!(
-        claim_report_jobs(&pool, &first),
-        claim_report_jobs(&pool, &second)
+        claim_report_job(&pool, &first, report_id),
+        claim_report_job(&pool, &second, report_id)
     );
-    let claimed = one.len() + two.len();
+    let claimed = one.is_some() as usize + two.is_some() as usize;
     assert_eq!(claimed, 1, "exactly one worker claimed the job");
 
     // The worker that claimed it does the work.
-    for job in one.into_iter().chain(two.into_iter()) {
+    for job in one.into_iter().chain(two) {
         let outcome = star_worker::run_job(&pool, &job).await;
         star_worker::finish(&pool, &job, outcome, &first)
             .await
@@ -507,7 +513,12 @@ async fn an_interrupted_report_is_retried_without_a_second_file() {
     .await
     .expect("leave the interrupted attachment row");
 
-    let ran = run_worker_once(&pool, &worker_config("interrupted-report-worker")).await;
+    let ran = run_worker_once(
+        &pool,
+        &worker_config("interrupted-report-worker"),
+        report_id,
+    )
+    .await;
     assert_eq!(ran.len(), 1, "the worker ran the report job");
 
     // The retry wrote the same file, not a second one.
@@ -545,7 +556,12 @@ async fn a_report_the_port_cannot_build_fails_the_report() {
     assert_eq!(status, 200, "the report request answered: {report}");
     let report_id = report["id"].as_i64().expect("a report id");
 
-    let ran = run_worker_once(&pool, &worker_config("unbuildable-report-worker")).await;
+    let ran = run_worker_once(
+        &pool,
+        &worker_config("unbuildable-report-worker"),
+        report_id,
+    )
+    .await;
     assert_eq!(ran.len(), 1, "the worker ran the report job");
 
     // Canvas fails a report it cannot build: the report is in error and the
@@ -600,7 +616,7 @@ async fn a_report_that_was_aborted_is_not_generated() {
         .await;
     assert_eq!(resp.status_code(), 200, "the abort request answered");
 
-    let ran = run_worker_once(&pool, &worker_config("aborted-report-worker")).await;
+    let ran = run_worker_once(&pool, &worker_config("aborted-report-worker"), report_id).await;
     assert_eq!(ran.len(), 1, "the worker ran the report job");
 
     // The report keeps its state and is not generated.
