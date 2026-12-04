@@ -76,6 +76,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'tools/ci/restore_release.py'
+      - 'tools/ci/tests/test_restore_release.py'
       - 'migration/tools/parity/perf_bench.py'
       - 'migration/tools/parity/equivalence_check.py'
       - 'migration/tools/parity/test_perf_bench.py'
@@ -87,6 +89,8 @@ on:
       - '.github/workflows/performance-evidence.yml'
   pull_request:
     paths:
+      - 'tools/ci/restore_release.py'
+      - 'tools/ci/tests/test_restore_release.py'
       - 'migration/tools/parity/perf_bench.py'
       - 'migration/tools/parity/equivalence_check.py'
       - 'migration/tools/parity/test_perf_bench.py'
@@ -117,23 +121,39 @@ env:
 jobs:
   candidate:
     name: Prepare one benchmark candidate
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Test exact-release selection and verification
+        run: python3 -m unittest discover -s tools/ci/tests -p test_restore_release.py
+      - name: Reuse an already verified main release
+        id: release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/restore_release.py
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.release.outputs.restored != 'true'
         with:
           targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
+        if: steps.release.outputs.restored != 'true'
         with:
           workspaces: migration -> target
           shared-key: release-glibc
           save-if: false
-      - name: Build and identify the release executable
+      - name: Build the locked release on cache miss
+        if: steps.release.outputs.restored != 'true'
+        working-directory: migration
+        run: cargo build --locked --release --bin star-http
+      - name: Identify the release executable
         working-directory: migration
         run: |
           set -euo pipefail
-          cargo build --locked --release --bin star-http
           cd target/release
           sha256sum star-http > candidate.sha256
           printf '%s\n' "$GITHUB_SHA" > candidate.commit
