@@ -82,6 +82,25 @@ def upload_attachment(submission, user, name, bytes)
   attachment
 end
 
+# One pseudonym for a user, in the default account.
+#
+# Canvas' own seed gives every user one (`canvas-src/tmp/seed.rb:121-133`).
+# The pseudonym is what a bearer resolves to, and it is one of the families
+# the importer writes.
+def ensure_pseudonym(user, unique_id)
+  account = Account.default
+  pseudonym = Pseudonym.where(user_id: user.id, account_id: account.id)
+                       .where.not(workflow_state: "deleted").first
+  if pseudonym.nil?
+    pseudonym = Pseudonym.new(user: user, account: account, unique_id: unique_id)
+    pseudonym.save!
+  end
+  unless pseudonym.active?
+    pseudonym.update!(workflow_state: "active")
+  end
+  pseudonym
+end
+
 def build_tenant(spec)
   account = Account.create!(name: spec["name"])
 
@@ -97,6 +116,19 @@ def build_tenant(spec)
   student.email = "student-#{spec['key']}@recovery.invalid"
   student.save!
   AccountUser.create!(account: account, user: student)
+
+  # Every user needs a PSEUDONYM in the default account, exactly as Canvas'
+  # own seed gives them (`canvas-src/tmp/seed.rb:110-135`).
+  #
+  # A bearer token only authenticates if its user owns a pseudonym in the
+  # DOMAIN root account: `AuthenticationMethods#load_pseudonym_from_access_token`
+  # resolves the pseudonym for `Account.default`, and when it is nil the
+  # request answers 401 even though the token is active and the enrollment
+  # is right. It is also what the extraction reads: the pseudonyms family
+  # is one of the families the importer writes, and a Canvas whose users
+  # have no pseudonym is not the Canvas a real install has.
+  ensure_pseudonym(teacher, teacher.email)
+  ensure_pseudonym(student, student.email)
 
   course = Course.create!(name: "Recovery Course #{spec['label']}", account: account)
   teacher_enrollment = course.enroll_user(teacher, "TeacherEnrollment", enrollment_state: "active")
