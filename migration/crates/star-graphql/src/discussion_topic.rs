@@ -255,12 +255,9 @@ pub(crate) async fn fetch_discussion_topic_page(
     // (`app/graphql/interfaces/discussions_connection_interface.rb:41`).
     let scoped_user_id = match filter.and_then(|f| f.user_id.as_ref()) {
         None => Some(caller_id),
-        Some(raw) => match raw.parse::<i64>() {
-            Ok(id) => Some(id),
-            // Canvas uses `User.find_by` here, so an unknown id answers with
-            // nothing rather than an error (`:44`).
-            Err(_) => None,
-        },
+        // Canvas uses `User.find_by` here, so an unknown id answers with
+        // nothing rather than an error (`:44`).
+        Some(raw) => raw.parse::<i64>().ok(),
     };
 
     // Canvas answers with an empty list when the filter names a user who
@@ -343,6 +340,17 @@ pub(crate) async fn fetch_discussion_topic_page(
     })
 }
 
+/// One row of the course's announcements.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct AnnouncementRow {
+    id: i64,
+    course_id: i64,
+    title: String,
+    message: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
 /// One page of the course's announcements, shaped as `Discussion` nodes.
 ///
 /// Canvas' announcements are discussion topics with `type = 'announcement'`
@@ -366,7 +374,7 @@ async fn fetch_announcement_page(
         }
     };
 
-    let rows: Vec<(i64, i64, String, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+    let rows: Vec<AnnouncementRow> = sqlx::query_as(
         r#"
         SELECT id, course_id, title, message, created_at, updated_at
         FROM announcements
@@ -391,21 +399,21 @@ async fn fetch_announcement_page(
 
     let edges: Vec<DiscussionEdge> = rows
         .into_iter()
-        .map(|(id, course_id, title, message, created_at, updated_at)| {
-            let cursor = encode_cursor(id);
+        .map(|row| {
+            let cursor = encode_cursor(row.id);
             DiscussionEdge {
                 cursor,
                 node: Discussion {
-                    id: ID(id.to_string()),
-                    context_id: ID(course_id.to_string()),
+                    id: ID(row.id.to_string()),
+                    context_id: ID(row.course_id.to_string()),
                     context_type: "Course".to_string(),
-                    title,
-                    message: Some(message),
+                    title: row.title,
+                    message: Some(row.message),
                     published: true,
                     locked: false,
                     discussion_type: "side_comment".to_string(),
-                    created_at,
-                    updated_at,
+                    created_at: row.created_at,
+                    updated_at: row.updated_at,
                 },
             }
         })

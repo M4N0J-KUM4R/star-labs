@@ -171,6 +171,26 @@ pub struct AssignmentFilter {
     pub submission_types: Option<Vec<SubmissionType>>,
 }
 
+/// Canvas `Mutations::AssignmentBase::AssignmentOverrideCreateOrUpdate`
+/// (`app/graphql/mutations/assignment_base.rb:22-35`).
+///
+/// Canvas declares the same argument names on the input
+/// (`schema.graphql`: `input AssignmentOverrideCreateOrUpdate`).
+#[derive(Debug, Clone, InputObject)]
+pub struct AssignmentOverrideCreateOrUpdate {
+    pub due_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub id: Option<ID>,
+    pub lock_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub unassign_item: Option<bool>,
+    pub unlock_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub course_id: Option<ID>,
+    pub course_section_id: Option<ID>,
+    pub group_id: Option<ID>,
+    pub noop_id: Option<ID>,
+    pub student_ids: Option<Vec<ID>>,
+    pub title: Option<String>,
+}
+
 /// Canvas `QuizFilter`
 /// (`app/graphql/interfaces/quizzes_connection_interface.rb:23-33`,
 /// `graphql_name "QuizFilter"`).
@@ -658,6 +678,11 @@ pub enum CourseFilterableEnrollmentState {
 }
 
 /// Canvas `CourseFilterableEnrollmentType` enum.
+///
+/// Canvas names every member `<Role>Enrollment`
+/// (`app/graphql/types/course_type.rb:67-76`), which is what clippy's
+/// `enum_variant_names` complains about.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
 pub enum CourseFilterableEnrollmentType {
     #[graphql(name = "DesignerEnrollment")]

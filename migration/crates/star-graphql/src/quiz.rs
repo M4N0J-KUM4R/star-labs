@@ -476,12 +476,9 @@ pub(crate) async fn fetch_quiz_page(
     // (`app/graphql/interfaces/quizzes_connection_interface.rb:36`).
     let scoped_user_id = match filter.and_then(|f| f.user_id.as_ref()) {
         None => Some(caller_id),
-        Some(raw) => match raw.parse::<i64>() {
-            Ok(id) => Some(id),
-            // Canvas uses `User.find_by` here, so an unknown id answers with
-            // nothing rather than an error (`:39`).
-            Err(_) => None,
-        },
+        // Canvas uses `User.find_by` here, so an unknown id answers with
+        // nothing rather than an error (`:39`).
+        Some(raw) => raw.parse::<i64>().ok(),
     };
 
     // Canvas answers with an empty list when the filter names a user who

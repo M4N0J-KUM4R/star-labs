@@ -23,7 +23,7 @@ use sqlx::PgPool;
 
 use crate::submission::{self, SubmissionConnection};
 use crate::{
-    db_err,
+    db_err, encode_cursor,
     entities_modules_discussions_submissions::LockInfo,
     graphql_enums_inputs::{wildcard_pattern, AssignmentFilter, GradingType, SubmissionType},
     groups::GroupSet,
@@ -321,6 +321,30 @@ impl Assignment {
     /// `assignments` table has no such column, so the port answers null.
     async fn rubric_self_assessment_enabled(&self) -> Option<bool> {
         None
+    }
+
+    /// Canvas `Assignment.assignmentOverrides`
+    /// (`app/graphql/types/assignment_type.rb:741-750`) — the overrides of
+    /// the assignment, each with the student set it applies to.
+    async fn assignment_overrides(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<AssignmentOverrideConnection>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let overrides = fetch_assignment_overrides(&gctx.pool, self.id).await?;
+        let edges = overrides
+            .into_iter()
+            .map(|node| AssignmentOverrideEdge {
+                cursor: encode_cursor(node.row_id),
+                node,
+            })
+            .collect::<Vec<AssignmentOverrideEdge>>();
+        let start_cursor = edges.first().map(|edge| edge.cursor.clone());
+        let end_cursor = edges.last().map(|edge| edge.cursor.clone());
+        Ok(Some(AssignmentOverrideConnection {
+            edges,
+            page_info: PageInfo::new(false, false, start_cursor, end_cursor),
+        }))
     }
 
     /// Canvas `Assignment.published`
@@ -654,7 +678,7 @@ pub(crate) async fn caller_can_read_user_submissions(
     if caller_id == scoped_user_id || caller_is_admin {
         return Ok(true);
     }
-    Ok(has_course_right(pool, course_id, caller_id, &["teacher", "ta"]).await?)
+    has_course_right(pool, course_id, caller_id, &["teacher", "ta"]).await
 }
 
 /// Whether the user holds one of the course roles that grants
@@ -807,6 +831,219 @@ async fn current_grading_period(
     .map_err(db_err)?;
 
     Ok((row.map(|row| row.0), has_grading_periods.is_some()))
+}
+
+// ---------------------------------------------------------------------------
+// Assignment overrides
+// ---------------------------------------------------------------------------
+
+/// Canvas `AssignmentOverride`
+/// (`app/graphql/types/assignment_override_type.rb`).
+///
+/// Canvas declares the field on the assignment as
+/// `field :assignment_overrides, AssignmentOverrideType.connection_type, null: true`
+/// (`app/graphql/types/assignment_type.rb:741-750`).
+#[derive(Debug, Clone)]
+pub struct AssignmentOverride {
+    pub(crate) row_id: i64,
+    pub(crate) title: String,
+    pub(crate) due_at: Option<DateTime<Utc>>,
+    pub(crate) lock_at: Option<DateTime<Utc>>,
+    pub(crate) unlock_at: Option<DateTime<Utc>>,
+    /// Canvas `AssignmentOverride.set` — the students this override applies
+    /// to.
+    pub(crate) set: Option<AssignmentOverrideSet>,
+    pub(crate) created_at: Option<DateTime<Utc>>,
+    pub(crate) updated_at: Option<DateTime<Utc>>,
+}
+
+#[Object]
+impl AssignmentOverride {
+    /// Canvas `AssignmentOverride.id` — the plain local id (the documented id
+    /// deviation, `src/node.rs`).
+    async fn id(&self) -> ID {
+        ID(self.row_id.to_string())
+    }
+
+    /// Canvas `AssignmentOverride.title`.
+    async fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Canvas `AssignmentOverride.dueAt`.
+    async fn due_at(&self) -> Option<DateTime<Utc>> {
+        self.due_at
+    }
+
+    /// Canvas `AssignmentOverride.lockAt`.
+    async fn lock_at(&self) -> Option<DateTime<Utc>> {
+        self.lock_at
+    }
+
+    /// Canvas `AssignmentOverride.unlockAt`.
+    async fn unlock_at(&self) -> Option<DateTime<Utc>> {
+        self.unlock_at
+    }
+
+    /// Canvas `AssignmentOverride.set` — "This object specifies what students
+    /// this override applies to".
+    async fn set(&self) -> Option<&AssignmentOverrideSet> {
+        self.set.as_ref()
+    }
+
+    /// Canvas `AssignmentOverride.createdAt`.
+    async fn created_at(&self) -> Option<DateTime<Utc>> {
+        self.created_at
+    }
+
+    /// Canvas `AssignmentOverride.updatedAt`.
+    async fn updated_at(&self) -> Option<DateTime<Utc>> {
+        self.updated_at
+    }
+}
+
+/// Canvas `AssignmentOverrideSet` — the union of the kinds of student set an
+/// override can apply to (`schema.graphql`: `union AssignmentOverrideSet =
+/// AdhocStudents | Course | Group | Noop | Section`).
+#[derive(Debug, Clone, async_graphql::Union)]
+pub enum AssignmentOverrideSet {
+    /// Canvas `AdhocStudents` — the ad-hoc students of the override.
+    AdhocStudents(AdhocStudents),
+    /// Canvas `Course` — every student of the course.
+    Course(crate::Course),
+    /// Canvas `Group` — the members of the group.
+    Group(crate::groups::Group),
+    /// Canvas `Noop` — the override applies to nobody.
+    Noop(crate::graphql_enums_inputs::Noop),
+    /// Canvas `Section` — the students of the section.
+    Section(crate::terms_sections::CourseSection),
+}
+
+/// Canvas `AdhocStudents` (`schema.graphql`: `type AdhocStudents { students:
+/// [User!] }`).
+#[derive(Debug, Clone, SimpleObject)]
+pub struct AdhocStudents {
+    pub students: Vec<crate::User>,
+}
+
+/// Canvas `AssignmentOverrideEdge` — the relay edge of the override
+/// connection.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct AssignmentOverrideEdge {
+    pub cursor: String,
+    pub node: AssignmentOverride,
+}
+
+/// Canvas `AssignmentOverrideConnection` — the relay connection of the
+/// assignment's overrides.
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
+pub struct AssignmentOverrideConnection {
+    pub edges: Vec<AssignmentOverrideEdge>,
+    pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl AssignmentOverrideConnection {
+    /// Canvas `AssignmentOverrideConnection.nodes` — `nodes: [AssignmentOverride]`.
+    ///
+    /// Canvas declares `nodes` on every relay connection and its `nodes` is
+    /// the same list as `edges`, so the port derives it from the edges.
+    async fn nodes(&self) -> Option<Vec<Option<AssignmentOverride>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
+}
+
+/// The override rows of one assignment.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct OverrideRow {
+    id: i64,
+    title: String,
+    due_at: Option<DateTime<Utc>>,
+    lock_at: Option<DateTime<Utc>>,
+    unlock_at: Option<DateTime<Utc>>,
+    student_ids: Vec<i64>,
+    course_section_id: Option<i64>,
+    group_id: Option<i64>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+/// The overrides of one assignment, with their student sets.
+///
+/// Canvas `Assignment.assignment_overrides` is
+/// `AssignmentOverrideApplicator.overrides_for_assignment_and_user`
+/// (`app/graphql/types/assignment_type.rb:741-750`): the overrides that
+/// apply to the caller. The port answers the assignment's active overrides,
+/// which is what the caller sees for their own overrides.
+async fn fetch_assignment_overrides(
+    pool: &PgPool,
+    assignment_id: i64,
+) -> Result<Vec<AssignmentOverride>, async_graphql::Error> {
+    let rows: Vec<OverrideRow> = sqlx::query_as(
+        r#"
+        SELECT id, title, due_at, lock_at, unlock_at, student_ids,
+               course_section_id, group_id, created_at, updated_at
+        FROM assignment_overrides
+        WHERE assignment_id = $1
+          AND workflow_state <> 'deleted'
+        ORDER BY id
+        "#,
+    )
+    .bind(assignment_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let mut overrides = Vec::with_capacity(rows.len());
+    for row in rows {
+        let set = if let Some(section_id) = row.course_section_id {
+            match crate::terms_sections::fetch_section_unchecked(pool, section_id).await? {
+                Some(section) => Some(AssignmentOverrideSet::Section(section)),
+                None => Some(AssignmentOverrideSet::Noop(
+                    crate::graphql_enums_inputs::Noop { noop: true },
+                )),
+            }
+        } else if let Some(group_id) = row.group_id {
+            match crate::groups::fetch_group(pool, group_id).await? {
+                Some(group) => Some(AssignmentOverrideSet::Group(group)),
+                None => Some(AssignmentOverrideSet::Noop(
+                    crate::graphql_enums_inputs::Noop { noop: true },
+                )),
+            }
+        } else if !row.student_ids.is_empty() {
+            let mut students = Vec::with_capacity(row.student_ids.len());
+            for student_id in &row.student_ids {
+                if let Some(student) = crate::fetch_user(pool, *student_id).await? {
+                    students.push(student);
+                }
+            }
+            Some(AssignmentOverrideSet::AdhocStudents(AdhocStudents {
+                students,
+            }))
+        } else {
+            Some(AssignmentOverrideSet::Noop(
+                crate::graphql_enums_inputs::Noop { noop: true },
+            ))
+        };
+
+        overrides.push(AssignmentOverride {
+            row_id: row.id,
+            title: row.title,
+            due_at: row.due_at,
+            lock_at: row.lock_at,
+            unlock_at: row.unlock_at,
+            set,
+            created_at: Some(row.created_at),
+            updated_at: Some(row.updated_at),
+        });
+    }
+    Ok(overrides)
 }
 
 /// Fetch one page of a course's assignments.

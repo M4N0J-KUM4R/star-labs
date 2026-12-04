@@ -42,9 +42,8 @@ use sqlx::PgPool;
 use crate::{
     db_err, decode_cursor, encode_cursor,
     graphql_enums_inputs::{
-        wildcard_pattern, CourseFilterableEnrollmentState, CourseFilterableEnrollmentType,
-        CourseUsersFilter, CourseUsersSortDirectionType, CourseUsersSortFieldType,
-        CourseUsersSortInputType,
+        wildcard_pattern, CourseUsersFilter, CourseUsersSortDirectionType,
+        CourseUsersSortFieldType, CourseUsersSortInputType,
     },
     PageInfo, User, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
 };

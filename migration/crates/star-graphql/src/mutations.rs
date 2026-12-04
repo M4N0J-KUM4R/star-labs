@@ -31,6 +31,7 @@ use sqlx::PgPool;
 
 use crate::assignment::Assignment;
 use crate::db_err;
+use crate::graphql_enums_inputs::AssignmentOverrideCreateOrUpdate;
 
 // ---------------------------------------------------------------------------
 // Mutation root object (merged into lib::Mutation)
@@ -204,13 +205,15 @@ pub struct UpdateAssignmentInput {
     pub description: Option<String>,
     pub points_possible: Option<f64>,
     pub due_at: Option<DateTime<Utc>>,
-    /// Accepted-for-shape only; no backing column (see create input).
-    #[allow(dead_code)]
+    /// Canvas `UpdateAssignmentInput.unlockAt` — `assignments.unlock_at`.
     pub unlock_at: Option<DateTime<Utc>>,
-    /// Accepted-for-shape only; no backing column (see create input).
-    #[allow(dead_code)]
+    /// Canvas `UpdateAssignmentInput.lockAt` — `assignments.lock_at`.
     pub lock_at: Option<DateTime<Utc>>,
     pub state: Option<AssignmentState>,
+    /// Canvas `UpdateAssignmentInput.assignmentOverrides`
+    /// (`app/graphql/mutations/assignment_base.rb:156`) — the overrides of
+    /// the assignment.
+    pub assignment_overrides: Option<Vec<AssignmentOverrideCreateOrUpdate>>,
     /// Accepted-for-shape only; no backing column (see create input).
     #[allow(dead_code)]
     pub allowed_extensions: Option<Vec<String>>,
@@ -258,6 +261,8 @@ struct AssignRow {
     description: Option<String>,
     points_possible: f64,
     due_at: Option<DateTime<Utc>>,
+    lock_at: Option<DateTime<Utc>>,
+    unlock_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     workflow_state: String,
@@ -286,8 +291,8 @@ impl AssignRow {
             assignment_group_id: None,
             grading_type: None,
             group_category_id: None,
-            lock_at: None,
-            unlock_at: None,
+            lock_at: self.lock_at,
+            unlock_at: self.unlock_at,
             submission_types: None,
             workflow_state: self.workflow_state,
         }
@@ -297,7 +302,7 @@ impl AssignRow {
 const ASSIGN_COLUMNS: &str = r#"
         SELECT id, course_id, title AS name, description,
                points_possible::float8 AS points_possible,
-               due_at, created_at, updated_at, workflow_state
+               due_at, lock_at, unlock_at, created_at, updated_at, workflow_state
         FROM assignments WHERE id = $1"#;
 
 async fn fetch_assignment(
@@ -510,6 +515,8 @@ pub async fn update_assignment(
     let description = input.description.or(existing.description.clone());
     let points_possible = input.points_possible.unwrap_or(existing.points_possible);
     let due_at = input.due_at.or(existing.due_at);
+    let lock_at = input.lock_at.or(existing.lock_at);
+    let unlock_at = input.unlock_at.or(existing.unlock_at);
     let workflow_state = input
         .state
         .map(AssignmentState::workflow_state)
@@ -520,11 +527,11 @@ pub async fn update_assignment(
         r#"
         UPDATE assignments
         SET title = $2, description = $3, points_possible = $4, due_at = $5,
-            workflow_state = $6, updated_at = now()
+            lock_at = $6, unlock_at = $7, workflow_state = $8, updated_at = now()
         WHERE id = $1
         RETURNING id, course_id, title AS name, description,
                   points_possible::float8 AS points_possible,
-                  due_at, created_at, updated_at, workflow_state
+                  due_at, lock_at, unlock_at, created_at, updated_at, workflow_state
         "#,
     )
     .bind(assignment_id)
@@ -532,15 +539,121 @@ pub async fn update_assignment(
     .bind(&description)
     .bind(points_possible)
     .bind(due_at)
+    .bind(lock_at)
+    .bind(unlock_at)
     .bind(workflow_state)
     .fetch_one(pool)
     .await
     .map_err(db_err)?;
 
+    // Canvas' `prepare_overrides!` upserts the given overrides
+    // (`app/graphql/mutations/assignment_base.rb:209-230`).
+    if let Some(overrides) = input.assignment_overrides.as_ref() {
+        if !overrides.is_empty() {
+            write_assignment_overrides(pool, assignment_id, overrides).await?;
+        }
+    }
+
     Ok(UpdateAssignmentPayload {
         assignment: Some(row.into_assignment()),
         errors: None,
     })
+}
+
+/// Upsert the assignment overrides of one assignment.
+///
+/// Canvas' `prepare_overrides!`
+/// (`app/graphql/mutations/assignment_base.rb:209-230`) hands the overrides
+/// to the assignment, which creates the ones without an id and updates the
+/// ones with one. The port writes them to `assignment_overrides`, whose
+/// `student_ids` column holds the ad-hoc students of the override.
+async fn write_assignment_overrides(
+    pool: &PgPool,
+    assignment_id: i64,
+    overrides: &[AssignmentOverrideCreateOrUpdate],
+) -> Result<(), async_graphql::Error> {
+    for override_input in overrides {
+        let id = match override_input.id.as_ref() {
+            Some(raw) => raw.0.parse::<i64>().ok(),
+            None => None,
+        };
+        let student_ids: Vec<i64> = override_input
+            .student_ids
+            .as_ref()
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| id.0.parse::<i64>().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let course_section_id = override_input
+            .course_section_id
+            .as_ref()
+            .and_then(|id| id.0.parse::<i64>().ok());
+        let group_id = override_input
+            .group_id
+            .as_ref()
+            .and_then(|id| id.0.parse::<i64>().ok());
+        let title = override_input.title.clone().unwrap_or_default();
+
+        match id {
+            Some(override_id) => {
+                if override_input.unassign_item == Some(true) {
+                    // Canvas removes the override when the teacher unassigns
+                    // it (`AssignmentOverride#unassign_item`).
+                    sqlx::query(
+                        "UPDATE assignment_overrides SET workflow_state = 'deleted', updated_at = now() \
+                         WHERE id = $1 AND assignment_id = $2",
+                    )
+                    .bind(override_id)
+                    .bind(assignment_id)
+                    .execute(pool)
+                    .await
+                    .map_err(db_err)?;
+                    continue;
+                }
+                sqlx::query(
+                    "UPDATE assignment_overrides \
+                     SET title = $2, due_at = $3, lock_at = $4, unlock_at = $5, \
+                         student_ids = $6, course_section_id = $7, group_id = $8, \
+                         updated_at = now() \
+                     WHERE id = $1 AND assignment_id = $9",
+                )
+                .bind(override_id)
+                .bind(&title)
+                .bind(override_input.due_at)
+                .bind(override_input.lock_at)
+                .bind(override_input.unlock_at)
+                .bind(&student_ids)
+                .bind(course_section_id)
+                .bind(group_id)
+                .bind(assignment_id)
+                .execute(pool)
+                .await
+                .map_err(db_err)?;
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO assignment_overrides \
+                       (assignment_id, title, due_at, lock_at, unlock_at, student_ids, \
+                        course_section_id, group_id, workflow_state) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active')",
+                )
+                .bind(assignment_id)
+                .bind(&title)
+                .bind(override_input.due_at)
+                .bind(override_input.lock_at)
+                .bind(override_input.unlock_at)
+                .bind(&student_ids)
+                .bind(course_section_id)
+                .bind(group_id)
+                .execute(pool)
+                .await
+                .map_err(db_err)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn nonempty(errors: Vec<ValidationError>) -> Option<Vec<ValidationError>> {
