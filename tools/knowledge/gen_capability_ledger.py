@@ -34,6 +34,7 @@ from gen_knowledge import (  # noqa: E402
 )
 
 ID_SEGMENT = re.compile(r"^\d+$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+DATE_SEGMENT = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def case_shape(path: str) -> str:
@@ -42,10 +43,20 @@ def case_shape(path: str) -> str:
     The manifest's routes name their parameters (`:id`, `{}`); a recorded
     request carries the concrete id (6, a uuid), so the id segments have to
     be collapsed the same way.
+
+    A date is a parameter too: the manifest's
+    `/api/v1/courses/:course_id/gradebook_history/:date` carries the
+    concrete `2026-11-27` in the recorded request, so a date-shaped
+    segment is collapsed as well. Without it a recorded date case
+    matched no route at all and the controller that owns the route was
+    reported as "not covered by the corpus".
     """
     if path.startswith("/api/v1"):
         path = path[len("/api/v1"):]
-    parts = [("{}" if ID_SEGMENT.match(seg) else seg) for seg in path.split("/")]
+    parts = [
+        ("{}" if ID_SEGMENT.match(seg) or DATE_SEGMENT.match(seg) else seg)
+        for seg in path.split("/")
+    ]
     return "/".join(parts) or "/"
 
 MANIFEST = REPO / "migration" / "parity" / "canvas_manifest.json"
