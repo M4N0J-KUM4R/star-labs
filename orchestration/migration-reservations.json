@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0281",
- "next_available": "0282",
+ "max_merged": "0283",
+ "next_available": "0290",
  "reservations": {
   "0001": {
    "issue": null,
@@ -984,6 +984,16 @@
   "0281": {
    "issue": 32,
    "note": "the gradebook history's version index: the writer that turns a submission create or a re-grade into a versions row and a submission_versions index row, the way Canvas' Submission model callbacks do",
+   "status": "merged"
+  },
+  "0282": {
+   "issue": 33,
+   "note": "lane C (OUT-01), outcome_groups_api deep parity: the number is reserved for the slice and the slice carries no migration file -- it changes the port's behaviour, not the schema. Held open until the slice lands a file that needs the number",
+   "status": "open"
+  },
+  "0283": {
+   "issue": 55,
+   "note": "lane E (COMM-01), submission_comments_api parity: the comment rows Canvas' model carries and the port's table did not (draft, attempt, author_name, anonymous), the upload's bytes and MD5, and the delete that removes the row the way Canvas' destroy! does",
    "status": "merged"
   }
  }
