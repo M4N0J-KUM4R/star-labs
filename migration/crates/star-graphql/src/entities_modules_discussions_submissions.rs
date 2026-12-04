@@ -209,9 +209,15 @@ pub struct SubmissionDraft {
     pub context_external_tool_id: Option<i64>,
     /// 0225 `submission_drafts.media_object_id`.
     pub media_object_id: Option<String>,
-    /// 0225 `submission_drafts.lti_launch_url`.
+    /// 0225 `submission_drafts.lti_launch_url`. The GraphQL field is the
+    /// `lti_launch_url` method on the [`ComplexObject`] impl, which renders
+    /// the url the way Canvas does.
+    #[graphql(skip)]
     pub lti_launch_url: Option<String>,
-    /// 0225 `submission_drafts.resource_link_lookup_uuid`.
+    /// 0225 `submission_drafts.resource_link_lookup_uuid`. The GraphQL field
+    /// is the `resource_link_lookup_uuid` method on the [`ComplexObject`]
+    /// impl.
+    #[graphql(skip)]
     pub resource_link_lookup_uuid: Option<String>,
 }
 
@@ -394,12 +400,12 @@ impl SubmissionDraft {
             crate::assignment::fetch_assignment_submission_types(&gctx.pool, assignment_id).await?;
         for submission_type in types {
             let met = match submission_type.as_str() {
-                "media_recording" => self.meets_media_recording_criteria(ctx).await,
-                "online_text_entry" => self.meets_text_entry_criteria(ctx).await,
+                "media_recording" => self.meets_media_recording_criteria(ctx).await?,
+                "online_text_entry" => self.meets_text_entry_criteria(ctx).await?,
                 "online_upload" => self.meets_upload_criteria(ctx).await?,
-                "online_url" => self.meets_url_criteria(ctx).await,
-                "basic_lti_launch" => self.meets_basic_lti_launch_criteria(ctx).await,
-                "student_annotation" => self.meets_student_annotation_criteria(ctx).await,
+                "online_url" => self.meets_url_criteria(ctx).await?,
+                "basic_lti_launch" => self.meets_basic_lti_launch_criteria(ctx).await?,
+                "student_annotation" => self.meets_student_annotation_criteria(ctx).await?,
                 _ => false,
             };
             if met {

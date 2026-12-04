@@ -858,12 +858,14 @@ pub(crate) async fn fetch_user(
 
     Ok(row.map(|row| User {
         id: row.id,
+        // The clone comes first: `short_name` needs the name, and the name
+        // is moved into `name` below.
+        short_name: Some(row.name.clone()),
         name: row.name,
         email: row.email,
         sis_user_id: None,
         sortable_name: row.sortable_name,
         avatar_url: row.avatar_url,
-        short_name: Some(row.name.clone()),
         created_at: row.created_at,
     }))
 }

@@ -63,6 +63,13 @@ use crate::{
 /// calls them by name, which is why they are named `si_*` — the port's
 /// `Submission` already owns the GraphQL names `attempt`, `score`, `state`
 /// and the rest.
+///
+/// The `#[graphql(...)]` list below repeats `ty = "Option<String>"` for the
+/// fields that share a type, and clippy reads a repeated meta item as a
+/// duplicated attribute. The repetition is what async-graphql's interface
+/// syntax needs — an interface cannot know the concrete type, so every
+/// field names its own — so the lint is allowed here and nowhere else.
+#[allow(clippy::duplicated_attributes)]
 #[derive(Interface)]
 #[graphql(
     name = "SubmissionInterface",

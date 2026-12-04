@@ -519,7 +519,7 @@ impl Submission {
 
         // Canvas `hide_grade_from_student?`
         // (`app/models/submission.rb:3246-3254`).
-        if self.hide_grade_from_student(facts.post_manually) {
+        if self.canvas_hide_grade_from_student(facts.post_manually) {
             return Ok(false);
         }
 
@@ -542,7 +542,7 @@ impl Submission {
     /// (`app/models/submission.rb:3271-3273`), and
     /// `graded_or_resubmitted_without_posting?` is `(graded? || resubmitted?)
     /// && !posted?`.
-    fn hide_grade_from_student(&self, post_manually: bool) -> bool {
+    fn canvas_hide_grade_from_student(&self, post_manually: bool) -> bool {
         let posted = self.posted_at.is_some();
         if post_manually {
             // `posted_at.blank?`
