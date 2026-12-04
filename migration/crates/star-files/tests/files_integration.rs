@@ -534,7 +534,8 @@ async fn create_success_answers_canvas_open_cors_headers() {
     // the row to `file_state` "available", so every request below gets its
     // own pending row: a second request for the same file would answer the
     // bare 400 Canvas answers for a file that is not pending.
-    let (file, uuid) = seed_pending_upload(&pool, course, teacher, &format!("{prefix}-f.txt"));
+    let (file, uuid) =
+        seed_pending_upload(&pool, course, teacher, &format!("{prefix}-f.txt")).await;
 
     // GET with an Origin: reflected origin + credentials + methods.
     let resp = server
@@ -568,7 +569,7 @@ async fn create_success_answers_canvas_open_cors_headers() {
     // POST carries the same headers. It needs its own pending row: the GET
     // above already finalised the first one.
     let (post_file, post_uuid) =
-        seed_pending_upload(&pool, course, teacher, &format!("{prefix}-post.txt"));
+        seed_pending_upload(&pool, course, teacher, &format!("{prefix}-post.txt")).await;
     let resp = server
         .post(&format!("/files/{post_file}/create_success"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
@@ -605,7 +606,7 @@ async fn create_success_answers_canvas_open_cors_headers() {
     // echoes the request's origin header, which is absent here
     // (`open_cors`, `app/controllers/files_controller.rb:1812-1818`).
     let (plain_file, plain_uuid) =
-        seed_pending_upload(&pool, course, teacher, &format!("{prefix}-plain.txt"));
+        seed_pending_upload(&pool, course, teacher, &format!("{prefix}-plain.txt")).await;
     let resp = server
         .get(&format!("/files/{plain_file}/create_success"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
