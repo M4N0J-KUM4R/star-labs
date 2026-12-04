@@ -117,20 +117,6 @@ fn auth(user_id: i64, role: &str) -> String {
     format!("Bearer {token}")
 }
 
-/// A multipart body with one file part.
-fn multipart_body(boundary: &str, filename: &str, content_type: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(
-        format!("Content-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n")
-            .as_bytes(),
-    );
-    body.extend_from_slice(format!("Content-Type: {content_type}\r\n\r\n").as_bytes());
-    body.extend_from_slice(bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    body
-}
-
 /// The key Canvas derives from an attachment id
 /// (`("%08d" % attachment_path_id).scan(/..../)`,
 /// `gems/attachment_fu/lib/attachment_fu/backends/file_system_backend.rb:57`).
@@ -147,7 +133,6 @@ fn canvas_key(attachment_id: i64, filename: &str) -> String {
 /// The answer of the upload preflight.
 #[derive(Debug, Clone)]
 struct Preflight {
-    upload_url: String,
     file_param: String,
     params: Vec<(String, String)>,
 }
@@ -189,7 +174,6 @@ async fn preflight(
         .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_string()))
         .collect();
     Preflight {
-        upload_url: json["upload_url"].as_str().unwrap_or_default().to_string(),
         file_param: json["file_param"].as_str().unwrap_or_default().to_string(),
         params,
     }
@@ -586,13 +570,12 @@ async fn a_replaced_file_keeps_its_history() {
     assert_eq!(row.1.as_deref(), Some("deleted"));
 
     let names: Vec<String> = sqlx::query_scalar("SELECT filename FROM files WHERE id = ANY($1)")
-        .bind(&[first, second])
+        .bind(vec![first, second])
         .fetch_all(&pool)
         .await
         .expect("read the files");
-    for name in names {
-        cleanup(&pool, &prefix, &[(first, &name), (second, &name)]).await;
-        break;
+    for name in &names {
+        cleanup(&pool, &prefix, &[(first, name), (second, name)]).await;
     }
     cleanup(&pool, &prefix, &[]).await;
 }
