@@ -3751,7 +3751,7 @@ async fn export_category_users(
     // Rails' `send_data` answers a CSV with `Content-Transfer-Encoding:
     // binary` (the recorded response carries it).
     resp.headers_mut().insert(
-        header::CONTENT_TRANSFER_ENCODING,
+        header::HeaderName::from_static("content-transfer-encoding"),
         header::HeaderValue::from_static("binary"),
     );
     let filename = format!("{}.csv", category.name);
