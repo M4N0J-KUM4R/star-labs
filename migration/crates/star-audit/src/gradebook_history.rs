@@ -652,7 +652,9 @@ fn version_json(
         .get("excused")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let custom_grade_status_id = snapshot.get("custom_grade_status_id").cloned();
+    let custom_grade_status_id = snapshot
+        .get("custom_grade_status_id")
+        .is_some_and(|value| !value.is_null());
     let late_policy_status = snapshot
         .get("late_policy_status")
         .and_then(Value::as_str)
@@ -665,7 +667,7 @@ fn version_json(
     // (`canvas-src/app/models/submission.rb:2816`).
     let late = if excused {
         false
-    } else if custom_grade_status_id.is_some_and(|value| !value.is_null()) {
+    } else if custom_grade_status_id {
         false
     } else if let Some(status) = late_policy_status.as_deref() {
         status == "late"
@@ -680,7 +682,7 @@ fn version_json(
     // (`canvas-src/app/models/submission.rb:2825`).
     let missing = if excused {
         false
-    } else if custom_grade_status_id.is_some_and(|value| !value.is_null()) {
+    } else if custom_grade_status_id {
         false
     } else if grader_id.is_some() && late_policy_status.is_none() {
         false
@@ -1162,7 +1164,6 @@ async fn gradebook_history_feed(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     Query(params): Query<FeedQuery>,
-    RawQuery(raw): RawQuery,
     headers: HeaderMap,
     auth: star_auth::AuthUser,
 ) -> Result<Response, ApiError> {

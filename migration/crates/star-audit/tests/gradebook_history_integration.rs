@@ -285,10 +285,9 @@ fn link_targets(link: &str) -> Vec<(String, String)> {
 }
 
 /// The `link` header of a response, if any.
-fn link_header(response: &axum_test::TestResponse) -> String {
-    response
-        .headers()
-        .get(axum::http::header::LINK)
+fn link_header(headers: &axum::http::HeaderMap) -> String {
+    headers
+        .get("link")
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_string()
@@ -349,7 +348,7 @@ async fn feed_reads_the_submission_versions_index() {
 
     // The `link` header names the feed's own URL, with `course_id` and
     // `format` the way Canvas' URL helper builds it.
-    let link = link_header(&resp);
+    let link = link_header(resp.headers());
     let targets = link_targets(&link);
     assert_eq!(
         targets,
@@ -429,7 +428,7 @@ async fn feed_paginates_over_the_index() {
     // Canvas pages the index, not the joined rows.
     assert_eq!(body.as_array().expect("array").len(), 10);
 
-    let link = link_header(&resp);
+    let link = link_header(resp.headers());
     let targets = link_targets(&link);
     let rels: Vec<&str> = targets.iter().map(|(rel, _)| rel.as_str()).collect();
     assert_eq!(
@@ -484,7 +483,7 @@ async fn days_groups_by_day_graders_and_assignments() {
     assert_eq!(assignments[0]["id"], serde_json::json!(w.assignment));
 
     // The pagination link, the way Canvas builds it for this route.
-    let link = link_header(&resp);
+    let link = link_header(resp.headers());
     let targets = link_targets(&link);
     assert_eq!(
         targets
@@ -547,7 +546,7 @@ async fn day_details_scopes_to_one_day() {
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = serde_json::from_str(&resp.text()).expect("json");
     assert!(body.as_array().expect("array").is_empty());
-    assert!(link_header(&resp).contains("rel=\"last\""));
+    assert!(link_header(resp.headers()).contains("rel=\"last\""));
 
     cleanup(&pool, &prefix).await;
 }
