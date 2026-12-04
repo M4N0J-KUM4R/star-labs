@@ -102,21 +102,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Restore pinned host CLI
-        id: cli
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/replay-cli/bin/rust-anything
-          key: replay-cli-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu24-5.0.1
-      - if: steps.cli.outputs.cache-hit != 'true'
-        run: cargo install rust-anything --version '=5.0.1' --locked --root "$RUNNER_TEMP/replay-cli"
-      - run: '"$RUNNER_TEMP/replay-cli/bin/rust-anything" --version | grep -E "(^| )5[.]0[.]1$"'
-      - if: github.ref == 'refs/heads/main' && steps.cli.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/replay-cli/bin/rust-anything
-          key: ${{ steps.cli.outputs.cache-primary-key }}
+      - name: Verify and install the pinned upstream Linux CLI
+        # Source: https://github.com/erkamyaman/rust-anything/releases/tag/v5.0.1
+        # Pin the archive itself; do not accept runtime metadata as a checksum.
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          dir="$RUNNER_TEMP/replay-cli"
+          mkdir -p "$dir/bin"
+          archive="$dir/cli.tar.gz"
+          curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 45 --retry 2 \
+            https://github.com/erkamyaman/rust-anything/releases/download/v5.0.1/rust-anything-v5.0.1-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' faad2232f171c6a3a2f6d5c1b4c2f838d2db70d8a9cb1073c11323cff07b717d "$archive" | sha256sum --check
+          member="$(tar -tzf "$archive" | grep -E '(^|/)rust-anything$')"
+          test "$(printf '%s\n' "$member" | wc -l)" -eq 1
+          tar -xOzf "$archive" -- "$member" > "$dir/bin/rust-anything"
+          chmod 755 "$dir/bin/rust-anything"
+          "$dir/bin/rust-anything" --version | grep -E '(^| )5[.]0[.]1$'
       - uses: actions/upload-artifact@v4
         with:
           name: replay-cli-${{ github.run_id }}-${{ github.sha }}
