@@ -1,0 +1,57 @@
+# The job inventory
+
+The job inventory is the discovery half of the jobs lane (JOB-01): the list of
+the background jobs the **pinned** Canvas can run, where each one is defined,
+what enqueues it, what its options are and whether the port has it.
+
+Canvas keeps its background work in many places — `handle_asynchronously` on a
+model, a class method delayed job runs through a `Delayed::PerformableMethod`,
+a `delay` call on a model or a service object, a `Progress#process_job` call, a
+periodic entry in `config/initializers/periodic_jobs.rb`, and the jobs a plugin
+adds. The inventory is the one list that holds all of them.
+
+## The files
+
+- `job_inventory.py` — the extractor and the checker.
+- `job-inventory.json` — the machine facts: the jobs, their options, their
+  enqueue sites, the periodic schedule and the port's status per job.
+- `job-inventory.md` — the same list as a table.
+
+## Re-running the extraction
+
+The Canvas side needs the pinned tree:
+
+```sh
+git clone --no-checkout https://github.com/instructure/canvas-lms
+cd canvas-lms && git checkout 1c9f0bb8013ed69c4f2efe11fd483025469b7e6c
+python3 migration/tools/jobs/job_inventory.py extract --canvas ../canvas-lms
+```
+
+The extraction is deterministic: the same tree produces the same file.
+
+## Checking the port side
+
+The port side needs only this repository:
+
+```sh
+python3 migration/tools/jobs/job_inventory.py check
+```
+
+The check re-derives the port's job surface from the Rust sources — the
+handler registry (`migration/crates/star-worker/src/handlers.rs`) and the tags
+the port writes into a queue row — and fails when the committed inventory and
+the code disagree. CI runs it (`.github/workflows/job-inventory.yml`).
+
+## The statuses
+
+| status | meaning |
+|---|---|
+| `implemented` | the port's worker has a handler for the tag and runs the work |
+| `not_implemented` | the port knows the tag and reports the gap honestly (the job fails with `not implemented: …`) |
+| `queued_only` | the port queues the job but has no handler for it |
+| `absent` | the port does not have the job at all |
+
+A `port_only_tags` entry is a tag the port has that the pinned Canvas does not
+name: either the port invented the tag, or Canvas renamed it. Those are
+findings, not failures — but a **new** one fails the check, so the list has to
+be updated when the job surface changes.

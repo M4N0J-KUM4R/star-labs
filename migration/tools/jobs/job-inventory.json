@@ -1,0 +1,1908 @@
+{
+  "canvas_pin": "1c9f0bb8013ed69c4f2efe11fd483025469b7e6c",
+  "jobs": [
+    {
+      "defined_at": "app/models/abstract_assignment.rb:3101",
+      "enqueue_sites": [
+        "app/models/abstract_assignment.rb:3101"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AbstractAssignment#generate_comments_from_files"
+    },
+    {
+      "defined_at": "app/models/abstract_assignment.rb:2020",
+      "enqueue_sites": [
+        "app/models/abstract_assignment.rb:2020"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AbstractAssignment#touch_assignment_and_submittable"
+    },
+    {
+      "defined_at": "app/services/accessibility/course_scan_service.rb:43",
+      "enqueue_sites": [
+        "app/services/accessibility/course_scan_service.rb:43"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Accessibility::CourseScanService#scan"
+    },
+    {
+      "defined_at": "app/services/accessibility/user_course_scan_service.rb:46",
+      "enqueue_sites": [
+        "app/services/accessibility/user_course_scan_service.rb:46"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Accessibility::UserCourseScanService#perform_scan"
+    },
+    {
+      "defined_at": "app/models/account.rb:2766",
+      "enqueue_sites": [
+        "app/models/account.rb:2766"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "max_attempts": 1,
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account#clear_k5_cache"
+    },
+    {
+      "defined_at": "app/models/account.rb:2759",
+      "enqueue_sites": [
+        "app/models/account.rb:2759"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "max_attempts": 1,
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account#update_user_dashboards"
+    },
+    {
+      "defined_at": "app/models/account_report.rb:190",
+      "enqueue_sites": [
+        "app/models/account_report.rb:190"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": "delete_account_report_rows(ctx).await",
+        "status": "implemented"
+      },
+      "tag": "AccountReport#delete_account_report_rows"
+    },
+    {
+      "defined_at": "app/models/account_report.rb:131",
+      "enqueue_sites": [
+        "app/models/account_report.rb:131"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {},
+      "port": {
+        "enqueued_by": [
+          "migration/crates/star-jobs/src/account_report.rs"
+        ],
+        "handler": "crate::account_report::run_report(ctx).await",
+        "status": "implemented"
+      },
+      "tag": "AccountReport#run_report"
+    },
+    {
+      "defined_at": "gems/plugins/account_reports/lib/account_reports/report_helper.rb:389",
+      "enqueue_sites": [
+        "gems/plugins/account_reports/lib/account_reports/report_helper.rb:389"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AccountReports::ReportHelper#run_account_report_runner"
+    },
+    {
+      "defined_at": "app/controllers/accounts_controller.rb:1202",
+      "enqueue_sites": [
+        "app/controllers/accounts_controller.rb:1202"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AccountsController#delete_horizon_tenants"
+    },
+    {
+      "defined_at": "app/controllers/accounts_controller.rb:1200",
+      "enqueue_sites": [
+        "app/controllers/accounts_controller.rb:1200"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AccountsController#provision_horizon_tenants"
+    },
+    {
+      "defined_at": "app/models/announcement.rb:213",
+      "enqueue_sites": [
+        "app/models/announcement.rb:213"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "max_attempts": 1,
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Announcement#create_observer_alerts"
+    },
+    {
+      "defined_at": "lib/api/v1/submission.rb:560",
+      "enqueue_sites": [
+        "lib/api/v1/submission.rb:560"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Api::V1::Submission#process_attachment"
+    },
+    {
+      "defined_at": "app/models/asset_user_access_log.rb:237",
+      "enqueue_sites": [
+        "app/models/asset_user_access_log.rb:237"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AssetUserAccessLog#compact"
+    },
+    {
+      "defined_at": "app/controllers/assignments_controller.rb:368",
+      "enqueue_sites": [
+        "app/controllers/assignments_controller.rb:368"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AssignmentsController#context_module_action"
+    },
+    {
+      "defined_at": "app/models/attachment.rb:469",
+      "enqueue_sites": [
+        "app/models/attachment.rb:469"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Attachment#add_media_files"
+    },
+    {
+      "defined_at": "app/models/attachment.rb:288",
+      "enqueue_sites": [
+        "app/models/attachment.rb:288"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Attachment#infer_encoding"
+    },
+    {
+      "defined_at": "lib/basic_lti/basic_outcomes.rb:271",
+      "enqueue_sites": [
+        "lib/basic_lti/basic_outcomes.rb:271",
+        "lib/basic_lti/basic_outcomes.rb:402"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "BasicLTI#fetch_attachment_and_save_submission"
+    },
+    {
+      "defined_at": "app/models/bounce_notification_processor.rb:44",
+      "enqueue_sites": [
+        "app/models/bounce_notification_processor.rb:44"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "BounceNotificationProcessor#process"
+    },
+    {
+      "defined_at": "app/controllers/brand_configs_controller.rb:255",
+      "enqueue_sites": [
+        "app/controllers/brand_configs_controller.rb:255"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "BrandConfigsController#save_and_sync_to_s3"
+    },
+    {
+      "defined_at": "app/controllers/calendar_events_api_controller.rb:1504",
+      "enqueue_sites": [
+        "app/controllers/calendar_events_api_controller.rb:1504",
+        "app/controllers/calendar_events_api_controller.rb:1578"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CalendarEventsApiController#create_or_update_events"
+    },
+    {
+      "defined_at": "app/models/communication_channel/bulk_actions.rb:120",
+      "enqueue_sites": [
+        "app/models/communication_channel/bulk_actions.rb:120"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CommunicationChannel#reset_bounce_counts"
+    },
+    {
+      "defined_at": "app/controllers/conferences_controller.rb:366",
+      "enqueue_sites": [
+        "app/controllers/conferences_controller.rb:366",
+        "app/controllers/conferences_controller.rb:391"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ConferencesController#invite_users_from_context"
+    },
+    {
+      "defined_at": "app/models/content_export.rb:172",
+      "enqueue_sites": [
+        "app/models/content_export.rb:172"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "max_attempts": 1,
+        "on_permanent_failure": ":fail_with_error!",
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [
+          "migration/crates/star-jobs/src/course_export.rs"
+        ],
+        "handler": "crate::course_export::export_content(ctx).await",
+        "status": "implemented"
+      },
+      "tag": "ContentExport#export"
+    },
+    {
+      "defined_at": "app/models/content_migration.rb:431",
+      "enqueue_sites": [
+        "app/models/content_migration.rb:431"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "ContentMigration#import_content"
+    },
+    {
+      "defined_at": "app/models/content_migration.rb:480",
+      "enqueue_sites": [
+        "app/models/content_migration.rb:480"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ContentMigration#queue_migration"
+    },
+    {
+      "defined_at": "app/models/context_external_tool.rb:1540",
+      "enqueue_sites": [
+        "app/models/context_external_tool.rb:1540"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ContextExternalTool#update_unified_tool_id"
+    },
+    {
+      "defined_at": "app/controllers/context_modules_controller.rb:671",
+      "enqueue_sites": [
+        "app/controllers/context_modules_controller.rb:671"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ContextModulesController#update_tag_order"
+    },
+    {
+      "defined_at": "app/models/conversation_batch.rb:133",
+      "enqueue_sites": [
+        "app/models/conversation_batch.rb:133"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ConversationBatch#deliver"
+    },
+    {
+      "defined_at": "app/helpers/conversations_helper.rb:107",
+      "enqueue_sites": [
+        "app/helpers/conversations_helper.rb:107",
+        "app/helpers/conversations_helper.rb:123",
+        "app/helpers/conversations_helper.rb:134"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ConversationsHelper#process_new_message"
+    },
+    {
+      "defined_at": "app/models/course.rb:2619",
+      "enqueue_sites": [
+        "app/models/course.rb:2619"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#expire_pending_grade_publishing_statuses"
+    },
+    {
+      "defined_at": "app/models/course.rb:1719",
+      "enqueue_sites": [
+        "app/models/course.rb:1719"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#ingest_horizon_content"
+    },
+    {
+      "defined_at": "app/models/course.rb:579",
+      "enqueue_sites": [
+        "app/models/course.rb:579"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#update_account_associations"
+    },
+    {
+      "defined_at": "lib/course_link_validator.rb:37",
+      "enqueue_sites": [
+        "lib/course_link_validator.rb:37"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CourseLinkValidator#process"
+    },
+    {
+      "defined_at": "app/models/custom_gradebook_column_datum.rb:39",
+      "enqueue_sites": [
+        "app/models/custom_gradebook_column_datum.rb:39"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CustomGradebookColumnDatum#process_bulk_update_custom_columns"
+    },
+    {
+      "defined_at": "lib/data_fixup/import_instfs_attachments.rb:121",
+      "enqueue_sites": [
+        "lib/data_fixup/import_instfs_attachments.rb:121"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DataFixup#run"
+    },
+    {
+      "defined_at": "app/models/developer_key.rb:553",
+      "enqueue_sites": [
+        "app/models/developer_key.rb:553",
+        "app/models/developer_key.rb:559"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DeveloperKey#manage_external_tools_on_shard"
+    },
+    {
+      "defined_at": "app/services/differentiation_tag/jobs/workers/tag_override_converter_worker.rb:23",
+      "enqueue_sites": [
+        "app/services/differentiation_tag/jobs/workers/tag_override_converter_worker.rb:23"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DifferentiationTag::Jobs::Workers::TagOverrideConverterWorker#perform"
+    },
+    {
+      "defined_at": "app/models/discussion_entry.rb:663",
+      "enqueue_sites": [
+        "app/models/discussion_entry.rb:663"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DiscussionEntry#broadcast_report_notification"
+    },
+    {
+      "defined_at": "app/models/discussion_topic.rb:362",
+      "enqueue_sites": [
+        "app/models/discussion_topic.rb:362"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DiscussionTopic#update_based_on_date"
+    },
+    {
+      "defined_at": "app/models/discussion_topic/materialized_view.rb:164",
+      "enqueue_sites": [
+        "app/models/discussion_topic/materialized_view.rb:164"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DiscussionTopic::MaterializedView#update_materialized_view"
+    },
+    {
+      "defined_at": "app/models/enrollment.rb:289",
+      "enqueue_sites": [
+        "app/models/enrollment.rb:289"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Enrollment#re_send_confirmation_if_invited"
+    },
+    {
+      "defined_at": "app/controllers/eportfolios_controller.rb:240",
+      "enqueue_sites": [
+        "app/controllers/eportfolios_controller.rb:240"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "EportfoliosController#process_attachment"
+    },
+    {
+      "defined_at": "app/models/epub_export.rb:183",
+      "enqueue_sites": [
+        "app/models/epub_export.rb:183"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "EpubExport#convert_to_epub"
+    },
+    {
+      "defined_at": "app/models/epub_export.rb:125",
+      "enqueue_sites": [
+        "app/models/epub_export.rb:125"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "on_permanent_failure": ":mark_as_failed",
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "EpubExport#export"
+    },
+    {
+      "defined_at": "app/models/epub_export.rb:143",
+      "enqueue_sites": [
+        "app/models/epub_export.rb:143"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "on_permanent_failure": ":mark_as_failed",
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "EpubExport#generate"
+    },
+    {
+      "defined_at": "app/models/epub_export.rb:136",
+      "enqueue_sites": [
+        "app/models/epub_export.rb:136"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "EpubExport#mark_exported"
+    },
+    {
+      "defined_at": "app/controllers/errors_controller.rb:175",
+      "enqueue_sites": [
+        "app/controllers/errors_controller.rb:175"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ErrorsController#send_to_external"
+    },
+    {
+      "defined_at": "app/models/folder.rb:669",
+      "enqueue_sites": [
+        "app/models/folder.rb:669"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Folder#clear_active_users_cache"
+    },
+    {
+      "defined_at": "app/models/folder.rb:668",
+      "enqueue_sites": [
+        "app/models/folder.rb:668"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Folder#clear_permissions_cache"
+    },
+    {
+      "defined_at": "lib/gradebook/apply_score_to_ungraded_submissions.rb:35",
+      "enqueue_sites": [
+        "lib/gradebook/apply_score_to_ungraded_submissions.rb:35"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Gradebook#process_apply_score"
+    },
+    {
+      "defined_at": "lib/gradebook/final_grade_overrides.rb:52",
+      "enqueue_sites": [
+        "lib/gradebook/final_grade_overrides.rb:52"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Gradebook#process_bulk_update"
+    },
+    {
+      "defined_at": "app/models/gradebook_upload.rb:36",
+      "enqueue_sites": [
+        "app/models/gradebook_upload.rb:36"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "GradebookUpload#create_from"
+    },
+    {
+      "defined_at": "app/models/grading_period_group.rb:94",
+      "enqueue_sites": [
+        "app/models/grading_period_group.rb:94"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "GradingPeriodGroup#recompute_course_scores"
+    },
+    {
+      "defined_at": "app/models/group_category.rb:541",
+      "enqueue_sites": [
+        "app/models/group_category.rb:541"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "GroupCategory#assign_unassigned_members"
+    },
+    {
+      "defined_at": "lib/has_content_tags.rb:23",
+      "enqueue_sites": [
+        "lib/has_content_tags.rb:23"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "HasContentTags#update_associated_content_tags"
+    },
+    {
+      "defined_at": "lib/lti/content_item_util.rb:40",
+      "enqueue_sites": [
+        "lib/lti/content_item_util.rb:40"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Lti#__send__"
+    },
+    {
+      "defined_at": "app/models/lti/tool_configuration.rb:177",
+      "enqueue_sites": [
+        "app/models/lti/tool_configuration.rb:177"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Lti#update_unified_tool_id"
+    },
+    {
+      "defined_at": "app/models/master_courses/master_migration.rb:132",
+      "enqueue_sites": [
+        "app/models/master_courses/master_migration.rb:132"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MasterCourses::MasterMigration#perform_exports"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:207",
+      "enqueue_sites": [
+        "app/models/media_object.rb:207"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#create_if_id_exists"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:342",
+      "enqueue_sites": [
+        "app/models/media_object.rb:342",
+        "app/models/media_object.rb:353"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#request_captions"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:230",
+      "enqueue_sites": [
+        "app/models/media_object.rb:230"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#retrieve_details_ensure_codecs"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:74",
+      "enqueue_sites": [
+        "app/models/media_object.rb:74"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#update_title_on_kaltura"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:364",
+      "enqueue_sites": [
+        "app/models/media_object.rb:364"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#updated_viewed_at_and_retrieve_details"
+    },
+    {
+      "defined_at": "app/controllers/media_objects_controller.rb:397",
+      "enqueue_sites": [
+        "app/controllers/media_objects_controller.rb:397"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObjectsController#retrieve_details"
+    },
+    {
+      "defined_at": "app/models/media_track.rb:94",
+      "enqueue_sites": [
+        "app/models/media_track.rb:94"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaTrack#sync_asr_subtitles"
+    },
+    {
+      "defined_at": "app/models/outcome_import.rb:92",
+      "enqueue_sites": [
+        "app/models/outcome_import.rb:92"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "OutcomeImport#run"
+    },
+    {
+      "defined_at": "app/services/outcomes/course_outcome_rollup_calculation_service.rb:31",
+      "enqueue_sites": [
+        "app/services/outcomes/course_outcome_rollup_calculation_service.rb:31",
+        "app/services/outcomes/student_outcome_rollup_calculation_service.rb:31"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Outcomes#If"
+    },
+    {
+      "defined_at": "config/initializers/periodic_jobs.rb:68",
+      "enqueue_sites": [
+        "config/initializers/periodic_jobs.rb:68"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "PeriodicJobs#__send__"
+    },
+    {
+      "defined_at": "lib/plannable.rb:132",
+      "enqueue_sites": [
+        "lib/plannable.rb:132"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Plannable#update_associated_planner_overrides"
+    },
+    {
+      "defined_at": "app/models/progress.rb:117",
+      "enqueue_sites": [
+        "app/models/progress.rb:117",
+        "app/models/progress.rb:118"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Progress#long_method"
+    },
+    {
+      "defined_at": "app/models/quizzes/quiz_statistics.rb:96",
+      "enqueue_sites": [
+        "app/models/quizzes/quiz_statistics.rb:96"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Quizzes::QuizStatistics#__process_csv_job"
+    },
+    {
+      "defined_at": "app/models/rubric_import.rb:71",
+      "enqueue_sites": [
+        "app/models/rubric_import.rb:71"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "RubricImport#run"
+    },
+    {
+      "defined_at": "lib/sis/csv/import_refactored.rb:374",
+      "enqueue_sites": [
+        "lib/sis/csv/import_refactored.rb:374"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SIS#run_parallel_importer"
+    },
+    {
+      "defined_at": "app/models/scheduled_post.rb:59",
+      "enqueue_sites": [
+        "app/models/scheduled_post.rb:59"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ScheduledPost#process_scheduled_posts"
+    },
+    {
+      "defined_at": "app/models/scheduled_publication.rb:47",
+      "enqueue_sites": [
+        "app/models/scheduled_publication.rb:47"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ScheduledPublication#publish_if_scheduled"
+    },
+    {
+      "defined_at": "app/models/scheduled_smart_alert.rb:28",
+      "enqueue_sites": [
+        "app/models/scheduled_smart_alert.rb:28"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ScheduledSmartAlert#process_due_date_reminder"
+    },
+    {
+      "defined_at": "app/models/sis_batch.rb:196",
+      "enqueue_sites": [
+        "app/models/sis_batch.rb:196"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SisBatch#update_account_associations"
+    },
+    {
+      "defined_at": "app/models/sis_batch.rb:181",
+      "enqueue_sites": [],
+      "kind": "class_method",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SisBatch.process_all_for_account"
+    },
+    {
+      "defined_at": "lib/smart_search.rb:186",
+      "enqueue_sites": [
+        "lib/smart_search.rb:186"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SmartSearch#index_course"
+    },
+    {
+      "defined_at": "lib/smart_searchable.rb:86",
+      "enqueue_sites": [
+        "lib/smart_searchable.rb:86"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SmartSearchable#generate_embeddings"
+    },
+    {
+      "defined_at": "app/models/split_users.rb:541",
+      "enqueue_sites": [
+        "app/models/split_users.rb:541",
+        "app/models/split_users.rb:542"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SplitUsers#recompute_due_dates_and_scores"
+    },
+    {
+      "defined_at": "app/models/submission.rb:1535",
+      "enqueue_sites": [
+        "app/models/submission.rb:1535"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#__send__"
+    },
+    {
+      "defined_at": "app/models/submission.rb:915",
+      "enqueue_sites": [
+        "app/models/submission.rb:915",
+        "app/models/submission.rb:964"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#check_turnitin_status"
+    },
+    {
+      "defined_at": "app/models/submission.rb:1306",
+      "enqueue_sites": [
+        "app/models/submission.rb:1306",
+        "app/models/submission.rb:1380"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#check_vericite_status"
+    },
+    {
+      "defined_at": "app/models/submission.rb:2032",
+      "enqueue_sites": [
+        "app/models/submission.rb:2032"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#get_web_snapshot"
+    },
+    {
+      "defined_at": "app/models/submission.rb:3387",
+      "enqueue_sites": [
+        "app/models/submission.rb:3387"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#process_bulk_update"
+    },
+    {
+      "defined_at": "app/models/submission.rb:942",
+      "enqueue_sites": [
+        "app/models/submission.rb:942",
+        "app/models/submission.rb:970"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#submit_to_turnitin"
+    },
+    {
+      "defined_at": "app/models/submission.rb:1390",
+      "enqueue_sites": [
+        "app/models/submission.rb:1390"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#submit_to_vericite"
+    },
+    {
+      "defined_at": "lib/summary_message_consolidator.rb:57",
+      "enqueue_sites": [
+        "lib/summary_message_consolidator.rb:57"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SummaryMessageConsolidator#summarize"
+    },
+    {
+      "defined_at": "lib/turnitin/outcome_response_processor.rb:73",
+      "enqueue_sites": [
+        "lib/turnitin/outcome_response_processor.rb:112",
+        "lib/turnitin/outcome_response_processor.rb:73"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Turnitin#update_originality_data"
+    },
+    {
+      "defined_at": "app/models/user.rb:720",
+      "enqueue_sites": [
+        "app/models/user.rb:720"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "User#update_root_account_ids"
+    },
+    {
+      "defined_at": "lib/user_merge.rb:220",
+      "enqueue_sites": [
+        "lib/user_merge.rb:220"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "UserMerge#migrate_attachments"
+    },
+    {
+      "defined_at": "lib/user_merge.rb:218",
+      "enqueue_sites": [
+        "lib/user_merge.rb:218"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "UserMerge#recompute_due_dates_and_scores"
+    },
+    {
+      "defined_at": "app/services/video_caption_service.rb:79",
+      "enqueue_sites": [
+        "app/services/video_caption_service.rb:79"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "VideoCaptionService#check_if_captions_are_ready"
+    },
+    {
+      "defined_at": "app/services/video_caption_service.rb:37",
+      "enqueue_sites": [
+        "app/services/video_caption_service.rb:37"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "VideoCaptionService#poll_if_we_can_request_captions_yet"
+    },
+    {
+      "defined_at": "app/services/video_caption_service.rb:67",
+      "enqueue_sites": [
+        "app/services/video_caption_service.rb:67"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "VideoCaptionService#request_to_start_caption_generation"
+    },
+    {
+      "defined_at": "app/models/web_zip_export.rb:62",
+      "enqueue_sites": [
+        "app/models/web_zip_export.rb:62"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "WebZipExport#convert_to_offline_web_zip"
+    },
+    {
+      "defined_at": "app/models/web_zip_export.rb:42",
+      "enqueue_sites": [
+        "app/models/web_zip_export.rb:42"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "WebZipExport#generate"
+    },
+    {
+      "defined_at": "app/services/youtube_migration_service.rb:233",
+      "enqueue_sites": [
+        "app/services/youtube_migration_service.rb:233"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "YoutubeMigrationService#perform_conversion"
+    },
+    {
+      "defined_at": "app/services/youtube_migration_service.rb:260",
+      "enqueue_sites": [
+        "app/services/youtube_migration_service.rb:260"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "YoutubeMigrationService#perform_selected_conversions"
+    },
+    {
+      "defined_at": "app/services/youtube_migration_service.rb:78",
+      "enqueue_sites": [
+        "app/services/youtube_migration_service.rb:78"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "YoutubeMigrationService#scan"
+    }
+  ],
+  "port_handlers": {
+    "implemented": {
+      "AccountReport#delete_account_report_rows": "delete_account_report_rows(ctx).await",
+      "AccountReport#run_report": "crate::account_report::run_report(ctx).await",
+      "ContentExport#export": "crate::course_export::export_content(ctx).await",
+      "OutcomeImport::run": "outcome_import_run(ctx).await"
+    },
+    "not_implemented": [
+      "AccountNotification#create_alert",
+      "AccountReport#generate",
+      "BounceNotificationProcessor#process",
+      "ContentExport#export_content",
+      "ContentMigration#import_content",
+      "Delayed::Job",
+      "PeriodicJobs",
+      "SisBatch#process_all_for_account"
+    ]
+  },
+  "port_only_tags": [
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "AccountNotification#create_alert"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "AccountReport#generate"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "ContentExport#export_content"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "Delayed::Job"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": "outcome_import_run(ctx).await",
+        "status": "implemented"
+      },
+      "tag": "OutcomeImport::run"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "PeriodicJobs"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "SisBatch#process_all_for_account"
+    }
+  ],
+  "scheduled": [
+    {
+      "cron": "35 11 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:110",
+      "method": "SessionPersistenceToken.delete_all",
+      "name": "SessionPersistenceToken.delete_all"
+    },
+    {
+      "cron": "*/30 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:114",
+      "method": "ExternalFeedAggregator.process",
+      "name": "ExternalFeedAggregator.process"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:118",
+      "method": "SummaryMessageConsolidator.process",
+      "name": "SummaryMessageConsolidator.process"
+    },
+    {
+      "cron": "0 11 * * 0",
+      "defined_at": "config/initializers/periodic_jobs.rb:122",
+      "method": "Reporting::CountsReport.process",
+      "name": "Reporting::CountsReport.process"
+    },
+    {
+      "cron": "0 10 * * 0",
+      "defined_at": "config/initializers/periodic_jobs.rb:126",
+      "method": "Account.update_all_update_account_associations",
+      "name": "Account.update_all_update_account_associations"
+    },
+    {
+      "cron": "45 */6 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:130",
+      "method": "StreamItem.destroy_stream_items",
+      "name": "StreamItem.destroy_stream_items"
+    },
+    {
+      "cron": "*/1 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:134",
+      "method": "IncomingMailProcessor::IncomingMessageProcessor#process",
+      "name": "IncomingMailProcessor::IncomingMessageProcessor#process"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:143",
+      "method": "IncomingMailProcessor::Instrumentation#process",
+      "name": "IncomingMailProcessor::Instrumentation#process"
+    },
+    {
+      "cron": "2-59/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:147",
+      "method": "ErrorReport.destroy_error_reports",
+      "name": "ErrorReport.destroy_error_reports"
+    },
+    {
+      "cron": "0 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:154",
+      "method": "Delayed::Job::Failed.cleanup_old_jobs",
+      "name": "Delayed::Job::Failed.cleanup_old_jobs"
+    },
+    {
+      "cron": "30 5 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:162",
+      "method": "Alerts::DelayedAlertSender.process",
+      "name": "Alerts::DelayedAlertSender.process"
+    },
+    {
+      "cron": "*/10 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:166",
+      "method": "Attachment.do_notifications",
+      "name": "Attachment.do_notifications"
+    },
+    {
+      "cron": "0 6 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:171",
+      "method": "AccessToken.send_expiration_reminders",
+      "name": "AccessToken.send_expiration_reminders"
+    },
+    {
+      "cron": "37 1 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:175",
+      "method": "Attachments::GarbageCollector::ContentExportAndMigrationContextType.delete_content",
+      "name": "Attachments::GarbageCollector::ContentExportAndMigrationContextType.delete_content"
+    },
+    {
+      "cron": "37 3 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:179",
+      "method": "Attachments::GarbageCollector::ContentExportContextType.delete_content",
+      "name": "Attachments::GarbageCollector::ContentExportContextType.delete_content"
+    },
+    {
+      "cron": "45 23 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:184",
+      "method": "Ignore.cleanup",
+      "name": "Ignore.cleanup"
+    },
+    {
+      "cron": "0 1 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:188",
+      "method": "DelayedMessageScrubber.scrub_all",
+      "name": "DelayedMessageScrubber.scrub_all"
+    },
+    {
+      "cron": "0 2 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:192",
+      "method": "ConversationBatchScrubber.scrub_all",
+      "name": "ConversationBatchScrubber.scrub_all"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:196",
+      "method": "BounceNotificationProcessor.process",
+      "name": "BounceNotificationProcessor.process"
+    },
+    {
+      "cron": "*/30 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:204",
+      "method": "YoutubeMigrationService.process_stuck_scans",
+      "name": "YoutubeMigrationService.process_stuck_scans"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:208",
+      "method": "NotificationFailureProcessor.process",
+      "name": "NotificationFailureProcessor.process"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:220",
+      "method": "Auditors::ActiveRecord::Partitioner.process",
+      "name": "Auditors::ActiveRecord::Partitioner.process"
+    },
+    {
+      "cron": "0 0 * * 6",
+      "defined_at": "config/initializers/periodic_jobs.rb:224",
+      "method": "Auditors::ActiveRecord::Partitioner.prune",
+      "name": "Auditors::ActiveRecord::Partitioner.prune"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:232",
+      "method": "Quizzes::QuizSubmissionEventPartitioner.process",
+      "name": "Quizzes::QuizSubmissionEventPartitioner.process"
+    },
+    {
+      "cron": "0 0 * * 6",
+      "defined_at": "config/initializers/periodic_jobs.rb:236",
+      "method": "Quizzes::QuizSubmissionEventPartitioner.prune",
+      "name": "Quizzes::QuizSubmissionEventPartitioner.prune"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:244",
+      "method": "Messages::Partitioner.process",
+      "name": "Messages::Partitioner.process"
+    },
+    {
+      "cron": "0 0 * * 6",
+      "defined_at": "config/initializers/periodic_jobs.rb:248",
+      "method": "Messages::Partitioner.prune",
+      "name": "Messages::Partitioner.prune"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:256",
+      "method": "SimplyVersioned::Partitioner.process",
+      "name": "SimplyVersioned::Partitioner.process"
+    },
+    {
+      "cron": "15 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:261",
+      "method": "AuthenticationProvider::SAML::MetadataRefresher.refresh_providers",
+      "name": "AuthenticationProvider::SAML::MetadataRefresher.refresh_providers"
+    },
+    {
+      "cron": "45 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:268",
+      "method": "AuthenticationProvider::SAML::#{federation.class_name}.refresh_providers",
+      "name": "AuthenticationProvider::SAML::#{federation.class_name}.refresh_providers"
+    },
+    {
+      "cron": "15 1 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:277",
+      "method": "AuthenticationProvider::OpenIDConnect::DiscoveryRefresher.refresh_providers",
+      "name": "AuthenticationProvider::OpenIDConnect::DiscoveryRefresher.refresh_providers"
+    },
+    {
+      "cron": "25 1,13 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:281",
+      "method": "AuthenticationProvider::OpenIDConnect::JwksRefresher.refresh_providers",
+      "name": "AuthenticationProvider::OpenIDConnect::JwksRefresher.refresh_providers"
+    },
+    {
+      "cron": "30 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:285",
+      "method": "AuthenticationProvider::LDAP.ensure_tls_cert_validity",
+      "name": "AuthenticationProvider::LDAP.ensure_tls_cert_validity"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:289",
+      "method": "SisBatchError.cleanup_old_errors",
+      "name": "SisBatchError.cleanup_old_errors"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:293",
+      "method": "AccountReport.delete_old_rows_and_runners",
+      "name": "AccountReport.delete_old_rows_and_runners"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:297",
+      "method": "SisBatchRollBackData.cleanup_expired_data",
+      "name": "SisBatchRollBackData.cleanup_expired_data"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:301",
+      "method": "EnrollmentState.recalculate_expired_states",
+      "name": "EnrollmentState.recalculate_expired_states"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:305",
+      "method": "MissingPolicyApplicator.apply_missing_deductions",
+      "name": "MissingPolicyApplicator.apply_missing_deductions"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:309",
+      "method": "ConcludedGradingStandardSetter.preserve_grading_standard_inheritance",
+      "name": "ConcludedGradingStandardSetter.preserve_grading_standard_inheritance"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:313",
+      "method": "Assignment.clean_up_duplicating_assignments",
+      "name": "Assignment.clean_up_duplicating_assignments"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:317",
+      "method": "Assignment.clean_up_cloning_alignments",
+      "name": "Assignment.clean_up_cloning_alignments"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:321",
+      "method": "Assignment.clean_up_importing_assignments",
+      "name": "Assignment.clean_up_importing_assignments"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:325",
+      "method": "Assignment.clean_up_migrating_assignments",
+      "name": "Assignment.clean_up_migrating_assignments"
+    },
+    {
+      "cron": "0 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:329",
+      "method": "ObserverAlert.clean_up_old_alerts",
+      "name": "ObserverAlert.clean_up_old_alerts"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:333",
+      "method": "ObserverAlert.create_assignment_missing_alerts",
+      "name": "ObserverAlert.create_assignment_missing_alerts"
+    },
+    {
+      "cron": "0 0 1 * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:337",
+      "method": "Lti::KeyStorage.rotate_keys",
+      "name": "Lti::KeyStorage.rotate_keys"
+    },
+    {
+      "cron": "0 0 1 * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:341",
+      "method": "Canvas::OAuth::KeyStorage.rotate_keys",
+      "name": "Canvas::OAuth::KeyStorage.rotate_keys"
+    },
+    {
+      "cron": "0 0 1 * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:345",
+      "method": "CanvasSecurity::ServicesJwt::KeyStorage.rotate_keys",
+      "name": "CanvasSecurity::ServicesJwt::KeyStorage.rotate_keys"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:349",
+      "method": "Purgatory.expire_old_purgatories",
+      "name": "Purgatory.expire_old_purgatories"
+    },
+    {
+      "cron": "0 8 * * 0",
+      "defined_at": "config/initializers/periodic_jobs.rb:353",
+      "method": "Feature.remove_obsolete_flags",
+      "name": "Feature.remove_obsolete_flags"
+    },
+    {
+      "cron": "0 3 * * 6",
+      "defined_at": "config/initializers/periodic_jobs.rb:357",
+      "method": "BrandConfigReconciler.process",
+      "name": "BrandConfigReconciler.process"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:361",
+      "method": "Assignment.disable_post_to_sis_if_grading_period_closed",
+      "name": "Assignment.disable_post_to_sis_if_grading_period_closed"
+    },
+    {
+      "cron": "5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:365",
+      "method": "ScheduledSmartAlert.queue_current_jobs",
+      "name": "ScheduledSmartAlert.queue_current_jobs"
+    },
+    {
+      "cron": "5 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:369",
+      "method": "Course.sync_with_homeroom",
+      "name": "Course.sync_with_homeroom"
+    },
+    {
+      "cron": "42 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:375",
+      "method": "AssetUserAccessLog.compact",
+      "name": "AssetUserAccessLog.compact"
+    },
+    {
+      "cron": "5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:382",
+      "method": "HaStore.validate_consul_event",
+      "name": "HaStore.validate_consul_event"
+    },
+    {
+      "cron": "*/1 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:392",
+      "method": "Canvas::LiveEvents#heartbeat",
+      "name": "Canvas::LiveEvents#heartbeat"
+    },
+    {
+      "cron": "*/30 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:401",
+      "method": "ScheduledPost#process_scheduled_posts",
+      "name": "ScheduledPost#process_scheduled_posts"
+    }
+  ]
+}

@@ -61,6 +61,7 @@ pub mod routes_v2_manage;
 
 // The course content export queue: the canonical enqueue entry point and the
 // one place that holds Canvas' tag for the export job.
+pub mod account_report;
 pub mod course_export;
 
 pub use course_export::{

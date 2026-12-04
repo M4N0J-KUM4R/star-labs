@@ -992,16 +992,15 @@ async fn create(
     .fetch_one(&state.db)
     .await?;
 
-    // Canvas runs the report through a delayed job; star-lms queues it in the
-    // `jobs` table instead.
-    sqlx::query(
-        "INSERT INTO jobs (tag, workflow_state, progress, user_id, context_type, context_id)
-         VALUES ('AccountReport#generate', 'queued', 0, $1, 'AccountReport', $2)",
-    )
-    .bind(auth.id)
-    .bind(report.id)
-    .execute(&state.db)
-    .await?;
+    // Canvas runs the report through a delayed job:
+    // `report.run_report` (`canvas-src/app/controllers/account_reports_controller.rb:352`)
+    // enqueues `AccountReport#run_report` on the report's strand
+    // (`canvas-src/app/models/account_report.rb:131-135`). The enqueue entry
+    // point lives in `star-jobs` so the producer and the worker cannot drift
+    // apart.
+    star_jobs::enqueue_account_report(&state.db, Some(auth.id), report.id, context.root_account_id)
+        .await
+        .map_err(ReportError::from)?;
 
     Ok(Json(report_json(&state.db, &report).await?).into_response())
 }
