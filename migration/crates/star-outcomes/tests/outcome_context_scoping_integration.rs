@@ -351,7 +351,7 @@ async fn the_global_outcome_group_get_reads_only_the_global_scope() {
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let rows: Vec<Value> = resp.json();
     assert_eq!(rows.len(), 1, "rows: {rows:?}");
-    assert_eq!(rows[0]["outcome_id"], serde_json::json!(outcome));
+    assert_eq!(rows[0]["outcome"]["id"], serde_json::json!(outcome));
 
     // And the other way round: the course's route does not reach the global
     // scope, nor the account's scope.

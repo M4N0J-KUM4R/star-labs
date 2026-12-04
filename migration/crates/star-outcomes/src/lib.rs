@@ -250,7 +250,6 @@ async fn check_global_group_manage_access(
 async fn check_global_group_read_access(
     _pool: &PgPool,
     _user_id: i64,
-    _group: &LearningOutcomeGroup,
     _auth: &AuthUser,
 ) -> Result<bool, ApiError> {
     Ok(true)
@@ -2001,7 +2000,7 @@ async fn list_global_group_outcome_links(
     auth: AuthUser,
 ) -> Result<Json<Vec<OutcomeLinkJson>>, ApiError> {
     let group = fetch_global_outcome_group(&state.db, group_id).await?;
-    if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
+    if !check_global_group_read_access(&state.db, auth.id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
     list_group_outcome_links_core(&state, group, &auth).await
@@ -2320,12 +2319,15 @@ async fn global_root_outcome_group(
     headers: axum::http::HeaderMap,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
-    let group =
-        fetch_or_create_context_root_outcome_group(&state.db, "Global", None, "ROOT").await?;
-
-    if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
+    // Canvas checks the right BEFORE it resolves the root
+    // (`app/controllers/outcome_groups_api_controller.rb:155`), and the
+    // resolution can CREATE the root — so the check has to come first.
+    if !check_global_group_read_access(&state.db, auth.id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
+
+    let group =
+        fetch_or_create_context_root_outcome_group(&state.db, "Global", None, "ROOT").await?;
 
     // Rails' `redirect_to` makes the location absolute with the host the
     // request arrived on.
@@ -2466,7 +2468,7 @@ async fn show_global_outcome_group(
     auth: AuthUser,
 ) -> Result<Json<OutcomeGroupJson>, ApiError> {
     let group = fetch_global_outcome_group(&state.db, group_id).await?;
-    if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
+    if !check_global_group_read_access(&state.db, auth.id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
     let can_edit = check_global_group_manage_access(&state.db, auth.id, &group, &auth).await?;
@@ -2533,7 +2535,7 @@ async fn list_global_outcome_subgroups(
     auth: AuthUser,
 ) -> Result<Json<Vec<OutcomeGroupAbbrevJson>>, ApiError> {
     let group = fetch_global_outcome_group(&state.db, group_id).await?;
-    if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
+    if !check_global_group_read_access(&state.db, auth.id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
     let can_manage = check_global_group_manage_access(&state.db, auth.id, &group, &auth).await?;
@@ -4091,9 +4093,29 @@ mod tests {
         assert_eq!(shown.id, group_id);
         assert!(shown.can_edit);
 
-        let Json(updated) = update_account_outcome_group(
+        // Canvas refuses to update a group WITHOUT a parent — the context's
+        // root — with 400 and the body "error", and it answers before the
+        // write (`outcome_groups_api_controller.rb:275-278`).
+        let err = update_account_outcome_group(
             State(state.clone()),
             Path((account_id, group_id)),
+            admin.clone(),
+            Some(Json(UpdateOutcomeGroup {
+                title: Some(format!("{prefix} renamed")),
+                ..Default::default()
+            })),
+        )
+        .await
+        .expect_err("the account's root group cannot be renamed");
+        assert!(
+            matches!(err, ApiError::Canvas { status, .. } if status == StatusCode::BAD_REQUEST),
+            "Canvas refuses a root group with 400, got {err:?}"
+        );
+
+        // A child has a parent, so Canvas updates it.
+        let Json(updated) = update_account_outcome_group(
+            State(state.clone()),
+            Path((account_id, child_ids[0])),
             admin.clone(),
             Some(Json(UpdateOutcomeGroup {
                 title: Some(format!("{prefix} renamed")),

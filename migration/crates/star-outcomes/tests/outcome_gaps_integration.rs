@@ -160,7 +160,7 @@ async fn account_root_outcome_group_redirects_to_the_root_group() {
         .expect("location header")
         .to_string();
     assert!(
-        location.ends_with(&format!("/api/v1/accounts/{account}/outcome_groups/")),
+        location.contains(&format!("/api/v1/accounts/{account}/outcome_groups/")),
         "location: {location}"
     );
     assert!(

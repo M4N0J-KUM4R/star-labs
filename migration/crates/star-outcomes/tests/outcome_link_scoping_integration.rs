@@ -261,7 +261,7 @@ async fn account_scoped_link_list_and_create_answer() {
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let rows: Vec<Value> = resp.json();
     assert_eq!(rows.len(), 1, "rows: {rows:?}");
-    assert_eq!(rows[0]["outcome_id"], json!(outcome));
+    assert_eq!(rows[0]["outcome"]["id"], json!(outcome));
 
     // The account in the URL must own the group. The caller has rights in
     // *both* accounts, so this reaches Canvas' `context_outcome_groups.find`
