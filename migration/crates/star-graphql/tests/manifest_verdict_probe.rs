@@ -243,7 +243,7 @@ async fn probe_prints_every_manifest_outcome() {
         (
             "CreateSubmission",
             CREATESUBMISSION_DOCUMENT,
-            json!({ "assignmentLid": "1", "submissionID": "1", "type": "online_text_entry", "body": "b", "fileIds": null, "mediaId": null, "resourceLinkLookupUuid": null, "url": null, "studentId": null }),
+            json!({ "assignmentLid": assignment.to_string(), "submissionID": submission.to_string(), "type": "online_text_entry", "body": "b", "fileIds": null, "mediaId": null, "resourceLinkLookupUuid": null, "url": null, "studentId": null }),
         ),
         (
             "PostAssignmentGrades",
@@ -253,7 +253,7 @@ async fn probe_prints_every_manifest_outcome() {
         (
             "GetConversationsQuery",
             GETCONVERSATIONSQUERY_DOCUMENT,
-            json!({ "filters": null, "searchTerm": null, "myConversations": false, "includeAllConversations": false }),
+            json!({ "userID": teacher.to_string(), "filters": null, "searchTerm": null, "myConversations": false, "includeAllConversations": false }),
         ),
         (
             "GetStudentAssignment",
