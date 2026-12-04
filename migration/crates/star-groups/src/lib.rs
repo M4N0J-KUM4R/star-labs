@@ -1647,17 +1647,23 @@ async fn update_group(
     let description = payload.description.or(existing.description);
     let join_level = payload.join_level.unwrap_or(existing.join_level);
 
-    // Validate join_level
-    if ![
-        "invitation_only",
-        "parent_context_auto_join",
-        "parent_context_request",
-    ]
-    .contains(&join_level.as_str())
-    {
-        return Err(ApiError::Validation(
-            "join_level must be 'invitation_only', 'parent_context_auto_join', or 'parent_context_request'".into(),
-        ));
+    // Canvas validates only the attributes the request carries
+    // (`app/controllers/groups_controller.rb:795-820` takes the attributes
+    // from `params[:group]`); a group whose stored `join_level` is outside the
+    // list Canvas offers is not a validation error when the request leaves it
+    // alone.
+    if let Some(requested) = payload.join_level.as_deref() {
+        if ![
+            "invitation_only",
+            "parent_context_auto_join",
+            "parent_context_request",
+        ]
+        .contains(&requested)
+        {
+            return Err(ApiError::Validation(
+                "join_level must be 'invitation_only', 'parent_context_auto_join', or 'parent_context_request'".into(),
+            ));
+        }
     }
 
     let sql = format!(
@@ -3909,7 +3915,6 @@ fn export_tags_headers(include_sis_id: bool) -> Vec<&'static str> {
 }
 
 use axum::response::{IntoResponse, Response};
-use std::collections::HashMap;
 
 /// GET /courses/{courseId}/group_categories/export_tags — CSV export of diff tags.
 async fn export_tags(
