@@ -18,7 +18,7 @@
 //! `specs/gql/assignments.md`.
 
 use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::PgPool;
 
 use crate::submission::{self, SubmissionConnection};
@@ -66,9 +66,15 @@ pub(crate) struct AssignmentRow {
     /// Canvas `assignments.group_category_id`.
     pub(crate) group_category_id: Option<i64>,
     /// Canvas `assignments.lock_at`.
-    pub(crate) lock_at: Option<DateTime<Utc>>,
+    ///
+    /// The column is a `timestamp` without a time zone (0231), so the port
+    /// reads it as a naive instant and reads it as UTC.
+    pub(crate) lock_at: Option<NaiveDateTime>,
     /// Canvas `assignments.unlock_at`.
-    pub(crate) unlock_at: Option<DateTime<Utc>>,
+    ///
+    /// The column is a `timestamp` without a time zone (0231), so the port
+    /// reads it as a naive instant and reads it as UTC.
+    pub(crate) unlock_at: Option<NaiveDateTime>,
     /// Canvas `assignments.submission_types` — the comma-separated list of
     /// the submission types the assignment accepts.
     pub(crate) submission_types: Option<String>,
@@ -548,8 +554,8 @@ impl From<AssignmentRow> for Assignment {
             assignment_group_id: row.assignment_group_id,
             grading_type: row.grading_type,
             group_category_id: row.group_category_id,
-            lock_at: row.lock_at,
-            unlock_at: row.unlock_at,
+            lock_at: row.lock_at.map(|naive| naive.and_utc()),
+            unlock_at: row.unlock_at.map(|naive| naive.and_utc()),
             submission_types: row.submission_types,
             workflow_state: row.workflow_state,
         }

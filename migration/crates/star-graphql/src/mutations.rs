@@ -26,7 +26,7 @@
 //! course" and "unauthorized caller" into one message — no existence leak.
 
 use async_graphql::{Context, InputObject, Object, SimpleObject};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::PgPool;
 
 use crate::assignment::Assignment;
@@ -257,8 +257,8 @@ struct AssignRow {
     description: Option<String>,
     points_possible: f64,
     due_at: Option<DateTime<Utc>>,
-    lock_at: Option<DateTime<Utc>>,
-    unlock_at: Option<DateTime<Utc>>,
+    lock_at: Option<NaiveDateTime>,
+    unlock_at: Option<NaiveDateTime>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     workflow_state: String,
@@ -287,8 +287,8 @@ impl AssignRow {
             assignment_group_id: None,
             grading_type: None,
             group_category_id: None,
-            lock_at: self.lock_at,
-            unlock_at: self.unlock_at,
+            lock_at: self.lock_at.map(|naive| naive.and_utc()),
+            unlock_at: self.unlock_at.map(|naive| naive.and_utc()),
             submission_types: None,
             workflow_state: self.workflow_state,
         }
@@ -403,7 +403,7 @@ pub async fn create_assignment(
 
     let row: AssignRow = sqlx::query_as(
         r#"
-        INSERT INTO assignments (course_id, title, description, points_possible, due_at, \
+        INSERT INTO assignments (course_id, title, description, points_possible, due_at,
                                 lock_at, unlock_at, workflow_state)
         VALUES ($1, $2, $3, COALESCE($4, 0), $5, $6, $7, $8)
         RETURNING id, course_id, title AS name, description,
@@ -416,8 +416,8 @@ pub async fn create_assignment(
     .bind(&input.description)
     .bind(input.points_possible)
     .bind(input.due_at)
-    .bind(input.lock_at)
-    .bind(input.unlock_at)
+    .bind(input.lock_at.map(|at| at.naive_utc()))
+    .bind(input.unlock_at.map(|at| at.naive_utc()))
     .bind(workflow_state)
     .fetch_one(pool)
     .await
@@ -514,8 +514,11 @@ pub async fn update_assignment(
     let description = input.description.or(existing.description.clone());
     let points_possible = input.points_possible.unwrap_or(existing.points_possible);
     let due_at = input.due_at.or(existing.due_at);
-    let lock_at = input.lock_at.or(existing.lock_at);
-    let unlock_at = input.unlock_at.or(existing.unlock_at);
+    let lock_at = input.lock_at.map(|at| at.naive_utc()).or(existing.lock_at);
+    let unlock_at = input
+        .unlock_at
+        .map(|at| at.naive_utc())
+        .or(existing.unlock_at);
     let workflow_state = input
         .state
         .map(AssignmentState::workflow_state)
