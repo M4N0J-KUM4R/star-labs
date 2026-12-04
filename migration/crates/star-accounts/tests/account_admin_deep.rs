@@ -24,10 +24,11 @@
 //!   Authentication is required (401).
 //! - DELETE .../users/{userId} is root-account only (404 on a sub-account),
 //!   404 when the user has neither an `account_users` grant nor an enrollment
-//!   in the account subtree, and 403 outside the account-admin gate. Because
-//!   `users` has no workflow_state, the row is hard-deleted (cascading grants
-//!   and enrollments) instead of Canvas's soft delete, and the pre-delete user
-//!   object is returned.
+//!   in the account subtree, and 403 when the caller may not remove that user
+//!   from the account. Canvas removes the user FROM THE ACCOUNT -- the
+//!   account's logins, memberships and enrollments go, the user row stays
+//!   (`User#remove_from_root_account`, `app/models/user.rb:1275-1328`) -- and
+//!   the user object is returned.
 //! - GET /acceptable_use_policy is anonymous (Canvas skips `require_user`) and
 //!   renders `{"redirectUrl": ...}` when the root account has an external URL,
 //!   otherwise `{"content": <nullable>}`.
@@ -425,7 +426,7 @@ async fn remove_user_from_root_account() {
         .await;
     assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
 
-    // Associated user: 200 with the pre-delete user object, row removed.
+    // Associated user: 200 with the user object; the user leaves the account.
     let resp = server
         .delete(&format!("/accounts/{root}/users/{member}"))
         .add_header(AUTHORIZATION, auth(admin, "admin"))
@@ -439,14 +440,28 @@ async fn remove_user_from_root_account() {
         format!("{prefix}-Member@test.local"),
         "user object is returned: {removed}"
     );
+    // Canvas removes the user FROM THE ACCOUNT
+    // (`User#remove_from_root_account`, `app/models/user.rb:1275-1328`): the
+    // user row survives and only the account's association goes.
     let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE id = $1")
         .bind(member)
         .fetch_one(&pool)
         .await
         .expect("count users");
-    assert_eq!(remaining, 0, "user row is hard-deleted");
+    assert_eq!(remaining, 1, "the user row itself survives");
+    let members: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM account_users WHERE user_id = $1 AND account_id = $2",
+    )
+    .bind(member)
+    .bind(root)
+    .fetch_one(&pool)
+    .await
+    .expect("count memberships");
+    assert_eq!(members, 0, "the membership in the account is gone");
 
-    // Second delete 404s because the user no longer exists.
+    // Second delete 404s: the user is no longer associated with the account
+    // (Canvas raises `RecordNotFound` for that too,
+    // `app/controllers/accounts_controller.rb:1852`).
     let resp = server
         .delete(&format!("/accounts/{root}/users/{member}"))
         .add_header(AUTHORIZATION, auth(admin, "admin"))
