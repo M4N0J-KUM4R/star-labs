@@ -132,13 +132,6 @@ jobs:
           python3 tools/importer/import_two_tenants.py
 
       - name: Prove the replay gate can turn red
-        # TEMPORARY (one commit): the committed baseline describes 471 cases
-        # and the corpus holds 476, so the controls cannot run against a
-        # baseline that does not describe this corpus -- and they sit before
-        # the replay that regenerates that baseline. This marker lets the
-        # replay run once so the baseline can be regenerated from a real
-        # run; the next commits put this step back exactly as it was.
-        continue-on-error: true
         # The gate compares a fresh replay report with the committed baseline.
         # A gate that only ever says "the known failure set was reproduced" is
         # a ratchet, not a release gate: it cannot tell a port that lost
