@@ -1848,6 +1848,38 @@ async fn update_user_settings(
         .map(Json)
 }
 
+/// Canvas' enrollment type of a row: `enrollments.type` when the row carries
+/// it, the legacy `role` otherwise.
+///
+/// The same shape `star-courses` uses to render an enrollment's role
+/// (`crates/star-courses/src/lib.rs:677-683`). The port's own enrollment
+/// writes leave `type` NULL, so a `type`-only condition would silently drop
+/// those rows.
+fn canvas_enrollment_type(alias: &str) -> String {
+    format!(
+        "COALESCE({alias}.type, CASE {alias}.role \
+           WHEN 'teacher' THEN 'TeacherEnrollment' \
+           WHEN 'ta' THEN 'TaEnrollment' \
+           WHEN 'designer' THEN 'DesignerEnrollment' \
+           WHEN 'observer' THEN 'ObserverEnrollment' \
+           ELSE 'StudentEnrollment' END)"
+    )
+}
+
+/// Canvas `Submission.needs_grading_conditions`
+/// (`app/models/submission.rb:399-409`).
+///
+/// The port's `submissions.grade_matches_current_submission` column exists
+/// (`migration/crates/star-db/migrations/0231_canvas_authored_column_parity.sql:467`)
+/// but nothing writes it, so that arm of the condition is inert and the rule
+/// reduces to "ungraded, not excused, and not deleted" -- which is what
+/// Canvas' recorded answer carries.
+const NEEDS_GRADING_CONDITIONS: &str = "s.submission_type IS NOT NULL \
+    AND (s.excused = false OR s.excused IS NULL) \
+    AND (s.workflow_state = 'pending_review' \
+      OR (s.workflow_state IN ('submitted', 'graded') \
+        AND (s.score IS NULL OR s.grade_matches_current_submission = 'f')))";
+
 /// GET /users/self/todo — Canvas todo list: assignments the caller can grade
 /// (teacher enrollments with ungraded submissions) followed by assignments
 /// they still need to submit (student enrollments, due between four weeks ago
@@ -1857,7 +1889,33 @@ async fn self_todo(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<TodoItem>>, ApiError> {
-    let grading: Vec<TodoRow> = sqlx::query_as(
+    // Canvas `todo_items` (`app/controllers/users_controller.rb:961-993`) lists
+    // the assignments that need grading, and each item carries the count from
+    // `Assignments::NeedsGradingCountQuery` (`lib/api/v1/todo_item.rb:55`).
+    //
+    // That count is the number of DISTINCT STUDENTS whose submission needs
+    // grading (`count_by_assignment`,
+    // `app/models/assignments/needs_grading_count_query.rb:415-421`), over the
+    // scope of `submissions_scope` (same file, `:477-488`):
+    //
+    // * the submission's author must be enrolled in the course **as a
+    //   student** -- `e.type IN ('StudentEnrollment', 'StudentViewEnrollment')`
+    //   and active (`Enrollment.active_student_conditions`,
+    //   `app/models/enrollment.rb:177-179`); and
+    // * the submission must meet `Submission.needs_grading_conditions`
+    //   (`app/models/submission.rb:399-409`).
+    //
+    // The ignore is **not** applied to that count: Canvas applies it to the
+    // list of items (`Assignment.not_ignored_by`,
+    // `app/models/abstract_assignment.rb:3486-3491`, reached through
+    // `objects_needing`, `app/models/user_learning_object_scopes.rb:186-187`),
+    // and to the count of the whole list
+    // (`User#submissions_needing_grading_count`,
+    // `app/models/user_learning_object_scopes.rb:435-440`) -- never to the
+    // per-assignment count.
+    let grader_type = canvas_enrollment_type("te");
+    let student_type = canvas_enrollment_type("se");
+    let grading: Vec<TodoRow> = sqlx::query_as(&format!(
         r#"
         SELECT a.id,
                a.course_id,
@@ -1869,20 +1927,33 @@ async fn self_todo(
                a.updated_at,
                c.name AS course_name,
                c.course_code,
-               COUNT(s.id) AS needs_grading_count
+               COUNT(DISTINCT s.user_id) AS needs_grading_count
         FROM assignments a
         JOIN courses c ON c.id = a.course_id
-        JOIN enrollments e
-          ON e.course_id = a.course_id
-         AND e.user_id = $1
-         AND e.role = 'teacher'
+        JOIN enrollments te
+          ON te.course_id = a.course_id
+         AND te.user_id = $1
+         AND {grader_type} IN ('TeacherEnrollment', 'TaEnrollment')
+         AND te.workflow_state = 'active'
         JOIN submissions s
           ON s.assignment_id = a.id
-         AND s.score IS NULL
+         AND s.workflow_state <> 'deleted'
+         AND {NEEDS_GRADING_CONDITIONS}
+        JOIN enrollments se
+          ON se.user_id = s.user_id
+         AND se.course_id = a.course_id
+         AND {student_type} IN ('StudentEnrollment', 'StudentViewEnrollment')
+         AND se.workflow_state = 'active'
+        WHERE NOT EXISTS (
+            SELECT 1 FROM todo_ignores ig
+             WHERE ig.user_id = $1
+               AND ig.asset_type = 'assignment'
+               AND ig.asset_id = a.id
+               AND ig.purpose = 'grading')
         GROUP BY a.id, c.name, c.course_code
         ORDER BY a.due_at ASC NULLS LAST, a.id
         "#,
-    )
+    ))
     .bind(auth.id)
     .fetch_all(&state.db)
     .await
@@ -2414,18 +2485,47 @@ async fn todo_item_count(
 ) -> Result<Json<TodoItemCount>, ApiError> {
     let include_ungraded_quizzes = params.wants("ungraded_quizzes");
 
-    let grading: i64 = sqlx::query_scalar(
+    // Canvas `todo_item_count` (`app/controllers/users_controller.rb:1074-1083`)
+    // counts `User#submissions_needing_grading_count`
+    // (`app/models/user_learning_object_scopes.rb:420-441`):
+    //
+    // * the submissions that need grading -- `Submission.active`
+    //   (`app/models/submission.rb:218`) and the `needs_grading` scope
+    //   (`:455-463`), which joins the **author's** enrollment and requires
+    //   it to be an active student
+    //   (`Enrollment.active_student_conditions`,
+    //   `app/models/enrollment.rb:177-179`);
+    // * the caller grading them -- an active `TeacherEnrollment` or
+    //   `TaEnrollment` in the course (`:432`); and
+    // * the assignments published (`:431`, `Assignment.published`,
+    //   `app/models/abstract_assignment.rb:3526`).
+    //
+    // The ignore **is** applied to this count
+    // (`app/models/user_learning_object_scopes.rb:435-440`).
+    //
+    // The count is of DISTINCT submissions: the `needs_grading` scope is
+    // `distinct` (`app/models/submission.rb:462`), so the enrollment joins
+    // cannot multiply it.
+    let grader_type = canvas_enrollment_type("te");
+    let student_type = canvas_enrollment_type("se");
+    let grading: i64 = sqlx::query_scalar(&format!(
         r#"
-        SELECT COUNT(*)
+        SELECT COUNT(DISTINCT s.id)
         FROM submissions s
         JOIN assignments a ON a.id = s.assignment_id
         JOIN enrollments te
           ON te.course_id = a.course_id
          AND te.user_id = $1
-         AND te.role IN ('teacher', 'ta')
+         AND {grader_type} IN ('TeacherEnrollment', 'TaEnrollment')
          AND te.workflow_state = 'active'
-        WHERE s.body IS NOT NULL
-          AND s.score IS NULL
+        JOIN enrollments se
+          ON se.user_id = s.user_id
+         AND se.course_id = a.course_id
+         AND {student_type} IN ('StudentEnrollment', 'StudentViewEnrollment')
+         AND se.workflow_state = 'active'
+        WHERE a.workflow_state = 'published'
+          AND s.workflow_state <> 'deleted'
+          AND {NEEDS_GRADING_CONDITIONS}
           AND NOT EXISTS (
               SELECT 1 FROM todo_ignores ig
                WHERE ig.user_id = $1
@@ -2433,7 +2533,7 @@ async fn todo_item_count(
                  AND ig.asset_id = s.assignment_id
                  AND ig.purpose = 'grading')
         "#,
-    )
+    ))
     .bind(auth.id)
     .fetch_one(&state.db)
     .await
