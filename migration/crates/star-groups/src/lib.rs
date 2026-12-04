@@ -915,7 +915,9 @@ async fn account_permission_enabled(
             WHERE parent.workflow_state <> 'deleted'
               AND chain.depth < 10
         )
-        SELECT 1
+        -- The literal is cast: Postgres would read a bare `1` as INT4 and the
+        -- port decodes the id as INT8.
+        SELECT 1::BIGINT
         FROM account_users au
         JOIN account_chain chain ON chain.id = au.account_id
         WHERE au.user_id = $2
