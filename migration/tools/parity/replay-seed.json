@@ -500,7 +500,7 @@
     "root_account_id": 6,
     "type": "StudentEnrollment",
     "user_id": 9,
-    "workflow_state": "active"
+    "workflow_state": "completed"
    }
   ]
  },
