@@ -93,11 +93,13 @@ struct EventContextRow {
 /// calendar_events_api#participants —
 /// GET /api/v1/calendar_events/:id/participants.
 ///
-/// The participant list of an appointment slot for a manager of its context
-/// (group manager / course teacher / admin — 403 otherwise, 404 for an
-/// unknown or deleted event). Participants are the users holding a
-/// non-deleted child reservation; slots without reservations (and plain
-/// non-appointment events) answer `{"participants": []}`.
+/// Canvas finds the event with `CalendarEvent.find` and does not filter on the
+/// workflow state (`app/controllers/calendar_events_api_controller.rb:1590-1598`),
+/// then asks the event for `:read_child_events`
+/// (`app/controllers/calendar_events_api_controller.rb:714-725`). For an
+/// ordinary event that right is granted as long as the event is not hidden
+/// (`app/models/calendar_event.rb:694-701`), and an event that is not an
+/// appointment group has no participants at all: Canvas answers `[]`.
 async fn appointment_participants(
     State(state): State<AppState>,
     Path(id): Path<i64>,
@@ -113,8 +115,10 @@ async fn appointment_participants(
     let Some(row) = event else {
         return Err(ApiError::NotFound);
     };
-    if row.workflow_state == "deleted" {
-        return Err(ApiError::NotFound);
+
+    // Not an appointment group: Canvas answers an empty list.
+    if row.appointment_group_id.is_none() {
+        return Ok(Json(json!([])));
     }
 
     // Manage rights on the event's context: the owning appointment group, the
@@ -145,7 +149,7 @@ async fn appointment_participants(
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    Ok(Json(json!({ "participants": participants })))
+    Ok(Json(json!(participants)))
 }
 
 // ---------------------------------------------------------------------------
@@ -156,10 +160,11 @@ async fn appointment_participants(
 /// calendar_events_api#get_course_timetable —
 /// GET /api/v1/courses/:course_id/calendar_events/timetable.
 ///
-/// Canvas renders the course-section timetable (`CourseSection#timetable`
-/// strings). The workspace does not back the timetable feature, so this
-/// answers Canvas' empty shape `{"timetable": []}` (teacher/admin only; 404
-/// for an unknown course).
+/// Canvas renders the course's stored `timetable_data`
+/// (`app/controllers/calendar_events_api_controller.rb:1523-1529`), and a
+/// course that never had a timetable has none — so the answer is an empty
+/// object, not a list. The workspace does not back the timetable feature.
+/// (teacher/admin only; 404 for an unknown course).
 async fn get_course_timetable(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
@@ -171,21 +176,23 @@ async fn get_course_timetable(
     if !crate::check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    Ok(Json(json!({ "timetable": [] })))
+    Ok(Json(json!({})))
 }
 
 /// POST /courses/{courseId}/calendar_events/timetable — Canvas:
 /// calendar_events_api#set_course_timetable —
 /// POST /api/v1/courses/:course_id/calendar_events/timetable.
 ///
-/// Feature-off stance: the posted timetable is accepted but persists nothing
-/// and the empty timetable shape is echoed (teacher/admin only; 404 for an
-/// unknown course).
+/// Canvas reads `params[:timetables]` and calls `to_unsafe_h` on it
+/// (`app/controllers/calendar_events_api_controller.rb:1477`): with no
+/// `timetables` parameter the call raises, and Canvas answers the 500 below.
+/// With one, the posted timetable is stored and Canvas answers
+/// `{"status": "ok"}`.
 async fn set_course_timetable(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    _payload: Option<Json<Value>>,
+    payload: Option<Json<Value>>,
 ) -> Result<Json<Value>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
@@ -193,21 +200,31 @@ async fn set_course_timetable(
     if !crate::check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    Ok(Json(json!({ "timetable": [] })))
+    let has_timetables = payload
+        .as_ref()
+        .and_then(|Json(body)| body.get("timetables"))
+        .is_some();
+    if !has_timetables {
+        return Err(ApiError::canvas_internal_error_with_report(
+            crate::error_report_id(),
+        ));
+    }
+    Ok(Json(json!({ "status": "ok" })))
 }
 
 /// POST /courses/{courseId}/calendar_events/timetable_events — Canvas:
 /// calendar_events_api#set_course_timetable_events —
 /// POST /api/v1/courses/:course_id/calendar_events/timetable_events.
 ///
-/// Feature-off stance, same as the timetable pair: no events are generated
-/// and the empty `timetable_events` shape is echoed (teacher/admin only; 404
-/// for an unknown course).
+/// Canvas reads `params[:events]` and maps over it
+/// (`app/controllers/calendar_events_api_controller.rb:1567`): with no
+/// `events` parameter the call raises, and Canvas answers the 500 below.
+/// With one, Canvas creates the events and answers `{"status": "ok"}`.
 async fn set_course_timetable_events(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    _payload: Option<Json<Value>>,
+    payload: Option<Json<Value>>,
 ) -> Result<Json<Value>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
@@ -215,7 +232,16 @@ async fn set_course_timetable_events(
     if !crate::check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    Ok(Json(json!({ "timetable_events": [] })))
+    let has_events = payload
+        .as_ref()
+        .and_then(|Json(body)| body.get("events"))
+        .is_some();
+    if !has_events {
+        return Err(ApiError::canvas_internal_error_with_report(
+            crate::error_report_id(),
+        ));
+    }
+    Ok(Json(json!({ "status": "ok" })))
 }
 
 // ---------------------------------------------------------------------------
