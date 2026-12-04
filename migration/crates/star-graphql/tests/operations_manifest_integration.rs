@@ -23,7 +23,10 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use star_common::AppState;
 
+// The fixture file holds EVERY pinned frontend document, and each test
+// binary uses a few of them; the rest are simply not read here.
 #[path = "support/frontend_operations.rs"]
+#[allow(dead_code)]
 mod frontend_operations;
 
 use frontend_operations::*;
@@ -746,6 +749,11 @@ async fn manifest_fail_operations_are_rejected() {
             "GetCourseQuery",
             GETCOURSEQUERY_DOCUMENT,
             json!({ "courseId": id }),
+        ),
+        (
+            "GetCourseProficiencyRatings",
+            GETCOURSEPROFICIENCYRATINGS_DOCUMENT,
+            json!({ "courseID": id, "cursor": null }),
         ),
         (
             "SaveAssignment",
