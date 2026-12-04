@@ -2050,8 +2050,8 @@ Canvas source: `app/controllers/outcome_groups_api_controller.rb`  ·  routes: 4
 | GET | `/api/v1/global/outcome_groups/:id` | yes | - | - |
 | GET | `/api/v1/global/outcome_groups/:id/outcomes` | yes | - | - |
 | GET | `/api/v1/global/outcome_groups/:id/subgroups` | yes | - | - |
-| GET | `/api/v1/global/outcome_groups/account_chain` | yes | `500` | **FAIL** |
-| GET | `/api/v1/global/root_outcome_group` | yes | `302` | **FAIL** |
+| GET | `/api/v1/global/outcome_groups/account_chain` | yes | `500` | pass |
+| GET | `/api/v1/global/root_outcome_group` | yes | `302` | pass |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/import` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/outcomes` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/subgroups` | yes | - | - |
@@ -2907,7 +2907,7 @@ Canvas source: `app/controllers/users_controller.rb`  ·  routes: 39  ·  implem
 | POST | `/api/v1/users/:id/clear_cache` | yes | - | - |
 | POST | `/api/v1/users/:id/split` | yes | - | - |
 | POST | `/api/v1/users/:user_id/files` | yes | - | - |
-| POST | `/api/v1/users/self/pandata_events_token` | yes | `403` | **FAIL** |
+| POST | `/api/v1/users/self/pandata_events_token` | yes | `403` | pass |
 | PUT | `/api/v1/users/:id` | yes | - | - |
 | PUT | `/api/v1/users/:id/colors/:asset_string` | yes | - | - |
 | PUT | `/api/v1/users/:id/dashboard_positions` | yes | - | - |
