@@ -59,17 +59,10 @@ pub mod routes_v1;
 pub mod routes_v2_grouped;
 pub mod routes_v2_manage;
 
-// The account report queue: the canonical enqueue entry point and the one
-// place that holds Canvas' tag for the report job.
-pub mod account_report;
 // The course content export queue: the canonical enqueue entry point and the
 // one place that holds Canvas' tag for the export job.
 pub mod course_export;
 
-pub use account_report::{
-    account_report_handler, account_report_id, account_report_strand, enqueue_account_report,
-    ACCOUNT_REPORT_JOB_TAG, ACCOUNT_REPORT_MAX_ATTEMPTS,
-};
 pub use course_export::{
     content_export_handler, content_export_id, enqueue_content_export, CONTENT_EXPORT_JOB_TAG,
     CONTENT_EXPORT_MAX_ATTEMPTS,

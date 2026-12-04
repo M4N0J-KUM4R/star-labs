@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 star-db = { path = "../star-db" }
 star-jobs = { path = "../star-jobs" }
-star-notifications = { path = "../star-notifications" }
 star-storage = { path = "../star-storage" }
 sqlx = { workspace = true }
 serde_json = { workspace = true }
@@ -24,7 +23,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-star-account-reports = { path = "../star-account-reports" }
 star-auth = { path = "../star-auth" }
 star-common = { path = "../star-common" }
 star-content = { path = "../star-content" }

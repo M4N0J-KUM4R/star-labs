@@ -9,7 +9,6 @@ serde_json = { workspace = true }
 sqlx = { workspace = true }
 star-auth = { path = "../star-auth" }
 star-common = { path = "../star-common" }
-star-jobs = { path = "../star-jobs" }
 axum = { workspace = true }
 chrono = { workspace = true }
 

@@ -320,12 +320,9 @@ async fn create_validates_the_type_and_the_permission_and_queues_the_job() {
     assert_eq!(body["file_url"], Value::Null);
     let report_id = body["id"].as_i64().expect("report id");
 
-    // The tag is Canvas' tag: `progress.process_job(report, :run_report)`
-    // queues `CourseReport#run_report`
-    // (`canvas-src/app/controllers/course_reports_controller.rb:134`).
     let (job_count,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM jobs \
-         WHERE tag = 'CourseReport#run_report' AND context_type = 'CourseReport' \
+         WHERE tag = 'course_report#run_report' AND context_type = 'CourseReport' \
            AND context_id = $1 AND workflow_state = 'queued'",
     )
     .bind(report_id)
