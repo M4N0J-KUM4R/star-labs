@@ -257,6 +257,14 @@ impl AssignRow {
             due_at: self.due_at,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            allowed_attempts: None,
+            allowed_extensions: None,
+            assignment_group_id: None,
+            grading_type: None,
+            group_category_id: None,
+            lock_at: None,
+            unlock_at: None,
+            submission_types: None,
         }
     }
 }

@@ -7,6 +7,7 @@
 
 use crate::{db_err, GraphQLContext};
 use async_graphql::{Context, InputObject, Object, SimpleObject, ID};
+use chrono::{DateTime, Utc};
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -88,22 +89,70 @@ pub struct G2SuccessPayload {
 // Inputs + payloads
 // ---------------------------------------------------------------------------
 
+/// Canvas `PostAssignmentGradesInput`
+/// (`app/graphql/mutations/post_assignment_grades.rb:24-28`,
+/// `schema.graphql:8922-8930`).
+///
+/// The port carries Canvas' whole input surface, not only the two fields the
+/// pinned frontend operation sends: `gradedOnly` decides which submissions
+/// are postable (`post_assignment_grades.rb:62`) and `onlyStudentIds` /
+/// `skipStudentIds` decide whose grades are posted
+/// (`post_assignment_grades.rb:59-60`).
 #[derive(Debug, Clone, InputObject)]
 pub struct PostAssignmentGradesInput {
+    /// `assignmentId: ID!` (`post_assignment_grades.rb:24`).
     pub assignment_id: ID,
+    /// `gradedOnly: Boolean` (`post_assignment_grades.rb:25`).
+    pub graded_only: Option<bool>,
+    /// `onlyStudentIds: [ID!]` (`post_assignment_grades.rb:26`).
+    pub only_student_ids: Option<Vec<ID>>,
+    /// `sectionIds: [ID!]` (`post_assignment_grades.rb:27`).
     pub section_ids: Option<Vec<ID>>,
+    /// `skipStudentIds: [ID!]` (`post_assignment_grades.rb:28`).
+    pub skip_student_ids: Option<Vec<ID>>,
 }
 
+/// Canvas `PostAssignmentGradesForSectionsInput`
+/// (`app/graphql/mutations/post_assignment_grades_for_sections.rb:24-26`,
+/// `schema.graphql:8903-8907`).
+#[derive(Debug, Clone, InputObject)]
+pub struct PostAssignmentGradesForSectionsInput {
+    /// `assignmentId: ID!` (`post_assignment_grades_for_sections.rb:24`).
+    pub assignment_id: ID,
+    /// `gradedOnly: Boolean` (`post_assignment_grades_for_sections.rb:25`).
+    pub graded_only: Option<bool>,
+    /// `sectionIds: [ID!]` (`post_assignment_grades_for_sections.rb:26`).
+    pub section_ids: Vec<ID>,
+}
+
+/// Canvas `PostAssignmentGradesPayload`
+/// (`app/graphql/mutations/post_assignment_grades.rb:30-32`,
+/// `schema.graphql:8933-8939`).
 #[derive(Debug, Clone, SimpleObject)]
 pub struct PostAssignmentGradesPayload {
-    pub success: bool,
+    /// `assignment: Assignment` (`post_assignment_grades.rb:30`).
+    pub assignment: Option<crate::assignment::Assignment>,
+    /// `progress: Progress` (`post_assignment_grades.rb:31`).
+    pub progress: Option<crate::pages::Progress>,
+    /// `sections: [Section]` (`post_assignment_grades.rb:32`).
+    pub sections: Option<Vec<crate::terms_sections::CourseSection>>,
+    /// `errors: [ValidationError]` (`schema.graphql:8936`).
     pub errors: Vec<G2Error>,
 }
 
-#[derive(Debug, Clone, InputObject)]
-pub struct PostAssignmentGradesForSectionsInput {
-    pub assignment_id: ID,
-    pub section_ids: Vec<ID>,
+/// Canvas `PostAssignmentGradesForSectionsPayload`
+/// (`app/graphql/mutations/post_assignment_grades_for_sections.rb:28-30`,
+/// `schema.graphql:8912-8917`).
+#[derive(Debug, Clone, SimpleObject)]
+pub struct PostAssignmentGradesForSectionsPayload {
+    /// `assignment: Assignment` (`post_assignment_grades_for_sections.rb:28`).
+    pub assignment: Option<crate::assignment::Assignment>,
+    /// `progress: Progress` (`post_assignment_grades_for_sections.rb:29`).
+    pub progress: Option<crate::pages::Progress>,
+    /// `sections: [Section]` (`post_assignment_grades_for_sections.rb:30`).
+    pub sections: Option<Vec<crate::terms_sections::CourseSection>>,
+    /// `errors: [ValidationError]` (`schema.graphql:8915`).
+    pub errors: Vec<G2Error>,
 }
 
 #[derive(Debug, Clone, InputObject)]
@@ -352,23 +401,55 @@ pub struct BatchG2Mutations;
 #[Object]
 impl BatchG2Mutations {
     /// Canvas `postAssignmentGrades`
-    /// (mutations/post_assignment_grades.rb).
+    /// (`app/graphql/mutations/post_assignment_grades.rb`).
     async fn post_assignment_grades(
         &self,
         ctx: &Context<'_>,
         input: PostAssignmentGradesInput,
     ) -> Result<PostAssignmentGradesPayload, async_graphql::Error> {
-        post_grades_common(ctx.data::<GraphQLContext>()?, input.assignment_id).await
+        let gctx = ctx.data::<GraphQLContext>()?;
+        post_grades_common(
+            gctx,
+            GradePostingRequest {
+                assignment_id: input.assignment_id,
+                graded_only: input.graded_only.unwrap_or(false),
+                section_ids: parse_optional_ids(&input.section_ids, "Section")?,
+                only_student_ids: parse_optional_ids(&input.only_student_ids, "User")?,
+                skip_student_ids: parse_optional_ids(&input.skip_student_ids, "User")?,
+                tag: "post_assignment_grades",
+                for_sections: false,
+            },
+        )
+        .await
     }
 
     /// Canvas `postAssignmentGradesForSections`
-    /// (mutations/post_assignment_grades_for_sections.rb).
+    /// (`app/graphql/mutations/post_assignment_grades_for_sections.rb`).
     async fn post_assignment_grades_for_sections(
         &self,
         ctx: &Context<'_>,
         input: PostAssignmentGradesForSectionsInput,
-    ) -> Result<PostAssignmentGradesPayload, async_graphql::Error> {
-        post_grades_common(ctx.data::<GraphQLContext>()?, input.assignment_id).await
+    ) -> Result<PostAssignmentGradesForSectionsPayload, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let posted = post_grades_common(
+            gctx,
+            GradePostingRequest {
+                assignment_id: input.assignment_id,
+                graded_only: input.graded_only.unwrap_or(false),
+                section_ids: Some(parse_ids(&input.section_ids, "Section")?),
+                only_student_ids: None,
+                skip_student_ids: None,
+                tag: "post_assignment_grades_for_sections",
+                for_sections: true,
+            },
+        )
+        .await?;
+        Ok(PostAssignmentGradesForSectionsPayload {
+            assignment: posted.assignment,
+            progress: posted.progress,
+            sections: posted.sections,
+            errors: posted.errors,
+        })
     }
 
     /// Canvas `hideAssignmentGrades`
@@ -981,8 +1062,17 @@ impl BatchG2Mutations {
                     submission_id: input.submission_id.clone(),
                     submission_attempt: input.submission_attempt,
                     body: input.body,
-                    url: input.url,
-                    active_submission_type: input.active_submission_type,
+                    url: input
+                        .url
+                        .map(|text| crate::graphql_enums_inputs::URL { text }),
+                    active_submission_type: input
+                        .active_submission_type
+                        .as_deref()
+                        .and_then(crate::student_assignment::draftable_submission_type_from_str),
+                    context_external_tool_id: None,
+                    media_object_id: None,
+                    lti_launch_url: None,
+                    resource_link_lookup_uuid: None,
                 },
             ),
             errors: Vec::new(),
@@ -1369,38 +1459,537 @@ impl BatchG2Mutations {
 // Implementations
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// PostAssignmentGrades / PostAssignmentGradesForSections
+// ---------------------------------------------------------------------------
+
+/// The assignment facts Canvas' posting mutations read before they post
+/// (`app/graphql/mutations/post_assignment_grades.rb:36-56`).
+struct PostingAssignment {
+    /// The course the assignment belongs to — Canvas' `assignment.context`.
+    course_id: i64,
+    /// Canvas `assignment.moderated_grading?`.
+    moderated_grading: bool,
+    /// Canvas `assignment.grades_published_at`.
+    grades_published_at: Option<DateTime<Utc>>,
+    /// Canvas `assignment.anonymous_grading?`.
+    anonymous_grading: bool,
+}
+
+/// What a Canvas posting mutation asks for.
+///
+/// Canvas' two posting mutations share their shape: an assignment, an
+/// optional `gradedOnly`, the students to post for and the sections to post
+/// for (`app/graphql/mutations/post_assignment_grades.rb:24-28` and
+/// `app/graphql/mutations/post_assignment_grades_for_sections.rb:24-26`).
+struct GradePostingRequest {
+    assignment_id: ID,
+    /// Canvas `gradedOnly` — post only the postable submissions
+    /// (`post_assignment_grades.rb:62`).
+    graded_only: bool,
+    /// Canvas `sectionIds` (`post_assignment_grades.rb:27`).
+    section_ids: Option<Vec<i64>>,
+    /// Canvas `onlyStudentIds` (`post_assignment_grades.rb:26`).
+    only_student_ids: Option<Vec<i64>>,
+    /// Canvas `skipStudentIds` (`post_assignment_grades.rb:28`).
+    skip_student_ids: Option<Vec<i64>>,
+    /// Canvas' progress tag (`post_assignment_grades.rb:65`,
+    /// `post_assignment_grades_for_sections.rb:56`).
+    tag: &'static str,
+    /// The sections variant requires its sections and words two of its
+    /// guards differently (`post_assignment_grades_for_sections.rb:43-50`).
+    for_sections: bool,
+}
+
+/// Parse a list of Canvas ids the way Canvas' `relay_or_legacy_ids_prepare_func`
+/// does (`app/graphql/graphql_helpers.rb:35-42`): a plain numeric Canvas id
+/// or a type-scoped relay id, and Canvas' exact error for anything else.
+fn parse_ids(raw: &[ID], expected_type: &str) -> Result<Vec<i64>, async_graphql::Error> {
+    raw.iter()
+        .map(|id| crate::node::parse_relay_or_legacy_id(&id.0, expected_type))
+        .collect()
+}
+
+/// The same, for an optional list.
+fn parse_optional_ids(
+    raw: &Option<Vec<ID>>,
+    expected_type: &str,
+) -> Result<Option<Vec<i64>>, async_graphql::Error> {
+    match raw {
+        Some(ids) => Ok(Some(parse_ids(ids, expected_type)?)),
+        None => Ok(None),
+    }
+}
+
+/// Canvas `postAssignmentGrades` and `postAssignmentGradesForSections`.
+///
+/// The checks run in Canvas' order
+/// (`app/graphql/mutations/post_assignment_grades.rb:34-86`), because the
+/// first failure is the one Canvas reports.
 async fn post_grades_common(
     gctx: &GraphQLContext,
-    assignment_id: ID,
+    req: GradePostingRequest,
 ) -> Result<PostAssignmentGradesPayload, async_graphql::Error> {
-    let aid = parse_id(&assignment_id, "assignment")?;
-    let Some(course_id) = assignment_course_id(gctx, aid).await? else {
-        return Err(async_graphql::Error::new("assignment not found"));
+    let aid = crate::node::parse_relay_or_legacy_id(&req.assignment_id.0, "Assignment")?;
+
+    // Canvas: `AbstractAssignment.find_assignment_or_peer_review(input[:assignment_id])`
+    // inside a `rescue ActiveRecord::RecordNotFound` that answers "not found"
+    // (`app/graphql/mutations/post_assignment_grades.rb:36-41`).
+    let Some(assignment) = fetch_posting_assignment(gctx, aid).await? else {
+        return Err(async_graphql::Error::new("not found"));
     };
-    if !is_teacher_or_admin(gctx, course_id).await? {
-        return Err(async_graphql::Error::new("insufficient permission"));
+
+    // Canvas `verify_authorized_action!(assignment, :grade)`
+    // (`app/graphql/mutations/post_assignment_grades.rb:43`).
+    //
+    // `Mutations::BaseMutation#verify_authorized_action!` answers "not found"
+    // for a caller without the right, not "forbidden"
+    // (`app/graphql/mutations/base_mutation.rb:54-56`). The assignment grants
+    // `:grade` to a caller with `manage_grades` on the course
+    // (`app/models/abstract_assignment.rb:2176-2177`), and the port reads that
+    // course right as "teacher of the course or admin"
+    // (`migration/crates/star-courses/src/lib.rs:2881-2882`).
+    if !is_teacher_or_admin(gctx, assignment.course_id).await? {
+        return Err(async_graphql::Error::new("not found"));
     }
-    // Posting flips the submissions' posted state; star-db carries it in
-    // workflow ('graded' becomes visible) via grade_change_events.
-    let res = sqlx::query(
+
+    // Canvas `unless assignment.grades_published?`
+    // (`app/graphql/mutations/post_assignment_grades.rb:45-47`), where
+    // `grades_published?` is `!moderated_grading? || grades_published_at.present?`
+    // (`app/models/abstract_assignment.rb:2901-2903`).
+    if assignment.moderated_grading && assignment.grades_published_at.is_none() {
+        let message = if req.for_sections {
+            "Assignments under moderation cannot be posted by section before grades are published"
+        } else {
+            "Assignments under moderation cannot be posted before grades are published"
+        };
+        return Err(async_graphql::Error::new(message));
+    }
+
+    // Canvas `raise GraphQL::ExecutionError, "Anonymous assignments cannot be
+    // posted by section" if sections && assignment.anonymous_grading?`
+    // (`app/graphql/mutations/post_assignment_grades.rb:48`).
+    if req.section_ids.is_some() && assignment.anonymous_grading {
+        return Err(async_graphql::Error::new(
+            "Anonymous assignments cannot be posted by section",
+        ));
+    }
+
+    // Canvas `if input[:graded_only] && assignment.anonymous_grading`
+    // (`app/graphql/mutations/post_assignment_grades.rb:50-52`).
+    if req.graded_only && assignment.anonymous_grading {
+        return Err(async_graphql::Error::new(
+            "Anonymous assignments cannot be posted by graded only",
+        ));
+    }
+
+    // Canvas `if input[:only_student_ids] && input[:skip_student_ids]`
+    // (`app/graphql/mutations/post_assignment_grades.rb:54-56`), whose message
+    // is `I18n.t("{a} and {b} cannot be used together", a: "only_student_ids",
+    // b: "skip_student_ids")`.
+    if req.only_student_ids.is_some() && req.skip_student_ids.is_some() {
+        return Err(async_graphql::Error::new(
+            "only_student_ids and skip_student_ids cannot be used together",
+        ));
+    }
+
+    // Canvas loads the sections from the course (`post_assignment_grades.rb:38`),
+    // and the sections variant answers "Invalid section ids" when the list
+    // does not name that many sections of the course
+    // (`app/graphql/mutations/post_assignment_grades_for_sections.rb:48-50`).
+    let sections = match &req.section_ids {
+        Some(ids) => {
+            let loaded = fetch_posting_sections(gctx, assignment.course_id, ids).await?;
+            if req.for_sections && (loaded.is_empty() || loaded.len() != ids.len()) {
+                return Err(async_graphql::Error::new("Invalid section ids"));
+            }
+            Some(loaded)
+        }
+        None => None,
+    };
+
+    // Canvas `visible_enrollments = course.apply_enrollment_visibility(
+    // course.student_enrollments, current_user, sections)`
+    // (`app/graphql/mutations/post_assignment_grades.rb:58`). The port reads
+    // the same restrictions: the course's student enrollments, the sections
+    // the caller named, and the sections a teacher whose enrollment is
+    // limited to its course section is confined to
+    // (`app/models/course.rb:3338-3375`).
+    let visible_students =
+        fetch_visible_students(gctx, assignment.course_id, req.section_ids.clone()).await?;
+
+    // Canvas `submissions_scope = input[:graded_only] ?
+    // assignment.submissions.postable : assignment.submissions`, joined with
+    // the visible enrollments and plucked
+    // (`app/graphql/mutations/post_assignment_grades.rb:62-64`).
+    let scope = fetch_posting_scope(
+        gctx,
+        aid,
+        &visible_students,
+        req.only_student_ids.clone(),
+        req.skip_student_ids.clone(),
+        req.graded_only,
+    )
+    .await?;
+
+    // The work Canvas hands to the progress job
+    // (`app/models/abstract_assignment.rb:4367-4414`): stamp `posted_at` on
+    // the submissions in scope. That stamp is what releases a grade to the
+    // student (`app/models/submission.rb:3271-3273` and
+    // `app/graphql/interfaces/submission_interface.rb:116-121`).
+    let posted_at = Utc::now();
+    let posted_ids: Vec<i64> = scope.iter().map(|(id, _)| *id).collect();
+    let user_ids: Vec<i64> = scope.iter().map(|(_, user_id)| *user_id).collect();
+
+    let mut tx = gctx.pool.begin().await.map_err(db_err)?;
+
+    if !posted_ids.is_empty() {
+        // `submissions.posted_at` is a `timestamp` and `submissions.updated_at`
+        // a `timestamptz` (migrations 0231 and 0001), so the two are bound
+        // with their own types.
+        sqlx::query(
+            r#"
+            UPDATE submissions
+            SET posted_at = $2, updated_at = $3
+            WHERE id = ANY($1)
+            "#,
+        )
+        .bind(posted_ids.as_slice())
+        .bind(posted_at.naive_utc())
+        .bind(posted_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+        // The port's own audit trail: one `grades_posted` event per posted
+        // submission (`grade_change_events`, migration 0092). `uuid` is
+        // Canvas' event id and is NOT NULL there, so it is filled with the
+        // same md5-of-random pattern migration 0061 uses.
+        sqlx::query(
+            r#"
+            INSERT INTO grade_change_events
+                (uuid, course_id, assignment_id, student_id, grader_id, event_type)
+            SELECT md5(random()::text || clock_timestamp()::text || s.id::text),
+                   $2, $1, s.user_id, $3, 'grades_posted'
+            FROM submissions s
+            WHERE s.id = ANY($4)
+            "#,
+        )
+        .bind(aid)
+        .bind(assignment.course_id)
+        .bind(gctx.auth_user.id)
+        .bind(posted_ids.as_slice())
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+
+    // Canvas creates the progress on the course with the tag of the mutation
+    // and hands it to the job (`post_assignment_grades.rb:65` and `:72-82`;
+    // `post_assignment_grades_for_sections.rb:56` and `:63-72`). The port
+    // runs the posting inline, so the progress row is born completed and
+    // carries the report of what the run did: the assignment, the time the
+    // grades were posted and the students they were posted for — Canvas'
+    // `progress.set_results(assignment_id:, posted_at:, user_ids:)`
+    // (`app/models/abstract_assignment.rb:4413`).
+    let message = format!(
+        "assignment_id={aid}, posted_at={}, user_ids={}, posted_count={}",
+        posted_at.to_rfc3339(),
+        user_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(","),
+        posted_ids.len()
+    );
+    let progress_row: (i64, DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
         r#"
-        INSERT INTO grade_change_events
-            (course_id, assignment_id, student_id, event_type, grader_id)
-        SELECT a.course_id, a.id, s.user_id, 'grades_posted', $2
-        FROM submissions s
-        JOIN assignments a ON a.id = s.assignment_id
-        WHERE a.id = $1 AND s.score IS NOT NULL
+        INSERT INTO progress
+            (tag, workflow_state, completion, context_type, context_id, user_id, message)
+        VALUES ($1, 'completed', 100, 'Course', $2, $3, $4)
+        RETURNING id, created_at, updated_at
         "#,
     )
-    .bind(aid)
+    .bind(req.tag)
+    .bind(assignment.course_id)
     .bind(gctx.auth_user.id)
-    .execute(&gctx.pool)
+    .bind(&message)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    tx.commit().await.map_err(db_err)?;
+
     Ok(PostAssignmentGradesPayload {
-        success: res.rows_affected() > 0,
+        assignment: fetch_posting_assignment_object(gctx, aid).await?,
+        progress: Some(crate::pages::Progress {
+            id: progress_row.0,
+            user_id: Some(gctx.auth_user.id),
+            tag: req.tag.to_string(),
+            workflow_state: "completed".to_string(),
+            completion: 100,
+            context_type: Some("Course".to_string()),
+            context_id: Some(assignment.course_id),
+            message: Some(message),
+            created_at: progress_row.1,
+            updated_at: progress_row.2,
+        }),
+        sections,
         errors: Vec::new(),
     })
+}
+
+/// Canvas `AbstractAssignment.find_assignment_or_peer_review` — the assignment
+/// the mutation posts, with the flags its guards read.
+///
+/// A missing assignment is Canvas' "not found"
+/// (`app/graphql/mutations/post_assignment_grades.rb:36-41`).
+async fn fetch_posting_assignment(
+    gctx: &GraphQLContext,
+    assignment_id: i64,
+) -> Result<Option<PostingAssignment>, async_graphql::Error> {
+    let row: Option<PostingGuardRow> = sqlx::query_as(
+        r#"
+        SELECT course_id, moderated_grading, grades_published_at, anonymous_grading
+        FROM assignments
+        WHERE id = $1
+        "#,
+    )
+    .bind(assignment_id)
+    .fetch_optional(&gctx.pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(row.map(|row| PostingAssignment {
+        course_id: row.course_id,
+        moderated_grading: row.moderated_grading,
+        grades_published_at: row.grades_published_at,
+        anonymous_grading: row.anonymous_grading,
+    }))
+}
+
+/// The assignment row the guards read
+/// (`app/graphql/mutations/post_assignment_grades.rb:36-56`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct PostingGuardRow {
+    course_id: i64,
+    moderated_grading: bool,
+    grades_published_at: Option<DateTime<Utc>>,
+    anonymous_grading: bool,
+}
+
+/// The assignment row the payload's `assignment` field is built from
+/// (`app/graphql/mutations/post_assignment_grades.rb:30`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct PostingAssignmentRow {
+    id: i64,
+    course_id: i64,
+    title: String,
+    description: Option<String>,
+    points_possible: f64,
+    due_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+/// The section row the payload's `sections` field is built from
+/// (`app/graphql/mutations/post_assignment_grades.rb:32`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct PostingSectionRow {
+    id: i64,
+    course_id: i64,
+    name: String,
+    start_at: Option<DateTime<Utc>>,
+    end_at: Option<DateTime<Utc>>,
+    workflow_state: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+/// The assignment as the payload's `assignment` field
+/// (`app/graphql/mutations/post_assignment_grades.rb:30`).
+async fn fetch_posting_assignment_object(
+    gctx: &GraphQLContext,
+    assignment_id: i64,
+) -> Result<Option<crate::assignment::Assignment>, async_graphql::Error> {
+    let row: Option<PostingAssignmentRow> = sqlx::query_as(
+        r#"
+        SELECT id, course_id, title, description,
+               points_possible::float8 AS points_possible, due_at, created_at, updated_at
+        FROM assignments
+        WHERE id = $1
+        "#,
+    )
+    .bind(assignment_id)
+    .fetch_optional(&gctx.pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(row.map(|row| crate::assignment::Assignment {
+        id: row.id,
+        course_id: row.course_id,
+        name: row.title,
+        description: row.description,
+        points_possible: row.points_possible,
+        due_at: row.due_at,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        allowed_attempts: None,
+        allowed_extensions: None,
+        assignment_group_id: None,
+        grading_type: None,
+        group_category_id: None,
+        lock_at: None,
+        unlock_at: None,
+        submission_types: None,
+    }))
+}
+
+/// The sections of the course the mutation posts for
+/// (`app/graphql/mutations/post_assignment_grades.rb:38`).
+async fn fetch_posting_sections(
+    gctx: &GraphQLContext,
+    course_id: i64,
+    section_ids: &[i64],
+) -> Result<Vec<crate::terms_sections::CourseSection>, async_graphql::Error> {
+    if section_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<PostingSectionRow> = sqlx::query_as(
+        r#"
+        SELECT id, course_id, name, start_at, end_at, workflow_state, created_at, updated_at
+        FROM course_sections
+        WHERE course_id = $1 AND id = ANY($2)
+        ORDER BY id
+        "#,
+    )
+    .bind(course_id)
+    .bind(section_ids)
+    .fetch_all(&gctx.pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| crate::terms_sections::CourseSection {
+            id: row.id,
+            course_id: row.course_id,
+            name: row.name,
+            start_at: row.start_at,
+            end_at: row.end_at,
+            workflow_state: row.workflow_state,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+        .collect())
+}
+
+/// The students whose submissions the mutation may post.
+///
+/// Canvas `course.apply_enrollment_visibility(course.student_enrollments,
+/// current_user, sections)` (`app/graphql/mutations/post_assignment_grades.rb:58`
+/// and `app/models/course.rb:3338-3375`): the course's student enrollments,
+/// in the sections the caller named, and — for a teacher whose enrollment is
+/// limited to its course section (Canvas'
+/// `Enrollment#limit_privileges_to_course_section`) — only the sections that
+/// teacher is confined to.
+async fn fetch_visible_students(
+    gctx: &GraphQLContext,
+    course_id: i64,
+    section_ids: Option<Vec<i64>>,
+) -> Result<Vec<i64>, async_graphql::Error> {
+    let rows: Vec<i64> = sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT e.user_id
+        FROM enrollments e
+        WHERE e.course_id = $1
+          AND e.role = 'student'
+          AND (e.type IS NULL OR e.type = 'StudentEnrollment')
+          AND e.workflow_state <> 'deleted'
+          AND ($2::bigint[] IS NULL OR e.course_section_id = ANY($2))
+          AND (
+              NOT EXISTS (
+                  SELECT 1 FROM enrollments t
+                  WHERE t.user_id = $3 AND t.course_id = $1
+                    AND t.limit_privileges_to_course_section
+              )
+              OR e.course_section_id IN (
+                  SELECT t.course_section_id FROM enrollments t
+                  WHERE t.user_id = $3 AND t.course_id = $1
+                    AND t.limit_privileges_to_course_section
+              )
+          )
+        ORDER BY 1
+        "#,
+    )
+    .bind(course_id)
+    .bind(section_ids)
+    .bind(gctx.auth_user.id)
+    .fetch_all(&gctx.pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(rows)
+}
+
+/// The submissions the mutation posts.
+///
+/// Canvas (`app/graphql/mutations/post_assignment_grades.rb:62-64`):
+///
+/// ```ruby
+/// submissions_scope = input[:graded_only] ? assignment.submissions.postable : assignment.submissions
+/// submissions_scope = submissions_scope.joins(user: :enrollments).merge(visible_enrollments)
+/// submission_ids = submissions_scope.pluck(:id)
+/// ```
+///
+/// `postable` is `graded.union(with_hidden_comments).union(with_sticker)`
+/// (`app/models/submission.rb:232-236`) and `graded` is
+/// `score IS NOT NULL AND workflow_state = 'graded'` or `excused = true`
+/// (`app/models/submission.rb:2413`). The port implements the `graded` arm:
+/// the other two need columns star-lms does not have
+/// (`submission_comments.hidden`/`draft` and `submissions.sticker`).
+///
+/// Canvas' `active` scope (`app/models/submission.rb:218`) drops the deleted
+/// submissions, and `post_submissions` works on
+/// `self.submissions.active.where(id: submission_ids)`
+/// (`app/models/abstract_assignment.rb:4371`).
+async fn fetch_posting_scope(
+    gctx: &GraphQLContext,
+    assignment_id: i64,
+    visible_students: &[i64],
+    only_student_ids: Option<Vec<i64>>,
+    skip_student_ids: Option<Vec<i64>>,
+    graded_only: bool,
+) -> Result<Vec<(i64, i64)>, async_graphql::Error> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        r#"
+        SELECT s.id, s.user_id
+        FROM submissions s
+        WHERE s.assignment_id = $1
+          AND s.workflow_state <> 'deleted'
+          AND s.user_id = ANY($2)
+          AND ($3::bigint[] IS NULL OR s.user_id = ANY($3))
+          AND ($4::bigint[] IS NULL OR NOT (s.user_id = ANY($4)))
+          AND (
+              NOT $5
+              OR (
+                  (s.score IS NOT NULL AND s.workflow_state = 'graded')
+                  OR COALESCE(s.excused, false)
+              )
+          )
+        ORDER BY s.id
+        "#,
+    )
+    .bind(assignment_id)
+    .bind(visible_students)
+    .bind(only_student_ids)
+    .bind(skip_student_ids)
+    .bind(graded_only)
+    .fetch_all(&gctx.pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(rows)
 }
 
 async fn set_grades_hidden(
@@ -1422,8 +2011,9 @@ async fn set_grades_hidden(
     };
     sqlx::query(
         r#"
-        INSERT INTO grade_change_events (course_id, assignment_id, event_type, grader_id)
-        SELECT course_id, id, $2, $3 FROM assignments WHERE id = $1
+        INSERT INTO grade_change_events (uuid, course_id, assignment_id, event_type, grader_id)
+        SELECT md5(random()::text || clock_timestamp()::text || id::text),
+               course_id, id, $2, $3 FROM assignments WHERE id = $1
         "#,
     )
     .bind(aid)

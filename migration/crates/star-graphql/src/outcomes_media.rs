@@ -35,8 +35,8 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::{
-    db_err, decode_cursor, encode_cursor, GraphQLContext, PageInfo, DEFAULT_PAGE_SIZE,
-    MAX_PAGE_SIZE,
+    db_err, decode_cursor, encode_cursor, entities_batch_f::MediaSource, GraphQLContext, PageInfo,
+    DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
 };
 
 // ---------------------------------------------------------------------------
@@ -87,6 +87,9 @@ struct MediaTrackRow {
 #[derive(Debug, Clone, SimpleObject)]
 pub struct MediaTrack {
     pub id: ID,
+    /// Canvas `MediaTrack._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
+    pub legacy_id: ID,
     /// `subtitles` | `captions` | `descriptions` | `chapters` |
     /// `metadata` (the 0098 CHECK values).
     pub kind: String,
@@ -111,6 +114,24 @@ pub struct MediaObject {
 impl MediaObject {
     async fn id(&self) -> ID {
         ID(self.id.to_string())
+    }
+
+    /// Canvas `MediaObject._id` — the legacy canvas id
+    /// (`app/graphql/types/media_object_type.rb`).
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+
+    /// Canvas `MediaObject.mediaSources: [MediaSource!]` — the playable
+    /// sources of the media object.
+    ///
+    /// Canvas reads them out of the media service's source list
+    /// (`app/graphql/types/media_source_type.rb`). star-lms' `media_objects`
+    /// table stores the object row without CDN urls, so the port answers an
+    /// empty list (documented deviation).
+    async fn media_sources(&self) -> Option<Vec<Option<MediaSource>>> {
+        Some(Vec::new())
     }
 
     /// Canvas `mediaId` — the string media identifier (0098 column).
@@ -331,6 +352,7 @@ async fn fetch_media_tracks(
         .into_iter()
         .map(|r| MediaTrack {
             id: ID(r.id.to_string()),
+            legacy_id: ID(r.id.to_string()),
             kind: r.kind,
             locale: r.locale,
             content: r.content,

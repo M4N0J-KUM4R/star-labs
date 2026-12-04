@@ -447,6 +447,96 @@ async fn manifest_pass_operations_are_answered() {
     assert_eq!(nodes[0]["user"]["id"], student.to_string(), "{body}");
     assert_eq!(nodes[0]["user"]["name"], "Student", "{body}");
 
+    // GetStudentAssignment: the assignment the student screen shows, and the
+    // submission that belongs to the caller.
+    //
+    // The operation asks for one assignment and one submission
+    // (`ui/shared/assignments/graphql/student/Queries.js:96`). The answer
+    // must carry the assignment's own fields and the submission's
+    // `SubmissionInterface` fields — the grade and the state are the two the
+    // manifest's PASS rests on
+    // (`app/graphql/interfaces/submission_interface.rb:261-264` and `:304`).
+    // The negative half — that a caller who is not the student gets nothing
+    // — is proved in tests/student_assignment_parity.rs.
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GetStudentAssignment",
+        GETSTUDENTASSIGNMENT_DOCUMENT,
+        json!({
+            "assignmentLid": assignment.to_string(),
+            "submissionID": submission.to_string(),
+        }),
+        Outcome::Answered,
+    )
+    .await;
+
+    assert_eq!(
+        body["data"]["assignment"]["_id"],
+        assignment.to_string(),
+        "{body}"
+    );
+    assert_eq!(
+        body["data"]["assignment"]["name"], "Manifest Assignment",
+        "{body}"
+    );
+    assert_eq!(
+        body["data"]["submission"]["_id"],
+        submission.to_string(),
+        "{body}"
+    );
+    assert_eq!(body["data"]["submission"]["grade"], "88", "{body}");
+    assert_eq!(body["data"]["submission"]["score"], 88.0, "{body}");
+    assert_eq!(body["data"]["submission"]["state"], "graded", "{body}");
+
+    // PostAssignmentGrades: the progress of the posting, and the grades it
+    // released.
+    //
+    // The operation posts the assignment's grades and answers with the
+    // progress of that work
+    // (`ui/shared/post-assignment-grades-tray/react/Api.js:26-33`). The
+    // progress must be a real row that reports what the run did, not a
+    // constant: it carries its own id, Canvas' tag
+    // (`app/graphql/mutations/post_assignment_grades.rb:65`) and the state of
+    // the work.
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "PostAssignmentGrades",
+        POSTASSIGNMENTGRADES_DOCUMENT,
+        json!({ "assignmentId": assignment.to_string(), "gradedOnly": false }),
+        Outcome::Answered,
+    )
+    .await;
+
+    let progress = &body["data"]["postAssignmentGrades"]["progress"];
+    assert!(
+        !progress.is_null(),
+        "the payload carries the progress of the posting: {body}"
+    );
+    assert_eq!(progress["state"], "completed", "{body}");
+    let progress_id: i64 = progress["_id"]
+        .as_str()
+        .expect("the progress carries its own id")
+        .parse()
+        .expect("the progress id is numeric");
+
+    let row: Option<(String, String, i32, Option<i64>)> = sqlx::query_as(
+        "SELECT tag, workflow_state, completion, context_id FROM progress WHERE id = $1",
+    )
+    .bind(progress_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("read the progress row");
+    let (tag, workflow_state, completion, context_id) =
+        row.unwrap_or_else(|| panic!("the progress row is there: {body}"));
+    assert_eq!(tag, "post_assignment_grades", "{body}");
+    assert_eq!(workflow_state, "completed", "{body}");
+    assert_eq!(completion, 100, "{body}");
+    assert_eq!(context_id, Some(course), "{body}");
+
     cleanup(&pool, &prefix).await;
 }
 
@@ -556,11 +646,6 @@ async fn manifest_fail_operations_are_rejected() {
             }),
         ),
         (
-            "PostAssignmentGrades",
-            POSTASSIGNMENTGRADES_DOCUMENT,
-            json!({ "assignmentId": "1", "gradedOnly": false }),
-        ),
-        (
             "GetConversationsQuery",
             GETCONVERSATIONSQUERY_DOCUMENT,
             json!({
@@ -569,11 +654,6 @@ async fn manifest_fail_operations_are_rejected() {
                 "myConversations": false,
                 "includeAllConversations": false
             }),
-        ),
-        (
-            "GetStudentAssignment",
-            GETSTUDENTASSIGNMENT_DOCUMENT,
-            json!({ "assignmentLid": "1", "submissionID": "1" }),
         ),
         (
             "GetDiscussionsQuery",
@@ -825,6 +905,8 @@ async fn every_manifest_entry_is_exercised() {
         "GetSubmissionByAssignmentQuery",
         "GetCourseFolders",
         "GetFilesQuery",
+        "PostAssignmentGrades",
+        "GetStudentAssignment",
         // FAIL
         "GetAssignments",
         "GetAssignmentsQuery",
@@ -837,9 +919,7 @@ async fn every_manifest_entry_is_exercised() {
         "SearchOutcomeAlignmentsQuery",
         "SaveAssignment",
         "CreateSubmission",
-        "PostAssignmentGrades",
         "GetConversationsQuery",
-        "GetStudentAssignment",
         "GetDiscussionsQuery",
         "getCoursePeopleQuery",
     ];

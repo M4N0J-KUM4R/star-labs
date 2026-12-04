@@ -39,7 +39,10 @@ use async_graphql::{ComplexObject, Context, InputObject, Object, SimpleObject, I
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-use crate::{db_err, decode_cursor, encode_cursor, GraphQLContext, PageInfo, MAX_PAGE_SIZE};
+use crate::{
+    db_err, decode_cursor, encode_cursor, graphql_enums_inputs::URL, GraphQLContext, PageInfo,
+    MAX_PAGE_SIZE,
+};
 
 // ---------------------------------------------------------------------------
 // Database rows
@@ -183,6 +186,43 @@ impl File {
         };
         let gctx = ctx.data::<GraphQLContext>()?;
         fetch_folder(&gctx.pool, folder_id).await
+    }
+
+    /// Canvas `File.thumbnailUrl` — `field :thumbnail_url, Types::UrlType, null: true`
+    /// (`app/graphql/types/file_type.rb:70`).
+    ///
+    /// Canvas renders the thumbnail through its own thumbnailer
+    /// (`app/models/attachment.rb:1135-1150`). The port's `files` table
+    /// carries no thumbnail and star-lms has no thumbnailer, so the port
+    /// answers null (documented deviation).
+    async fn thumbnail_url(&self) -> Option<URL> {
+        None
+    }
+
+    /// Canvas `File.url` — `field :url, Types::UrlType, null: true, extras: [:parent]`
+    /// (`app/graphql/types/file_type.rb:89`).
+    ///
+    /// Canvas builds the url from the attachment's own row
+    /// (`app/models/attachment.rb`). The port's `files` table carries no
+    /// url column, so the port answers null (documented deviation).
+    async fn url(&self) -> Option<URL> {
+        None
+    }
+
+    /// Canvas `File.submissionPreviewUrl(submissionId: ID)` —
+    /// `field :submission_preview_url, Types::UrlType, null: true, extras: [:parent]`
+    /// (`app/graphql/types/file_type.rb:135-137`).
+    ///
+    /// Canvas answers the preview url of the file as it appears inside the
+    /// given submission, and only when the caller may read that
+    /// submission. The port has no attachment-content store to build the
+    /// preview from, so the port answers null (documented deviation).
+    async fn submission_preview_url(
+        &self,
+        _ctx: &Context<'_>,
+        _submission_id: Option<ID>,
+    ) -> Option<URL> {
+        None
     }
 
     async fn created_at(&self) -> DateTime<Utc> {

@@ -31,8 +31,16 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::PgPool;
 
 use crate::{
-    db_err, decode_cursor, encode_cursor, GraphQLContext, PageInfo, User, DEFAULT_PAGE_SIZE,
-    MAX_PAGE_SIZE,
+    db_err, decode_cursor, encode_cursor,
+    entities_batch_f::TurnitinData,
+    entities_modules_discussions_submissions::{AssessmentRequest, SubmissionDraft},
+    files::File,
+    graphql_enums_inputs::{
+        LatePolicyStatusType, SubmissionGradingStatus, SubmissionState, SubmissionType, URL,
+    },
+    outcomes_media::MediaObject,
+    student_assignment::SubmissionInterfaceFields,
+    GraphQLContext, PageInfo, User, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
 };
 
 // ---------------------------------------------------------------------------
@@ -45,7 +53,8 @@ use crate::{
 pub(crate) const SUBMISSION_COLUMNS: &str = "id, assignment_id, user_id, attempt, body, \
      score::float8 AS score, grade, submission_type, workflow_state, submitted_at, \
      graded_at, excused, late_policy_status, points_deducted::float8 AS points_deducted, \
-     posted_at, grade_matches_current_submission, created_at, updated_at";
+     posted_at, grade_matches_current_submission, created_at, updated_at, \
+     graded_anonymously, media_comment_id, url, late, anonymous_id";
 
 /// Row of the `submissions` table (migrations 0001 + 0060 + 0231).
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -78,6 +87,21 @@ pub(crate) struct SubmissionRow {
     pub(crate) grade_matches_current_submission: Option<bool>,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) updated_at: DateTime<Utc>,
+    /// Canvas' `submissions.graded_anonymously` (migration 0231) — the
+    /// grader graded the submission without the student's name.
+    pub(crate) graded_anonymously: Option<bool>,
+    /// Canvas' `submissions.media_comment_id` (migration 0231) — the media
+    /// object the student recorded.
+    pub(crate) media_comment_id: Option<String>,
+    /// Canvas' `submissions.url` (migration 0231) — the submission's own
+    /// url.
+    pub(crate) url: Option<String>,
+    /// Canvas' `submissions.late` (migration 0231) — the submission was
+    /// late.
+    pub(crate) late: Option<bool>,
+    /// Canvas' `submissions.anonymous_id` (migration 0080) — the anonymous
+    /// id an anonymous peer review addresses the submission by.
+    pub(crate) anonymous_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -125,6 +149,18 @@ pub struct Submission {
     /// Canvas `submissions.grade_matches_current_submission`. Internal, like
     /// `posted_at`.
     pub grade_matches_current_submission: Option<bool>,
+    /// Canvas `submissions.graded_anonymously` — the grader graded the
+    /// submission without the student's name.
+    pub graded_anonymously: Option<bool>,
+    /// Canvas `submissions.media_comment_id` — the media object the student
+    /// recorded.
+    pub media_comment_id: Option<String>,
+    /// Canvas `submissions.url`.
+    pub url: Option<String>,
+    /// Canvas `submissions.late`.
+    pub late: Option<bool>,
+    /// Canvas `submissions.anonymous_id`.
+    pub anonymous_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -188,12 +224,12 @@ impl Submission {
         Ok(self.grade.clone())
     }
 
-    async fn state(&self) -> &str {
-        &self.state
+    async fn state(&self) -> SubmissionState {
+        crate::student_assignment::submission_state_from_workflow_state(&self.state)
     }
 
-    async fn submission_type(&self) -> Option<&str> {
-        self.submission_type.as_deref()
+    async fn submission_type(&self) -> Option<SubmissionType> {
+        crate::student_assignment::submission_type_from_str(self.submission_type.as_deref())
     }
 
     async fn submitted_at(&self) -> DateTime<Utc> {
@@ -208,12 +244,180 @@ impl Submission {
         self.excused
     }
 
-    async fn late_policy_status(&self) -> Option<&str> {
-        self.late_policy_status.as_deref()
+    async fn late_policy_status(&self) -> Option<LatePolicyStatusType> {
+        crate::student_assignment::late_policy_status_from_str(self.late_policy_status.as_deref())
     }
 
     async fn deducted_points(&self) -> Option<f64> {
         self.deducted_points
+    }
+
+    // -- the Canvas `SubmissionInterface` fields ---------------------------
+    //
+    // Canvas declares these on the interface
+    // (`app/graphql/interfaces/submission_interface.rb`); the port answers
+    // the same names on the object itself, so the interface and the object
+    // always say the same thing. The values live behind
+    // `SubmissionInterfaceFields`.
+
+    /// Canvas `Submission.enteredGrade`.
+    async fn entered_grade(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<String>, async_graphql::Error> {
+        self.si_entered_grade(ctx).await
+    }
+
+    /// Canvas `Submission.gradedAnonymously`.
+    async fn graded_anonymously(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<bool>, async_graphql::Error> {
+        self.si_graded_anonymously(ctx).await
+    }
+
+    /// Canvas `Submission.hideGradeFromStudent`.
+    async fn hide_grade_from_student(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<bool>, async_graphql::Error> {
+        self.si_hide_grade_from_student(ctx).await
+    }
+
+    /// Canvas `Submission.extraAttempts`.
+    async fn extra_attempts(&self, ctx: &Context<'_>) -> Result<Option<i32>, async_graphql::Error> {
+        self.si_extra_attempts(ctx).await
+    }
+
+    /// Canvas `Submission.gradeHidden`.
+    async fn grade_hidden(&self, ctx: &Context<'_>) -> Result<bool, async_graphql::Error> {
+        self.si_grade_hidden(ctx).await
+    }
+
+    /// Canvas `Submission.gradingStatus`.
+    async fn grading_status(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<SubmissionGradingStatus>, async_graphql::Error> {
+        self.si_grading_status(ctx).await
+    }
+
+    /// Canvas `Submission.customGradeStatus`.
+    async fn custom_grade_status(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<String>, async_graphql::Error> {
+        self.si_custom_grade_status(ctx).await
+    }
+
+    /// Canvas `Submission.mediaObject`.
+    async fn media_object(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<MediaObject>, async_graphql::Error> {
+        self.si_media_object(ctx).await
+    }
+
+    /// Canvas `Submission.originalityData`.
+    async fn originality_data(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<async_graphql::Json<serde_json::Value>>, async_graphql::Error> {
+        self.si_originality_data(ctx).await
+    }
+
+    /// Canvas `Submission.proxySubmitter`.
+    async fn proxy_submitter(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<String>, async_graphql::Error> {
+        self.si_proxy_submitter(ctx).await
+    }
+
+    /// Canvas `Submission.resourceLinkLookupUuid`.
+    async fn resource_link_lookup_uuid(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<String>, async_graphql::Error> {
+        self.si_resource_link_lookup_uuid(ctx).await
+    }
+
+    /// Canvas `Submission.sticker`.
+    async fn sticker(&self, ctx: &Context<'_>) -> Result<Option<String>, async_graphql::Error> {
+        self.si_sticker(ctx).await
+    }
+
+    /// Canvas `Submission.submissionDraft`.
+    async fn submission_draft(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<SubmissionDraft>, async_graphql::Error> {
+        self.si_submission_draft(ctx).await
+    }
+
+    /// Canvas `Submission.submissionStatus`.
+    async fn submission_status(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<String>, async_graphql::Error> {
+        self.si_submission_status(ctx).await
+    }
+
+    /// Canvas `Submission.turnitinData`.
+    async fn turnitin_data(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<Vec<Option<TurnitinData>>>, async_graphql::Error> {
+        self.si_turnitin_data(ctx).await
+    }
+
+    /// Canvas `Submission.feedbackForCurrentAttempt`.
+    async fn feedback_for_current_attempt(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<bool, async_graphql::Error> {
+        self.si_feedback_for_current_attempt(ctx).await
+    }
+
+    /// Canvas `Submission.unreadCommentCount`.
+    async fn unread_comment_count(&self, ctx: &Context<'_>) -> Result<i32, async_graphql::Error> {
+        self.si_unread_comment_count(ctx).await
+    }
+
+    /// Canvas `Submission.url`.
+    async fn url(&self, ctx: &Context<'_>) -> Result<Option<URL>, async_graphql::Error> {
+        self.si_url(ctx).await
+    }
+
+    /// Canvas `Submission.assignedAssessments`.
+    async fn assigned_assessments(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<Vec<Option<AssessmentRequest>>>, async_graphql::Error> {
+        self.si_assigned_assessments(ctx).await
+    }
+
+    /// Canvas `Submission.attachment`.
+    async fn attachment(&self, ctx: &Context<'_>) -> Result<Option<File>, async_graphql::Error> {
+        self.si_attachment(ctx).await
+    }
+
+    /// Canvas `Submission.attachments`.
+    async fn attachments(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<Vec<Option<File>>>, async_graphql::Error> {
+        self.si_attachments(ctx).await
+    }
+
+    /// Canvas `Submission.autoGradeResultPresent`
+    /// (`app/graphql/interfaces/submission_interface.rb:329`).
+    ///
+    /// Canvas answers whether an auto-grading result exists for the
+    /// submission. The port has no auto-grading, so no auto grade result
+    /// exists and the port answers false.
+    async fn auto_grade_result_present(&self) -> bool {
+        false
     }
 
     async fn created_at(&self) -> DateTime<Utc> {
@@ -251,8 +455,16 @@ impl Submission {
 }
 
 impl Submission {
+    /// The numeric submission id, or a GraphQL error when the id is not one.
+    pub(crate) fn id_num(&self) -> Result<i64, async_graphql::Error> {
+        self.id
+            .0
+            .parse()
+            .map_err(|_| async_graphql::Error::new("invalid submission id"))
+    }
+
     /// The numeric assignment id, or a GraphQL error when the id is not one.
-    fn assignment_id_num(&self) -> Result<i64, async_graphql::Error> {
+    pub(crate) fn assignment_id_num(&self) -> Result<i64, async_graphql::Error> {
         self.assignment_id
             .0
             .parse()
@@ -260,7 +472,7 @@ impl Submission {
     }
 
     /// The numeric submitter id, or a GraphQL error when the id is not one.
-    fn user_id_num(&self) -> Result<i64, async_graphql::Error> {
+    pub(crate) fn user_id_num(&self) -> Result<i64, async_graphql::Error> {
         self.user_id
             .0
             .parse()
@@ -282,7 +494,7 @@ impl Submission {
     /// may not have the grade hidden, a caller who may manage grades, and
     /// `assignment.user_can_read_grades?`. The first two arms are covered
     /// above, so the port answers false there.
-    async fn viewer_may_read_grade(
+    pub(crate) async fn viewer_may_read_grade(
         &self,
         gctx: &GraphQLContext,
     ) -> Result<bool, async_graphql::Error> {
@@ -307,7 +519,7 @@ impl Submission {
 
         // Canvas `hide_grade_from_student?`
         // (`app/models/submission.rb:3246-3254`).
-        if self.hide_grade_from_student(facts.post_manually) {
+        if self.canvas_hide_grade_from_student(facts.post_manually) {
             return Ok(false);
         }
 
@@ -330,7 +542,7 @@ impl Submission {
     /// (`app/models/submission.rb:3271-3273`), and
     /// `graded_or_resubmitted_without_posting?` is `(graded? || resubmitted?)
     /// && !posted?`.
-    fn hide_grade_from_student(&self, post_manually: bool) -> bool {
+    fn canvas_hide_grade_from_student(&self, post_manually: bool) -> bool {
         let posted = self.posted_at.is_some();
         if post_manually {
             // `posted_at.blank?`
@@ -345,7 +557,7 @@ impl Submission {
     }
 
     /// Canvas `Submission#needs_grading?` (`app/models/submission.rb:412-420`).
-    fn needs_grading(&self) -> bool {
+    pub(crate) fn needs_grading(&self) -> bool {
         self.submission_type.is_some()
             && (self.state == "pending_review"
                 || ((self.state == "submitted" || self.state == "graded")
@@ -427,6 +639,11 @@ impl From<SubmissionRow> for Submission {
             grade_matches_current_submission: row.grade_matches_current_submission,
             created_at: row.created_at,
             updated_at: row.updated_at,
+            graded_anonymously: row.graded_anonymously,
+            media_comment_id: row.media_comment_id,
+            url: row.url,
+            late: row.late,
+            anonymous_id: row.anonymous_id,
         }
     }
 }
