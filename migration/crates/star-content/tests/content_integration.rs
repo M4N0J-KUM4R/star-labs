@@ -128,6 +128,17 @@ fn auth(user_id: i64, role: &str) -> String {
 /// Delete every course/user row created by this run. Content rows
 /// (pages/announcements/modules) cascade from their course.
 async fn cleanup(pool: &PgPool, prefix: &str) {
+    // A course copy queues a job. The suites of a shard share one database,
+    // so the queue rows of this suite's copies go before the courses do (the
+    // migration rows go with the course).
+    let _ = sqlx::query(
+        "DELETE FROM delayed_jobs WHERE context_type = 'ContentMigration' \
+           AND context_id IN (SELECT id FROM content_migrations \
+             WHERE course_id IN (SELECT id FROM courses WHERE course_code LIKE $1))",
+    )
+    .bind(format!("{prefix}-%"))
+    .execute(pool)
+    .await;
     let _ = sqlx::query("DELETE FROM courses WHERE course_code LIKE $1")
         .bind(format!("{prefix}-%"))
         .execute(pool)

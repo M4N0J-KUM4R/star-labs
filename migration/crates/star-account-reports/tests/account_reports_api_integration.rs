@@ -633,9 +633,11 @@ async fn creates_a_report_and_queues_the_job() {
     assert_eq!(body["file_url"], Value::Null);
     assert!(body["id"].as_i64().is_some());
 
-    // The report generation is queued.
+    // The report generation is queued. The tag is Canvas' tag: the report
+    // runs through `handle_asynchronously :run_report`
+    // (`canvas-src/app/models/account_report.rb:131`).
     let queued: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM jobs WHERE tag = 'AccountReport#generate' \
+        "SELECT count(*) FROM jobs WHERE tag = 'AccountReport#run_report' \
            AND context_type = 'AccountReport' AND context_id = $1",
     )
     .bind(body["id"].as_i64().expect("id"))

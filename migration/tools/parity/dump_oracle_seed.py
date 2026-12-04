@@ -23,7 +23,9 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "replay-seed.json"
 
-COMPOSE = pathlib.Path(__file__).resolve().parents[4] / "canvas-boot" / "docker-compose.yml"
+# The oracle's compose file, looked up so a worktree checkout finds the same
+# oracle as the main one.
+COMPOSE = None
 
 # table -> (the columns the port's schema has, the Canvas columns behind
 # them, the extra constant columns the port needs)
@@ -172,6 +174,17 @@ TABLES: dict[str, dict] = {
                   "coalesce(late, false) AS late, "
                   "anonymous_id, created_at, updated_at",
         "from": "submissions",
+    },
+    "submission_comments": {
+        # The recorded comment cases ask for comments 1, 2 and 3 of the
+        # parity submission. Without the rows the port answers 404 where
+        # Canvas answered 200/403/200: the seed carried no submission_comments
+        # at all, so the port measured the seed instead of the port.
+        "columns": ["id", "submission_id", "author_id", "comment", "workflow_state",
+                    "created_at", "updated_at", "edited_at"],
+        "canvas": "id, submission_id, author_id, comment, workflow_state, "
+                  "created_at, updated_at, edited_at",
+        "from": "submission_comments",
     },
     "discussion_topics": {
         "columns": ["id", "course_id", "title", "message", "workflow_state",
@@ -335,6 +348,7 @@ KEEP_IDS = {
     "folders": [1, 2, 4, 7],
     "assignments": [1],
     "submissions": [14],
+    "submission_comments": [1, 2, 3],
     "discussion_topics": [1],
     "discussion_entries": [1],
     "discussion_topic_summaries": [1],
@@ -353,14 +367,11 @@ KEEP_IDS = {
 
 
 def psql(sql: str) -> str:
-    result = subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE), "exec", "-T", "postgres",
-         "psql", "-U", "canvas", "-d", "canvas_production", "-At", "-c", sql],
-        capture_output=True, text=True,
-    )
-    if result.returncode != 0:
-        raise SystemExit(f"psql failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+    """Ask the oracle for rows."""
+    sys.path.insert(0, str(HERE))
+    import oracle_tool
+
+    return oracle_tool.psql(sql)
 
 
 def main() -> int:

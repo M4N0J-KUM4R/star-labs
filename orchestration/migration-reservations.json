@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0279",
- "next_available": "0280",
+ "max_merged": "0285",
+ "next_available": "0290",
  "reservations": {
   "0001": {
    "issue": null,
@@ -979,6 +979,31 @@
   "0279": {
    "issue": null,
    "note": "submission_files carries the bytes of a submission upload (storage_key, md5, file_state), the way Canvas' attachments do",
+   "status": "merged"
+  },
+  "0281": {
+   "issue": 32,
+   "note": "the gradebook history's version index: the writer that turns a submission create or a re-grade into a versions row and a submission_versions index row, the way Canvas' Submission model callbacks do",
+   "status": "merged"
+  },
+  "0282": {
+   "issue": 33,
+   "note": "lane C (OUT-01), outcome_groups_api deep parity: the number is reserved for the slice and the slice carries no migration file -- it changes the port's behaviour, not the schema. Held open until the slice lands a file that needs the number",
+   "status": "open"
+  },
+  "0283": {
+   "issue": 55,
+   "note": "lane E (COMM-01), submission_comments_api parity: the comment rows Canvas' model carries and the port's table did not (draft, attempt, author_name, anonymous), the upload's bytes and MD5, and the delete that removes the row the way Canvas' destroy! does",
+   "status": "merged"
+  },
+  "0284": {
+   "issue": null,
+   "note": "lane F (JOB-01/JOB-02), the jobs lane: the queue's strand and singleton rules -- Canvas' own delayed-job triggers, on the port's two queue tables",
+   "status": "merged"
+  },
+  "0285": {
+   "issue": null,
+   "note": "lane F (JOB-02), the jobs lane: attachments.storage_key, where an attachment's bytes live, the way Canvas' file store keys them",
    "status": "merged"
   }
  }

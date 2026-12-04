@@ -2741,6 +2741,7 @@ dependencies = [
  "star-auth",
  "star-common",
  "star-db",
+ "star-jobs",
  "tokio",
 ]
 
@@ -3542,8 +3543,12 @@ dependencies = [
  "serde_json",
  "sqlx",
  "star-auth",
+ "star-canvas-response",
  "star-common",
  "star-db",
+ "star-files",
+ "star-permissions",
+ "star-storage",
  "tokio",
 ]
 
@@ -3613,12 +3618,14 @@ dependencies = [
  "chrono",
  "serde_json",
  "sqlx",
+ "star-account-reports",
  "star-auth",
  "star-common",
  "star-content",
  "star-db",
  "star-files",
  "star-jobs",
+ "star-notifications",
  "star-storage",
  "tokio",
  "tracing",

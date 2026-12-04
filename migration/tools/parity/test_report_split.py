@@ -1,6 +1,6 @@
 """The replay score's split into the original corpus and the new recordings.
 
-A single number over 471 cases hides a regression in the original 460: a case
+A single number over 476 cases hides a regression in the original 460: a case
 that stops matching lowers the total, a case that starts matching raises it,
 and the two cancel. The two scores have to be reported separately, and this
 tool is what computes them -- so it has to be able to fail.
