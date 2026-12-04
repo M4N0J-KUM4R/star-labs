@@ -3714,15 +3714,15 @@ async fn export_category_users(
                 .unwrap_or(&[]),
         ));
         row.push(membership.map(|(name, _)| name.clone()).unwrap_or_default());
-        if membership.is_some() {
+        if groups_exist {
             row.push(
                 membership
                     .map(|(_, group_id)| group_id.to_string())
                     .unwrap_or_default(),
             );
-        }
-        if include_sis_id {
-            row.push(String::new());
+            if include_sis_id {
+                row.push(String::new());
+            }
         }
         csv.push_str(
             &row.iter()
