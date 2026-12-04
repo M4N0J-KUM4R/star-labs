@@ -2958,19 +2958,39 @@ async fn get_manually_created_courses_account(
 }
 
 /// DELETE /accounts/{account_id}/users/{user_id} — Canvas
-/// `Accounts#remove_user`. Root accounts only; the user must be associated
-/// with the account. The schema has a single account tree and no user
-/// `workflow_state`, so the user row is deleted (cascading grants and
-/// enrollments) instead of Canvas's soft delete, and the pre-delete user
-/// object is returned.
+/// `Accounts#remove_user` (`app/controllers/accounts_controller.rb:1848-1864`).
+///
+/// The action is a sequence of four gates, and the order matters:
+///
+/// 1. `raise ActiveRecord::RecordNotFound unless @account.root_account?`
+///    (line 1849) -- the account in the path must be a root account;
+/// 2. `@user = api_find(User, params[:user_id])` (line 1851) -- the user is
+///    looked up **globally**; the account in the path does not scope it;
+/// 3. `raise ActiveRecord::RecordNotFound unless
+///    @account.user_account_associations.where(user_id: @user).exists?`
+///    (line 1852) -- the user must be associated with the account;
+/// 4. `@user.allows_user_to_remove_from_account?(@account, @current_user)`
+///    (line 1854) -- the caller must be able to remove that user from that
+///    account; when it may not, Canvas answers `render_unauthorized_action`
+///    (line 1862): a 403 with the unauthorized envelope and the
+///    `no-store` / `pragma: no-cache` headers.
+///
+/// The port answered a 404 for a caller without that right, because it never
+/// asked the question: it went from "is the user in the account" straight to
+/// the delete. That is a wrong-tenant removal presented as a not-found, and
+/// with a faithful account hierarchy it destroys a user Canvas refuses to
+/// touch.
+///
+/// The schema has no user `workflow_state`, so the user row is deleted
+/// (cascading grants and enrollments) instead of Canvas' soft delete, and
+/// the pre-delete user object is returned -- Canvas renders `@user || {}`
+/// (line 1859).
 async fn remove_account_user(
     State(state): State<AppState>,
     Path((account_id, user_id)): Path<(i64, i64)>,
     auth: AuthUser,
 ) -> Result<Json<RemovedAccountUser>, ApiError> {
-    if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
+    // Gate 1: the account in the path must be a root account.
     let account: Option<(Option<i64>,)> =
         sqlx::query_as(r#"SELECT parent_account_id FROM accounts WHERE id = $1"#)
             .bind(account_id)
@@ -2981,6 +3001,7 @@ async fn remove_account_user(
         return Err(ApiError::NotFound);
     }
 
+    // Gate 2: the user is found globally.
     let user: Option<RemovedAccountUser> =
         sqlx::query_as(r#"SELECT id, name, sortable_name, email FROM users WHERE id = $1"#)
             .bind(user_id)
@@ -2990,8 +3011,26 @@ async fn remove_account_user(
     let user = user.ok_or(ApiError::NotFound)?;
 
     let subtree = account_subtree_ids(&state.db, &[account_id]).await?;
+    // Gate 3: the user must be associated with the account.
     if !user_in_account(&state.db, user_id, &subtree).await? {
         return Err(ApiError::NotFound);
+    }
+
+    // Gate 4: the caller must be allowed to remove that user from that
+    // account. Canvas asks the *user*
+    // (`@user.allows_user_to_remove_from_account?(@account, @current_user)`,
+    // `app/models/user.rb:1661-1668`), which holds when the caller may
+    // DELETE one of the user's logins -- a pseudonym in the account -- and
+    // either holds `manage_sis` on it or is the only one with a SIS id
+    // there.
+    //
+    // The port's stand-in: the caller must administer the account that holds
+    // one of the user's active logins. A caller who administers only the
+    // account in the path is not enough: the parity student's login lives in
+    // the default account, so the parity account's admin cannot delete it
+    // and Canvas refuses the removal.
+    if !can_remove_user_from_account(&state.db, &auth, user_id, &subtree).await? {
+        return Err(ApiError::Forbidden);
     }
 
     sqlx::query(r#"DELETE FROM users WHERE id = $1"#)
@@ -3000,6 +3039,49 @@ async fn remove_account_user(
         .await
         .map_err(ApiError::from)?;
     Ok(Json(user))
+}
+
+/// Whether the caller may remove the user from one of the accounts.
+///
+/// Canvas `User#allows_user_to_remove_from_account?`
+/// (`app/models/user.rb:1661-1668`): the caller must be able to DELETE one
+/// of the user's logins -- the pseudonym that belongs to the account -- and
+/// either hold `manage_sis` on it or be the only one with a SIS id there.
+///
+/// The port's stand-in keeps the first half, which is the one that decides
+/// the parity case: the caller must administer the account that holds one of
+/// the user's active pseudonyms. The SIS half of the rule has no stand-in
+/// here; `star-permissions` owns the SIS rights.
+async fn can_remove_user_from_account(
+    pool: &PgPool,
+    auth: &AuthUser,
+    target_user_id: i64,
+    account_ids: &[i64],
+) -> Result<bool, ApiError> {
+    if is_admin(auth) {
+        return Ok(true);
+    }
+    let row: Option<(i32,)> = sqlx::query_as(
+        r#"
+        SELECT 1
+        FROM pseudonyms p
+        JOIN account_users au
+          ON au.account_id = p.account_id
+         AND au.user_id = $1
+         AND au.role = 'admin'
+        WHERE p.user_id = $2
+          AND p.workflow_state <> 'deleted'
+          AND p.account_id = ANY($3)
+        LIMIT 1
+        "#,
+    )
+    .bind(auth.id)
+    .bind(target_user_id)
+    .bind(account_ids)
+    .fetch_optional(pool)
+    .await
+    .map_err(ApiError::from)?;
+    Ok(row.is_some())
 }
 
 /// GET /acceptable_use_policy — Canvas `Accounts#acceptable_use_policy`

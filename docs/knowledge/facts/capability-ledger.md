@@ -21,8 +21,8 @@ verdict, not a passing one.
 | Canvas capabilities (controllers with API routes) | 222 |
 | Capabilities with a recorded answer | 30 |
 | Capabilities with no recorded answer | 192 |
-| Recorded cases the port reproduces | 215 |
-| Recorded cases the port does not reproduce | 237 |
+| Recorded cases the port reproduces | 235 |
+| Recorded cases the port does not reproduce | 217 |
 | Recorded cases not attributed to a capability | 24 |
 
 ## Every capability
@@ -34,7 +34,7 @@ verdict, not a passing one.
 | account_calendars_api | app/controllers/account_calendars_api_controller.rb | star-calendar | 6 | 0 | 0 | 0 | not covered by the corpus |
 | account_notifications | app/controllers/account_notifications_controller.rb | star-accounts | 8 | 0 | 0 | 0 | not covered by the corpus |
 | account_reports | app/controllers/account_reports_controller.rb | star-account-reports | 6 | 0 | 0 | 0 | not covered by the corpus |
-| accounts | app/controllers/accounts_controller.rb | star-accounts, star-courses, star-users | 22 | 26 | 8 | 18 | differs — header cache-control (missing key) ×5, header link (missing key) ×4 |
+| accounts | app/controllers/accounts_controller.rb | star-accounts, star-courses, star-users | 22 | 26 | 9 | 17 | differs — header cache-control (missing key) ×5, header link (missing key) ×4 |
 | admins | app/controllers/admins_controller.rb | star-accounts | 4 | 0 | 0 | 0 | not covered by the corpus |
 | ai_conversations | app/controllers/ai_conversations_controller.rb | star-courses | 8 | 0 | 0 | 0 | not covered by the corpus |
 | ai_experiences | app/controllers/ai_experiences_controller.rb | star-courses | 9 | 0 | 0 | 0 | not covered by the corpus |
@@ -55,7 +55,7 @@ verdict, not a passing one.
 | block_editor_templates_api | app/controllers/block_editor_templates_api_controller.rb | star-content | 6 | 0 | 0 | 0 | not covered by the corpus |
 | bookmarks/bookmarks | app/controllers/bookmarks/bookmarks_controller.rb | star-users | 5 | 0 | 0 | 0 | not covered by the corpus |
 | brand_configs_api | app/controllers/brand_configs_api_controller.rb | star-accounts | 3 | 0 | 0 | 0 | not covered by the corpus |
-| calendar_events_api | app/controllers/calendar_events_api_controller.rb | star-calendar | 15 | 15 | 6 | 9 | differs — header cache-control (missing key) ×4, header pragma (missing key) ×3 |
+| calendar_events_api | app/controllers/calendar_events_api_controller.rb | star-calendar | 15 | 15 | 14 | 1 | differs — body $ (value) ×1 |
 | canvadoc_sessions | app/controllers/canvadoc_sessions_controller.rb | star-courses | 2 | 0 | 0 | 0 | not covered by the corpus |
 | canvas_career/user_experiences | app/controllers/canvas_career/user_experiences_controller.rb | star-accounts | 2 | 0 | 0 | 0 | not covered by the corpus |
 | career_experience | app/controllers/career_experience_controller.rb | star-accounts | 4 | 0 | 0 | 0 | not covered by the corpus |
@@ -247,7 +247,7 @@ verdict, not a passing one.
 | tokens | app/controllers/tokens_controller.rb | star-auth | 5 | 0 | 0 | 0 | not covered by the corpus |
 | usage_rights | app/controllers/usage_rights_controller.rb | star-files | 9 | 0 | 0 | 0 | not covered by the corpus |
 | user_observees | app/controllers/user_observees_controller.rb | star-users | 7 | 0 | 0 | 0 | not covered by the corpus |
-| users | app/controllers/users_controller.rb | star-accounts, star-dashboard, star-files, star-users | 39 | 37 | 17 | 20 | differs — header cache-control (missing key) ×12, status (200→403) ×11 |
+| users | app/controllers/users_controller.rb | star-accounts, star-dashboard, star-files, star-users | 39 | 37 | 29 | 8 | differs — status (200→403) ×2, header cache-control (missing key) ×2 |
 | web_zip_exports | app/controllers/web_zip_exports_controller.rb | star-content | 2 | 0 | 0 | 0 | not covered by the corpus |
 | what_if_grades_api | app/controllers/what_if_grades_api_controller.rb | star-gradebook | 2 | 0 | 0 | 0 | not covered by the corpus |
 | wiki_pages_api | app/controllers/wiki_pages_api_controller.rb | star-pages | 29 | 12 | 1 | 11 | differs — header cache-control (missing key) ×4, body $.url (missing key) ×4 |
