@@ -1000,6 +1000,21 @@ async fn load_submission_course(
     Ok(row)
 }
 
+/// The assignment a submission belongs to — the assignment whose grading
+/// type and points decide the grade text
+/// (`app/models/submission.rb:1744-1753`).
+async fn submission_assignment_id(
+    pool: &PgPool,
+    submission_id: i64,
+) -> Result<i64, async_graphql::Error> {
+    let row: Option<(i64,)> = sqlx::query_as("SELECT assignment_id FROM submissions WHERE id = $1")
+        .bind(submission_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
+    Ok(row.map(|(id,)| id).unwrap_or_default())
+}
+
 /// The wire name of Canvas' `Types::OnlineSubmissionType` value — the
 /// value Canvas stores in `submissions.submission_type`.
 fn online_submission_type_name(submission_type: OnlineSubmissionType) -> &'static str {
@@ -1166,16 +1181,68 @@ async fn update_submission_grade(
             errors: submission_validation_errors(Some("grade"), "grade or score is required"),
         });
     }
+    // Canvas recomputes the grade TEXT from the score whenever the score
+    // changes (`app/models/submission.rb:1744-1753`), and the grade it
+    // stores is `assignment.score_to_grade(score, grade)`
+    // (`app/models/abstract_assignment.rb:1793-1833`). The port writes the
+    // same text, so the payload answers the grade Canvas would store.
+    let grading: Option<(Option<String>, f64, Option<i64>)> = sqlx::query_as(
+        r#"
+        SELECT grading_type, points_possible::float8 AS points_possible, grading_standard_id
+        FROM assignments
+        WHERE id = $1
+        "#,
+    )
+    .bind(submission_assignment_id(&gctx.pool, submission_id).await?)
+    .fetch_optional(&gctx.pool)
+    .await
+    .map_err(db_err)?;
+    let (grading_type, points_possible, grading_standard_id) = grading.unwrap_or((None, 0.0, None));
+    let scheme: Option<Vec<(String, f64)>> = match grading_standard_id {
+        Some(standard_id) => {
+            let rows: Vec<(String, f64)> = sqlx::query_as(
+                r#"
+                SELECT name, min_score::float8 AS min_score
+                FROM grading_scheme_entries
+                WHERE grading_standard_id = $1
+                ORDER BY position, id
+                "#,
+            )
+            .bind(standard_id)
+            .fetch_all(&gctx.pool)
+            .await
+            .map_err(db_err)?;
+            if rows.is_empty() {
+                None
+            } else {
+                Some(rows)
+            }
+        }
+        None => None,
+    };
+    let grade: Option<String> = match score {
+        Some(value) => Some(crate::assignment::score_to_grade(
+            value,
+            input.grade.as_deref(),
+            grading_type.as_deref(),
+            points_possible,
+            scheme.as_deref(),
+        )),
+        // Canvas clears the grade when there is no score
+        // (`app/models/submission.rb:1753`).
+        None => None,
+    };
     let row: Option<SubmissionInsertRow> = sqlx::query_as(
         r#"
         UPDATE submissions
-        SET score = $2::numeric, updated_at = now()
+        SET score = $2::numeric, grade = $3::varchar, updated_at = now()
         WHERE id = $1
         RETURNING id
         "#,
     )
     .bind(sid)
     .bind(score)
+    .bind(grade.as_deref())
     .fetch_optional(&gctx.pool)
     .await
     .map_err(db_err)?;

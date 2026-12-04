@@ -434,26 +434,37 @@ async fn learning_outcomes_group_query_answers_the_account_chain() {
     );
 
     // `account.account_chain - [account]` — the ancestors, nearest parent
-    // first (`app/models/account.rb:1173-1197`).
+    // first (`app/models/account.rb:1173-1197`). Canvas' own spec agrees:
+    // `parentAccountsConnection { nodes { _id } }` answers the parent
+    // (`spec/graphql/types/account_type_spec.rb:87-93`).
+    //
+    // The chain of the leaf is [leaf, mid, root], so the connection carries
+    // [mid, root]: the mid account first, the root account second.
     let parents = account["parentAccountsConnection"]["nodes"]
         .as_array()
         .expect("parent accounts");
     assert_eq!(parents.len(), 2, "{body}");
+    // The mid account has no root group row of its own. Canvas CREATES one
+    // on first access — `LearningOutcomeGroup.find_or_create_root(account,
+    // true)` (`app/models/learning_outcome_group.rb:306-325`,
+    // `lib/learning_outcome_context.rb:84-86`) — and it looks only at the
+    // account's OWN groups (`lib/learning_outcome_context.rb:26`), never at
+    // an ancestor's. The port's GraphQL layer is read-only, so it answers
+    // null there.
+    assert!(
+        parents[0]["rootOutcomeGroup"].is_null(),
+        "an account without a root group row answers null: {body}"
+    );
+    // The root account has one, so it answers its own.
     assert_eq!(
-        parents[0]["rootOutcomeGroup"]["_id"],
+        parents[1]["rootOutcomeGroup"]["_id"],
         json!(root_group.to_string()),
-        "the nearest parent first: {body}"
+        "the root account answers its own root group: {body}"
     );
     assert_eq!(
-        parents[0]["rootOutcomeGroup"]["title"],
+        parents[1]["rootOutcomeGroup"]["title"],
         json!("Root Account Outcomes"),
         "{body}"
-    );
-    // The mid account has no root group of its own; the port answers null
-    // there instead of the group Canvas would create.
-    assert!(
-        parents[1]["rootOutcomeGroup"].is_null(),
-        "an account without a root group row answers null: {body}"
     );
     assert_eq!(
         account["parentAccountsConnection"]["pageInfo"]["hasNextPage"],
@@ -526,7 +537,7 @@ async fn search_outcome_alignments_query_answers_the_group_tree() {
     seed_outcome_link(&pool, unaligned, child_group, "Course", course).await;
 
     let assignment_id: i64 = sqlx::query_scalar(
-        "INSERT INTO assignments (name, course_id, workflow_state) \
+        "INSERT INTO assignments (title, course_id, workflow_state) \
          VALUES ($1, $2, 'published') RETURNING id",
     )
     .bind("Aligned Assignment")

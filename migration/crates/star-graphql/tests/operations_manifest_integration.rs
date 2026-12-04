@@ -730,7 +730,12 @@ async fn manifest_pass_operations_are_answered() {
             "mediaId": null,
             "resourceLinkLookupUuid": null,
             "url": null,
-            "studentId": null
+            // The submission belongs to the student, so the write names the
+            // student — Canvas' proxy path
+            // (`app/graphql/mutations/create_submission.rb:76-79` and
+            // `:120-123`). Without it Canvas would write the caller's own
+            // submission, and the payload would answer that one.
+            "studentId": student.to_string()
         }),
         Outcome::Answered,
     )

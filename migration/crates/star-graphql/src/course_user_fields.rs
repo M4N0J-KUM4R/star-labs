@@ -296,13 +296,17 @@ impl UserConnection {
 
 /// Row of the users × enrollments × user_profiles join behind
 /// `usersConnection`. `sortable_name` is coalesced onto `name` like the
-/// star-users REST handlers (`COALESCE(sortable_name, name)`).
+/// star-users REST handlers (`COALESCE(sortable_name, name)`), and
+/// `short_name` follows Canvas' `User#short_name`
+/// (`app/models/user.rb:1213-1215`): the short name the user picked, or
+/// the user's name.
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct UserJoinRow {
     id: i64,
     name: String,
     email: String,
     sortable_name: String,
+    short_name: String,
     avatar_url: Option<String>,
     created_at: DateTime<Utc>,
 }
@@ -311,9 +315,7 @@ impl From<UserJoinRow> for User {
     fn from(row: UserJoinRow) -> Self {
         User {
             id: row.id,
-            // The clone comes first: `short_name` needs the name, and the
-            // name is moved into `name` below.
-            short_name: Some(row.name.clone()),
+            short_name: Some(row.short_name),
             name: row.name,
             email: row.email,
             sis_user_id: None,
@@ -499,6 +501,7 @@ pub(crate) async fn fetch_user_page(
         r#"
         SELECT u.id, u.name, u.email,
                COALESCE(u.sortable_name, u.name) AS sortable_name,
+               COALESCE(u.short_name, u.name) AS short_name,
                up.avatar_url,
                u.created_at
         FROM users u

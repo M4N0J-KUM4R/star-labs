@@ -106,22 +106,29 @@ impl Conversation {
     }
 
     /// Canvas `Conversation.isPrivate` (conversation_type.rb:39); every
-    /// star-lms conversation is a private DM.
-    async fn is_private(&self) -> bool {
-        true
+    /// star-lms conversation is a private DM. Canvas declares the field
+    /// NULLABLE (`app/graphql/types/conversation_type.rb:39`:
+    /// `field :is_private, Boolean, null: true`).
+    async fn is_private(&self) -> Option<bool> {
+        Some(true)
     }
 
-    /// Canvas `Conversation.canReply` (conversation_type.rb:41).
+    /// Canvas `Conversation.canReply` (conversation_type.rb:29-38).
     ///
     /// Canvas answers `!object.replies_locked_for?(current_user, audience)`
-    /// (`app/graphql/types/conversation_type.rb:41-48`). Canvas only locks
+    /// (`app/graphql/types/conversation_type.rb:34-38`). Canvas only locks
     /// replies for a conversation that has a COURSE or a GROUP context
     /// (`app/models/conversation.rb:798-800`: `return false unless
     /// %w[Course Group].include?(context_type)`), and star-lbs
     /// conversations have no course or group context (migration 0020 is a
     /// direct-message inbox), so Canvas' own rule answers TRUE here.
-    async fn can_reply(&self) -> bool {
-        true
+    ///
+    /// Canvas declares the field NULLABLE
+    /// (`app/graphql/types/conversation_type.rb:30`:
+    /// `field :can_reply, Boolean, null: true`), so the port answers a
+    /// nullable boolean too.
+    async fn can_reply(&self) -> Option<bool> {
+        Some(true)
     }
 
     /// Canvas `Conversation.conversationMessagesConnection`
