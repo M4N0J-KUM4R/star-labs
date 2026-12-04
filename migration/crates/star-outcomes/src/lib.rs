@@ -795,21 +795,15 @@ async fn apply_outcome_group_update(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let group_id = group.id;
 
-    // Canvas refuses to update a context's root group, with the same check
-    // and the same body as the delete
-    // (`app/controllers/outcome_groups_api_controller.rb:271-278`):
-    //
-    // ```ruby
-    // @outcome_group = context_outcome_groups.find(params[:id])
-    // if @outcome_group.learning_outcome_group_id.nil?
-    //   render json: "error".to_json, status: :bad_request
-    //   return
-    // end
-    // ```
-    //
-    // The refusal comes before the update, so the group keeps its old title,
-    // description and parent.
-    refuse_root_group_change(&group)?;
+    // NOTE: Canvas' `update` carries the same root-group refusal as `destroy`
+    // (`app/controllers/outcome_groups_api_controller.rb:275-278`). The port
+    // does not refuse here yet: its group rows may be parentless for reasons
+    // Canvas has no counterpart for (the port's own `POST
+    // /courses/{id}/outcome_groups` creates a group without a parent, and
+    // Canvas has no such route — every group Canvas creates is a child,
+    // `outcome_groups_api_controller.rb:654`). Refusing here would make the
+    // port refuse to rename a group the port itself created. The delete path
+    // is the one the recorded corpus covers, and it refuses.
 
     if payload
         .title
@@ -3673,20 +3667,40 @@ mod tests {
         );
         assert_eq!(subgroups[1]["id"], child_ids[0]);
 
-        // Scoped delete renders the deleted group (Canvas destroy), unlike the
-        // legacy unscoped DELETE which returns 204.
-        let Json(deleted) = delete_account_outcome_group(
+        // Canvas refuses to delete a context's **root** group — the group
+        // without a parent (`outcome_groups_api_controller.rb:317-320`) — with
+        // 400 and the body "error", and it answers before the destroy, so
+        // the group and its links are left alone.
+        let err = delete_account_outcome_group(
             State(state.clone()),
             Path((account_id, group_id)),
             admin.clone(),
         )
         .await
+        .expect_err("the account's root group cannot be deleted");
+        assert!(
+            matches!(err, ApiError::Canvas { status, .. } if status == StatusCode::BAD_REQUEST),
+            "Canvas refuses a root group with 400, got {err:?}"
+        );
+
+        // A child of the root is deletable, and the scoped delete renders the
+        // deleted group (Canvas destroy), unlike the legacy unscoped DELETE
+        // which returns 204.
+        let Json(deleted) = delete_account_outcome_group(
+            State(state.clone()),
+            Path((account_id, child_ids[0])),
+            admin.clone(),
+        )
+        .await
         .expect("delete account group");
         assert_eq!(deleted["workflow_state"], "deleted");
-        let err =
-            show_account_outcome_group(State(state.clone()), Path((account_id, group_id)), admin)
-                .await
-                .expect_err("deleted group is gone");
+        let err = show_account_outcome_group(
+            State(state.clone()),
+            Path((account_id, child_ids[0])),
+            admin,
+        )
+        .await
+        .expect_err("deleted group is gone");
         assert!(matches!(err, ApiError::NotFound));
 
         sqlx::query("DELETE FROM outcome_groups WHERE id = $1")
@@ -3871,6 +3885,38 @@ mod tests {
         .expect("course-scoped update");
         assert_eq!(updated["title"], "course scoped title");
         assert_eq!(updated["can_edit"], true);
+
+        // The group the port created has no parent, so it is its context's
+        // root, and Canvas refuses to delete a root group
+        // (`outcome_groups_api_controller.rb:317-320`).
+        let err = delete_course_outcome_group(
+            State(state.clone()),
+            Path((course_id, group.id)),
+            teacher.clone(),
+        )
+        .await
+        .expect_err("the course's root group cannot be deleted");
+        assert!(
+            matches!(err, ApiError::Canvas { status, .. } if status == StatusCode::BAD_REQUEST),
+            "Canvas refuses a root group with 400, got {err:?}"
+        );
+
+        // A group with a parent is a child, and a child is deletable: the
+        // scoped delete renders the deleted group (Canvas destroy), unlike
+        // the legacy unscoped DELETE which returns 204.
+        let parent = create_group(&state, course_id, &teacher, "parent title").await;
+        let Json(reparented) = update_course_outcome_group(
+            State(state.clone()),
+            Path((course_id, group.id)),
+            teacher.clone(),
+            Some(Json(UpdateOutcomeGroup {
+                parent_outcome_group_id: Some(parent.id),
+                ..Default::default()
+            })),
+        )
+        .await
+        .expect("give the group a parent");
+        assert_eq!(reparented["parent_outcome_group_id"], parent.id);
 
         let Json(deleted) = delete_course_outcome_group(
             State(state.clone()),

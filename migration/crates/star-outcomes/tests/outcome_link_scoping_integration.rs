@@ -129,7 +129,11 @@ async fn seed_group(
             None,
         ),
         "Course" => (
-            "INSERT INTO outcome_groups (context_type, course_id, title) VALUES ('Course', $2, $1) RETURNING id",
+            // `context_id` is the group's context, as in Canvas'
+            // `learning_outcome_groups` — a course group names its course
+            // there, and `course.learning_outcome_groups` is
+            // `has_many ..., as: :context` (`lib/learning_outcome_context.rb:26`).
+            "INSERT INTO outcome_groups (context_type, course_id, context_id, title) VALUES ('Course', $2, $2, $1) RETURNING id",
             None,
             course_id,
         ),
