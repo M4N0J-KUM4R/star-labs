@@ -83,18 +83,23 @@ def passing_cases(report: str, cases: Path) -> list[str]:
     return sorted(p.stem for p in cases.glob("*.toml") if p.stem not in failing)
 
 
-def rewrite_report(text: str, *, passed: int | None = None, drop: str | None = None,
-                   add: str | None = None, skipped: int | None = None,
+def rewrite_report(text: str, *, passed: int | None = None, total: int | None = None,
+                   drop: str | None = None, add: str | None = None,
+                   skipped: int | None = None,
                    differences: str = "at status (200→404)") -> str:
     """A copy of a report with one controlled change.
 
     The pass count follows the change, so the copy is still a well-formed
     report: a control has to fail for the reason it names, not because
-    the report does not add up.
+    the report does not add up. `total` names the corpus size when the
+    corpus grew and the baseline has to be normalized to it.
     """
     out = text
-    if passed is not None:
-        out = PASSED.sub(f"Passed: {passed}/{PASSED.search(text).group(2)}", out, count=1)
+    if passed is not None or total is not None:
+        found = PASSED.search(text)
+        p = found.group(1) if passed is None else str(passed)
+        t = found.group(2) if total is None else str(total)
+        out = PASSED.sub(f"Passed: {p}/{t}", out, count=1)
     if skipped is not None:
         out = out.replace("Passed: ", f"Skipped: {skipped}\nPassed: ", 1)
     if drop is not None:
@@ -161,9 +166,19 @@ def main() -> int:
         print("gate_negative_controls: the baseline has no failing or no passing case")
         return 2
     m = PASSED.search(baseline_text)
-    if not m or int(m.group(2)) != total:
+    if not m or int(m.group(2)) > total:
+        # A baseline that covers more cases than the corpus means a recorded
+        # case was deleted: that is refused. A baseline that covers fewer
+        # means the corpus grew, and the final gate catches that difference.
         print(f"gate_negative_controls: the baseline covers {m and m.group(2)}, corpus has {total}")
         return 2
+    if int(m.group(2)) < total:
+        # The corpus grew. The controls below compare the baseline with
+        # itself, so they need a baseline that covers the corpus the same
+        # way the fresh report does.
+        baseline_text = rewrite_report(
+            baseline_text, passed=total - len(failing), total=total
+        )
 
     controls = [
         Control("reproduced baseline is accepted", True,

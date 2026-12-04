@@ -114,14 +114,37 @@ def check_flaky_list(flaky: set[str], cases: set[str]) -> None:
         )
 
 
-def read(path: Path, cases: set[str]) -> set[str]:
+def report_counts(path: Path) -> tuple[int, int]:
+    """The report's own `Passed: N/M` counts.
+
+    A committed baseline may cover fewer cases than the corpus holds -- the
+    corpus grew -- so the gate reports the baseline's own score rather than
+    one computed over the corpus.
+    """
+    text = path.read_text(encoding="utf-8")
+    header, _, _ = text.partition("## Failing cases\n")
+    counts = PASSED.findall(header)
+    if len(counts) != 1:
+        raise ValueError(f"{path}: expected one Passed: N/M line")
+    passed, total = map(int, counts[0])
+    return passed, total
+
+
+def read(path: Path, cases: set[str], allow_behind: bool = False) -> set[str]:
+    """The failing case names a report names.
+
+    `allow_behind` lets a report cover fewer cases than the corpus holds: a
+    committed baseline from before the corpus grew. The fresh report must
+    always cover the corpus exactly - a replay that skipped a case is not
+    evidence.
+    """
     text = path.read_text(encoding="utf-8")
     header, _, details = text.partition("## Failing cases\n")
     counts = PASSED.findall(header)
     if len(counts) != 1:
         raise ValueError(f"{path}: expected one Passed: N/M line")
     passed, total = map(int, counts[0])
-    if not cases or total != len(cases):
+    if not cases or total > len(cases) or (not allow_behind and total != len(cases)):
         raise ValueError(f"{path}: report covers {total}, corpus contains {len(cases)}")
     if re.search(r"^Skipped: [1-9]\d*$", header, re.MULTILINE):
         raise ValueError(f"{path}: skipped cases are not parity evidence")
@@ -171,7 +194,7 @@ def main() -> int:
         cases = {p.stem for p in corpus.glob("*.toml")}
         flaky = flaky_cases(FLAKY_LIST)
         check_flaky_list(flaky, cases)
-        committed = read(args.committed, cases)
+        committed = read(args.committed, cases, allow_behind=True)
         fresh = read(args.fresh, cases)
         volatile = volatile_cases(differences(args.committed), differences(args.fresh))
         if args.exit_code is not None and args.exit_code != int(bool(fresh)):
@@ -211,8 +234,14 @@ def main() -> int:
     newly_passing = sorted((committed - fresh) - flaky - volatile)
     moved = sorted(((fresh - committed) | (committed - fresh)) & flaky)
 
-    print(f"committed: {total - len(committed)}/{total} passing, {len(committed)} failing")
+    committed_passed, committed_total = report_counts(args.committed)
+    print(f"committed: {committed_passed}/{committed_total} passing, {len(committed)} failing")
     print(f"fresh:     {passed}/{total} passing, {len(fresh)} failing")
+    if committed_total != total:
+        print(
+            f"the committed report covers {committed_total} of the corpus's {total} "
+            f"cases: the corpus grew and the baseline has not measured the new cases yet"
+        )
     if newly_failing:
         print(f"\n{len(newly_failing)} case(s) that pass in the committed report fail now:")
         for name in newly_failing:
@@ -227,7 +256,12 @@ def main() -> int:
               f"{', '.join(sorted(volatile))}.")
 
     if newly_failing:
-        print("\ncompare_replay: the fresh run regressed", file=sys.stderr)
+        print(
+            "\ncompare_replay: the fresh run regressed, or the corpus grew and "
+            "the committed report has not measured the new cases yet "
+            "(commit the fresh report)",
+            file=sys.stderr,
+        )
         restore_volatile_cookie(corpus)
         return 1
     if moved:

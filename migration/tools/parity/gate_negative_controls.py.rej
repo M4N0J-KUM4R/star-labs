@@ -1,0 +1,21 @@
+@@ -83,12 +83,16 @@
+     return sorted(p.stem for p in cases.glob("*.toml") if p.stem not in failing)
+ 
+ 
+-def rewrite_report(text: str, *, passed: int | None = None, drop: str | None = None,
+-                   add: str | None = None, skipped: int | None = None) -> str:
++def rewrite_report(text: str, *, passed: int | None = None, total: int | None = None,
++                   drop: str | None = None, add: str | None = None,
++                   skipped: int | None = None) -> str:
+     """A copy of a report with one controlled change."""
+     out = text
+-    if passed is not None:
+-        out = PASSED.sub(f"Passed: {passed}/{PASSED.search(text).group(2)}", out, count=1)
++    if passed is not None or total is not None:
++        found = PASSED.search(text)
++        p = found.group(1) if passed is None else str(passed)
++        t = found.group(2) if total is None else str(total)
++        out = PASSED.sub(f"Passed: {p}/{t}", out, count=1)
+     if skipped is not None:
+         out = out.replace("Passed: ", f"Skipped: {skipped}\nPassed: ", 1)
+     if drop is not None:
