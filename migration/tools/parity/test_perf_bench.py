@@ -1902,19 +1902,22 @@ class WorkflowWiring(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text(encoding="utf-8")
 
-    def _compare_block(self):
-        """The compare job's own lines, from its header to the next job."""
+    def _job_block(self, job):
+        """The named job's own lines, from its header to the next job."""
         lines = self.text.splitlines()
         start = None
         for index, line in enumerate(lines):
-            if line == "  compare:":
+            if line == f"  {job}:":
                 start = index
                 break
-        self.assertIsNotNone(start, "the compare job is not in the workflow")
+        self.assertIsNotNone(start, f"the {job} job is not in the workflow")
         for index in range(start + 1, len(lines)):
             if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[index]):
                 return "\n".join(lines[start:index])
         return "\n".join(lines[start:])
+
+    def _compare_block(self):
+        return self._job_block("compare")
 
     def _step(self, block, title):
         """One step's own lines, from its name to the next step."""
@@ -1994,14 +1997,47 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn("--rust-token-file", script)
 
     def test_the_comparison_boots_both_tiers_in_the_job(self):
-        # The Rails tier is the pinned Canvas this job boots, and the Rust
-        # tier is the binary this job builds. Nothing is reached over a
-        # tunnel, because a tunnel is not a path both tiers can share.
+        # The Rails tier boots pinned Canvas in this job; the Rust tier
+        # runs the verified release executable from the same workflow run.
         block = self._compare_block()
         self.assertIn("canvas-oracle", block)
         self.assertIn("instructure/canvas-lms", block)
-        self.assertIn("cargo build --locked --release --bin star-http", block)
         self.assertIn("seed_replay_db.py --profile root-account-sis", block)
+        self.assertIn("./target/release/star-http &", block)
+
+    def test_all_consumers_require_the_same_verified_release_executable(self):
+        producer = self._job_block("candidate")
+        self.assertIn("cargo build --locked --release --bin star-http", producer)
+        self.assertIn("sha256sum star-http > candidate.sha256", producer)
+        self.assertIn('"$GITHUB_SHA" > candidate.commit', producer)
+        self.assertIn("uses: actions/upload-artifact@v4", producer)
+        restore = self._step(producer, "Reuse an already verified main release")
+        self.assertIn("github.ref == 'refs/heads/main'", restore)
+        self.assertIn("python3 tools/ci/restore_release.py", restore)
+        normal_build = self._step(producer, "Build the locked release on cache miss")
+        self.assertIn("steps.release.outputs.restored != 'true'", normal_build)
+        self.assertNotIn("environment:", producer)
+        self.assertNotIn("secrets.", producer)
+        artifact = "name: performance-candidate-${{ github.sha }}"
+        self.assertIn(artifact, producer)
+        for job in ("evidence", "compare", "strict-release"):
+            with self.subTest(job=job):
+                block = self._job_block(job)
+                self.assertIn("needs: candidate", block)
+                self.assertIn(artifact, block)
+                self.assertIn("uses: actions/download-artifact@v4", block)
+                self.assertNotIn("run-id:", block)
+                self.assertNotIn("cargo build", block)
+                gate = self._step(block, "Require the candidate build")
+                self.assertIn("needs.candidate.result", gate)
+                self.assertIn('test "$BUILD_RESULT" = success', gate)
+                verification = self._run_script(
+                    self._step(block, "Verify benchmark commit and checksum"))
+                self.assertIn('test "$(cat candidate.commit)" = "$GITHUB_SHA"', verification)
+                self.assertIn("sha256sum -c candidate.sha256", verification)
+                self.assertLess(block.index(artifact), block.index("sha256sum -c"))
+                self.assertLess(block.index("sha256sum -c"),
+                                block.index("./target/release/star-http &"))
 
     def test_both_backends_are_reached_over_the_runner_s_loopback(self):
         # The Rails tier's container port is published on the runner's
