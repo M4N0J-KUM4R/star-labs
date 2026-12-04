@@ -1,7 +1,7 @@
 name: Rust migration validation
 
 # Fan-out validation: every job starts at once (no serial `needs:` chain).
-# The workspace test suite is sharded across 4 parallel runners, each with its
+# The workspace test suite is sharded across 8 parallel runners, each with its
 # own PostgreSQL 16 service, then a cheap `test` gate job fans the shards in so
 # the required check name stays exactly `test` (protocol: issue #20).
 #
@@ -95,7 +95,7 @@ jobs:
           printf '%s' "$payload" | python3 tools/ci/change_class.py --github-output "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------------------
-  # Shard map: crates are partitioned by measured test count so all four shards
+  # Shard map: crates are partitioned by measured test count so the eight shards
   # finish at roughly the same time. Every crate appears exactly once; the
   # `shard-coverage` job below asserts the partition stays complete.
   #
@@ -115,31 +115,37 @@ jobs:
       matrix:
         include:
           - shard: 1
+            cache_pool: 1
             crates: >-
-              -p star-assignments -p star-courses -p star-api -p star-common
-              -p star-db -p star-http -p star-announcements -p star-media
-              -p star-account-reports -p star-collaborations -p star-conferences
-              -p star-ui
+              -p star-assignments -p star-ui -p star-collaborations -p star-media -p star-db
           - shard: 2
+            cache_pool: 2
             crates: >-
-              -p star-notifications -p star-accounts -p star-enrollments
-              -p star-permissions -p star-groups -p star-assignment-groups
-              -p star-gradebook
-              -p star-jobs
-              -p star-eportfolios -p star-polling -p star-search -p star-sis
+              -p star-accounts -p star-search -p star-jobs -p star-eportfolios -p star-gradebook
           - shard: 3
+            cache_pool: 3
             crates: >-
-              -p star-auth -p star-users -p star-discussions -p star-quizzes
-              -p star-modules -p star-conversations -p star-submission-comments
-              -p star-features -p star-audit
+              -p star-users -p star-auth -p star-audit -p star-conversations
           - shard: 4
+            cache_pool: 4
             crates: >-
-              -p star-pages -p star-content -p star-grading-standards
-              -p star-files -p star-graphql -p star-learning-dates
-              -p star-rubrics -p star-dashboard -p star-calendar
-              -p star-outcomes -p star-lti
-              -p star-canvas-response -p star-proxy -p star-storage
-              -p star-worker
+              -p star-graphql -p star-content -p star-rubrics -p star-pages -p star-worker -p star-proxy -p star-storage
+          - shard: 5
+            cache_pool: 1
+            crates: >-
+              -p star-courses -p star-account-reports -p star-conferences -p star-http -p star-announcements -p star-common -p star-api
+          - shard: 6
+            cache_pool: 2
+            crates: >-
+              -p star-enrollments -p star-groups -p star-notifications -p star-sis -p star-polling -p star-permissions -p star-assignment-groups
+          - shard: 7
+            cache_pool: 3
+            crates: >-
+              -p star-quizzes -p star-modules -p star-discussions -p star-submission-comments -p star-features
+          - shard: 8
+            cache_pool: 4
+            crates: >-
+              -p star-outcomes -p star-lti -p star-grading-standards -p star-calendar -p star-files -p star-dashboard -p star-learning-dates -p star-canvas-response
     services:
       postgres:
         image: postgres:16
@@ -166,8 +172,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: migration -> target
-          shared-key: shard-${{ matrix.shard }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Two child shards restore the existing parent dependency cache.
+          # Only its original main-branch writer updates each pool; PRs are read-only.
+          shared-key: shard-${{ matrix.cache_pool }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == matrix.cache_pool }}
       - name: Run workspace shard ${{ matrix.shard }}
         # The crates of a shard share one Postgres, and their suites seed
         # rows with fixed ids. Two suites running at once can collide on
