@@ -56,7 +56,7 @@
       "developer_key_id": 1,
       "credential": "revoked",
       "seedable": true,
-      "basis": "Access token 46, user 1, `workflow_state = 'deleted'`. Canvas raises RevokedAccessTokenError (lib/authentication_methods.rb:151) and answers 401 'Revoked access token.' (app/controllers/application_controller.rb:2297)."
+      "basis": "Access token 46, user 1, `workflow_state = 'deleted'`. Canvas raises RevokedAccessTokenError (lib/authentication_methods.rb:156) and answers 401 'Revoked access token.' (app/controllers/application_controller.rb:2297)."
     },
     "teacher:expired": {
       "user_id": 1,
@@ -64,7 +64,7 @@
       "developer_key_id": 1,
       "credential": "expired",
       "seedable": true,
-      "basis": "Access token 47, user 1, `permanent_expires_at` in the past. Canvas raises ExpiredAccessTokenError (lib/authentication_methods.rb:150) and answers 401 'Expired access token.' (app/controllers/application_controller.rb:2300)."
+      "basis": "Access token 47, user 1, `permanent_expires_at` in the past. Canvas raises ExpiredAccessTokenError (lib/authentication_methods.rb:155) and answers 401 'Expired access token.' (app/controllers/application_controller.rb:2300)."
     },
     "concluded": {
       "user_id": 9,

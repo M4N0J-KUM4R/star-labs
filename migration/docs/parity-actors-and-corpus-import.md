@@ -63,7 +63,7 @@ valid recording.
 The rows are the ones the oracle and the seed agree on, so the recorded
 `x-canvas-meta` (`at=`, `dk=`) is the one the port reproduces.
 
-Four more aliases are in the vocabulary and are **not usable yet**. The
+Five more aliases are in the vocabulary and are **not usable yet**. The
 definition says why, and the tooling refuses them loudly rather than
 pretending:
 
@@ -162,8 +162,10 @@ one path, so the actor matrix is visible in one place:
 The two credential cases are expected to fail against the port: the port
 answers an unusable token with the anonymous 401 body, while Canvas answers
 `Revoked access token.` and `Expired access token.`
-(`app/controllers/application_controller.rb:2297-2303`). That is a real gap,
-and it is recorded as a failing case - not as a passing one.
+(`app/controllers/application_controller.rb:2297-2303`). That is a real gap.
+Until the replay measures them they count as neither passing nor failing -
+the knowledge facts say "not measured yet" - and the measurement is in the
+committed report.
 
 ---
 
@@ -319,7 +321,7 @@ change does not touch them. The patch they need is described here and in
 
 **What breaks.** With the corpus at 476 and the committed report at 471:
 
-* `gate_negative_controls.py` line 121: `if not m or int(m.group(2)) != total:`
+* `gate_negative_controls.py` line 122: `if not m or int(m.group(2)) != total:`
   returns 2 - "the baseline covers 471, corpus has 476" - so the job stops
   before the replay step and the `replay-report` artifact is never uploaded.
 * `compare_replay.py` line 55: `if not cases or total != len(cases):` raises

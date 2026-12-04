@@ -295,6 +295,69 @@ class Import(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class IdentityControl(unittest.TestCase):
+    """The control compares the identity that tells the aliases apart.
+
+    The teacher, the revoked credential and the expired credential all act
+    for user 1 - what tells them apart is the token row and the credential's
+    state. A control that compared the user id would call them the same
+    actor and fail on the corpus the lane itself created.
+    """
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.cases = self.root / "http"
+        self.cases.mkdir()
+
+    def write_case(self, name: str, actor: str, token_id: int | None,
+                   key_id: int | None = 1, status: int = 200) -> None:
+        text = f'[case]\nactor = "{actor}"\n\n[request]\nmethod = "GET"\npath = "/x"\n'
+        if actor != "anonymous":
+            text += ('\n[request.headers]\nAuthorization = "Bearer __REPLAY_TOKEN__"\n')
+        text += f"\n[response]\nstatus = {status}\n"
+        if token_id is not None:
+            meta = "at=10000000000007;dk=10000000000001;o=x;n=y;"
+            text += f'\n[response.headers]\nx-canvas-meta = "{meta}"\n'
+        (self.cases / f"{name}.toml").write_text(text, encoding="utf-8")
+
+    def test_the_credential_states_of_one_user_are_not_a_collision(self):
+        # The teacher and the two broken credentials belong to the same
+        # user. The control must not call that a collision.
+        failures: list[str] = []
+        actor_negative_control.check_distinct(failures)
+        self.assertEqual(failures, [])
+        self.assertEqual(
+            actor_tool.resolve("teacher").user_id,
+            actor_tool.resolve("teacher:revoked").user_id,
+        )
+        self.assertNotEqual(
+            actor_tool.resolve("teacher").access_token_id,
+            actor_tool.resolve("teacher:revoked").access_token_id,
+        )
+        self.assertNotEqual(
+            actor_tool.resolve("teacher").credential,
+            actor_tool.resolve("teacher:revoked").credential,
+        )
+
+    def test_the_control_passes_for_a_case_that_agrees_with_its_alias(self):
+        self.write_case("teacher-case", "teacher", 7)
+        self.write_case("revoked-case", "teacher:revoked", None)
+        failures: list[str] = []
+        actor_negative_control.check_cases(self.cases, failures)
+        self.assertEqual(failures, [])
+
+    def test_the_control_fails_when_the_recorded_token_is_not_the_alias(self):
+        # The case was recorded with the teacher's token but names the
+        # student: the corpus and the recording disagree, and the control
+        # has to say so instead of letting it pass for the wrong reason.
+        self.write_case("mislabelled", "student", 7)
+        failures: list[str] = []
+        actor_negative_control.check_cases(self.cases, failures)
+        self.assertTrue(failures)
+        self.assertIn("the recording used token 7", failures[0])
+
+
 class _Args:
     """The arguments the import actions read."""
 
