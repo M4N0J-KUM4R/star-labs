@@ -118,8 +118,9 @@ fn course_json_cols(table_alias: &str) -> String {
 /// Rails' `1.decimal_megabytes`, which is what Canvas divides
 /// `courses.storage_quota` by for `storage_quota_mb`
 /// (`canvas-src/app/models/course.rb:2050-2052`). Note this is 1_000_000, not
-/// the 1_048_576 a binary megabyte would use.
-const DECIMAL_MEGABYTE: f64 = 1_000_000.0;
+/// the 1_048_576 a binary megabyte would use. Canvas divides two integers,
+/// so the answer is an integer — truncated, exactly as Ruby truncates.
+const DECIMAL_MEGABYTE: i64 = 1_000_000;
 
 /// `Course#api_state` (`canvas-src/app/models/course.rb:1934-1938`): the two
 /// pre-publication states are reported to the API as `unpublished`.
@@ -193,7 +194,7 @@ pub fn course_json(row: &CourseJsonRow, base_url: &str) -> Value {
         "grade_passback_setting": row.grade_passback_setting,
         "public_syllabus": row.public_syllabus,
         "public_syllabus_to_auth": row.public_syllabus_to_auth,
-        "storage_quota_mb": row.storage_quota.map(|bytes| bytes as f64 / DECIMAL_MEGABYTE),
+        "storage_quota_mb": row.storage_quota.map(|bytes| bytes / DECIMAL_MEGABYTE),
         "is_public_to_auth_users": row.is_public_to_auth_users,
         "homeroom_course": row.homeroom_course.unwrap_or(false),
         "course_color": Value::Null,
@@ -662,10 +663,21 @@ async fn list_courses(
     // page so it does not disclose other users' enrollments.
     let course_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     if !course_ids.is_empty() {
+        // Canvas renders the enrollment's role from the ROLE RECORD, not
+        // from the enrollment's type (`lib/api/v1/course_json.rb:177-178`:
+        // `role: enrollment.role.name`, `role_id: enrollment.role.id`).
+        // The two coincide for a teacher and for a student, and they do NOT
+        // for a student view: Canvas gives a `StudentViewEnrollment` the
+        // StudentEnrollment role (`app/models/enrollment.rb:167`), so a
+        // student view is reported as a `StudentEnrollment` and never as the
+        // `StudentViewEnrollment` its own type column carries.
         let enrollments = sqlx::query_as::<_, CourseListEnrollment>(
             "SELECT e.course_id, e.type AS enrollment_type, e.role AS port_role, e.role_id, \
                     e.workflow_state AS enrollment_state, \
-                    COALESCE(r.name, e.type, CASE e.role \
+                    COALESCE(r.name, \
+                      CASE WHEN e.type = 'StudentViewEnrollment' THEN 'StudentEnrollment' \
+                           ELSE e.type END, \
+                      CASE e.role \
                       WHEN 'teacher' THEN 'TeacherEnrollment' WHEN 'ta' THEN 'TaEnrollment' \
                       WHEN 'designer' THEN 'DesignerEnrollment' WHEN 'observer' THEN 'ObserverEnrollment' \
                       ELSE 'StudentEnrollment' END) AS role_name, e.limit_privileges_to_course_section \
@@ -5365,8 +5377,10 @@ mod tests {
     #[test]
     fn storage_quota_mb_divides_by_a_decimal_megabyte() {
         // canvas-src/app/models/course.rb:2050-2052 uses 1.decimal_megabytes.
+        // Canvas divides two integers, so the answer is an integer.
         let body = course_json(&row(), "http://s");
-        assert_eq!(body["storage_quota_mb"], 500.0);
+        assert_eq!(body["storage_quota_mb"], 500);
+        assert!(body["storage_quota_mb"].is_i64());
 
         let mut row = row();
         row.storage_quota = None;
