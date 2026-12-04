@@ -465,6 +465,11 @@ pub(crate) async fn fetch_account_outcome_proficiency(
 /// Canvas answers `course.resolved_outcome_proficiency`
 /// (`app/models/course.rb:4864-4866`): `outcome_proficiency&.active? ?
 /// outcome_proficiency : account&.resolved_outcome_proficiency`.
+///
+/// The field itself belongs to the `Course` object, which is declared in
+/// `src/lib.rs` — the coordinator's file — so this resolver has no caller
+/// until that field lands.
+#[allow(dead_code)]
 pub(crate) async fn fetch_course_outcome_proficiency(
     pool: &PgPool,
     course_id: i64,
@@ -592,9 +597,9 @@ pub(crate) async fn fetch_account_chain_page(
     let window: Vec<&AccountChainRow> = rows.iter().skip(start).take(page_size).collect();
     let has_next_page = rows.len() > start + window.len();
 
-    let edges = window
-        .iter()
-        .map(|row| crate::course_user_fields::AccountEdge {
+    let mut edges: Vec<crate::course_user_fields::AccountEdge> = Vec::with_capacity(window.len());
+    for row in window {
+        edges.push(crate::course_user_fields::AccountEdge {
             cursor: encode_cursor(row.id),
             node: crate::course_user_fields::Account {
                 id: row.id,
@@ -603,8 +608,8 @@ pub(crate) async fn fetch_account_chain_page(
                 created_at: row.created_at,
                 updated_at: row.updated_at,
             },
-        })
-        .collect();
+        });
+    }
 
     let start_cursor = edges.first().map(|edge| edge.cursor.clone());
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
@@ -647,7 +652,6 @@ pub(crate) async fn fetch_account_chain_page(
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct GroupOutcomeRow {
     link_id: i64,
-    group_id: i64,
     group_title: String,
     id: i64,
     title: String,
@@ -753,7 +757,6 @@ async fn fetch_group_outcome_rows(
              WHERE c.workflow_state NOT IN ('deleted', 'archived')
         )
         SELECT l.id AS link_id,
-               g.id AS group_id,
                g.title AS group_title,
                o.id,
                o.title,
@@ -921,15 +924,12 @@ pub(crate) async fn fetch_group_outcomes_page(
             .collect::<Vec<Option<crate::root_types::ContentTagContent>>>(),
     );
 
+    let end_cursor = edges.last().map(|edge| edge.cursor.clone());
+
     Ok(crate::root_types::ContentTagConnection {
         edges,
         nodes,
-        page_info: PageInfo::new(
-            has_next_page,
-            after_id.is_some(),
-            None,
-            edges.last().map(|edge| edge.cursor.clone()),
-        ),
+        page_info: PageInfo::new(has_next_page, after_id.is_some(), None, end_cursor),
     })
 }
 
