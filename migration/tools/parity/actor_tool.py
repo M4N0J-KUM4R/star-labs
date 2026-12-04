@@ -40,6 +40,7 @@ import json
 import re
 import tomllib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -260,6 +261,18 @@ def aliases_in_corpus(case_dir: Path) -> dict[str, list[str]]:
     return out
 
 
+# The moment the expired credential expired.
+#
+# A FIXED value, not a relative one. The recording captured the moment the
+# oracle's row carried - `2020-01-01T00:00:00Z` - and the corpus's recorded
+# answer names it, so the replay has to hand the port the same moment. A
+# "now minus a year" value would change every day: the fixture would drift
+# from the thing it claims to be, which is the same class of bug as a stale
+# dump. `mint_actor_tokens.py` writes the oracle's row with this value, so
+# the two sides cannot drift apart.
+EXPIRED_AT = datetime(2020, 1, 1, tzinfo=timezone.utc)
+
+
 def hmac_sha1(value: str, secret: str) -> str:
     """Canvas' `Canvas::Security.hmac_sha1` (gems/canvas_security)."""
     import hashlib
@@ -280,8 +293,6 @@ def token_rows(base_token: str, secret: str, aliases: list[str]) -> list[tuple[s
 
     The shape is `(table, sql, params)`, the one `seed_replay_db.py` seeds.
     """
-    from datetime import datetime, timedelta, timezone
-
     developer_sql = (
         "INSERT INTO developer_keys (id, name, workflow_state, api_key, scopes) "
         "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING"
@@ -294,7 +305,7 @@ def token_rows(base_token: str, secret: str, aliases: list[str]) -> list[tuple[s
 
     rows: list[tuple[str, str, tuple]] = []
     keys: dict[int, str] = {}
-    expired_at = datetime.now(timezone.utc) - timedelta(days=365)
+    expired_at = EXPIRED_AT
     for alias in sorted(set(aliases)):
         actor = resolve(alias)
         if actor.anonymous:

@@ -33,7 +33,7 @@ declared reason, `diff` the number that differ for no declared reason.
 
 | table | rows | same | mapped | diff | what the differences are |
 | --- | ---: | ---: | ---: | ---: | --- |
-| accounts | 5 | 19 | 0 | **1** | **rewrite**: account 6's `parent_account_id` is NULL in the oracle and 5 in the seed (the dump's `CASE WHEN id = 6 THEN 5`) |
+| accounts | 5 | 20 | 0 | 0 | the parent is the oracle's own value now (the rewrite is gone) |
 | account_users | 1 | 2 | 0 | **3** | **stale + mapping**: the seed holds the oracle's *row 3* (the active parity membership) under the port's own id 1; the oracle's row 1 is a deleted account-4 membership the probes left behind. The role name is the port's own short form (`admin`, `star-accounts` uses it) |
 | assignments | 1 | 5 | 0 | 0 | - |
 | calendar_events | 1 | 7 | 0 | 2 | **stale**: the timestamps' precision (the seed holds the recording's second precision) |
@@ -64,16 +64,16 @@ declared reason, `diff` the number that differ for no declared reason.
 | users | 9 | 27 | 0 | 0 | - |
 | versions | 4 | 20 | 0 | 0 | the snapshot is the port's JSON where Canvas keeps Ruby's YAML |
 
-### The one rewrite that hides a port defect
+### The rewrite that hid a port defect - gone
 
 `accounts` row 6: the oracle says the parity account has **no parent**, and
-the dump rewrites that to 5.
+the dump used to rewrite that to 5.
 
-The reason is in the dump tool's own comment: the port's account-scoped
-user removal is a root-accounts-only route, and it hard-deletes the user.
-With the parity account hanging under account 5 the port refuses the route
-(403, like Canvas); with the parity account as its own root the port would
-allow it and the parity student would be deleted mid-replay.
+The reason was in the dump tool's own comment: the port's account-scoped
+user removal was then a root-accounts-only route, and it hard-deleted the
+user. With the parity account hanging under account 5 the port refused the
+route; with the parity account as its own root the port would have allowed
+it and the parity student would have been deleted mid-replay.
 
 Canvas refuses the same route with 403 for a different reason: the user is
 looked up **globally**, and the right is checked on the **domain root
@@ -87,12 +87,13 @@ if @user && authorized_action(@domain_root_account, @current_user, :manage_site_
 The parity teacher administers account 6, not the domain root (account 5),
 so Canvas answers 403 - and the parity student survives. The recorded case
 `accounts-delete-accounts-users-35` (`DELETE /api/v1/accounts/6/users/3`)
-is exactly that 403; the port answers 404 today, because it looks for the
-user inside the path's account.
+is exactly that 403.
 
-**So the transformation is a workaround for a port defect, and it goes when
-the defect is fixed.** Lane H owns `star-users` and is implementing
-Canvas' rule. The removal is prepared and held: see below.
+**Lane H has now implemented Canvas' rule**, so the port refuses the route
+for the same reason Canvas does and the parity student survives without the
+rewrite. The `CASE` is out of the dump, the profile's overlay is out of the
+seed, and the accounts rows are re-dumped: the seeded parity account hangs
+under no parent, the oracle's value and the recording's value.
 
 ### The other rewrites
 
@@ -112,36 +113,26 @@ None of them moves a recorded answer today, but they are the same class:
 a value in the seed that the oracle does not hold. They are listed here so
 the coordinator can sequence them with the next baseline regeneration.
 
-## The account-6 transformation: prepared, held
+## The expired credential's moment
 
-The removal is two edits, and it waits for lane H's fix to land on the
-candidate - without the fix, the port's account-scoped delete would hard
-delete the parity student and the rest of the replay would measure a
-missing fixture.
+The expired credential's `permanent_expires_at` is a **fixed** value:
+`2020-01-01T00:00:00Z`. The recording captured that moment - the corpus's
+recorded answer for the expired case names it - and the oracle's row holds
+it:
 
-`migration/tools/parity/dump_oracle_seed.py` - the rewrite goes:
-
-```diff
--        "canvas": "id, name, CASE WHEN id = 6 THEN 5 ELSE parent_account_id END "
--                  "AS parent_account_id, workflow_state",
-+        "canvas": "id, name, parent_account_id, workflow_state",
+```
+docker exec canvas-boot-postgres-1 psql -U canvas -d canvas_production \
+    -tAc "select id, workflow_state, permanent_expires_at from access_tokens \
+           where permanent_expires_at is not null order by id;"
+47|active|2020-01-01 00:00:00
 ```
 
-`migration/tools/parity/seed_replay_db.py` - the profile that resets the
-parent goes with it:
-
-```diff
--    if row.get("id") == PARITY_ACCOUNT_ID:
--        row["parent_account_id"] = None
-```
-
-(the `root-account-sis` profile exists to make the port resolve the
-`:manage_sis` right the recording captured; with the parity account as its
-own root the profile has nothing to overlay, and `PARITY_ACCOUNT_ID` goes
-with it.)
-
-Then the accounts rows are re-dumped and account 6's parent is NULL, the
-oracle's value.
+The replay used to hand the port a **relative** expiry - a year ago from the
+moment the run happens - so the value changed every day and the fixture
+drifted from the thing it claims to be. A relative timestamp in a fixture is
+the same class of bug as a stale dump. The two sides now read one constant
+(`actor_tool.EXPIRED_AT`), so the oracle's row and the replay's row cannot
+drift apart.
 
 ## The corpus does not move
 

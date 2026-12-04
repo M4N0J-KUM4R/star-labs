@@ -37,16 +37,19 @@ TABLES: dict[str, dict] = {
         # Canvas keeps the account settings in a YAML column; the port keeps
         # them as JSON. The recorded cases do not depend on them, and a
         # leftover from an earlier run would.
-        # The parity account hangs under the site admin account: the port's
-        # account-scoped user removal is a root-accounts-only route, and it
-        # hard-deletes the user. Canvas refused that route with a 403 (the
-        # parity user's pseudonym lives in the default account), so the
-        # parity student has to survive it -- the oracle kept its dataset
-        # intact with role overrides, which the port consults for the
-        # assignment route only.
+        #
+        # The parent is the oracle's own value. It used to be rewritten here
+        # (the parity account was re-parented under the site admin account) so
+        # the port's account-scoped user removal - then a root-accounts-only
+        # route that hard-deleted the user - could not take the parity
+        # student with it. The port now follows Canvas' rule: the user is
+        # looked up globally and the right is checked on the domain root
+        # account (`app/controllers/users_controller.rb`, the `destroy`
+        # action), so the parity teacher is refused with 403 and the student
+        # survives. A dump that rewrites a value to work around a port
+        # defect is worse than a stale dump: it looks right.
         "columns": ["id", "name", "parent_account_id", "workflow_state", "settings"],
-        "canvas": "id, name, CASE WHEN id = 6 THEN 5 ELSE parent_account_id END "
-                  "AS parent_account_id, workflow_state",
+        "canvas": "id, name, parent_account_id, workflow_state",
         "from": "accounts",
         "extra": {"settings": "{}"},
     },

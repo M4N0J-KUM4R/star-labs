@@ -51,14 +51,19 @@ def account_row(rows, account_id: int) -> tuple:
 class DefaultProfileUnchangedTests(unittest.TestCase):
     """The shared seed is what it was before the variant existed."""
 
-    def test_committed_seed_parents_account_6_under_account_5(self):
+    def test_committed_seed_parents_account_6_under_no_account(self):
+        # The oracle's own value: the parity account hangs under no parent,
+        # the way Canvas' boot seed created it and the way the recording
+        # saw it. The dump used to rewrite it to 5 so the port's old
+        # root-accounts-only user removal could not take the parity student
+        # with it; the port follows Canvas' rule now, so the rewrite is gone.
         seed = json.loads(SEED_JSON.read_text())
         rows = {row["id"]: row for row in seed["accounts"]["rows"]}
-        self.assertEqual(rows[6]["parent_account_id"], 5)
+        self.assertIsNone(rows[6]["parent_account_id"])
 
-    def test_default_profile_seeds_account_6_under_account_5(self):
+    def test_default_profile_seeds_account_6_under_no_account(self):
         rows = seed_module.oracle_rows(seed_module.PROFILE_DEFAULT)
-        self.assertEqual(account_row(rows, 6)[2], 5)
+        self.assertIsNone(account_row(rows, 6)[2])
 
     def test_default_profile_is_byte_identical_across_calls(self):
         first = seed_module.oracle_rows(seed_module.PROFILE_DEFAULT)
@@ -73,18 +78,14 @@ class RootAccountVariantTests(unittest.TestCase):
         rows = seed_module.oracle_rows(seed_module.PROFILE_ROOT_ACCOUNT_SIS)
         self.assertIsNone(account_row(rows, 6)[2])
 
-    def test_variant_changes_nothing_else(self):
+    def test_variant_changes_nothing(self):
+        # The variant used to overlay the parity account's parent. The
+        # fixture carries the oracle's own value now, so the variant has
+        # nothing to overlay - it stays because the CI's freshness guard
+        # asks for it by name.
         default = seed_module.oracle_rows(seed_module.PROFILE_DEFAULT)
         variant = seed_module.oracle_rows(seed_module.PROFILE_ROOT_ACCOUNT_SIS)
-        self.assertEqual(len(default), len(variant))
-        differences = [(d, v) for d, v in zip(default, variant) if d != v]
-        self.assertEqual(len(differences), 1, differences)
-        (default_row, variant_row) = differences[0]
-        self.assertEqual(default_row[0], "accounts")
-        self.assertEqual(default_row[1], variant_row[1])
-        self.assertEqual(default_row[2][0], seed_module.PARITY_ACCOUNT_ID)
-        self.assertEqual(default_row[2][2], 5)
-        self.assertIsNone(variant_row[2][2])
+        self.assertEqual(default, variant)
 
     def test_variant_leaves_the_other_accounts_alone(self):
         default = seed_module.oracle_rows(seed_module.PROFILE_DEFAULT)

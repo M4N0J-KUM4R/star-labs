@@ -48,8 +48,11 @@ WORKFLOW_STATE = {
     "expired": "active",
 }
 
-# A past timestamp for the expired credential.
-EXPIRED_AT = "2020-01-01 00:00:00"
+# The moment the expired credential expired. The same value the replay
+# seeds (`actor_tool.EXPIRED_AT`), so the oracle's row and the replay's row
+# cannot drift apart: the recording captured this moment and the corpus's
+# recorded answer names it.
+EXPIRED_AT = actor_tool.EXPIRED_AT.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def psql(sql: str) -> str:
