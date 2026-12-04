@@ -23,11 +23,12 @@ use sqlx::PgPool;
 
 use crate::submission::{self, SubmissionConnection};
 use crate::{
-    db_err, decode_cursor, encode_cursor,
+    db_err,
     entities_modules_discussions_submissions::LockInfo,
-    graphql_enums_inputs::{GradingType, SubmissionType},
+    graphql_enums_inputs::{wildcard_pattern, AssignmentFilter, GradingType, SubmissionType},
     groups::GroupSet,
     modules::Module,
+    mutations::AssignmentState,
     root_types::{AssignmentGroup, Rubric, RubricAssociation},
     GraphQLContext, PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
 };
@@ -41,7 +42,7 @@ use crate::{
 pub(crate) const ASSIGNMENT_COLUMNS: &str = "id, course_id, title AS name, description, \
      points_possible::float8 AS points_possible, due_at, created_at, updated_at, \
      allowed_attempts, allowed_extensions, assignment_group_id, grading_type, \
-     group_category_id, lock_at, unlock_at, submission_types";
+     group_category_id, lock_at, unlock_at, submission_types, workflow_state";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct AssignmentRow {
@@ -71,6 +72,11 @@ pub(crate) struct AssignmentRow {
     /// Canvas `assignments.submission_types` — the comma-separated list of
     /// the submission types the assignment accepts.
     pub(crate) submission_types: Option<String>,
+    /// Canvas `assignments.workflow_state` — `published`, `unpublished` or
+    /// `deleted`. Canvas' `Assignment#published?` is the workflow state
+    /// (`gems/workflow/lib/workflow.rb:143-150`), so this column is the
+    /// port's answer for both `Assignment.published` and `Assignment.state`.
+    pub(crate) workflow_state: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -107,6 +113,9 @@ pub struct Assignment {
     pub unlock_at: Option<DateTime<Utc>>,
     /// Canvas `assignments.submission_types`.
     pub submission_types: Option<String>,
+    /// Canvas `assignments.workflow_state` — `published`, `unpublished` or
+    /// `deleted`.
+    pub workflow_state: String,
 }
 
 #[Object]
@@ -314,6 +323,24 @@ impl Assignment {
         None
     }
 
+    /// Canvas `Assignment.published`
+    /// (`app/graphql/types/assignment_type.rb:716-719`) — `assignment.published?`.
+    ///
+    /// Canvas' `published?` is the workflow state check the `workflow` gem
+    /// derives from the state machine (`gems/workflow/lib/workflow.rb:143-150`):
+    /// it is true when `workflow_state` is `published`. The port reads the same
+    /// column (`assignments.workflow_state`, 0110).
+    async fn published(&self) -> Option<bool> {
+        Some(self.workflow_state == "published")
+    }
+
+    /// Canvas `Assignment.state`
+    /// (`app/graphql/types/assignment_type.rb:588`) — `method: :workflow_state`,
+    /// non-null, typed as Canvas' `AssignmentStateType`.
+    async fn state(&self) -> AssignmentState {
+        AssignmentState::from_workflow_state(&self.workflow_state)
+    }
+
     /// Canvas `Assignment.submissionTypes`
     /// (`app/graphql/types/assignment_type.rb:672-680`) — the submission
     /// types the assignment accepts.
@@ -500,6 +527,7 @@ impl From<AssignmentRow> for Assignment {
             lock_at: row.lock_at,
             unlock_at: row.unlock_at,
             submission_types: row.submission_types,
+            workflow_state: row.workflow_state,
         }
     }
 }
@@ -539,37 +567,404 @@ impl AssignmentConnection {
 // Connection fetch (same pagination shape as fetch_enrollment_page)
 // ---------------------------------------------------------------------------
 
-/// Fetch one page of a course's assignments: `LIMIT first+1` ordered by id
-/// ascending, optionally resuming after a cursor. The extra row drives
-/// `hasNextPage`.
+/// The order key of one assignment row.
+///
+/// Canvas orders a course's assignments by the assignment group's position,
+/// then the assignment's own position, then its id
+/// (`apply_assignment_order`, `app/graphql/interfaces/assignments_connection_interface.rb:104-118`).
+/// The port keeps the same order, so its relay cursor carries the whole key
+/// rather than only the id.
+///
+/// A missing position sorts last, the way Postgres orders NULLs in an
+/// ascending sort — the same as Rails' `reorder(:group_position, :position, :id)`.
+#[derive(Debug, Clone, Copy)]
+struct AssignmentOrderKey {
+    group_position: i64,
+    position: i64,
+    id: i64,
+}
+
+/// The bias that keeps a (possibly negative) position non-negative, so the
+/// cursor can be written as plain hex.
+const POSITION_BIAS: i64 = 2_147_483_648;
+/// The position a row without one sorts at: `i32::MAX`.
+const POSITION_MISSING: i64 = 2_147_483_647;
+
+/// One row of the course's assignment connection: the assignment itself plus
+/// the two position columns the connection orders by.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct AssignmentPageRow {
+    #[sqlx(flatten)]
+    assignment: AssignmentRow,
+    /// `COALESCE(assignment_groups.position, i32::MAX) + bias`.
+    order_group_position: i64,
+    /// `COALESCE(assignments.position, i32::MAX) + bias`.
+    order_position: i64,
+}
+
+/// Encode the order key of an assignment row as the connection's opaque
+/// relay cursor.
+fn encode_assignment_cursor(key: &AssignmentOrderKey) -> String {
+    format!(
+        "{:08x}{:08x}{:016x}",
+        key.group_position as u32, key.position as u32, key.id as u64
+    )
+}
+
+/// Decode a relay cursor written by [`encode_assignment_cursor`].
+fn decode_assignment_cursor(cursor: &str) -> Option<AssignmentOrderKey> {
+    if cursor.len() != 32 {
+        return None;
+    }
+    let group_position = u32::from_str_radix(&cursor[0..8], 16).ok()? as i64;
+    let position = u32::from_str_radix(&cursor[8..16], 16).ok()? as i64;
+    let id = u64::from_str_radix(&cursor[16..32], 16).ok()? as i64;
+    Some(AssignmentOrderKey {
+        group_position,
+        position,
+        id,
+    })
+}
+
+/// An empty page of the assignment connection, the answer Canvas gives when
+/// the caller may not read the scoped user's submissions.
+fn empty_assignment_connection(resumed: bool) -> AssignmentConnection {
+    AssignmentConnection {
+        edges: Vec::new(),
+        page_info: PageInfo::new(false, resumed, None, None),
+    }
+}
+
+/// Whether the caller may read the submissions of `scoped_user` in this
+/// course.
+///
+/// Canvas `can_current_user_read_given_user_submissions`
+/// (`app/graphql/interfaces/assignments_connection_interface.rb:91-97`): the
+/// caller may read their own submissions, may read anyone's when they hold
+/// `:read_as_admin` or `:manage_grades` in the course, or may read the
+/// submissions of a student they observe. The port models the first two; the
+/// observer case is not modelled (the port has no observer enrollment link).
+pub(crate) async fn caller_can_read_user_submissions(
+    pool: &PgPool,
+    course_id: i64,
+    caller_id: i64,
+    scoped_user_id: i64,
+    caller_is_admin: bool,
+) -> Result<bool, async_graphql::Error> {
+    if caller_id == scoped_user_id || caller_is_admin {
+        return Ok(true);
+    }
+    Ok(has_course_right(pool, course_id, caller_id, &["teacher", "ta"]).await?)
+}
+
+/// Whether the user holds one of the course roles that grants
+/// `:manage_grades` / `:read_as_admin`.
+///
+/// Canvas grants `:manage_grades` to `TeacherEnrollment`
+/// (`config/initializers/permissions_registry.rb`) and `:read_as_admin` to
+/// account admins; the port's admin flag covers the latter.
+pub(crate) async fn has_course_right(
+    pool: &PgPool,
+    course_id: i64,
+    user_id: i64,
+    roles: &[&str],
+) -> Result<bool, async_graphql::Error> {
+    let row: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM enrollments \
+         WHERE user_id = $1 AND course_id = $2 AND role = ANY($3) \
+           AND workflow_state != 'deleted' \
+         LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(course_id)
+    .bind(roles)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(row.is_some())
+}
+
+/// Whether the caller may view the course as `scoped_user`.
+///
+/// Canvas `User#can_current_user_view_as_user`
+/// (`app/models/user.rb:2790-2809`): a user may always view the course as
+/// themselves; anyone else needs the course's `:read_as_admin` right — which
+/// Canvas grants to the Teacher, TA and Designer enrollments and to account
+/// admins (`app/models/course.rb:2198`, `:2232`) — or the observer rights.
+/// The port models the first two; the observer case is not modelled.
+pub(crate) async fn caller_can_view_as_user(
+    pool: &PgPool,
+    course_id: i64,
+    caller_id: i64,
+    scoped_user_id: i64,
+) -> Result<bool, async_graphql::Error> {
+    if caller_id == scoped_user_id {
+        return Ok(true);
+    }
+    if has_course_right(pool, course_id, caller_id, &["teacher", "ta", "designer"]).await? {
+        return Ok(true);
+    }
+    let row: Option<(i32,)> =
+        sqlx::query_as("SELECT 1 FROM users WHERE id = $1 AND role = 'admin' LIMIT 1")
+            .bind(caller_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+    Ok(row.is_some())
+}
+
+/// Whether the caller may view the course's unpublished items.
+///
+/// Canvas grants the course's `:view_unpublished_items` right to the Teacher,
+/// TA and Designer enrollments and to account admins
+/// (`app/models/course.rb:2198`, `:2232`).
+pub(crate) async fn caller_can_view_unpublished_items(
+    pool: &PgPool,
+    course_id: i64,
+    caller_id: i64,
+) -> Result<bool, async_graphql::Error> {
+    if has_course_right(pool, course_id, caller_id, &["teacher", "ta", "designer"]).await? {
+        return Ok(true);
+    }
+    let row: Option<(i32,)> =
+        sqlx::query_as("SELECT 1 FROM users WHERE id = $1 AND role = 'admin' LIMIT 1")
+            .bind(caller_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+    Ok(row.is_some())
+}
+
+/// Whether the scoped user may see unpublished assignments.
+///
+/// Canvas `Assignments::ScopedToUser`
+/// (`app/models/assignments/scoped_to_user.rb:9-20`): the scope is
+/// `context.active_assignments` (every assignment that is not deleted), and
+/// it is narrowed to the published ones unless the *scoped* user holds
+/// `:read_as_admin` or one of the `:manage_assignments_*` rights. Canvas
+/// grants those to the Teacher, TA and Designer enrollments
+/// (`config/initializers/permissions_registry.rb:895-906`).
+pub(crate) async fn scoped_user_sees_unpublished(
+    pool: &PgPool,
+    course_id: i64,
+    scoped_user_id: i64,
+) -> Result<bool, async_graphql::Error> {
+    let manages = has_course_right(
+        pool,
+        course_id,
+        scoped_user_id,
+        &["teacher", "ta", "designer"],
+    )
+    .await?;
+    if manages {
+        return Ok(true);
+    }
+    let row: Option<(i32,)> =
+        sqlx::query_as("SELECT 1 FROM users WHERE id = $1 AND role = 'admin' LIMIT 1")
+            .bind(scoped_user_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+    Ok(row.is_some())
+}
+
+/// The grading period the course is currently in, and whether the course has
+/// grading periods at all.
+///
+/// Canvas `Loaders::CurrentGradingPeriodLoader`
+/// (`app/graphql/loaders/current_grading_period_loader.rb:22-36`): the
+/// current period is the active period whose date range holds now
+/// (`GradingPeriod#current?`, `app/models/grading_period.rb:124-126`).
+async fn current_grading_period(
+    pool: &PgPool,
+    course_id: i64,
+) -> Result<(Option<i64>, bool), async_graphql::Error> {
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT gp.id FROM grading_period_groups gpg \
+         JOIN grading_periods gp ON gp.grading_period_group_id = gpg.id \
+         WHERE gpg.course_id = $1 \
+           AND gpg.workflow_state = 'active' \
+           AND gp.workflow_state = 'active' \
+           AND gp.start_date <= now() AND gp.end_date > now() \
+         LIMIT 1",
+    )
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    let has_grading_periods: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM grading_period_groups gpg \
+         JOIN grading_periods gp ON gp.grading_period_group_id = gpg.id \
+         WHERE gpg.course_id = $1 \
+           AND gpg.workflow_state = 'active' \
+           AND gp.workflow_state = 'active' \
+         LIMIT 1",
+    )
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok((row.map(|row| row.0), has_grading_periods.is_some()))
+}
+
+/// Fetch one page of a course's assignments.
+///
+/// Canvas `Course.assignmentsConnection`
+/// (`app/graphql/interfaces/assignments_connection_interface.rb:80-113`):
+/// the filter is Canvas' `AssignmentFilter`, the scope is
+/// `assignments_scope` (`:27-79`) and the order is `apply_assignment_order`
+/// (`:104-118`).
+///
+/// The filter rules the port reproduces:
+/// - `userId` scopes the list to that user; a caller who may not read that
+///   user's submissions gets an empty list
+///   (`can_current_user_read_given_user_submissions`, `:91-97`);
+/// - `searchTerm` narrows the title with Canvas' wildcard
+///   (`Assignment.wildcard`, `config/initializers/active_record.rb:377-397`);
+/// - `submissionTypes` keeps the assignments whose submission types overlap;
+/// - `gradingPeriodId` keeps the assignments of that grading period.
+///
+/// Documented deviations (reported to the coordinator):
+/// - Canvas joins `submissions` for the grading-period filter
+///   (`:71-75`); the port's `submissions` table has no `grading_period_id`
+///   column, so the port filters on `assignments.grading_period_id`.
+/// - Canvas's `apply_assignment_order` INNER-joins the assignment group, so
+///   Canvas never lists a group-less assignment; the port LEFT-joins, so a
+///   group-less assignment is still listed (sorted last).
 pub(crate) async fn fetch_assignment_page(
     pool: &PgPool,
     course_id: i64,
     first: Option<i32>,
     after: Option<&str>,
+    filter: Option<&AssignmentFilter>,
+    caller_id: i64,
+    caller_is_admin: bool,
 ) -> Result<AssignmentConnection, async_graphql::Error> {
     let page_size = first.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE) as usize;
-    let after_id = match after {
+    let after_key = match after {
         None => None,
-        Some(cursor) => {
-            Some(decode_cursor(cursor).ok_or_else(|| async_graphql::Error::new("invalid cursor"))?)
+        Some(cursor) => Some(
+            decode_assignment_cursor(cursor)
+                .ok_or_else(|| async_graphql::Error::new("invalid cursor"))?,
+        ),
+    };
+
+    // Canvas' `scoped_user` is the current user unless the filter names one
+    // (`app/graphql/interfaces/assignments_connection_interface.rb:28`).
+    let scoped_user_id = match filter.and_then(|f| f.user_id.as_ref()) {
+        None => caller_id,
+        Some(raw) => raw
+            .parse::<i64>()
+            .map_err(|_| async_graphql::Error::new("user not found"))?,
+    };
+
+    // Canvas returns nothing when the caller may not read the scoped user's
+    // submissions (`app/graphql/interfaces/assignments_connection_interface.rb:31-34`).
+    if !caller_can_read_user_submissions(
+        pool,
+        course_id,
+        caller_id,
+        scoped_user_id,
+        caller_is_admin,
+    )
+    .await?
+    {
+        return Ok(empty_assignment_connection(after.is_some()));
+    }
+
+    let sees_unpublished = scoped_user_sees_unpublished(pool, course_id, scoped_user_id).await?;
+
+    // Canvas' grading-period rule
+    // (`app/graphql/interfaces/assignments_connection_interface.rb:88-113`).
+    //
+    // Canvas passes the filter's grading period when the filter names one,
+    // and otherwise the course's *current* grading period — and answers with
+    // nothing when the course has grading periods but none of them is
+    // current.
+    let filter_grading_period = filter.and_then(|f| f.grading_period_id.as_ref());
+    let grading_period_id = match filter_grading_period {
+        Some(raw) => Some(
+            raw.parse::<i64>()
+                .map_err(|_| async_graphql::Error::new("grading period not found"))?,
+        ),
+        None => {
+            let (current, has_grading_periods) = current_grading_period(pool, course_id).await?;
+            if has_grading_periods {
+                // Outside every grading period Canvas answers with nothing.
+                if current.is_none() {
+                    return Ok(empty_assignment_connection(after.is_some()));
+                }
+                current
+            } else {
+                None
+            }
         }
     };
 
+    let search_pattern = filter
+        .and_then(|f| f.search_term.as_ref())
+        .filter(|term| !term.trim().is_empty())
+        .map(|term| wildcard_pattern(term));
+    let submission_types: Option<Vec<String>> = filter
+        .and_then(|f| f.submission_types.as_ref())
+        .map(|types| types.iter().map(|ty| ty.as_str().to_string()).collect());
+
     let sql = format!(
         r#"
-        SELECT {columns}
-        FROM assignments
-        WHERE course_id = $1
-          AND ($2::bigint IS NULL OR id > $2)
-        ORDER BY id
-        LIMIT $3
+        SELECT a.id, a.course_id, a.title AS name, a.description,
+               a.points_possible::float8 AS points_possible, a.due_at,
+               a.created_at, a.updated_at, a.allowed_attempts,
+               a.allowed_extensions, a.assignment_group_id, a.grading_type,
+               a.group_category_id, a.lock_at, a.unlock_at, a.submission_types,
+               a.workflow_state,
+               COALESCE(ag.position, {missing})::bigint + {bias} AS order_group_position,
+               COALESCE(a.position, {missing})::bigint + {bias} AS order_position
+        FROM assignments a
+        LEFT JOIN assignment_groups ag ON ag.id = a.assignment_group_id
+        WHERE a.course_id = $1
+          AND a.workflow_state <> 'deleted'
+          AND ($2::text IS NULL OR a.workflow_state = $2)
+          AND ($3::text IS NULL OR a.title ILIKE $3)
+          AND (
+                $4::text[] IS NULL
+                OR string_to_array(
+                     CASE WHEN COALESCE(a.submission_types, '') = ''
+                          THEN 'none' ELSE a.submission_types END,
+                     ',')::text[] && $4::text[]
+              )
+          AND ($5::bigint IS NULL OR a.grading_period_id = $5)
+          AND (
+                $6::bigint IS NULL
+                OR (
+                     COALESCE(ag.position, {missing})::bigint + {bias},
+                     COALESCE(a.position, {missing})::bigint + {bias},
+                     a.id
+                   ) > ($6::bigint, $7::bigint, $8::bigint)
+              )
+        ORDER BY COALESCE(ag.position, {missing})::bigint + {bias},
+                 COALESCE(a.position, {missing})::bigint + {bias},
+                 a.id
+        LIMIT $9
         "#,
-        columns = ASSIGNMENT_COLUMNS
+        missing = POSITION_MISSING,
+        bias = POSITION_BIAS,
     );
-    let mut rows: Vec<AssignmentRow> = sqlx::query_as(&sql)
+
+    let mut rows: Vec<AssignmentPageRow> = sqlx::query_as(&sql)
         .bind(course_id)
-        .bind(after_id)
+        .bind(if sees_unpublished {
+            None
+        } else {
+            Some("published")
+        })
+        .bind(search_pattern)
+        .bind(submission_types)
+        .bind(grading_period_id)
+        .bind(after_key.map(|key| key.group_position))
+        .bind(after_key.map(|key| key.position))
+        .bind(after_key.map(|key| key.id))
         .bind((page_size + 1) as i64)
         .fetch_all(pool)
         .await
@@ -581,10 +976,14 @@ pub(crate) async fn fetch_assignment_page(
     let edges: Vec<AssignmentEdge> = rows
         .into_iter()
         .map(|row| {
-            let cursor = encode_cursor(row.id);
+            let key = AssignmentOrderKey {
+                group_position: row.order_group_position,
+                position: row.order_position,
+                id: row.assignment.id,
+            };
             AssignmentEdge {
-                cursor,
-                node: row.into(),
+                cursor: encode_assignment_cursor(&key),
+                node: row.assignment.into(),
             }
         })
         .collect();

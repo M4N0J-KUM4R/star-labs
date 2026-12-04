@@ -31,7 +31,12 @@ use async_graphql::{Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-use crate::{db_err, decode_cursor, encode_cursor, PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
+use crate::{
+    assignment::caller_can_view_as_user,
+    db_err, decode_cursor, encode_cursor,
+    graphql_enums_inputs::{wildcard_pattern, DiscussionFilter},
+    PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
+};
 
 // ---------------------------------------------------------------------------
 // Database row (runtime sqlx::query_as + FromRow, like every other crate)
@@ -208,11 +213,35 @@ pub struct DiscussionConnection {
 /// resuming after a cursor. The extra row drives `hasNextPage`. Deleted
 /// topics are excluded (`workflow_state <> 'deleted'`, Canvas's `active`
 /// scope); unpublished ones are kept — no per-viewer scoping in this slice.
+/// Fetch one page of a course's discussion topics: `LIMIT first+1` ordered by
+/// id ascending, optionally resuming after a cursor. The extra row drives
+/// `hasNextPage`.
+///
+/// Canvas `Course.discussionsConnection`
+/// (`app/graphql/interfaces/discussions_connection_interface.rb:59-67`): the
+/// filter is Canvas' `DiscussionFilter` and the scope is `discussions_scope`
+/// (`:39-58`).
+///
+/// The filter rules the port reproduces:
+/// - `userId` scopes the list to that user; a caller who may not view the
+///   course as that user gets Canvas' `GraphQL::ExecutionError`
+///   (`app/models/user.rb:2790-2809`);
+/// - `searchTerm` narrows the title with Canvas' wildcard
+///   (`DiscussionTopic.wildcard`, `config/initializers/active_record.rb:377-397`);
+/// - `isAnnouncement` keeps only the announcements (`true`) or only the
+///   regular discussions (`false`); without it the port answers with both,
+///   the way Canvas does (`:48-55`).
+///
+/// Documented deviation: Canvas orders announcements by `created_at`
+/// descending (`:70-77`); the port keeps its id order for both, because the
+/// port's relay cursor is the row id.
 pub(crate) async fn fetch_discussion_topic_page(
     pool: &PgPool,
     course_id: i64,
     first: Option<i32>,
     after: Option<&str>,
+    filter: Option<&DiscussionFilter>,
+    caller_id: i64,
 ) -> Result<DiscussionConnection, async_graphql::Error> {
     let page_size = first.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE) as usize;
     let after_id = match after {
@@ -222,6 +251,53 @@ pub(crate) async fn fetch_discussion_topic_page(
         }
     };
 
+    // Canvas' `scoped_user` is the current user unless the filter names one
+    // (`app/graphql/interfaces/discussions_connection_interface.rb:41`).
+    let scoped_user_id = match filter.and_then(|f| f.user_id.as_ref()) {
+        None => Some(caller_id),
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(id) => Some(id),
+            // Canvas uses `User.find_by` here, so an unknown id answers with
+            // nothing rather than an error (`:44`).
+            Err(_) => None,
+        },
+    };
+
+    // Canvas answers with an empty list when the filter names a user who
+    // does not exist (`:44`).
+    let Some(scoped_user_id) = scoped_user_id else {
+        return Ok(DiscussionConnection {
+            edges: Vec::new(),
+            nodes: Some(Vec::new()),
+            page_info: PageInfo::new(false, after.is_some(), None, None),
+        });
+    };
+
+    // Canvas refuses the request when the caller may not view the course as
+    // the scoped user (`:47-51`).
+    if !caller_can_view_as_user(pool, course_id, caller_id, scoped_user_id).await? {
+        return Err(async_graphql::Error::new(
+            "You do not have permission to view this course.",
+        ));
+    }
+
+    let search_pattern = filter
+        .and_then(|f| f.search_term.as_ref())
+        .filter(|term| !term.trim().is_empty())
+        .map(|term| wildcard_pattern(term));
+
+    // Canvas keeps only the announcements or only the regular discussions
+    // when the filter says so (`:48-55`).
+    //
+    // Canvas keeps an announcement in `discussion_topics` with
+    // `type = 'announcement'`; the port keeps announcements in their own
+    // `announcements` table, so the two kinds live in two tables here.
+    let is_announcement = filter.and_then(|f| f.is_announcement);
+
+    if is_announcement == Some(true) {
+        return fetch_announcement_page(pool, course_id, first, after, search_pattern).await;
+    }
+
     let mut rows: Vec<TopicRow> = sqlx::query_as(
         r#"
         SELECT id, course_id, title, message, workflow_state, discussion_type,
@@ -230,12 +306,14 @@ pub(crate) async fn fetch_discussion_topic_page(
         WHERE course_id = $1
           AND workflow_state != 'deleted'
           AND ($2::bigint IS NULL OR id > $2)
+          AND ($3::text IS NULL OR title ILIKE $3)
         ORDER BY id
-        LIMIT $3
+        LIMIT $4
         "#,
     )
     .bind(course_id)
     .bind(after_id)
+    .bind(search_pattern)
     .bind((page_size + 1) as i64)
     .fetch_all(pool)
     .await
@@ -251,6 +329,84 @@ pub(crate) async fn fetch_discussion_topic_page(
             DiscussionEdge {
                 cursor,
                 node: row.into(),
+            }
+        })
+        .collect();
+    let nodes: Vec<Discussion> = edges.iter().map(|edge| edge.node.clone()).collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
+    let end_cursor = edges.last().map(|edge| edge.cursor.clone());
+
+    Ok(DiscussionConnection {
+        edges,
+        nodes: Some(nodes.into_iter().map(Some).collect()),
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
+    })
+}
+
+/// One page of the course's announcements, shaped as `Discussion` nodes.
+///
+/// Canvas' announcements are discussion topics with `type = 'announcement'`
+/// (`app/graphql/interfaces/discussions_connection_interface.rb:48-51`); the
+/// port keeps them in the `announcements` table, so the port reads them from
+/// there. The table carries no workflow state, so the port answers
+/// `published: true` for every announcement, the way Canvas answers for a
+/// published announcement.
+async fn fetch_announcement_page(
+    pool: &PgPool,
+    course_id: i64,
+    first: Option<i32>,
+    after: Option<&str>,
+    search_pattern: Option<String>,
+) -> Result<DiscussionConnection, async_graphql::Error> {
+    let page_size = first.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE) as usize;
+    let after_id = match after {
+        None => None,
+        Some(cursor) => {
+            Some(decode_cursor(cursor).ok_or_else(|| async_graphql::Error::new("invalid cursor"))?)
+        }
+    };
+
+    let rows: Vec<(i64, i64, String, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        r#"
+        SELECT id, course_id, title, message, created_at, updated_at
+        FROM announcements
+        WHERE course_id = $1
+          AND ($2::bigint IS NULL OR id > $2)
+          AND ($3::text IS NULL OR title ILIKE $3)
+        ORDER BY id
+        LIMIT $4
+        "#,
+    )
+    .bind(course_id)
+    .bind(after_id)
+    .bind(search_pattern)
+    .bind((page_size + 1) as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let has_next_page = rows.len() > page_size;
+    let mut rows = rows;
+    rows.truncate(page_size);
+
+    let edges: Vec<DiscussionEdge> = rows
+        .into_iter()
+        .map(|(id, course_id, title, message, created_at, updated_at)| {
+            let cursor = encode_cursor(id);
+            DiscussionEdge {
+                cursor,
+                node: Discussion {
+                    id: ID(id.to_string()),
+                    context_id: ID(course_id.to_string()),
+                    context_type: "Course".to_string(),
+                    title,
+                    message: Some(message),
+                    published: true,
+                    locked: false,
+                    discussion_type: "side_comment".to_string(),
+                    created_at,
+                    updated_at,
+                },
             }
         })
         .collect();

@@ -190,11 +190,9 @@ pub(crate) async fn fetch_group_assignments(
 ) -> Result<crate::assignment::AssignmentConnection, async_graphql::Error> {
     let size = page_size(first);
     let after_id = after_id(after)?;
-    let rows: Vec<crate::assignment::AssignmentRow> = sqlx::query_as(
+    let rows: Vec<crate::assignment::AssignmentRow> = sqlx::query_as(&format!(
         r#"
-        SELECT id, course_id, title AS name, description,
-               points_possible::float8 AS points_possible, due_at,
-               created_at, updated_at
+        SELECT {columns}
         FROM assignments
         WHERE course_id = $1 AND assignment_group_id = $2
           AND workflow_state <> 'deleted'
@@ -202,7 +200,8 @@ pub(crate) async fn fetch_group_assignments(
         ORDER BY id
         LIMIT $4
         "#,
-    )
+        columns = crate::assignment::ASSIGNMENT_COLUMNS
+    ))
     .bind(course_id)
     .bind(group_id)
     .bind(after_id)

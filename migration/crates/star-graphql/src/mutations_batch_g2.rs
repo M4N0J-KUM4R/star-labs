@@ -1790,6 +1790,7 @@ struct PostingAssignmentRow {
     due_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    workflow_state: String,
 }
 
 /// The section row the payload's `sections` field is built from
@@ -1815,7 +1816,8 @@ async fn fetch_posting_assignment_object(
     let row: Option<PostingAssignmentRow> = sqlx::query_as(
         r#"
         SELECT id, course_id, title, description,
-               points_possible::float8 AS points_possible, due_at, created_at, updated_at
+               points_possible::float8 AS points_possible, due_at, created_at, updated_at,
+               workflow_state
         FROM assignments
         WHERE id = $1
         "#,
@@ -1842,6 +1844,7 @@ async fn fetch_posting_assignment_object(
         lock_at: None,
         unlock_at: None,
         submission_types: None,
+        workflow_state: row.workflow_state,
     }))
 }
 

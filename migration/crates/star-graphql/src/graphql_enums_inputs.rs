@@ -10,7 +10,7 @@
 //! `app/graphql/types/**` file.
 
 use async_graphql::{
-    InputObject, InputValueError, InputValueResult, Scalar, ScalarType, SimpleObject, Value,
+    InputObject, InputValueError, InputValueResult, Scalar, ScalarType, SimpleObject, Value, ID,
 };
 
 // ---------------------------------------------------------------------------
@@ -141,58 +141,191 @@ pub struct AccountUsersFilter {
     pub search_term: Option<String>,
 }
 
-/// Canvas `CourseUsersSortFieldType`.
+// ---------------------------------------------------------------------------
+// The four module-builder connection filters
+// ---------------------------------------------------------------------------
+
+/// Canvas `AssignmentFilter`
+/// (`app/graphql/interfaces/assignments_connection_interface.rb:9-25`,
+/// `graphql_name "AssignmentFilter"`).
+///
+/// Canvas declares the filter on `Course.assignmentsConnection`
+/// (`app/graphql/interfaces/assignments_connection_interface.rb:80-88`).
+/// The argument names and their nullability are Canvas' own: every argument
+/// is optional.
+#[derive(Debug, Clone, InputObject)]
+pub struct AssignmentFilter {
+    /// Canvas `AssignmentFilter.userId` — "only return assignments for the
+    /// given user. Defaults to the current user."
+    pub user_id: Option<ID>,
+    /// Canvas `AssignmentFilter.gradingPeriodId` — "only return assignments
+    /// for the given grading period. Defaults to the current grading period.
+    /// Pass `null` to return all assignments (irrespective of the
+    /// assignment's grading period)".
+    pub grading_period_id: Option<ID>,
+    /// Canvas `AssignmentFilter.searchTerm` — "only return assignments whose
+    /// title matches this search term".
+    pub search_term: Option<String>,
+    /// Canvas `AssignmentFilter.submissionTypes` — "only return assignments
+    /// for the given submission types. Defaults to all."
+    pub submission_types: Option<Vec<SubmissionType>>,
+}
+
+/// Canvas `QuizFilter`
+/// (`app/graphql/interfaces/quizzes_connection_interface.rb:23-33`,
+/// `graphql_name "QuizFilter"`).
+#[derive(Debug, Clone, InputObject)]
+pub struct QuizFilter {
+    /// Canvas `QuizFilter.userId` — "only return quizzes for the given user.
+    /// Defaults to the current user."
+    pub user_id: Option<ID>,
+    /// Canvas `QuizFilter.searchTerm` — "only return quizzes whose title
+    /// matches this search term".
+    pub search_term: Option<String>,
+}
+
+/// Canvas `PageFilter`
+/// (`app/graphql/interfaces/pages_connection_interface.rb:22-32`,
+/// `graphql_name "PageFilter"`).
+#[derive(Debug, Clone, InputObject)]
+pub struct PageFilter {
+    /// Canvas `PageFilter.userId` — "only return pages for the given user.
+    /// Defaults to the current user."
+    pub user_id: Option<ID>,
+    /// Canvas `PageFilter.searchTerm` — "only return pages whose title
+    /// matches this search term".
+    pub search_term: Option<String>,
+}
+
+/// Canvas `DiscussionFilter`
+/// (`app/graphql/interfaces/discussions_connection_interface.rb:23-37`,
+/// `graphql_name "DiscussionFilter"`).
+#[derive(Debug, Clone, InputObject)]
+pub struct DiscussionFilter {
+    /// Canvas `DiscussionFilter.userId` — "only return discussions for the
+    /// given user. Defaults to the current user."
+    pub user_id: Option<ID>,
+    /// Canvas `DiscussionFilter.searchTerm` — "only return discussions whose
+    /// title matches this search term".
+    pub search_term: Option<String>,
+    /// Canvas `DiscussionFilter.isAnnouncement` — "only return discussions
+    /// that are announcements (true) or regular discussions (false). If not
+    /// provided, returns both."
+    pub is_announcement: Option<bool>,
+}
+
+/// Canvas' wildcard search pattern.
+///
+/// Canvas builds it in `ActiveRecord::Base.wildcard_pattern`
+/// (`config/initializers/active_record.rb:390-397`): the term is lowercased,
+/// `\`, `%` and `_` are escaped, and the pattern is wrapped in `%` on both
+/// sides (`type: :full`). The caller compares it with `like_condition`,
+/// which lowercases the column too (`case_sensitive: false`).
+pub(crate) fn wildcard_pattern(term: &str) -> String {
+    let mut pattern = String::with_capacity(term.len() + 2);
+    pattern.push('%');
+    for ch in term.to_lowercase().chars() {
+        match ch {
+            '\\' => pattern.push_str("\\\\"),
+            '%' => pattern.push_str("\\%"),
+            '_' => pattern.push_str("\\_"),
+            _ => pattern.push(ch),
+        }
+    }
+    pattern.push('%');
+    pattern
+}
+
+/// Canvas `CourseUsersSortFieldType`
+/// (`app/graphql/types/course_users_sort_input_type.rb:22-30`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
 pub enum CourseUsersSortFieldType {
     Name,
-    Email,
     SisId,
-    LastLogin,
-}
-
-/// Canvas `CourseUsersSortDirectionType`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
-pub enum CourseUsersSortDirectionType {
-    Ascending,
-    Descending,
-}
-
-/// Canvas `CourseUsersSortInputType`.
-#[derive(Debug, Clone, InputObject)]
-pub struct CourseUsersSortInputType {
-    pub field: Option<CourseUsersSortFieldType>,
-    pub direction: Option<CourseUsersSortDirectionType>,
-}
-
-/// Canvas `CourseUsersFilter`.
-#[derive(Debug, Clone, InputObject)]
-pub struct CourseUsersFilter {
-    pub search_term: Option<String>,
-    pub enrollment_type: Option<String>,
-    pub include_inactive: Option<bool>,
-}
-
-/// Canvas `EnrollmentsSortFieldType`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
-pub enum EnrollmentsSortFieldType {
-    UserName,
+    LoginId,
+    TotalActivityTime,
+    LastActivityAt,
     SectionName,
     Role,
-    CreatedAt,
 }
 
-/// Canvas `EnrollmentsSortDirectionType`.
+/// Canvas `CourseUsersSortDirectionType`
+/// (`app/graphql/types/course_users_sort_input_type.rb:32-37`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
-pub enum EnrollmentsSortDirectionType {
-    Ascending,
-    Descending,
+#[graphql(rename_items = "snake_case")]
+pub enum CourseUsersSortDirectionType {
+    Asc,
+    Desc,
 }
 
-/// Canvas `EnrollmentsSortInputType`.
+/// Canvas `CourseUsersSortInputType`
+/// (`app/graphql/types/course_users_sort_input_type.rb:39-43`).
+///
+/// Canvas declares `field` as required (`schema.graphql`: `field:
+/// CourseUsersSortFieldType!`).
+#[derive(Debug, Clone, InputObject)]
+pub struct CourseUsersSortInputType {
+    pub direction: Option<CourseUsersSortDirectionType>,
+    pub field: CourseUsersSortFieldType,
+}
+
+/// Canvas `CourseUsersFilter`
+/// (`app/graphql/types/course_type.rb:87-123`, `graphql_name
+/// "CourseUsersFilter"`).
+#[derive(Debug, Clone, InputObject)]
+pub struct CourseUsersFilter {
+    /// Canvas `CourseUsersFilter.enrollmentRoleIds` — "Only return users with
+    /// the specified enrollment role ids".
+    pub enrollment_role_ids: Option<Vec<ID>>,
+    /// Canvas `CourseUsersFilter.enrollmentStates` — "only return users with
+    /// the given enrollment state. defaults to `invited`,
+    /// `creation_pending`, `active`".
+    pub enrollment_states: Option<Vec<CourseFilterableEnrollmentState>>,
+    /// Canvas `CourseUsersFilter.enrollmentTypes` — "Only return users with
+    /// the specified enrollment types".
+    pub enrollment_types: Option<Vec<CourseFilterableEnrollmentType>>,
+    /// Canvas `CourseUsersFilter.excludeTestStudents` — "Exclude test students
+    /// from results".
+    pub exclude_test_students: Option<bool>,
+    /// Canvas `CourseUsersFilter.searchTerm` — "Only return users that match
+    /// the given search term. The search term is matched against the user's
+    /// name and depending on current user permissions against the user's
+    /// login id, email and sisid".
+    pub search_term: Option<String>,
+    /// Canvas `CourseUsersFilter.userIds` — "only include users with the
+    /// given ids".
+    pub user_ids: Option<Vec<ID>>,
+}
+
+/// Canvas `EnrollmentsSortFieldType`
+/// (`app/graphql/types/enrollments_sort_input_type.rb:22-28`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
+pub enum EnrollmentsSortFieldType {
+    Role,
+    SectionName,
+    LastActivityAt,
+}
+
+/// Canvas `EnrollmentsSortDirectionType`
+/// (`app/graphql/types/enrollments_sort_input_type.rb:30-35`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
+pub enum EnrollmentsSortDirectionType {
+    Asc,
+    Desc,
+}
+
+/// Canvas `EnrollmentsSortInputType`
+/// (`app/graphql/types/enrollments_sort_input_type.rb:37-42`).
+///
+/// Canvas declares `field` as required (`schema.graphql`: `field:
+/// EnrollmentsSortFieldType!`).
 #[derive(Debug, Clone, InputObject)]
 pub struct EnrollmentsSortInputType {
-    pub field: Option<EnrollmentsSortFieldType>,
     pub direction: Option<EnrollmentsSortDirectionType>,
+    pub field: EnrollmentsSortFieldType,
 }
 
 /// Canvas `EnrollmentFilterInput`.
@@ -400,9 +533,11 @@ pub enum SubmissionCommentStatusType {
     Unread,
 }
 
-/// Canvas `SubmissionType` enum (Canvas Submission#submission_types).
+/// Canvas `SubmissionType` enum — the submission types an assignment accepts.
 ///
-/// The seventeen members of `enum SubmissionType` in Canvas' `schema.graphql`.
+/// Canvas declares it as `Types::AssignmentSubmissionType` with
+/// `graphql_name "SubmissionType"`
+/// (`app/graphql/types/assignment_submission_type.rb:41-48`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
 #[graphql(rename_items = "snake_case")]
 pub enum SubmissionType {
@@ -422,6 +557,32 @@ pub enum SubmissionType {
     OnPaper,
     PeerReview,
     WikiPage,
+}
+
+impl SubmissionType {
+    /// The value Canvas stores in `assignments.submission_types` for this
+    /// submission type — the snake_case name of the GraphQL enum member
+    /// (`Types::SUBMISSION_TYPES`, `app/graphql/types/assignment_submission_type.rb:24-40`).
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            SubmissionType::OnlineTextEntry => "online_text_entry",
+            SubmissionType::OnlineUrl => "online_url",
+            SubmissionType::OnlineUpload => "online_upload",
+            SubmissionType::OnlineQuiz => "online_quiz",
+            SubmissionType::MediaRecording => "media_recording",
+            SubmissionType::StudentAnnotation => "student_annotation",
+            SubmissionType::ExternalTool => "external_tool",
+            SubmissionType::NotGraded => "not_graded",
+            SubmissionType::None => "none",
+            SubmissionType::Ams => "ams",
+            SubmissionType::Attendance => "attendance",
+            SubmissionType::BasicLtiLaunch => "basic_lti_launch",
+            SubmissionType::DiscussionTopic => "discussion_topic",
+            SubmissionType::OnPaper => "on_paper",
+            SubmissionType::PeerReview => "peer_review",
+            SubmissionType::WikiPage => "wiki_page",
+        }
+    }
 }
 
 /// Canvas `DraftableSubmissionType` enum.
@@ -486,21 +647,61 @@ pub enum CourseWorkflowState {
 
 /// Canvas `CourseFilterableEnrollmentState` enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
 pub enum CourseFilterableEnrollmentState {
     Active,
-    InvitedOrPending,
     Completed,
-    Deleted,
+    CreationPending,
+    Inactive,
+    Invited,
+    Rejected,
 }
 
 /// Canvas `CourseFilterableEnrollmentType` enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
 pub enum CourseFilterableEnrollmentType {
-    Student,
-    Teacher,
-    Ta,
-    Observer,
-    Designer,
+    #[graphql(name = "DesignerEnrollment")]
+    DesignerEnrollment,
+    #[graphql(name = "ObserverEnrollment")]
+    ObserverEnrollment,
+    #[graphql(name = "StudentEnrollment")]
+    StudentEnrollment,
+    #[graphql(name = "StudentViewEnrollment")]
+    StudentViewEnrollment,
+    #[graphql(name = "TaEnrollment")]
+    TaEnrollment,
+    #[graphql(name = "TeacherEnrollment")]
+    TeacherEnrollment,
+}
+
+impl CourseFilterableEnrollmentType {
+    /// The GraphQL name of this member — the Canvas enrollment type.
+    pub(crate) fn as_graphql_name(self) -> &'static str {
+        match self {
+            CourseFilterableEnrollmentType::DesignerEnrollment => "DesignerEnrollment",
+            CourseFilterableEnrollmentType::ObserverEnrollment => "ObserverEnrollment",
+            CourseFilterableEnrollmentType::StudentEnrollment => "StudentEnrollment",
+            CourseFilterableEnrollmentType::StudentViewEnrollment => "StudentViewEnrollment",
+            CourseFilterableEnrollmentType::TaEnrollment => "TaEnrollment",
+            CourseFilterableEnrollmentType::TeacherEnrollment => "TeacherEnrollment",
+        }
+    }
+}
+
+impl CourseFilterableEnrollmentState {
+    /// The GraphQL name of this member — the Canvas enrollment workflow
+    /// state (`schema.graphql`: `active`, `completed`, `creation_pending`,
+    /// `inactive`, `invited`, `rejected`).
+    pub(crate) fn as_graphql_name(self) -> &'static str {
+        match self {
+            CourseFilterableEnrollmentState::Active => "active",
+            CourseFilterableEnrollmentState::Completed => "completed",
+            CourseFilterableEnrollmentState::CreationPending => "creation_pending",
+            CourseFilterableEnrollmentState::Inactive => "inactive",
+            CourseFilterableEnrollmentState::Invited => "invited",
+            CourseFilterableEnrollmentState::Rejected => "rejected",
+        }
+    }
 }
 
 /// Canvas `GradingType` enum (Canvas Assignment#grading_type).

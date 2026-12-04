@@ -40,7 +40,13 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::{
-    db_err, decode_cursor, encode_cursor, PageInfo, User, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
+    db_err, decode_cursor, encode_cursor,
+    graphql_enums_inputs::{
+        wildcard_pattern, CourseFilterableEnrollmentState, CourseFilterableEnrollmentType,
+        CourseUsersFilter, CourseUsersSortDirectionType, CourseUsersSortFieldType,
+        CourseUsersSortInputType,
+    },
+    PageInfo, User, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
 };
 
 // ---------------------------------------------------------------------------
@@ -230,15 +236,71 @@ impl From<UserJoinRow> for User {
     }
 }
 
-/// Fetch one page of a course's roster users: active enrollments joined to
-/// users, `DISTINCT ON (u.id)` so multi-enrollment users appear once,
-/// `LIMIT first+1` ordered by user id ascending, optionally resuming after
-/// a cursor. The extra row drives `hasNextPage`.
+/// The SQL direction Canvas' `order_scope` uses for a sort direction.
+///
+/// Canvas `order_scope` orders descending when the direction is `desc` and
+/// ascending otherwise (`lib/user_search.rb:121`).
+fn direction_sql(direction: Option<CourseUsersSortDirectionType>) -> &'static str {
+    match direction {
+        Some(CourseUsersSortDirectionType::Desc) => "DESC",
+        _ => "ASC",
+    }
+}
+
+/// The SQL expression for an enrollment's Canvas enrollment type.
+///
+/// The port keeps the Canvas enrollment type in `enrollments.type` when it
+/// is there; the rows the port writes itself only carry the enrollment role,
+/// so the type is derived from the role.
+fn enrollment_type_sql(alias: &str) -> String {
+    format!(
+        "COALESCE({alias}.type, CASE {alias}.role \
+             WHEN 'student' THEN 'StudentEnrollment' \
+             WHEN 'teacher' THEN 'TeacherEnrollment' \
+             WHEN 'ta' THEN 'TaEnrollment' \
+             WHEN 'designer' THEN 'DesignerEnrollment' \
+             WHEN 'observer' THEN 'ObserverEnrollment' \
+             WHEN 'student_view' THEN 'StudentViewEnrollment' \
+             ELSE {alias}.role END)",
+        alias = alias
+    )
+}
+
+/// Fetch one page of a course's roster users: the course's enrolled users,
+///
+/// Canvas `Course.usersConnection`
+/// (`app/graphql/types/course_type.rb:302-353`): the filter is Canvas'
+/// `CourseUsersFilter` and the sort is Canvas' `CourseUsersSortInputType`.
+///
+/// The filter rules the port reproduces:
+/// - `enrollmentTypes` keeps the users with one of those enrollment types;
+/// - `enrollmentStates` keeps the users with one of those enrollment states;
+/// - `enrollmentRoleIds` keeps the users with one of those enrollment roles;
+/// - `searchTerm` matches the user's name and, like Canvas' `UserSearch`
+///   (`lib/user_search.rb:41-60`), the user's email and sis id;
+/// - `userIds` keeps the users with those ids.
+///
+/// The sort rules the port reproduces are Canvas' `order_scope`
+/// (`lib/user_search.rb:120-270`): `name` orders by the user's name, `sis_id`
+/// by the sis id, `role` by Canvas' role rank (teacher first), `section_name`
+/// by the section name and `last_activity_at` by the most recent activity.
+///
+/// Documented deviations (reported to the coordinator):
+/// - Canvas sorts by the user's sortable name when no sort is given
+///   (`lib/user_search.rb:267-269`); the port keeps its id order, so the
+///   relay cursor (the user id) stays consistent with the page.
+/// - Canvas sorts `login_id` by the sis pseudonym's unique id and
+///   `total_activity_time` by the user's total activity
+///   (`lib/user_search.rb:157-190`); the port has no `sis_pseudonyms` table
+///   and no `users.total_activity_time` column, so those two sorts fall back
+///   to the user's id order.
 pub(crate) async fn fetch_user_page(
     pool: &PgPool,
     course_id: i64,
     first: Option<i32>,
     after: Option<&str>,
+    filter: Option<&CourseUsersFilter>,
+    sort: Option<&CourseUsersSortInputType>,
 ) -> Result<UserConnection, async_graphql::Error> {
     let page_size = first.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE) as usize;
     let after_id = match after {
@@ -248,29 +310,161 @@ pub(crate) async fn fetch_user_page(
         }
     };
 
-    let rows: Vec<UserJoinRow> = sqlx::query_as(
+    // Canvas' enrollment type of an enrollment row. The port keeps the
+    // Canvas enrollment type in `enrollments.type` when it is there and
+    // derives it from the enrollment role otherwise.
+    let enrollment_types: Option<Vec<String>> = filter
+        .and_then(|f| f.enrollment_types.as_ref())
+        .map(|types| {
+            types
+                .iter()
+                .map(|ty| ty.as_graphql_name().to_string())
+                .collect()
+        });
+    let enrollment_states: Option<Vec<String>> = filter
+        .and_then(|f| f.enrollment_states.as_ref())
+        .map(|states| {
+            states
+                .iter()
+                .map(|state| state.as_graphql_name().to_string())
+                .collect()
+        });
+    let enrollment_role_ids: Option<Vec<i64>> = filter
+        .and_then(|f| f.enrollment_role_ids.as_ref())
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| id.parse::<i64>().ok())
+                .collect::<Vec<i64>>()
+        });
+    let user_ids: Option<Vec<i64>> = filter.and_then(|f| f.user_ids.as_ref()).map(|ids| {
+        ids.iter()
+            .filter_map(|id| id.parse::<i64>().ok())
+            .collect::<Vec<i64>>()
+    });
+    let search_pattern = filter
+        .and_then(|f| f.search_term.as_ref())
+        .filter(|term| !term.trim().is_empty())
+        .map(|term| wildcard_pattern(term));
+
+    // Canvas' `order_scope` (`lib/user_search.rb:120-270`).
+    let order_by = match sort.map(|sort| (sort.field, sort.direction)) {
+        Some((CourseUsersSortFieldType::Name, direction)) => {
+            format!("u.name {} NULLS LAST, u.id", direction_sql(direction))
+        }
+        Some((CourseUsersSortFieldType::SisId, direction)) => {
+            format!(
+                "u.sis_source_id {} NULLS LAST, u.id",
+                direction_sql(direction)
+            )
+        }
+        Some((CourseUsersSortFieldType::LoginId, direction))
+        | Some((CourseUsersSortFieldType::TotalActivityTime, direction)) => {
+            format!("u.id {}", direction_sql(direction))
+        }
+        Some((CourseUsersSortFieldType::LastActivityAt, direction)) => {
+            // Canvas reverses the order for `last_activity_at`, so the most
+            // recent activity comes first in ascending order
+            // (`lib/user_search.rb:194-217`).
+            let inner = match direction {
+                Some(CourseUsersSortDirectionType::Desc) => "ASC",
+                _ => "DESC",
+            };
+            format!(
+                "(SELECT MAX(e2.last_activity_at) FROM enrollments e2 \
+                  WHERE e2.user_id = u.id AND e2.course_id = $1 \
+                    AND e2.workflow_state <> 'deleted') {inner} NULLS LAST, u.id"
+            )
+        }
+        Some((CourseUsersSortFieldType::SectionName, direction)) => {
+            format!(
+                "(SELECT cs.name FROM enrollments e3 \
+                   JOIN course_sections cs ON cs.id = e3.course_section_id \
+                  WHERE e3.user_id = u.id AND e3.course_id = $1 \
+                    AND e3.workflow_state <> 'deleted' \
+                  ORDER BY cs.name NULLS LAST LIMIT 1) {} NULLS LAST, u.id",
+                direction_sql(direction)
+            )
+        }
+        Some((CourseUsersSortFieldType::Role, direction)) => {
+            // Canvas' role rank: teacher first, then TA, student, observer,
+            // designer (`lib/user_search.rb:242-265`).
+            format!(
+                "(SELECT CASE {enrollment_type} \
+                    WHEN 'TeacherEnrollment' THEN 0 \
+                    WHEN 'TaEnrollment' THEN 1 \
+                    WHEN 'StudentEnrollment' THEN 2 \
+                    WHEN 'ObserverEnrollment' THEN 3 \
+                    WHEN 'DesignerEnrollment' THEN 4 \
+                    ELSE NULL END \
+                  FROM enrollments e4 \
+                  WHERE e4.user_id = u.id AND e4.course_id = $1 \
+                    AND e4.workflow_state <> 'deleted' \
+                  ORDER BY 1 NULLS LAST LIMIT 1) {} NULLS LAST, u.id",
+                direction_sql(direction),
+                enrollment_type = enrollment_type_sql("e4"),
+            )
+        }
+        None => "u.id".to_string(),
+    };
+
+    let sql = format!(
         r#"
-        SELECT DISTINCT ON (u.id)
-               u.id, u.name, u.email,
+        SELECT u.id, u.name, u.email,
                COALESCE(u.sortable_name, u.name) AS sortable_name,
                up.avatar_url,
                u.created_at
         FROM users u
-        JOIN enrollments e ON e.user_id = u.id
         LEFT JOIN user_profiles up ON up.user_id = u.id
-        WHERE e.course_id = $1
-          AND e.workflow_state != 'deleted'
+        WHERE EXISTS (
+                SELECT 1 FROM enrollments e
+                WHERE e.user_id = u.id AND e.course_id = $1
+                  AND e.workflow_state <> 'deleted'
+              )
           AND ($2::bigint IS NULL OR u.id > $2)
-        ORDER BY u.id
-        LIMIT $3
+          AND ($3::text[] IS NULL OR EXISTS (
+                SELECT 1 FROM enrollments e
+                WHERE e.user_id = u.id AND e.course_id = $1
+                  AND e.workflow_state <> 'deleted'
+                  AND {enrollment_type} = ANY($3::text[])
+              ))
+          AND ($4::text[] IS NULL OR EXISTS (
+                SELECT 1 FROM enrollments e
+                WHERE e.user_id = u.id AND e.course_id = $1
+                  AND e.workflow_state <> 'deleted'
+                  AND e.workflow_state = ANY($4::text[])
+              ))
+          AND ($5::bigint[] IS NULL OR EXISTS (
+                SELECT 1 FROM enrollments e
+                WHERE e.user_id = u.id AND e.course_id = $1
+                  AND e.workflow_state <> 'deleted'
+                  AND e.role_id = ANY($5::bigint[])
+              ))
+          AND ($6::bigint[] IS NULL OR u.id = ANY($6::bigint[]))
+          AND (
+                $7::text IS NULL
+                OR u.name ILIKE $7
+                OR u.email ILIKE $7
+                OR u.sis_source_id ILIKE $7
+              )
+        ORDER BY {order_by}
+        LIMIT $8
         "#,
-    )
-    .bind(course_id)
-    .bind(after_id)
-    .bind((page_size + 1) as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
+        enrollment_type = enrollment_type_sql("e"),
+        order_by = order_by,
+    );
+
+    let rows: Vec<UserJoinRow> = sqlx::query_as(&sql)
+        .bind(course_id)
+        .bind(after_id)
+        .bind(enrollment_types)
+        .bind(enrollment_states)
+        .bind(enrollment_role_ids)
+        .bind(user_ids)
+        .bind(search_pattern)
+        .bind((page_size + 1) as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
 
     let has_next_page = rows.len() > page_size;
     let mut rows = rows;

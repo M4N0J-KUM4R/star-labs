@@ -129,6 +129,30 @@ impl AssignmentState {
             AssignmentState::Unpublished => "unpublished",
         }
     }
+
+    /// The state an `assignments.workflow_state` column value maps onto.
+    ///
+    /// Canvas' `Assignment.state` is `method: :workflow_state`
+    /// (`app/graphql/types/assignment_type.rb:588`), so the column value is
+    /// the enum value. A value outside Canvas' `AssignmentStateType`
+    /// (`app/graphql/types/assignment_type.rb:37-51`) cannot be rendered as
+    /// a GraphQL enum, so the port answers `unpublished` — the state Canvas
+    /// also uses for an assignment that is not live.
+    pub(crate) fn from_workflow_state(state: &str) -> AssignmentState {
+        match state {
+            "deleted" => AssignmentState::Deleted,
+            "duplicating" => AssignmentState::Duplicating,
+            "fail_to_import" => AssignmentState::FailToImport,
+            "failed_to_clone_outcome_alignment" => AssignmentState::FailedToCloneOutcomeAlignment,
+            "failed_to_duplicate" => AssignmentState::FailedToDuplicate,
+            "failed_to_migrate" => AssignmentState::FailedToMigrate,
+            "importing" => AssignmentState::Importing,
+            "migrating" => AssignmentState::Migrating,
+            "outcome_alignment_cloning" => AssignmentState::OutcomeAlignmentCloning,
+            "published" => AssignmentState::Published,
+            _ => AssignmentState::Unpublished,
+        }
+    }
 }
 
 /// Canvas `CreateAssignmentInput` (`create_assignment.rb`).
@@ -265,6 +289,7 @@ impl AssignRow {
             lock_at: None,
             unlock_at: None,
             submission_types: None,
+            workflow_state: self.workflow_state,
         }
     }
 }
