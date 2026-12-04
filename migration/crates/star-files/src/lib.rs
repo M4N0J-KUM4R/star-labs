@@ -2675,9 +2675,10 @@ async fn get_group_file(
 
     let mut can_manage = is_admin(&auth);
     if !can_manage {
-        if let Some(course_id) = course_id {
-            can_manage = user_teacher_of_course(&state.db, auth.id, course_id, &auth.role).await?;
-        }
+        // The group's course is known: a group with no course (`groups.course_id`
+        // is NULL for an account-level group) is answered 404 above, exactly
+        // as before.
+        can_manage = user_teacher_of_course(&state.db, auth.id, course_id, &auth.role).await?;
     }
     if !can_manage && !user_can_read_group(&state.db, auth.id, group_id, &auth.role).await? {
         return Err(ApiError::Forbidden);
