@@ -2011,6 +2011,11 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn("sha256sum star-http > candidate.sha256", producer)
         self.assertIn('"$GITHUB_SHA" > candidate.commit', producer)
         self.assertIn("uses: actions/upload-artifact@v4", producer)
+        restore = self._step(producer, "Reuse an already verified main release")
+        self.assertIn("github.ref == 'refs/heads/main'", restore)
+        self.assertIn("python3 tools/ci/restore_release.py", restore)
+        normal_build = self._step(producer, "Build the locked release on cache miss")
+        self.assertIn("steps.release.outputs.restored != 'true'", normal_build)
         self.assertNotIn("environment:", producer)
         self.assertNotIn("secrets.", producer)
         artifact = "name: performance-candidate-${{ github.sha }}"
