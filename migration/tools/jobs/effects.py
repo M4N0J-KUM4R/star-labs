@@ -146,6 +146,22 @@ JOB_EFFECTS: dict[str, tuple[str, str]] = {
         "the brand config is regenerated and synced to the accounts that inherit it",
         "canvas-src/lib/brand_config_regenerator.rb:43-70",
     ),
+    "CC::Importer::CCWorker": (
+        "the Common Cartridge is imported (the course's items are written)",
+        "canvas-src/lib/cc/importer/cc_worker.rb:21-45",
+    ),
+    "Canvas::Migration::Worker::CourseCopyWorker": (
+        "the course is copied into the new course (the copied items are written)",
+        "canvas-src/lib/canvas/migration/worker/course_copy_worker.rb:21-45",
+    ),
+    "Canvas::Migration::Worker::QtiWorker": (
+        "the QTI package is converted (the migration's items are written)",
+        "canvas-src/gems/plugins/qti_exporter/lib/canvas/migration/worker/qti_worker.rb:23-50",
+    ),
+    "Canvas::Migration::Worker::ZipFileWorker": (
+        "the migration's zip package is unpacked (the migration's items are written)",
+        "canvas-src/lib/canvas/migration/worker/zip_file_worker.rb:21-45",
+    ),
     "CanvasOperations::BaseOperation#run": (
         "the canvas operation runs (the rows it writes are written)",
         "canvas-src/lib/canvas_operations/base_operation.rb:98-120",
@@ -441,6 +457,10 @@ JOB_EFFECTS: dict[str, tuple[str, str]] = {
     "MediaTrack#sync_asr_subtitles": (
         "the automatic subtitles are synced onto the media track",
         "canvas-src/app/models/media_track.rb:85-100",
+    ),
+    "MessageDispatcher#deliver_batch": (
+        "the batch of messages is delivered to their recipients (each message's delivered state is written)",
+        "canvas-src/lib/message_dispatcher.rb:44-60",
     ),
     "MessageDispatcher::DeliverWorker": (
         "the message is delivered to its recipients (the message's delivered state is written)",

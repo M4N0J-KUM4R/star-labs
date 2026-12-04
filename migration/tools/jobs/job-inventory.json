@@ -547,6 +547,74 @@
       "tag": "BrandConfigRegenerator#process_sync"
     },
     {
+      "defined_at": "lib/cc/importer/cc_worker.rb:98",
+      "effect": "the Common Cartridge is imported (the course's items are written)",
+      "effect_source": "canvas-src/lib/cc/importer/cc_worker.rb:21-45",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/cc/importer/cc_worker.rb:98"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CC::Importer::CCWorker"
+    },
+    {
+      "defined_at": "lib/canvas/migration/worker/course_copy_worker.rb:127",
+      "effect": "the course is copied into the new course (the copied items are written)",
+      "effect_source": "canvas-src/lib/canvas/migration/worker/course_copy_worker.rb:21-45",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/canvas/migration/worker/course_copy_worker.rb:127"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Canvas::Migration::Worker::CourseCopyWorker"
+    },
+    {
+      "defined_at": "gems/plugins/qti_exporter/lib/canvas/migration/worker/qti_worker.rb:79",
+      "effect": "the QTI package is converted (the migration's items are written)",
+      "effect_source": "canvas-src/gems/plugins/qti_exporter/lib/canvas/migration/worker/qti_worker.rb:23-50",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "gems/plugins/qti_exporter/lib/canvas/migration/worker/qti_worker.rb:79"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Canvas::Migration::Worker::QtiWorker"
+    },
+    {
+      "defined_at": "lib/canvas/migration/worker/zip_file_worker.rb:76",
+      "effect": "the migration's zip package is unpacked (the migration's items are written)",
+      "effect_source": "canvas-src/lib/canvas/migration/worker/zip_file_worker.rb:21-45",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/canvas/migration/worker/zip_file_worker.rb:76"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Canvas::Migration::Worker::ZipFileWorker"
+    },
+    {
       "defined_at": "lib/canvas_operations/base_operation.rb:98",
       "effect": "the canvas operation runs (the rows it writes are written)",
       "effect_source": "canvas-src/lib/canvas_operations/base_operation.rb:98-120",
@@ -1826,6 +1894,23 @@
         "status": "absent"
       },
       "tag": "MediaTrack#sync_asr_subtitles"
+    },
+    {
+      "defined_at": "lib/message_dispatcher.rb:53",
+      "effect": "the batch of messages is delivered to their recipients (each message's delivered state is written)",
+      "effect_source": "canvas-src/lib/message_dispatcher.rb:44-60",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/message_dispatcher.rb:53"
+      ],
+      "kind": "performable_method",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MessageDispatcher#deliver_batch"
     },
     {
       "defined_at": "lib/message_dispatcher.rb:39",

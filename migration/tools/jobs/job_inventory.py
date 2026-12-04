@@ -722,13 +722,18 @@ def extract(canvas: pathlib.Path) -> tuple[list[JobFact], list[ScheduledFact]]:
                 # `new(self, :method, ...)` is a `Delayed::PerformableMethod`:
                 # the job runs the method on the class it is written in.
                 if re.match(r"^new\s*\(", work):
-                    method = ""
-                    for argument in arguments[1:]:
-                        method = symbol_of(argument)
-                        if method:
-                            break
+                    # `new(self, :method, ...)` is a
+                    # `Delayed::PerformableMethod`: the job runs the method
+                    # on the class it is written in.
+                    found = re.search(r":(?P<method>\w+[?!]?)", work)
+                    method = found.group("method") if found else ""
                     if method:
                         record(f"{owner or '?'}#{method}", "performable_method", where)
+                    elif owner:
+                        # `new(content_migration.id)` — the work object is an
+                        # instance of the class the call is written in, so
+                        # the tag is that class.
+                        record(owner, "worker", where)
                     continue
                 # A worker object: delayed job writes the class of the object
                 # as the tag (`delayed/backend/base.rb:290-291`).
