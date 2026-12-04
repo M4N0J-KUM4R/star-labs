@@ -1183,7 +1183,7 @@ async fn update_outcome_group(
     Path(group_id): Path<i64>,
     auth: AuthUser,
     payload: Option<Json<UpdateOutcomeGroup>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     let group = fetch_outcome_group(&state.db, group_id).await?;
     if !check_group_manage_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -1431,7 +1431,7 @@ async fn update_account_outcome_group(
     Path((account_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
     payload: Option<Json<UpdateOutcomeGroup>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -1449,7 +1449,7 @@ async fn delete_account_outcome_group(
     State(state): State<AppState>,
     Path((account_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -1510,7 +1510,7 @@ async fn update_course_outcome_group(
     Path((course_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
     payload: Option<Json<UpdateOutcomeGroup>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -1525,7 +1525,7 @@ async fn delete_course_outcome_group(
     State(state): State<AppState>,
     Path((course_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -1635,7 +1635,7 @@ async fn link_outcome_by_group_id(
     Path(group_id): Path<i64>,
     auth: AuthUser,
     ApiJson(payload): ApiJson<LinkOutcome>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
     let group = fetch_outcome_group(&state.db, group_id).await?;
     if !check_group_manage_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -1762,7 +1762,7 @@ async fn link_outcome_by_group_id_in_account(
     Path((account_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
     Json(payload): Json<LinkOutcome>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -1785,7 +1785,7 @@ async fn link_global_outcome_path(
     Path((group_id, outcome_id)): Path<(i64, i64)>,
     auth: AuthUser,
     payload: Option<Json<LinkOutcome>>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
     let group = fetch_global_outcome_group(&state.db, group_id).await?;
     if !check_global_group_manage_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -1804,7 +1804,7 @@ async fn link_account_outcome_path(
     Path((account_id, group_id, outcome_id)): Path<(i64, i64, i64)>,
     auth: AuthUser,
     payload: Option<Json<LinkOutcome>>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -1827,7 +1827,7 @@ async fn link_course_outcome_path(
     Path((course_id, group_id, outcome_id)): Path<(i64, i64, i64)>,
     auth: AuthUser,
     payload: Option<Json<LinkOutcome>>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -2477,7 +2477,7 @@ async fn update_global_outcome_group(
     Path(group_id): Path<i64>,
     auth: AuthUser,
     payload: Option<Json<UpdateOutcomeGroup>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OutcomeGroupJson>, ApiError> {
     // Canvas checks `manage_outcomes` on the site-admin account *before* it
     // looks the group up (`authorized_action(@context, @current_user, ...)`),
     // so a caller without the right gets 403 even for a missing group.
@@ -2756,7 +2756,9 @@ async fn unlink_outcome_core(
     .await?;
     let link = link.ok_or(ApiError::NotFound)?;
 
-    link_response(&state.db, &group, &link, true, None, auth).await
+    Ok(Json(
+        link_response(&state.db, &group, &link, true, None, auth).await?,
+    ))
 }
 
 /// DELETE /global/outcome_groups/{id}/outcomes/{outcomeId} — global admin.
@@ -2880,7 +2882,7 @@ async fn link_global_outcome(
     Path(group_id): Path<i64>,
     auth: AuthUser,
     ApiJson(payload): ApiJson<LinkOutcome>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
     if !is_global_admin(&auth) {
         return Err(ApiError::Forbidden);
     }
