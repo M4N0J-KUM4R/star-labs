@@ -44,16 +44,23 @@
 //! - Canvas groups the days by `graded_at.in_time_zone.to_date` in the
 //!   **course's** time zone. The port's `courses.time_zone` is not part of
 //!   this route's data, so the port groups by the UTC calendar day.
+//! - The key order of the nested `graders` and `assignments` hashes is still
+//!   alphabetical: they are built as `serde_json` maps, and `serde_json` sorts
+//!   a map's keys (`migration/Cargo.toml:63` does not turn on the
+//!   `preserve_order` feature). The version JSON — the answer the recorded
+//!   corpus exercises — is written from a typed struct instead, so it keeps
+//!   Canvas' key order. A `&` in those nested hashes is escaped the way
+//!   Canvas escapes it (see [`canvas_json`]); only the key order is left.
 
 use axum::{
     extract::{Path, Query, RawQuery, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
-    Json, Router,
+    Router,
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use star_common::{ApiError, AppState};
 
 use crate::{check_teacher_or_admin, ensure_course};
@@ -377,8 +384,11 @@ fn page_url(
 
 /// The response Canvas sends: the JSON body, the pagination `link` and the
 /// content type.
-fn history_response(body: Value, link: String) -> Response {
-    let mut response = (StatusCode::OK, Json(body)).into_response();
+///
+/// The body arrives as text, not as a `Value`: the key order and the HTML
+/// escaping are part of the answer (see [`canvas_json`]).
+fn history_response(body: String, link: String) -> Response {
+    let mut response = (StatusCode::OK, body).into_response();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -698,6 +708,100 @@ fn snapshot_field(snapshot: &Value, key: &str) -> Value {
     snapshot.get(key).cloned().unwrap_or(Value::Null)
 }
 
+/// Canvas' JSON body, the way Canvas writes it.
+///
+/// Canvas escapes the HTML entities in its JSON answers: `config/application.rb:182`
+/// turns `escape_html_entities_in_json` on, and ActiveSupport's encoder then
+/// rewrites `>`, `<` and `&`
+/// (`activesupport-8.0.5/lib/active_support/json/encoding.rb:64-68`).
+/// `serde_json` does not escape them, and the replay compares the body as
+/// text (`rust-anything`'s `text_matches`, `src/app.rs:940`), so a body that
+/// carries a `&` differs from Canvas' answer unless the port escapes it the
+/// way Canvas does.
+fn canvas_json<T: serde::Serialize>(value: &T) -> String {
+    let raw = serde_json::to_string(value).unwrap_or_else(|_| "[]".to_string());
+    raw.replace('>', "\\u003e")
+        .replace('<', "\\u003c")
+        .replace('&', "\\u0026")
+}
+
+/// One version's answer, in the order Canvas renders it.
+///
+/// Canvas builds the answer as `submission_attempt_json` and then merges six
+/// keys on top of it
+/// (`canvas-src/lib/api/v1/gradebook_history.rb:52-65`), so the keys keep the
+/// order `submission_attempt_json` gives them. The port has to write them in
+/// that order too: the replay compares the body as text, and `serde_json`'s
+/// map sorts its keys unless the `preserve_order` feature is on — which this
+/// workspace does not turn on (`migration/Cargo.toml:63`). A typed struct
+/// keeps the field order; a `serde_json::Map` does not.
+#[derive(Debug, Clone, serde::Serialize)]
+struct VersionJson {
+    id: Value,
+    user_id: i64,
+    url: Value,
+    score: Value,
+    grade: Value,
+    excused: Value,
+    attempt: Value,
+    submission_type: Value,
+    submitted_at: Value,
+    body: Value,
+    assignment_id: Value,
+    graded_at: Value,
+    grade_matches_current_submission: bool,
+    grader_id: Value,
+    workflow_state: Value,
+    late_policy_status: Value,
+    points_deducted: Value,
+    grading_period_id: Value,
+    cached_due_date: Value,
+    extra_attempts: Value,
+    posted_at: Value,
+    redo_request: bool,
+    sticker: Value,
+    custom_grade_status_id: Value,
+    late: bool,
+    missing: bool,
+    seconds_late: Value,
+    entered_grade: Value,
+    entered_score: Value,
+    preview_url: String,
+    grader: String,
+    assignment_name: String,
+    user_name: String,
+    current_grade: Value,
+    current_graded_at: Value,
+    current_grader: String,
+}
+
+/// One version of the nested `submissions` answer: the version's own keys,
+/// then Canvas' `previous_*` and `new_*` aliases.
+///
+/// Canvas sets the aliases on the version hash itself
+/// (`canvas-src/lib/api/v1/gradebook_history.rb:169-170`), so they follow the
+/// version's own keys.
+#[derive(Debug, Clone, serde::Serialize)]
+struct VersionWithAliases {
+    #[serde(flatten)]
+    version: VersionJson,
+    previous_grade: Value,
+    previous_graded_at: Value,
+    previous_grader: Value,
+    new_grade: Value,
+    new_graded_at: Value,
+    new_grader: String,
+    new_score: Value,
+}
+
+/// One submission's versions — Canvas' `{submission_id, versions: [...]}`
+/// (`canvas-src/lib/api/v1/gradebook_history.rb:114`).
+#[derive(Debug, Clone, serde::Serialize)]
+struct SubmissionVersions {
+    submission_id: i64,
+    versions: Vec<VersionWithAliases>,
+}
+
 /// Canvas' `submission_attempt_json` for one version, plus the gradebook
 /// history's own keys (`canvas-src/lib/api/v1/gradebook_history.rb:45`).
 ///
@@ -718,7 +822,7 @@ fn version_json(
     due_at: Option<DateTime<Utc>>,
     submission_types: Option<&str>,
     host: &str,
-) -> Value {
+) -> VersionJson {
     let user_id = snapshot
         .get("user_id")
         .and_then(Value::as_i64)
@@ -806,101 +910,59 @@ fn version_json(
         "http://{host}/courses/{course_id}/assignments/{assignment_id}/submissions/{user_id}?preview=1&version={version_number}"
     );
 
-    let mut map: Map<String, Value> = Map::new();
-    map.insert("id".into(), snapshot_field(snapshot, "id"));
-    map.insert("user_id".into(), json!(user_id));
-    map.insert("url".into(), snapshot_field(snapshot, "url"));
-    map.insert("score".into(), score);
-    map.insert("grade".into(), snapshot_field(snapshot, "grade"));
-    // Canvas serialises the raw column: a submission that was never excused
-    // answers `excused: null` (migration 0274 made the column nullable for
-    // exactly that reason).
-    map.insert("excused".into(), snapshot_field(snapshot, "excused"));
-    map.insert("attempt".into(), snapshot_field(snapshot, "attempt"));
-    map.insert(
-        "submission_type".into(),
-        snapshot_field(snapshot, "submission_type"),
-    );
-    map.insert("submitted_at".into(), submitted_at);
-    map.insert("body".into(), snapshot_field(snapshot, "body"));
-    map.insert(
-        "assignment_id".into(),
-        snapshot_field(snapshot, "assignment_id"),
-    );
-    map.insert("graded_at".into(), graded_at);
-    // Canvas renders this as `true` unless the record says otherwise
-    // (`canvas-src/lib/api/v1/submission.rb:289`).
-    map.insert(
-        "grade_matches_current_submission".into(),
-        json!(snapshot
+    VersionJson {
+        id: snapshot_field(snapshot, "id"),
+        user_id,
+        url: snapshot_field(snapshot, "url"),
+        score,
+        grade: snapshot_field(snapshot, "grade"),
+        // Canvas serialises the raw column: a submission that was never excused
+        // answers `excused: null` (migration 0274 made the column nullable for
+        // exactly that reason).
+        excused: snapshot_field(snapshot, "excused"),
+        attempt: snapshot_field(snapshot, "attempt"),
+        submission_type: snapshot_field(snapshot, "submission_type"),
+        submitted_at,
+        body: snapshot_field(snapshot, "body"),
+        assignment_id: snapshot_field(snapshot, "assignment_id"),
+        graded_at,
+        // Canvas renders this as `true` unless the record says otherwise
+        // (`canvas-src/lib/api/v1/submission.rb:289`).
+        grade_matches_current_submission: snapshot
             .get("grade_matches_current_submission")
             .and_then(Value::as_bool)
-            .unwrap_or(true)),
-    );
-    map.insert(
-        "grader_id".into(),
-        grader_id.map(|id| json!(id)).unwrap_or(Value::Null),
-    );
-    map.insert(
-        "workflow_state".into(),
-        snapshot_field(snapshot, "workflow_state"),
-    );
-    map.insert(
-        "late_policy_status".into(),
-        snapshot_field(snapshot, "late_policy_status"),
-    );
-    map.insert(
-        "points_deducted".into(),
-        canvas_number(snapshot.get("points_deducted")),
-    );
-    map.insert(
-        "grading_period_id".into(),
-        snapshot_field(snapshot, "grading_period_id"),
-    );
-    map.insert(
-        "cached_due_date".into(),
-        canvas_time(snapshot.get("cached_due_date")),
-    );
-    map.insert(
-        "extra_attempts".into(),
-        snapshot_field(snapshot, "extra_attempts"),
-    );
-    map.insert("posted_at".into(), canvas_time(snapshot.get("posted_at")));
-    map.insert(
-        "redo_request".into(),
-        json!(snapshot
+            .unwrap_or(true),
+        grader_id: grader_id.map(|id| json!(id)).unwrap_or(Value::Null),
+        workflow_state: snapshot_field(snapshot, "workflow_state"),
+        late_policy_status: snapshot_field(snapshot, "late_policy_status"),
+        points_deducted: canvas_number(snapshot.get("points_deducted")),
+        grading_period_id: snapshot_field(snapshot, "grading_period_id"),
+        cached_due_date: canvas_time(snapshot.get("cached_due_date")),
+        extra_attempts: snapshot_field(snapshot, "extra_attempts"),
+        posted_at: canvas_time(snapshot.get("posted_at")),
+        redo_request: snapshot
             .get("redo_request")
             .and_then(Value::as_bool)
-            .unwrap_or(false)),
-    );
-    map.insert("sticker".into(), snapshot_field(snapshot, "sticker"));
-    map.insert(
-        "custom_grade_status_id".into(),
-        snapshot_field(snapshot, "custom_grade_status_id"),
-    );
-    map.insert("late".into(), json!(late));
-    map.insert("missing".into(), json!(missing));
-    map.insert("seconds_late".into(), json!(seconds_late));
-    map.insert("entered_grade".into(), entered_grade);
-    map.insert("entered_score".into(), entered_score);
-    map.insert("preview_url".into(), json!(preview_url));
-    map.insert("grader".into(), json!(grader_name));
-    map.insert("assignment_name".into(), json!(assignment_name));
-    map.insert("user_name".into(), json!(user_name));
-    map.insert(
-        "current_grade".into(),
-        current_grade
+            .unwrap_or(false),
+        sticker: snapshot_field(snapshot, "sticker"),
+        custom_grade_status_id: snapshot_field(snapshot, "custom_grade_status_id"),
+        late,
+        missing,
+        seconds_late: json!(seconds_late),
+        entered_grade,
+        entered_score,
+        preview_url,
+        grader: grader_name.to_string(),
+        assignment_name: assignment_name.to_string(),
+        user_name: user_name.to_string(),
+        current_grade: current_grade
             .map(|grade| json!(grade))
             .unwrap_or(Value::Null),
-    );
-    map.insert(
-        "current_graded_at".into(),
-        current_graded_at
+        current_graded_at: current_graded_at
             .map(|at| json!(at.format("%Y-%m-%dT%H:%M:%SZ").to_string()))
             .unwrap_or(Value::Null),
-    );
-    map.insert("current_grader".into(), json!(current_grader));
-    Value::Object(map)
+        current_grader: current_grader.to_string(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -956,7 +1018,7 @@ async fn gradebook_history_days(
         pagination,
         total,
     );
-    Ok(history_response(Value::Array(days), link))
+    Ok(history_response(canvas_json(&Value::Array(days)), link))
 }
 
 /// Canvas `day_string_for` (`canvas-src/lib/api/v1/gradebook_history.rb:134`):
@@ -1007,7 +1069,7 @@ async fn gradebook_history_day_details(
         pagination,
         total,
     );
-    Ok(history_response(Value::Array(graders), link))
+    Ok(history_response(canvas_json(&Value::Array(graders)), link))
 }
 
 // ---------------------------------------------------------------------------
@@ -1096,9 +1158,9 @@ async fn gradebook_history_submissions(
     }
 
     let host = request_host(&headers);
-    let mut out: Vec<Value> = Vec::with_capacity(groups.len());
+    let mut out: Vec<SubmissionVersions> = Vec::with_capacity(groups.len());
     for (submission_id, group) in groups {
-        let mut kept: Vec<Value> = Vec::new();
+        let mut kept: Vec<VersionWithAliases> = Vec::new();
         // The prior version's (grade, score, graded_at, grader) — Canvas keeps
         // the prior of *every* version, kept or not
         // (`canvas-src/lib/api/v1/gradebook_history.rb:127`).
@@ -1124,7 +1186,7 @@ async fn gradebook_history_submissions(
                     .filter(|id| *id > 0)
                     .and_then(|id| names.get(&id).cloned())
                     .unwrap_or_else(|| DEFAULT_GRADER_NAME.to_string());
-                let mut json = version_json(
+                let json = version_json(
                     &snapshot,
                     version.number,
                     course_id,
@@ -1145,47 +1207,27 @@ async fn gradebook_history_submissions(
                 // Canvas sets the `previous_*` keys to nil when there is no
                 // prior version or when either side has no grading time, and
                 // to the prior version's values otherwise.
-                let version_graded_at = json.get("graded_at").cloned().unwrap_or(Value::Null);
-                let previous: Map<String, Value> = match &prior {
+                let version_graded_at = json.graded_at.clone();
+                let (previous_grade, previous_graded_at, previous_grader) = match &prior {
                     Some((grade, _, graded_at, grader))
                         if !graded_at.is_null() && !version_graded_at.is_null() =>
                     {
-                        let mut previous = Map::new();
-                        previous.insert("previous_grade".into(), grade.clone());
-                        previous.insert("previous_graded_at".into(), graded_at.clone());
-                        previous.insert("previous_grader".into(), grader.clone());
-                        previous
+                        (grade.clone(), graded_at.clone(), grader.clone())
                     }
-                    _ => {
-                        let mut previous = Map::new();
-                        previous.insert("previous_grade".into(), Value::Null);
-                        previous.insert("previous_graded_at".into(), Value::Null);
-                        previous.insert("previous_grader".into(), Value::Null);
-                        previous
-                    }
+                    _ => (Value::Null, Value::Null, Value::Null),
                 };
-                for (key, value) in previous {
-                    json.as_object_mut()
-                        .expect("version json is an object")
-                        .insert(key, value);
-                }
                 let grade = snapshot_field(&snapshot, "grade");
                 let graded_at = canvas_time(snapshot.get("graded_at"));
-                let new_attrs: Map<String, Value> = [
-                    ("new_grade", grade.clone()),
-                    ("new_graded_at", graded_at.clone()),
-                    ("new_grader", json!(grader_name.clone())),
-                    ("new_score", score.clone()),
-                ]
-                .into_iter()
-                .map(|(key, value)| (key.to_string(), value))
-                .collect();
-                for (key, value) in new_attrs {
-                    json.as_object_mut()
-                        .expect("version json is an object")
-                        .insert(key, value);
-                }
-                kept.push(json);
+                kept.push(VersionWithAliases {
+                    version: json,
+                    previous_grade,
+                    previous_graded_at,
+                    previous_grader,
+                    new_grade: grade,
+                    new_graded_at: graded_at,
+                    new_grader: grader_name.clone(),
+                    new_score: score.clone(),
+                });
             }
             // The prior is the version's own (grade, score, graded_at,
             // grader) — Canvas merges it whether or not the version was kept.
@@ -1202,7 +1244,10 @@ async fn gradebook_history_submissions(
         }
         // Canvas `.reverse` — newest first.
         kept.reverse();
-        out.push(json!({ "submission_id": submission_id, "versions": kept }));
+        out.push(SubmissionVersions {
+            submission_id,
+            versions: kept,
+        });
     }
 
     let link = link_header(
@@ -1214,7 +1259,7 @@ async fn gradebook_history_submissions(
         pagination,
         total,
     );
-    Ok(history_response(Value::Array(out), link))
+    Ok(history_response(canvas_json(&out), link))
 }
 
 // ---------------------------------------------------------------------------
@@ -1355,7 +1400,7 @@ async fn gradebook_history_feed(
     .await?;
 
     let host = request_host(&headers);
-    let feed: Vec<Value> = rows
+    let feed: Vec<VersionJson> = rows
         .iter()
         .filter_map(|row| {
             let snapshot = serde_json::from_str::<Value>(&row.snapshot).ok()?;
@@ -1413,7 +1458,7 @@ async fn gradebook_history_feed(
         pagination,
         count.0,
     );
-    Ok(history_response(Value::Array(feed), link))
+    Ok(history_response(canvas_json(&feed), link))
 }
 
 // ---------------------------------------------------------------------------

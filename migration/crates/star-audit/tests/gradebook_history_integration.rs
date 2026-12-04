@@ -305,6 +305,53 @@ fn link_targets(link: &str) -> Vec<(String, String)> {
 /// the whole URL is compared — scheme, host, path and query.
 const TEST_HOST: &str = "localhost";
 
+/// The keys of the first JSON object in `text`, in the order they appear.
+///
+/// The replay compares the body as text (`rust-anything`'s `text_matches`),
+/// so the key order is part of the answer and a `serde_json` parse would not
+/// see it: `serde_json`'s map sorts its keys.
+fn first_object_keys(text: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let start = text.find('{').expect("an object");
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut key_start: Option<usize> = None;
+    for (index, ch) in text[start..].char_indices() {
+        let index = index + start;
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+                // A key is a string that is followed by a colon.
+                if text[index + 1..].trim_start().starts_with(':') {
+                    let key_begin = key_start.take().expect("a key's start");
+                    keys.push(text[key_begin..index].to_string());
+                }
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                key_start = Some(index + 1);
+            }
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    keys
+}
+
 /// The `link` header of a response, if any.
 fn link_header(headers: &axum::http::HeaderMap) -> String {
     headers
@@ -388,6 +435,82 @@ async fn feed_reads_the_submission_versions_index() {
     cleanup(&pool, &prefix).await;
 }
 
+/// The body is compared as text, so the key order and the escaping are part
+/// of the answer.
+///
+/// Canvas renders the version's keys in the order `submission_attempt_json`
+/// gives them and then merges six keys on top of them
+/// (`canvas-src/lib/api/v1/gradebook_history.rb:52-65`), and it escapes the
+/// HTML entities in its JSON answers (`config/application.rb:182`,
+/// `activesupport/lib/active_support/json/encoding.rb:64-68`).
+#[tokio::test]
+async fn feed_body_is_written_the_way_canvas_writes_it() {
+    let Some((server, pool, prefix)) = setup().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let w = seed_world(&pool, &prefix).await;
+
+    let resp = server
+        .get(&format!("/courses/{}/gradebook_history/feed", w.course))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(w.teacher, "teacher"),
+        )
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let text = resp.text();
+
+    assert_eq!(
+        first_object_keys(&text),
+        vec![
+            "id",
+            "user_id",
+            "url",
+            "score",
+            "grade",
+            "excused",
+            "attempt",
+            "submission_type",
+            "submitted_at",
+            "body",
+            "assignment_id",
+            "graded_at",
+            "grade_matches_current_submission",
+            "grader_id",
+            "workflow_state",
+            "late_policy_status",
+            "points_deducted",
+            "grading_period_id",
+            "cached_due_date",
+            "extra_attempts",
+            "posted_at",
+            "redo_request",
+            "sticker",
+            "custom_grade_status_id",
+            "late",
+            "missing",
+            "seconds_late",
+            "entered_grade",
+            "entered_score",
+            "preview_url",
+            "grader",
+            "assignment_name",
+            "user_name",
+            "current_grade",
+            "current_graded_at",
+            "current_grader",
+        ],
+        "body: {text}"
+    );
+
+    // Canvas escapes the `&` of the preview URL; `serde_json` does not.
+    assert!(text.contains("?preview=1\\u0026version="), "body: {text}");
+    assert!(!text.contains("?preview=1&version="), "body: {text}");
+
+    cleanup(&pool, &prefix).await;
+}
+
 #[tokio::test]
 async fn feed_ascending_orders_oldest_first() {
     let Some((server, pool, prefix)) = setup().await else {
@@ -460,18 +583,25 @@ async fn feed_paginates_over_the_index() {
         vec!["current", "next", "first", "last"],
         "link: {link}"
     );
-    let next = targets
-        .iter()
-        .find(|(rel, _)| rel == "next")
-        .map(|(_, target)| target.clone())
-        .expect("next");
-    assert!(next.ends_with("page=2&per_page=10"), "next page: {next}");
-    let last = targets
-        .iter()
-        .find(|(rel, _)| rel == "last")
-        .map(|(_, target)| target.clone())
-        .expect("last");
-    assert!(last.ends_with("page=2&per_page=10"), "last page: {last}");
+    // The whole URL, the way Canvas' URL helper builds it: the route's own
+    // path, then `course_id` and `format`, then the page
+    // (`canvas-src/app/controllers/gradebook_history_api_controller.rb:305-307`).
+    let page_one = format!(
+        "http://{TEST_HOST}/api/v1/courses/{course}/gradebook_history/feed?course_id={course}&format=json&page=1&per_page=10"
+    );
+    let page_two = format!(
+        "http://{TEST_HOST}/api/v1/courses/{course}/gradebook_history/feed?course_id={course}&format=json&page=2&per_page=10"
+    );
+    assert_eq!(
+        targets,
+        vec![
+            ("current".to_string(), page_one.clone()),
+            ("next".to_string(), page_two.clone()),
+            ("first".to_string(), page_one),
+            ("last".to_string(), page_two),
+        ],
+        "link: {link}"
+    );
 
     cleanup(&pool, &prefix).await;
 }
