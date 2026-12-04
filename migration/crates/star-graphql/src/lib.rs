@@ -103,6 +103,10 @@ use external_tools::ExternalToolConnection;
 pub use files::{File, Folder};
 use files::{FileConnection, FolderConnection};
 use grading_periods::GradingPeriodGroup;
+use graphql_enums_inputs::{
+    AssignmentFilter, CourseUsersFilter, CourseUsersSortInputType, DiscussionFilter, PageFilter,
+    QuizFilter,
+};
 pub use groups::{Group, GroupSet};
 use groups::{GroupConnection, GroupSetConnection};
 use modules::ModuleConnection;
@@ -209,6 +213,11 @@ struct EnrollmentRow {
 /// `courseCode`, `syllabusBody`, `state`, `startAt`, `endAt`, `createdAt`,
 /// `updatedAt`, `enrollmentsConnection`, `assignmentsConnection`,
 /// `usersConnection`, `account`, `permissions`.
+///
+/// The derives are what let `Course` be a member of the
+/// `AssignmentOverrideSet` union (`schema.graphql`: `union
+/// AssignmentOverrideSet = AdhocStudents | Course | Group | Noop | Section`).
+#[derive(Debug, Clone)]
 pub struct Course {
     pub(crate) id: i64,
     pub(crate) name: String,
@@ -321,11 +330,19 @@ impl Course {
         })
     }
 
+    /// Canvas `Course.usersConnection`
+    /// (`app/graphql/types/course_type.rb:302-353`).
+    ///
+    /// The filter is Canvas' `CourseUsersFilter` and the sort is Canvas'
+    /// `CourseUsersSortInputType`; the resolver body is in
+    /// `course_user_fields.rs`.
     async fn users_connection(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
         after: Option<String>,
+        filter: Option<CourseUsersFilter>,
+        sort: Option<CourseUsersSortInputType>,
     ) -> Result<Option<UserConnection>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
 
@@ -334,8 +351,15 @@ impl Course {
         }
 
         Ok(Some(
-            course_user_fields::fetch_user_page(&gctx.pool, self.id, first, after.as_deref())
-                .await?,
+            course_user_fields::fetch_user_page(
+                &gctx.pool,
+                self.id,
+                first,
+                after.as_deref(),
+                filter.as_ref(),
+                sort.as_ref(),
+            )
+            .await?,
         ))
     }
 
@@ -361,15 +385,30 @@ impl Course {
         ))
     }
 
+    /// Canvas `Course.assignmentsConnection`
+    /// (`app/graphql/interfaces/assignments_connection_interface.rb:80-113`).
+    ///
+    /// The filter is Canvas' `AssignmentFilter`; the resolver body is in
+    /// `assignment.rs`.
     async fn assignments_connection(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
         after: Option<String>,
+        filter: Option<AssignmentFilter>,
     ) -> Result<Option<AssignmentConnection>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
         Ok(Some(
-            assignment::fetch_assignment_page(&gctx.pool, self.id, first, after.as_deref()).await?,
+            assignment::fetch_assignment_page(
+                &gctx.pool,
+                self.id,
+                first,
+                after.as_deref(),
+                filter.as_ref(),
+                gctx.auth_user.id,
+                gctx.is_admin(),
+            )
+            .await?,
         ))
     }
 
@@ -421,23 +460,42 @@ impl Course {
         ))
     }
 
+    /// Canvas `Course.quizzesConnection`
+    /// (`app/graphql/interfaces/quizzes_connection_interface.rb:63-67`).
+    ///
+    /// The filter is Canvas' `QuizFilter`; the resolver body is in `quiz.rs`.
     async fn quizzes_connection(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
         after: Option<String>,
+        filter: Option<QuizFilter>,
     ) -> Result<Option<QuizConnection>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
         Ok(Some(
-            quiz::fetch_quiz_page(&gctx.pool, self.id, first, after.as_deref()).await?,
+            quiz::fetch_quiz_page(
+                &gctx.pool,
+                self.id,
+                first,
+                after.as_deref(),
+                filter.as_ref(),
+                gctx.auth_user.id,
+            )
+            .await?,
         ))
     }
 
+    /// Canvas `Course.discussionsConnection`
+    /// (`app/graphql/interfaces/discussions_connection_interface.rb:59-67`).
+    ///
+    /// The filter is Canvas' `DiscussionFilter`; the resolver body is in
+    /// `discussion_topic.rs`.
     async fn discussions_connection(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
         after: Option<String>,
+        filter: Option<DiscussionFilter>,
     ) -> Result<Option<DiscussionConnection>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
         Ok(Some(
@@ -446,6 +504,8 @@ impl Course {
                 self.id,
                 first,
                 after.as_deref(),
+                filter.as_ref(),
+                gctx.auth_user.id,
             )
             .await?,
         ))
@@ -497,15 +557,28 @@ impl Course {
         ))
     }
 
+    /// Canvas `Course.pagesConnection`
+    /// (`app/graphql/interfaces/pages_connection_interface.rb:52-58`).
+    ///
+    /// The filter is Canvas' `PageFilter`; the resolver body is in `pages.rs`.
     async fn pages_connection(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
         after: Option<String>,
+        filter: Option<PageFilter>,
     ) -> Result<Option<PageConnection>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
         Ok(Some(
-            pages::fetch_page_page(&gctx.pool, self.id, first, after.as_deref()).await?,
+            pages::fetch_page_page(
+                &gctx.pool,
+                self.id,
+                first,
+                after.as_deref(),
+                filter.as_ref(),
+                gctx.auth_user.id,
+            )
+            .await?,
         ))
     }
 

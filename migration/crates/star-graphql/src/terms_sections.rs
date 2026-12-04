@@ -131,6 +131,18 @@ impl CourseSection {
         ID(self.id.to_string())
     }
 
+    /// Canvas `Section._id` — the legacy canvas id.
+    ///
+    /// Canvas declares it on `Types::SectionType` through
+    /// `Interfaces::LegacyIDInterface`
+    /// (`app/graphql/interfaces/legacy_id_interface.rb:22`). The port
+    /// renders the plain local id, the documented id deviation
+    /// (`src/node.rs`).
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+
     async fn name(&self) -> &str {
         &self.name
     }
