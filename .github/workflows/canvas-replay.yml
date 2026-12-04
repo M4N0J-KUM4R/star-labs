@@ -75,6 +75,12 @@ jobs:
       - name: Test the replay gate
         run: python3 -m unittest discover -s tools/parity -p test_compare_replay.py
 
+      - name: Test the replay score's split
+        # The corpus is the original 460 plus the recordings #321 added, and
+        # one number over 471 hides a regression in the original 460. The
+        # tool that computes the two scores has to be able to fail.
+        run: python3 -m unittest discover -s tools/parity -p test_report_split.py
+
       - name: Test the cookie comparison
         # The `set-cookie` header is compared by what it means: the cookie
         # set, the names, the multiplicity and the stable attributes are a
@@ -420,6 +426,23 @@ jobs:
           kill "$server_pid" || true
           wait "$server_pid" 2>/dev/null || true
           echo "cookie differences: $status" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Report the split of the replay score
+        # The corpus is the original 460 recorded cases plus the 11 that
+        # #321 added, and a single number over 471 hides a regression in the
+        # original 460: a case that stops matching lowers the total, a case
+        # that starts matching raises it, and the two cancel. The two
+        # scores are reported separately, and neither is a sum of the
+        # other branches' gains.
+        if: always() && steps.replay.outputs.exit_code != ''
+        run: |
+          set +e
+          python3 tools/parity/report_split.py \
+            --report rust/app-cases/replay-report.md \
+            --cases rust/app-cases/http | tee -a "$GITHUB_STEP_SUMMARY"
+          status=${PIPESTATUS[0]}
+          echo "replay score split: $status" >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
       - name: Restore the placeholder token and the recorded meta
