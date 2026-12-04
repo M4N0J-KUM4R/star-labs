@@ -22,7 +22,7 @@ Canvas something.
 | GraphQL types | 621 | 252 | **427** |
 | GraphQL query fields | 28 | 32 | **0** |
 | GraphQL mutations | 100 | 103 | **0** |
-| Behavioural cases passing | 476 recorded | 228 pass / 248 fail | **248** |
+| Behavioural cases passing | 476 recorded | 226 pass / 250 fail | **250** |
 
 ## Routes Canvas mounts that the port does not
 
@@ -33,7 +33,7 @@ Canvas's long tail is LTI, AI surfaces, master templates, reporting and admin.
 |---|---:|
 | `folders` | 3 |
 
-### Routes the port registers that Canvas does not mount (188)
+### Routes the port registers that Canvas does not mount (189)
 
 - `/`  (star-graphql, star-ui)
 - `/account_notifications/{}`  (star-accounts)

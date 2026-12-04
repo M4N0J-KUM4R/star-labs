@@ -507,6 +507,103 @@ end
 note_seed("enrollments", rows_of("enrollments").map { |row| row["id"] }.sort)
 
 # ----------------------------------------------------------------------
+# Outcomes, outcome groups and their links
+# ----------------------------------------------------------------------
+
+# The outcome-group routes read the course's outcome groups and the links
+# from a group to an outcome. Canvas keeps a group in
+# `learning_outcome_groups` and a link in `content_tags`
+# (`app/models/learning_outcome_group.rb:82-95`: the link's
+# `associated_asset` is the group), so the seed creates both.
+#
+# The order is the references': the outcomes first, then the groups (a
+# group's parent is another group), then the links (a link points at a group
+# and at an outcome).
+
+def ensure_outcome(id:, title:, short_description:, description:, context:, workflow_state:)
+  outcome = LearningOutcome.find_by(id: id)
+  outcome ||= LearningOutcome.new(id: id)
+  outcome.title = title
+  outcome.short_description = short_description
+  outcome.description = description
+  outcome.context = context if context
+  outcome.workflow_state = workflow_state
+  outcome.save!
+  set_sequence("learning_outcomes", outcome.id)
+  outcome
+end
+
+outcomes = {}
+rows_of("learning_outcomes").each do |row|
+  context = row["context_type"] == "Course" ? courses[row["context_id"]] : nil
+  if context.nil?
+    note_skip("learning_outcomes", "row #{row['id']} points at a context the fixture does not have")
+    next
+  end
+  outcomes[row["id"]] = ensure_outcome(
+    id: row["id"], title: row["title"], short_description: row["short_description"],
+    description: row["description"], context: context,
+    workflow_state: row["workflow_state"] || "active"
+  )
+end
+note_seed("learning_outcomes", outcomes.keys.sort)
+
+def ensure_outcome_group(id:, title:, description:, context:, parent:, workflow_state:)
+  group = LearningOutcomeGroup.find_by(id: id)
+  group ||= LearningOutcomeGroup.new(id: id)
+  group.title = title
+  group.description = description
+  # The global root group has no context at all; the port calls that scope
+  # `Global` with context id 0.
+  group.context = context if context
+  group.learning_outcome_group_id = parent&.id
+  group.workflow_state = workflow_state
+  group.save!
+  set_sequence("learning_outcome_groups", group.id)
+  group
+end
+
+outcome_groups = {}
+rows_of("outcome_groups").each do |row|
+  context = case row["context_type"]
+            when "Course" then courses[row["context_id"]]
+            when "Account"
+              row["context_id"] == parity_account.id ? parity_account : nil
+            end
+  if context.nil? && row["context_type"] != "Global"
+    note_skip("outcome_groups", "row #{row['id']} points at a context the fixture does not have")
+    next
+  end
+  parent = outcome_groups[row["parent_outcome_group_id"]]
+  outcome_groups[row["id"]] = ensure_outcome_group(
+    id: row["id"], title: row["title"], description: row["description"],
+    context: context, parent: parent, workflow_state: row["workflow_state"] || "active"
+  )
+end
+note_seed("outcome_groups", outcome_groups.keys.sort)
+
+rows_of("outcome_links").each do |row|
+  outcome = outcomes[row["outcome_id"]]
+  group = outcome_groups[row["outcome_group_id"]]
+  if outcome.nil? || group.nil?
+    note_skip("outcome_links", "row #{row['id']} points at an outcome or a group the fixture does not have")
+    next
+  end
+  link = ContentTag.find_by(tag_type: "learning_outcome_association",
+                            content_type: "LearningOutcome",
+                            content_id: outcome.id,
+                            associated_asset_id: group.id)
+  link ||= ContentTag.new(tag_type: "learning_outcome_association",
+                          content_type: "LearningOutcome",
+                          content: outcome,
+                          associated_asset: group)
+  link.context = group.context || group
+  link.workflow_state = row["workflow_state"] || "active"
+  link.save!
+end
+note_seed("outcome_links", rows_of("outcome_links").map { |row| row["id"] }.sort)
+
+# ----------------------------------------------------------------------
 # Account membership
 # ----------------------------------------------------------------------
 
@@ -694,6 +791,7 @@ note_seed("access_token_id", PINNED["access_token_id"])
 # between "not needed" and "forgotten".
 CREATED_TABLES = %w[
   accounts users courses course_sections enrollments account_users
+  learning_outcomes outcome_groups outcome_links
 ].freeze
 
 FIXTURE.each_key do |table|

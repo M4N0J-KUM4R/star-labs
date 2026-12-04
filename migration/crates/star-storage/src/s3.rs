@@ -130,6 +130,22 @@ impl S3Store {
         payload: Option<Vec<u8>>,
         content_type: Option<&str>,
     ) -> Result<reqwest::Response, StorageError> {
+        self.send_with_range(method, key, payload, content_type, None)
+            .await
+    }
+
+    /// A request that may carry a `Range` header.
+    ///
+    /// The range is part of the signed headers, so it has to travel with the
+    /// signature — the same way S3 itself signs a ranged GET.
+    async fn send_with_range(
+        &self,
+        method: reqwest::Method,
+        key: &str,
+        payload: Option<Vec<u8>>,
+        content_type: Option<&str>,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, StorageError> {
         let payload = payload.unwrap_or_default();
         let payload_hash = to_hex(&Sha256::digest(&payload));
 
@@ -145,6 +161,9 @@ impl S3Store {
         ];
         if let Some(content_type) = content_type {
             headers.push(("content-type".to_string(), content_type.to_string()));
+        }
+        if let Some(range) = range {
+            headers.push(("range".to_string(), range.to_string()));
         }
         headers.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -318,6 +337,42 @@ impl ObjectStore for S3Store {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<u64>().ok())
                 .ok_or_else(|| StorageError::Http(format!("HEAD {key}: no content-length")))
+        })
+    }
+
+    /// The S3 backend addresses the bytes by their key inside the bucket
+    /// (`gems/attachment_fu/lib/attachment_fu/backends/s3_backend.rb:206-229`),
+    /// which is what the default already answers.
+    fn object_path(&self, key: &str) -> String {
+        key.to_string()
+    }
+
+    /// A ranged GET — S3 answers the slice itself, so the whole object never
+    /// travels.
+    fn get_range<'a>(
+        &'a self,
+        key: &'a str,
+        start: u64,
+        end: u64,
+    ) -> BoxFuture<'a, Result<Vec<u8>, StorageError>> {
+        Box::pin(async move {
+            let range = format!("bytes={start}-{end}");
+            let response = self
+                .send_with_range(reqwest::Method::GET, key, None, None, Some(&range))
+                .await?;
+            let status = response.status();
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Err(StorageError::NotFound(key.to_string()));
+            }
+            if !status.is_success() {
+                let body = response.text().await.unwrap_or_default();
+                return Err(StorageError::Http(format!("GET {key}: {status} {body}")));
+            }
+            response
+                .bytes()
+                .await
+                .map(|bytes| bytes.to_vec())
+                .map_err(|e| StorageError::Http(format!("GET {key}: {e}")))
         })
     }
 }

@@ -375,13 +375,33 @@ async fn create_account_user_permissions_and_validation() {
         .await;
     assert_eq!(res.status_code(), 403);
 
-    // Missing name -> 400.
+    // A missing name is not an error for an account admin: Canvas only
+    // requires a name when the caller does not hold `manage_user_logins`
+    // (`app/controllers/users_controller.rb:3378-3382`), and falls back to the
+    // login id otherwise (`app/controllers/users_controller.rb:3333`).
+    let nameless_email = format!("{prefix}-nameless@test.local");
     let res = server
         .post(&url)
         .add_header("Authorization", auth(admin, "admin"))
-        .json(&json!({ "pseudonym": { "unique_id": email } }))
+        .json(&json!({ "pseudonym": { "unique_id": nameless_email } }))
+        .await;
+    assert_eq!(res.status_code(), 200, "body: {}", res.text());
+    let created_nameless = res.json::<Value>();
+    assert_eq!(created_nameless["name"], nameless_email);
+
+    // A login that is missing altogether is Canvas' validation error, with
+    // its own `errors` object (`app/controllers/users_controller.rb:3481-3491`).
+    let res = server
+        .post(&url)
+        .add_header("Authorization", auth(admin, "admin"))
+        .json(&json!({ "user": { "name": "No Login Person" } }))
         .await;
     assert_eq!(res.status_code(), 400);
+    let errors = res.json::<Value>();
+    assert_eq!(
+        errors["errors"]["pseudonym"]["unique_id"][0]["message"],
+        "is invalid"
+    );
 
     // Admin creates the user; Canvas-shaped User JSON comes back.
     let res = server

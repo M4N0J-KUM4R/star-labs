@@ -441,7 +441,7 @@ async fn get_user_as_self_returns_own_record() {
 }
 
 #[tokio::test]
-async fn get_user_as_other_non_admin_is_403() {
+async fn get_user_as_other_non_admin_is_404() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -451,8 +451,10 @@ async fn get_user_as_other_non_admin_is_403() {
     let other = seed_user(&pool, &prefix, "Gina Student", "student").await;
     let teacher = seed_user(&pool, &prefix, "Hank Teacher", "teacher").await;
 
-    // Reading another user's profile requires being that user or an admin;
-    // neither a fellow student nor a teacher qualifies.
+    // Reading another user's profile asks for `:api_show_user`
+    // (`app/controllers/users_controller.rb:1487`), and a caller without it
+    // gets a 404 -- not a 403: Canvas raises `RecordNotFound`
+    // (`app/controllers/users_controller.rb:1507-1509`).
     for (id, role) in [(other, "student"), (teacher, "teacher")] {
         let resp = server
             .get(&format!("/users/{student}"))
@@ -460,7 +462,7 @@ async fn get_user_as_other_non_admin_is_403() {
             .await;
         assert_eq!(
             resp.status_code(),
-            403,
+            404,
             "{role} must not read another user's profile: {}",
             resp.text()
         );
@@ -485,13 +487,14 @@ async fn get_missing_user_is_404_for_admin() {
         .await;
     assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
 
-    // The permission check runs before the existence check, so a non-admin
-    // probing for a missing id gets 403, not 404.
+    // Canvas resolves the user first -- `api_find` raises `RecordNotFound`
+    // (`app/controllers/users_controller.rb:1486`) -- so a missing id is a
+    // 404 for every caller.
     let resp = server
         .get("/users/999999999")
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .await;
-    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
 
     cleanup(&pool, &prefix).await;
 }

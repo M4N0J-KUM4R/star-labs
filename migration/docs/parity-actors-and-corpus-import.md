@@ -75,6 +75,24 @@ pretending:
 | `account_admin` | the oracle has exactly one account admin (account_users id 3); a second would change the recorded `GET /api/v1/accounts/6/users` answer |
 | `site_admin` | the oracle's site-admin account (5) has no active admin (account_users id 2 is `deleted`) |
 
+### The five aliases that are not usable yet
+
+Each of them names a grant Canvas has to hold, and each grant can be held in
+the disposable oracle - but every one of them moves a recorded answer, and
+the corpus is the contract. So they are proposed here, not seeded.
+
+| alias | the grant Canvas needs | can the oracle hold it? | what a recorded answer would move | the port's side |
+| --- | --- | --- | --- | --- |
+| `concluded` | a student enrollment whose `workflow_state` is `completed` (`Enrollment#complete`) | yes - the oracle's enrollment 12 (user 9, course 1) is `active` and one update concludes it | `GET /api/v1/courses/1/enrollments` - the recorded answer lists three enrollments, and a concluded one is a fourth | the port's `enrollments.workflow_state` carries it; a concluded student is still refused the gradebook history |
+| `ta` | a `TaEnrollment` in course 1 | yes - `POST /api/v1/courses/1/enrollments` creates one | the same enrollments index; and the port's permission model already accepts the `ta` role (`star-audit`: teacher, ta or designer), so a TA answers the gradebook history where a student is refused | `enrollments.role = 'ta'` - the dump maps `TaEnrollment` to it |
+| `designer` | a `DesignerEnrollment` in course 1 | yes - the same | the same enrollments index; the port accepts the `designer` role too | `enrollments.role = 'designer'` |
+| `account_admin` | an `account_users` row (account 6, role AccountAdmin) for a user other than user 1 | yes - `POST /api/v1/accounts/6/admins` | `GET /api/v1/accounts/6/users` - the recorded answer lists the account's users, and an admin is one more | the port's `account_users` carries it |
+| `site_admin` | a membership in the site-admin account (5) with the AccountAdmin role | yes, but the oracle's row (`account_users` id 2, account 5, user 1) is `deleted`: it has to be activated or created again | `GET /api/v1/accounts/6/users` for the site admin's own account list - a site admin sees the site-admin account too, so the accounts index gains a row | the port's `users.role = 'admin'` - the port resolves a site admin from that column, and the seed's users are all `teacher` today |
+
+So: each alias is one row, and each row is one recorded answer that would
+have to be re-recorded. The AUTH-01 slice can pick the ones it needs; the
+rule is that the row and the re-recording land together.
+
 ### What the corpus says
 
 The 471 cases recorded before this change carry no `[case]` table. Their
