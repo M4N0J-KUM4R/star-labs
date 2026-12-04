@@ -146,7 +146,6 @@ struct ReportRow {
     report_type: String,
     workflow_state: String,
     parameters: Option<String>,
-    attachment_id: Option<i64>,
 }
 
 /// A course row of a course report.
@@ -165,7 +164,7 @@ struct CourseRow {
 /// Load the report the job works on.
 async fn load_report(db: &PgPool, report_id: i64) -> Result<Option<ReportRow>, JobError> {
     sqlx::query_as(
-        "SELECT id, user_id, account_id, report_type, workflow_state, parameters, attachment_id
+        "SELECT id, user_id, account_id, report_type, workflow_state, parameters
            FROM account_reports
           WHERE id = $1",
     )

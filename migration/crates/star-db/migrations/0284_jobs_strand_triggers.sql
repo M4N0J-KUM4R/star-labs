@@ -183,60 +183,77 @@ $$ LANGUAGE plpgsql;
 
 -- ---------------------------------------------------------------------------
 -- The triggers on both queue tables.
+--
+-- The migration runs once, but the trigger is created only when it is not
+-- there yet: a migration must not DROP anything (the migration guard), and a
+-- hand-run migration on a database that already has the trigger must not fail.
 -- ---------------------------------------------------------------------------
 
--- `strand_order_override` is Canvas' column (20101216224513_create_delayed_jobs.rb:67)
--- and `delayed_jobs` already carries it (0271_delayed_jobs_worker.sql:49).
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS strand_order_override integer NOT NULL DEFAULT 0;
 
-DROP TRIGGER IF EXISTS star_jobs_before_insert_row_tr ON delayed_jobs;
-CREATE TRIGGER star_jobs_before_insert_row_tr
-    BEFORE INSERT ON delayed_jobs
-    FOR EACH ROW
-    WHEN (NEW.strand IS NOT NULL OR NEW.singleton IS NOT NULL)
-    EXECUTE PROCEDURE star_jobs_before_insert_row_tr_fn();
+DO $$
+DECLARE
+  target text;
+BEGIN
+  FOREACH target IN ARRAY ARRAY['delayed_jobs', 'jobs'] LOOP
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_trigger
+       WHERE tgname = 'star_jobs_before_insert_row_tr'
+         AND tgrelid = target::regclass
+    ) THEN
+      EXECUTE format(
+        'CREATE TRIGGER star_jobs_before_insert_row_tr
+            BEFORE INSERT ON %I
+            FOR EACH ROW
+            WHEN (NEW.strand IS NOT NULL OR NEW.singleton IS NOT NULL)
+            EXECUTE PROCEDURE star_jobs_before_insert_row_tr_fn()',
+        target);
+    END IF;
 
-DROP TRIGGER IF EXISTS star_jobs_before_insert_row_tr ON jobs;
-CREATE TRIGGER star_jobs_before_insert_row_tr
-    BEFORE INSERT ON jobs
-    FOR EACH ROW
-    WHEN (NEW.strand IS NOT NULL OR NEW.singleton IS NOT NULL)
-    EXECUTE PROCEDURE star_jobs_before_insert_row_tr_fn();
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_trigger
+       WHERE tgname = 'star_jobs_after_delete_row_tr'
+         AND tgrelid = target::regclass
+    ) THEN
+      EXECUTE format(
+        'CREATE TRIGGER star_jobs_after_delete_row_tr
+            AFTER DELETE ON %I
+            FOR EACH ROW
+            WHEN (OLD.strand IS NOT NULL AND OLD.next_in_strand = true)
+            EXECUTE PROCEDURE star_jobs_after_row_leaves_strand_tr_fn()',
+        target);
+    END IF;
 
-DROP TRIGGER IF EXISTS star_jobs_after_delete_row_tr ON delayed_jobs;
-CREATE TRIGGER star_jobs_after_delete_row_tr
-    AFTER DELETE ON delayed_jobs
-    FOR EACH ROW
-    WHEN (OLD.strand IS NOT NULL AND OLD.next_in_strand = true)
-    EXECUTE PROCEDURE star_jobs_after_row_leaves_strand_tr_fn();
-
-DROP TRIGGER IF EXISTS star_jobs_after_delete_row_tr ON jobs;
-CREATE TRIGGER star_jobs_after_delete_row_tr
-    AFTER DELETE ON jobs
-    FOR EACH ROW
-    WHEN (OLD.strand IS NOT NULL AND OLD.next_in_strand = true)
-    EXECUTE PROCEDURE star_jobs_after_row_leaves_strand_tr_fn();
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_trigger
+       WHERE tgname = 'star_jobs_before_unlock_delete_conflicting_singletons_row_tr'
+         AND tgrelid = target::regclass
+    ) THEN
+      EXECUTE format(
+        'CREATE TRIGGER star_jobs_before_unlock_delete_conflicting_singletons_row_tr
+            BEFORE UPDATE ON %I
+            FOR EACH ROW
+            WHEN (OLD.singleton IS NOT NULL AND OLD.singleton = NEW.singleton)
+            EXECUTE PROCEDURE star_jobs_before_unlock_delete_conflicting_singletons_row_fn()',
+        target);
+    END IF;
+  END LOOP;
+END $$;
 
 -- The port's `jobs` table keeps the finished row, so the strand slot is freed
 -- when the row fails rather than when it is deleted.
-DROP TRIGGER IF EXISTS star_jobs_after_row_failed_tr ON jobs;
-CREATE TRIGGER star_jobs_after_row_failed_tr
-    AFTER UPDATE ON jobs
-    FOR EACH ROW
-    WHEN (OLD.strand IS NOT NULL AND OLD.next_in_strand = true
-          AND OLD.failed_at IS NULL AND NEW.failed_at IS NOT NULL)
-    EXECUTE PROCEDURE star_jobs_after_row_leaves_strand_tr_fn();
-
-DROP TRIGGER IF EXISTS star_jobs_before_unlock_delete_conflicting_singletons_row_tr ON delayed_jobs;
-CREATE TRIGGER star_jobs_before_unlock_delete_conflicting_singletons_row_tr
-    BEFORE UPDATE ON delayed_jobs
-    FOR EACH ROW
-    WHEN (OLD.singleton IS NOT NULL AND OLD.singleton = NEW.singleton)
-    EXECUTE PROCEDURE star_jobs_before_unlock_delete_conflicting_singletons_row_fn();
-
-DROP TRIGGER IF EXISTS star_jobs_before_unlock_delete_conflicting_singletons_row_tr ON jobs;
-CREATE TRIGGER star_jobs_before_unlock_delete_conflicting_singletons_row_tr
-    BEFORE UPDATE ON jobs
-    FOR EACH ROW
-    WHEN (OLD.singleton IS NOT NULL AND OLD.singleton = NEW.singleton)
-    EXECUTE PROCEDURE star_jobs_before_unlock_delete_conflicting_singletons_row_fn();
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+     WHERE tgname = 'star_jobs_after_row_failed_tr'
+       AND tgrelid = 'jobs'::regclass
+  ) THEN
+    CREATE TRIGGER star_jobs_after_row_failed_tr
+        AFTER UPDATE ON jobs
+        FOR EACH ROW
+        WHEN (OLD.strand IS NOT NULL AND OLD.next_in_strand = true
+              AND OLD.failed_at IS NULL AND NEW.failed_at IS NOT NULL)
+        EXECUTE PROCEDURE star_jobs_after_row_leaves_strand_tr_fn();
+  END IF;
+END $$;
