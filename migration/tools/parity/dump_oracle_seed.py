@@ -19,6 +19,9 @@ import json
 import pathlib
 import subprocess
 import sys
+from datetime import datetime, timezone
+
+import yaml
 
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "replay-seed.json"
@@ -171,7 +174,10 @@ TABLES: dict[str, dict] = {
         "canvas": "id, assignment_id, user_id, body, score, submitted_at, "
                   "submission_type, attempt, workflow_state, "
                   "excused, "
-                  "coalesce(late, false) AS late, "
+                  # Canvas computes `late` from the late policy and no
+                  # longer stores the column; the port keeps it, and the
+                  # parity submissions are on time.
+                  "false AS late, "
                   "anonymous_id, created_at, updated_at",
         "from": "submissions",
     },
@@ -269,23 +275,57 @@ TABLES: dict[str, dict] = {
                   "workflow_state, context_id, context_type, created_at, updated_at",
         "from": "learning_outcomes",
     },
+    "versions": {
+        # Canvas stores the snapshot as Ruby's YAML; the port stores the same
+        # state as JSON (`migration/crates/star-db/migrations/0281_*`: the
+        # writer stores `to_jsonb(NEW)::text`, and the route reads the
+        # snapshot back with serde_json). The dump converts the YAML to the
+        # port's JSON so the seed holds the snapshot the port reads.
+        "columns": ["id", "versionable_id", "versionable_type", "number",
+                    "yaml", "created_at"],
+        "canvas": "id, versionable_id, versionable_type, number, yaml, created_at",
+        "from": "versions",
+        "convert": {"yaml": "snapshot_to_json"},
+    },
+    "submission_versions": {
+        # The index the gradebook history's `feed` reads: one row per version
+        # of a submission in a context.
+        "columns": ["id", "context_id", "context_type", "version_id", "user_id",
+                    "assignment_id", "root_account_id", "created_at", "updated_at"],
+        "canvas": "id, context_id, context_type, version_id, user_id, "
+                  "assignment_id, root_account_id, created_at, updated_at",
+        "from": "submission_versions",
+    },
     "outcome_groups": {
         "columns": ["id", "course_id", "context_type", "context_id",
                     "parent_outcome_group_id", "title", "description",
                     "workflow_state", "created_at", "updated_at"],
+        # Canvas' root outcome group has no context at all; the port names
+        # that scope `Global` with context id 0, which is what its global
+        # routes look for (`WHERE context_type = 'Global' AND context_id = 0`).
         "canvas": "id, "
                   "CASE WHEN context_type = 'Course' THEN context_id END AS course_id, "
-                  "context_type, context_id, "
+                  "CASE WHEN context_type IS NULL THEN 'Global' ELSE context_type END AS context_type, "
+                  "CASE WHEN context_type IS NULL THEN 0 ELSE context_id END AS context_id, "
                   "learning_outcome_group_id AS parent_outcome_group_id, "
                   "title, description, workflow_state, created_at, updated_at",
         "from": "learning_outcome_groups",
     },
     "outcome_links": {
+        # Canvas keeps an outcome's link to a group in `content_tags`
+        # (`app/models/learning_outcome_group.rb:82-95`: the link's
+        # `associated_asset` is the group), not in a table of its own.
         "columns": ["id", "outcome_id", "outcome_group_id", "context_type",
                     "context_id", "workflow_state"],
-        "canvas": "id, outcome_id, learning_outcome_group_id AS outcome_group_id, "
+        # The link's id is the port's own row id (Canvas keeps the link in
+        # a content tag, whose id is Canvas'), so the dump numbers the rows
+        # the port numbers them by: the outcome, then the group.
+        "canvas": "row_number() OVER (ORDER BY content_id, associated_asset_id) AS id, "
+                  "content_id AS outcome_id, "
+                  "associated_asset_id AS outcome_group_id, "
                   "context_type, context_id, workflow_state",
-        "from": "outcome_links",
+        "from": "content_tags WHERE tag_type = 'learning_outcome_association' "
+                "AND content_type = 'LearningOutcome'",
     },
     "rubrics": {
         "columns": ["id", "course_id", "title", "points_possible", "workflow_state",
@@ -347,7 +387,7 @@ KEEP_IDS = {
     "group_memberships": [1, 2],
     "folders": [1, 2, 4, 7],
     "assignments": [1],
-    "submissions": [14],
+    "submissions": [14, 15],
     "submission_comments": [1, 2, 3],
     "discussion_topics": [1],
     "discussion_entries": [1],
@@ -356,14 +396,73 @@ KEEP_IDS = {
     "external_tools": [1],
     "files": [7],
     "learning_outcomes": [1, 2, 3, 4],
-    "outcome_groups": [2, 4],
-    "outcome_links": [1, 2, 3, 4, 5],
+    "outcome_groups": [1, 2, 3, 4],
+    "outcome_links": [3, 6, 9, 11, 13],
+    "versions": [8, 15, 70, 71],
+    "submission_versions": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     "rubrics": [1],
     "rubric_associations": [1],
     "lti_registrations": [5],
     "pages": [5],
     "page_revisions": [1],
 }
+
+
+# ---------------------------------------------------------------------------
+# The snapshot conversion
+# ---------------------------------------------------------------------------
+
+class _CanvasYaml(yaml.SafeLoader):
+    """Ruby's YAML, with the two Rails objects Canvas' snapshots carry."""
+
+
+def _time_with_zone(loader, node):
+    # `ActiveSupport::TimeWithZone` serialises as {utc:, zone:, time:}; the
+    # instant is the `time` value.
+    mapping = loader.construct_mapping(node, deep=True)
+    return mapping.get("time") or mapping.get("utc")
+
+
+def _time_zone(loader, node):
+    mapping = loader.construct_mapping(node, deep=True)
+    return mapping.get("name")
+
+
+_CanvasYaml.add_constructor(
+    "!ruby/object:ActiveSupport::TimeWithZone", _time_with_zone)
+_CanvasYaml.add_constructor(
+    "!ruby/object:ActiveSupport::TimeZone", _time_zone)
+
+
+def _iso(value):
+    """A timestamp in Canvas' own shape: `2026-11-27T14:51:04Z`."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(value)
+
+
+def snapshot_to_json(text: str) -> str:
+    """A Canvas version snapshot, as the port stores it.
+
+    Canvas writes the snapshot as Ruby's YAML; the port writes and reads it
+    as JSON (`migration/crates/star-db/migrations/0281_*`), so the dump
+    converts. The values are the oracle's own - the recording read them from
+    there - and the timestamps become the instant Canvas' API renders.
+    """
+    if not text:
+        return text
+    data = yaml.load(text, Loader=_CanvasYaml) or {}
+    if not isinstance(data, dict):
+        return json.dumps(data)
+    out = {}
+    for key, value in data.items():
+        out[key] = _iso(value) if isinstance(value, datetime) else value
+    return json.dumps(out, sort_keys=True)
+
+
+CONVERTERS = {"snapshot_to_json": snapshot_to_json}
 
 
 def psql(sql: str) -> str:
@@ -405,6 +504,10 @@ def main() -> int:
             for key, value in extra.items():
                 if record.get(key) is None:
                     record[key] = value
+            for column, converter_name in (spec.get("convert") or {}).items():
+                convert = CONVERTERS.get(converter_name)
+                if convert and isinstance(record.get(column), str):
+                    record[column] = convert(record[column])
             out.append(record)
         seed[table] = {"columns": spec["columns"], "rows": out}
         print(f"{table}: {len(out)} row(s)")

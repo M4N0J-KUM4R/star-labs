@@ -846,6 +846,18 @@
   ],
   "rows": [
    {
+    "context_id": 6,
+    "context_type": "Account",
+    "course_id": null,
+    "created_at": "2026-11-26T20:48:32Z",
+    "description": null,
+    "id": 1,
+    "parent_outcome_group_id": null,
+    "title": "Parity Account",
+    "updated_at": "2026-11-26T20:48:32Z",
+    "workflow_state": "active"
+   },
+   {
     "context_id": 1,
     "context_type": "Course",
     "course_id": 1,
@@ -855,6 +867,18 @@
     "parent_outcome_group_id": null,
     "title": "Parity Course",
     "updated_at": "2026-11-27T06:20:54Z",
+    "workflow_state": "active"
+   },
+   {
+    "context_id": 0,
+    "context_type": "Global",
+    "course_id": null,
+    "created_at": "2026-11-26T20:48:33Z",
+    "description": null,
+    "id": 3,
+    "parent_outcome_group_id": null,
+    "title": "ROOT",
+    "updated_at": "2026-11-26T20:48:33Z",
     "workflow_state": "active"
    },
    {
@@ -1176,6 +1200,186 @@
    }
   ]
  },
+ "submission_versions": {
+  "columns": [
+   "id",
+   "context_id",
+   "context_type",
+   "version_id",
+   "user_id",
+   "assignment_id",
+   "root_account_id",
+   "created_at",
+   "updated_at"
+  ],
+  "rows": [
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T05:35:12.748282",
+    "id": 1,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T05:35:12.748282",
+    "user_id": 3,
+    "version_id": 3
+   },
+   {
+    "assignment_id": 3,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T06:52:22.668809",
+    "id": 2,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T06:52:22.668809",
+    "user_id": 3,
+    "version_id": 8
+   },
+   {
+    "assignment_id": 4,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T07:06:09.347609",
+    "id": 3,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T07:06:09.347609",
+    "user_id": 3,
+    "version_id": 15
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T12:16:08.384678",
+    "id": 4,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T12:16:08.384678",
+    "user_id": 3,
+    "version_id": 37
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T12:16:09.347331",
+    "id": 5,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T12:16:09.347331",
+    "user_id": 1,
+    "version_id": 38
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T12:55:46.91794",
+    "id": 6,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T12:55:46.91794",
+    "user_id": 3,
+    "version_id": 48
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T12:55:50.455679",
+    "id": 7,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T12:55:50.455679",
+    "user_id": 1,
+    "version_id": 49
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T13:45:16.653162",
+    "id": 8,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T13:45:16.653162",
+    "user_id": 3,
+    "version_id": 53
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T13:45:16.792944",
+    "id": 9,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T13:45:16.792944",
+    "user_id": 1,
+    "version_id": 54
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T14:10:17.970585",
+    "id": 10,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T14:10:17.970585",
+    "user_id": 3,
+    "version_id": 58
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T14:10:18.266541",
+    "id": 11,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T14:10:18.266541",
+    "user_id": 1,
+    "version_id": 59
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T14:31:31.52801",
+    "id": 12,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T14:31:31.52801",
+    "user_id": 3,
+    "version_id": 65
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T14:31:31.699171",
+    "id": 13,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T14:31:31.699171",
+    "user_id": 1,
+    "version_id": 66
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T14:51:04.469012",
+    "id": 14,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T14:51:04.469012",
+    "user_id": 3,
+    "version_id": 70
+   },
+   {
+    "assignment_id": 1,
+    "context_id": 1,
+    "context_type": "Course",
+    "created_at": "2026-11-27T14:51:04.710095",
+    "id": 15,
+    "root_account_id": 6,
+    "updated_at": "2026-11-27T14:51:04.710095",
+    "user_id": 1,
+    "version_id": 71
+   }
+  ]
+ },
  "submissions": {
   "columns": [
    "id",
@@ -1208,6 +1412,22 @@
     "submitted_at": "2026-11-27T14:51:04Z",
     "updated_at": "2026-11-27T14:51:04Z",
     "user_id": 3,
+    "workflow_state": "submitted"
+   },
+   {
+    "anonymous_id": "Jrixd",
+    "assignment_id": 1,
+    "attempt": 1,
+    "body": "Parity submission body.",
+    "created_at": "2026-11-27T14:51:04Z",
+    "excused": null,
+    "id": 15,
+    "late": false,
+    "score": null,
+    "submission_type": "online_text_entry",
+    "submitted_at": "2026-11-27T14:51:04Z",
+    "updated_at": "2026-11-27T14:51:04Z",
+    "user_id": 1,
     "workflow_state": "submitted"
    }
   ]
@@ -1293,6 +1513,50 @@
     "password_hash": "not-a-real-hash",
     "role": "teacher",
     "sortable_name": "Student, Parity Throwaway"
+   }
+  ]
+ },
+ "versions": {
+  "columns": [
+   "id",
+   "versionable_id",
+   "versionable_type",
+   "number",
+   "yaml",
+   "created_at"
+  ],
+  "rows": [
+   {
+    "created_at": "2026-11-27T06:52:22.645737",
+    "id": 8,
+    "number": 1,
+    "versionable_id": 2,
+    "versionable_type": "Submission",
+    "yaml": "{\"anonymous_id\": \"Pxz3T\", \"assignment_id\": 3, \"attachment_id\": null, \"attachment_ids\": null, \"attempt\": null, \"body\": null, \"body_word_count\": null, \"cached_due_date\": null, \"cached_quiz_lti\": false, \"cached_tardiness\": null, \"course_id\": 1, \"created_at\": \"2026-11-27T06:52:22Z\", \"custom_grade_status_id\": null, \"excused\": null, \"extra_attempts\": null, \"grade\": null, \"grade_matches_current_submission\": null, \"graded_anonymously\": null, \"graded_at\": null, \"grader_id\": null, \"grading_period_id\": null, \"group_id\": null, \"id\": 2, \"last_comment_at\": null, \"late_policy_status\": null, \"lti_id\": \"ebe1b7ec-b89f-4b75-aada-337bfdf3f630\", \"lti_user_id\": null, \"media_comment_id\": null, \"media_comment_type\": null, \"media_object_id\": null, \"points_deducted\": null, \"posted_at\": null, \"posted_comments_at\": null, \"processed\": null, \"proxy_submitter_id\": null, \"published_grade\": null, \"published_score\": null, \"quiz_submission_id\": null, \"real_submitter_id\": null, \"redo_request\": false, \"resource_link_lookup_uuid\": null, \"root_account_id\": 6, \"score\": null, \"seconds_late_override\": null, \"sticker\": null, \"student_entered_score\": null, \"submission_comments_count\": null, \"submission_type\": null, \"submitted_at\": \"2026-11-27T06:52:22Z\", \"turnitin_data\": {}, \"updated_at\": \"2026-11-27T06:52:22Z\", \"url\": null, \"user_id\": 3, \"workflow_state\": \"unsubmitted\"}"
+   },
+   {
+    "created_at": "2026-11-27T07:06:09.334595",
+    "id": 15,
+    "number": 1,
+    "versionable_id": 3,
+    "versionable_type": "Submission",
+    "yaml": "{\"anonymous_id\": \"wqFUr\", \"assignment_id\": 4, \"attachment_id\": null, \"attachment_ids\": null, \"attempt\": null, \"body\": null, \"body_word_count\": null, \"cached_due_date\": null, \"cached_quiz_lti\": false, \"cached_tardiness\": null, \"course_id\": 1, \"created_at\": \"2026-11-27T07:06:09Z\", \"custom_grade_status_id\": null, \"excused\": null, \"extra_attempts\": null, \"grade\": null, \"grade_matches_current_submission\": null, \"graded_anonymously\": null, \"graded_at\": null, \"grader_id\": null, \"grading_period_id\": null, \"group_id\": null, \"id\": 3, \"last_comment_at\": null, \"late_policy_status\": null, \"lti_id\": \"78cbf515-06f6-4405-9e72-a028f131ecad\", \"lti_user_id\": null, \"media_comment_id\": null, \"media_comment_type\": null, \"media_object_id\": null, \"points_deducted\": null, \"posted_at\": null, \"posted_comments_at\": null, \"processed\": null, \"proxy_submitter_id\": null, \"published_grade\": null, \"published_score\": null, \"quiz_submission_id\": null, \"real_submitter_id\": null, \"redo_request\": false, \"resource_link_lookup_uuid\": null, \"root_account_id\": 6, \"score\": null, \"seconds_late_override\": null, \"sticker\": null, \"student_entered_score\": null, \"submission_comments_count\": null, \"submission_type\": null, \"submitted_at\": \"2026-11-27T07:06:09Z\", \"turnitin_data\": {}, \"updated_at\": \"2026-11-27T07:06:09Z\", \"url\": null, \"user_id\": 3, \"workflow_state\": \"unsubmitted\"}"
+   },
+   {
+    "created_at": "2026-11-27T14:51:04.450181",
+    "id": 70,
+    "number": 1,
+    "versionable_id": 14,
+    "versionable_type": "Submission",
+    "yaml": "{\"anonymous_id\": \"uRjPo\", \"assignment_id\": 1, \"attachment_id\": null, \"attachment_ids\": null, \"attempt\": 1, \"body\": \"Parity submission body.\", \"body_word_count\": null, \"cached_due_date\": null, \"cached_quiz_lti\": false, \"cached_tardiness\": null, \"course_id\": 1, \"created_at\": \"2026-11-27T14:51:04Z\", \"custom_grade_status_id\": null, \"excused\": null, \"extra_attempts\": null, \"grade\": null, \"grade_matches_current_submission\": null, \"graded_anonymously\": null, \"graded_at\": null, \"grader_id\": null, \"grading_period_id\": null, \"group_id\": null, \"id\": 14, \"last_comment_at\": null, \"late_policy_status\": null, \"lti_id\": \"0b246e99-dabe-47ce-8cf3-0fbe12f4436f\", \"lti_user_id\": null, \"media_comment_id\": null, \"media_comment_type\": null, \"media_object_id\": null, \"points_deducted\": null, \"posted_at\": null, \"posted_comments_at\": null, \"processed\": null, \"proxy_submitter_id\": null, \"published_grade\": null, \"published_score\": null, \"quiz_submission_id\": null, \"real_submitter_id\": null, \"redo_request\": false, \"resource_link_lookup_uuid\": null, \"root_account_id\": 6, \"score\": null, \"seconds_late_override\": null, \"sticker\": null, \"student_entered_score\": null, \"submission_comments_count\": null, \"submission_type\": \"online_text_entry\", \"submitted_at\": \"2026-11-27T14:51:04Z\", \"turnitin_data\": {}, \"updated_at\": \"2026-11-27T14:51:04Z\", \"url\": null, \"user_id\": 3, \"workflow_state\": \"submitted\"}"
+   },
+   {
+    "created_at": "2026-11-27T14:51:04.70164",
+    "id": 71,
+    "number": 1,
+    "versionable_id": 15,
+    "versionable_type": "Submission",
+    "yaml": "{\"anonymous_id\": \"Jrixd\", \"assignment_id\": 1, \"attachment_id\": null, \"attachment_ids\": null, \"attempt\": 1, \"body\": \"Parity submission body.\", \"body_word_count\": null, \"cached_due_date\": null, \"cached_quiz_lti\": false, \"cached_tardiness\": null, \"course_id\": 1, \"created_at\": \"2026-11-27T14:51:04Z\", \"custom_grade_status_id\": null, \"excused\": null, \"extra_attempts\": null, \"grade\": null, \"grade_matches_current_submission\": null, \"graded_anonymously\": null, \"graded_at\": null, \"grader_id\": null, \"grading_period_id\": null, \"group_id\": null, \"id\": 15, \"last_comment_at\": null, \"late_policy_status\": null, \"lti_id\": \"cf338896-2c60-44df-9bce-26b5693f13aa\", \"lti_user_id\": null, \"media_comment_id\": null, \"media_comment_type\": null, \"media_object_id\": null, \"points_deducted\": null, \"posted_at\": null, \"posted_comments_at\": null, \"processed\": null, \"proxy_submitter_id\": null, \"published_grade\": null, \"published_score\": null, \"quiz_submission_id\": null, \"real_submitter_id\": null, \"redo_request\": false, \"resource_link_lookup_uuid\": null, \"root_account_id\": 6, \"score\": null, \"seconds_late_override\": null, \"sticker\": null, \"student_entered_score\": null, \"submission_comments_count\": null, \"submission_type\": \"online_text_entry\", \"submitted_at\": \"2026-11-27T14:51:04Z\", \"turnitin_data\": {}, \"updated_at\": \"2026-11-27T14:51:04Z\", \"url\": null, \"user_id\": 1, \"workflow_state\": \"submitted\"}"
    }
   ]
  }
