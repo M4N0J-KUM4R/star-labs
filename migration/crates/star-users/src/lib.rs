@@ -884,7 +884,7 @@ async fn can_read_grades(
     auth: &AuthUser,
     target_user_id: i64,
 ) -> Result<bool, ApiError> {
-    if target_user_id == auth.id {
+    if target_user_id == auth.id || crate::users_api::is_site_admin(auth) {
         return Ok(true);
     }
     let course_teacher: Option<(i32,)> = sqlx::query_as(
@@ -2480,9 +2480,11 @@ async fn authorize_missing_submissions(
     raw_user_id: &str,
 ) -> Result<i64, ApiError> {
     let user_id = resolve_path_user(raw_user_id, auth.id)?;
-    // Canvas authorizes `read_grades` on the resolved user
-    // (`app/controllers/users_controller.rb:2997-3000`); see `can_read_grades`.
-    if !can_read_grades(&state.db, auth, user_id).await? {
+    // Canvas asks for `:read` on the resolved user
+    // (`app/controllers/users_controller.rb:1192`), which is the same rule
+    // the settings and colours endpoints use -- not the `:read_grades` rule
+    // of `graded_submissions`.
+    if !crate::users_api::can_read_user(&state.db, auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
     ensure_user_exists(&state.db, user_id).await?;
