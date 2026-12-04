@@ -379,6 +379,34 @@ async fn manifest_pass_operations_are_answered() {
     )
     .await;
 
+    // The file picker: the course's folders and the course's files.
+    //
+    // Both are the pinned Canvas frontend queries, run against the mounted
+    // schema for the teacher of the course. The per-caller answers — a
+    // student without upload rights, and an unrelated account that gets a
+    // null node instead of an error — are proved in
+    // tests/graphql_files_parity.rs.
+    assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GetCourseFolders",
+        GETCOURSEFOLDERS_DOCUMENT,
+        json!({ "courseId": course.to_string() }),
+        Outcome::Answered,
+    )
+    .await;
+    assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GetFilesQuery",
+        GETFILESQUERY_DOCUMENT,
+        json!({ "courseId": course.to_string(), "searchTerm": null, "after": null }),
+        Outcome::Answered,
+    )
+    .await;
+
     // GetSubmissionByAssignmentQuery: the grade and the submitter.
     //
     // The operation reads the submissions of one assignment, so the fixture
@@ -455,19 +483,9 @@ async fn manifest_fail_operations_are_rejected() {
             json!({ "courseId": id, "searchTerm": null, "after": null }),
         ),
         (
-            "GetFilesQuery",
-            GETFILESQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "after": null }),
-        ),
-        (
             "GetPagesQuery",
             GETPAGESQUERY_DOCUMENT,
             json!({ "courseId": id, "searchTerm": null, "after": null }),
-        ),
-        (
-            "GetCourseFolders",
-            GETCOURSEFOLDERS_DOCUMENT,
-            json!({ "courseId": id }),
         ),
         (
             "GetCourseQuery",
@@ -805,13 +823,13 @@ async fn every_manifest_entry_is_exercised() {
         "GetCourseName",
         "GetCourseUserQuery",
         "GetSubmissionByAssignmentQuery",
+        "GetCourseFolders",
+        "GetFilesQuery",
         // FAIL
         "GetAssignments",
         "GetAssignmentsQuery",
         "GetQuizzesQuery",
-        "GetFilesQuery",
         "GetPagesQuery",
-        "GetCourseFolders",
         "GetCourseQuery",
         "GetCourseProficiencyRatings",
         "GetAccountOutcomeProficiency",

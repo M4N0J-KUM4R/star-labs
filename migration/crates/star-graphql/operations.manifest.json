@@ -23,10 +23,10 @@
   },
   "summary": {
     "total": 24,
-    "PASS": 6,
-    "FAIL": 18,
+    "PASS": 8,
+    "FAIL": 16,
     "UNVERIFIED": 0,
-    "note": "Of the 19 entries that were FAIL, exactly one has changed: GetSubmissionByAssignmentQuery is now PASS — the Submission type carries `grade` and `user` with Canvas' shape (`app/graphql/interfaces/submission_interface.rb:261-264` and `:159-162`), the operation resolves the assignment through legacyNode(type: Assignment, _id:) and the port answers it verbatim, with Canvas' roster, posting, anonymity and read gates intact (`lib/submission_search.rb:96-106`, `app/models/submission.rb:3246-3254`, `app/models/submission.rb:761-769`, `app/graphql/graphql_node_loader.rb:356-360`); it is covered by tests/submission_by_assignment_parity.rs and re-checked by tests/operations_manifest_integration.rs. The other 18 FAIL entries are unchanged and each still names the exact remaining gap — the field, argument or type the frontend asks for that the mounted schema still does not have. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
+    "note": "Of the 18 entries that were FAIL, exactly two have changed: GetCourseFolders and GetFilesQuery are now PASS — the port answers the pinned folder-picker and file-picker operations with Canvas' shapes: `Folder.canUpload` is Canvas' `manage_contents` right, `Course.foldersConnection` is `course.active_folders` (every active folder of the course, ordered by name), `Course.filesConnection` is `files_scope` (the course's attachments, ordered by id, filtered by `searchTerm` and by the caller's visibility), `File.published` is `!locked?` and `File.size` is the human-readable size Canvas renders. The other 16 FAIL entries are unchanged and each still names the exact remaining gap — the field, argument or type the frontend asks for that the mounted schema still does not have. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
   },
   "operations": [
     {
@@ -98,8 +98,8 @@
       "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts",
       "journey": "module-builder/file-picker",
       "backend": "canvas-rails",
-      "verdict": "FAIL",
-      "reason": "Run against the mounted schema and rejected. Course has no filesConnection field; Query.legacyNode takes no after, filter, first arguments."
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema. The port answers it verbatim: `Course.filesConnection` answers Canvas' `files_scope` (`app/graphql/interfaces/files_connection_interface.rb:37-80`) — the course's non-deleted attachments ordered by id, narrowed by the `searchTerm` wildcard (`Attachment.wildcard`, `config/initializers/active_record.rb:377-397`) and by the caller's visibility; `File.published` is Canvas' `!locked?` (`app/models/attachment.rb:1635-1637`) and `File.size` is the human-readable size Canvas renders (`ActiveSupport::NumberHelper.number_to_human_size`, `app/graphql/types/file_type.rb:60-63`), so 1234 bytes read \"1.21 KB\". The relay page info answers the `hasNextPage` / `hasPreviousPage` / `startCursor` / `endCursor` the frontend reads. A caller who cannot read the course gets a null node and no errors. Covered by tests/graphql_files_parity.rs::get_files_query_matches_canvas_for_teacher_student_and_outsider, ::files_connection_paginates_with_a_cursor, ::files_connection_filters_by_search_term and ::file_size_is_canvas_human_readable, and re-checked by tests/operations_manifest_integration.rs."
     },
     {
       "operation": "GetPagesQuery",
@@ -116,8 +116,8 @@
       "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useCourseFolders.ts",
       "journey": "module-builder/folder-picker",
       "backend": "canvas-rails",
-      "verdict": "FAIL",
-      "reason": "Run against the mounted schema and rejected. Folder has no canUpload field."
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema. The port answers it verbatim: `Folder.canUpload` is Canvas' `manage_contents` right (`app/graphql/types/folder_type.rb:83-86`), which the folder policy grants when the folder's context grants the caller one of `manage_files_add`, `manage_files_edit` or `manage_files_delete` (`app/models/folder.rb:617-619`) — Canvas' permission registry gives those three to the Teacher, TA and Designer enrollment types (`config/initializers/permissions_registry.rb`, `true_for`), so a teacher gets `canUpload: true` and a student `canUpload: false`. `Course.foldersConnection` answers Canvas' `course.active_folders` (`app/graphql/types/course_type.rb:545-554`; `app/models/course.rb:234`): every non-deleted folder of the course, not only the roots, ordered by name, with Canvas' relay page shape (no default page limit). A caller who cannot read the course gets a null node and no errors (`app/graphql/graphql_node_loader.rb:33-34`), which is Canvas' shape for a missing read permission. Covered by tests/graphql_files_parity.rs::get_course_folders_matches_canvas_for_teacher_student_and_outsider and re-checked by tests/operations_manifest_integration.rs."
     },
     {
       "operation": "GetCourseQuery",
