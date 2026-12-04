@@ -237,12 +237,19 @@ def apply_profile(seed: dict, profile: str) -> dict:
 
 
 def oracle_rows(profile: str = PROFILE_DEFAULT) -> list[tuple[str, str, tuple]]:
-    """The rows the Canvas oracle had, as `tools/parity/replay-seed.json`.
+    """The rows the recording was made against, as `tools/parity/replay-seed.json`.
 
     The dump comes from the oracle itself (`dump_oracle_seed.py`), so the
     replay seeds the same rows the recording was made against. Without them
     the port answers 404 where Canvas answered 200 and the replay measures
     the seed instead of the port.
+
+    The rows are the recording's, not the oracle's current ones: the oracle
+    has moved on since (the probes deleted outcomes, moved memberships),
+    and the seed keeps what the recording saw. `tools/parity/audit_seed.py`
+    compares the two, field by field, and names every value the seed holds
+    that the oracle does not - the port's own vocabulary, a stale row, or a
+    value that was rewritten.
     """
     path = pathlib.Path(__file__).resolve().parent / "replay-seed.json"
     if not path.is_file():
