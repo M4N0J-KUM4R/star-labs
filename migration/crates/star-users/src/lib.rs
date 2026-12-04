@@ -393,9 +393,13 @@ pub struct SetCustomColorRequest {
 
 /// Body for PUT /users/{userId}/dashboard_positions. Canvas form params send
 /// string values, JSON clients send numbers, so values stay untyped here.
+///
+/// The map is optional because Canvas reads `params[:dashboard_positions]` and
+/// calls `.each` on it (`app/controllers/users_controller.rb:2152`): an absent
+/// parameter is `nil` and the call raises, which Canvas answers as a 500.
 #[derive(Debug, Deserialize, Default)]
 pub struct UpdateDashboardPositionsRequest {
-    pub dashboard_positions: BTreeMap<String, serde_json::Value>,
+    pub dashboard_positions: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 /// Body for POST /accounts/{accountId}/users (Canvas users#create).
@@ -417,6 +421,124 @@ pub struct AccountUserFields {
 #[derive(Debug, Default, Deserialize)]
 pub struct AccountPseudonym {
     pub unique_id: Option<String>,
+}
+
+/// One entry of `Api::Errors::Reporter.to_json` (`lib/api/errors.rb:60-73`).
+///
+/// Canvas groups the errors of a record by attribute and renders each one as
+/// `{attribute, message, type}`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ReporterError {
+    pub attribute: Option<String>,
+    pub message: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// The `errors` object Canvas renders when `users#create_user` fails
+/// (`app/controllers/users_controller.rb:3481-3491`).
+///
+/// The five keys are always there; the two that are never filled in are empty
+/// objects and the recaptcha one is `null`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CreateUserErrors {
+    pub user: BTreeMap<String, Vec<ReporterError>>,
+    pub pseudonym: BTreeMap<String, Vec<ReporterError>>,
+    pub observee: BTreeMap<String, Vec<ReporterError>>,
+    pub pairing_code: BTreeMap<String, Vec<ReporterError>>,
+    pub recaptcha: Option<serde_json::Value>,
+}
+
+/// The body of a failed `POST /accounts/{accountId}/users`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CreateUserErrorBody {
+    pub errors: CreateUserErrors,
+}
+
+/// Canvas' `Pseudonym::MAX_UNIQUE_ID_LENGTH` (`app/models/pseudonym.rb:51`).
+const MAX_UNIQUE_ID_LENGTH: usize = 100;
+
+/// Canvas' `Pseudonym` validations on `unique_id`
+/// (`app/models/pseudonym.rb:83-85`):
+///
+/// ```ruby
+/// validates :unique_id,
+///           format: { with: /\A[[:print:]]+\z/ },
+///           length: { within: 1..MAX_UNIQUE_ID_LENGTH }
+/// ```
+///
+/// Rails validates a `nil` value against both, so a missing `unique_id`
+/// carries the format error *and* the length error — which is what the
+/// recorded answer shows
+/// (`migration/rust/app-cases/http/users-post-accounts-users.body`).
+fn validate_unique_id(unique_id: Option<&str>) -> Vec<ReporterError> {
+    let mut errors = Vec::new();
+    match unique_id {
+        Some(value) => {
+            // `/\A[[:print:]]+\z/` — non-empty and every byte printable.
+            let printable = !value.is_empty() && value.chars().all(|c| !c.is_control());
+            if !printable {
+                errors.push(ReporterError {
+                    attribute: Some("unique_id".into()),
+                    message: "is invalid".into(),
+                    kind: "invalid".into(),
+                });
+            }
+            let length = value.chars().count();
+            if length == 0 {
+                errors.push(ReporterError {
+                    attribute: Some("unique_id".into()),
+                    message: "is too short (minimum is 1 character)".into(),
+                    kind: "too_short".into(),
+                });
+            } else if length > MAX_UNIQUE_ID_LENGTH {
+                errors.push(ReporterError {
+                    attribute: Some("unique_id".into()),
+                    message: format!("is too long (maximum is {MAX_UNIQUE_ID_LENGTH} characters)"),
+                    kind: "too_long".into(),
+                });
+            }
+        }
+        None => {
+            errors.push(ReporterError {
+                attribute: Some("unique_id".into()),
+                message: "is invalid".into(),
+                kind: "invalid".into(),
+            });
+            errors.push(ReporterError {
+                attribute: Some("unique_id".into()),
+                message: "is too short (minimum is 1 character)".into(),
+                kind: "too_short".into(),
+            });
+        }
+    }
+    errors
+}
+
+/// The failure Canvas answers a bad `POST /accounts/{accountId}/users` with.
+///
+/// An invalid pseudonym also invalidates the user's `pseudonyms`
+/// association, which is why the `user` half of the body carries an entry of
+/// its own (`app/models/pseudonym.rb:83-85`, and the association error Canvas
+/// adds when the built pseudonym does not validate).
+fn create_user_failure(
+    user_errors: BTreeMap<String, Vec<ReporterError>>,
+    pseudonym_errors: BTreeMap<String, Vec<ReporterError>>,
+) -> ApiError {
+    let body = serde_json::to_string(&CreateUserErrorBody {
+        errors: CreateUserErrors {
+            user: user_errors,
+            pseudonym: pseudonym_errors,
+            observee: BTreeMap::new(),
+            pairing_code: BTreeMap::new(),
+            recaptcha: None,
+        },
+    })
+    .unwrap_or_else(|_| "{}".to_string());
+    ApiError::Canvas {
+        status: StatusCode::BAD_REQUEST,
+        body,
+    }
 }
 
 /// Canvas `todo_item_count` response (UsersController#todo_item_count):
@@ -711,9 +833,146 @@ async fn ensure_user_exists(pool: &PgPool, user_id: i64) -> Result<(), ApiError>
     Ok(())
 }
 
-/// Resolve `{userId}` (including "self") and enforce Canvas' read/manage rule:
-/// users may only touch their own settings, admins may touch anyone's.
-async fn authorize_settings(
+/// Resolve `{userId}` (including "self") and enforce Canvas' read rule for a
+/// user: `authorized_action(user, @current_user, :read)`.
+///
+/// `:read` on a user is granted to the user themself
+/// (`app/models/user.rb:1470-1497`) and to everybody who holds
+/// `manage_user_logins` on one of the user's accounts
+/// (`app/models/user.rb:1528-1529`). `check_accounts_right?` looks at the
+/// accounts the *target* belongs to (`app/models/user.rb:1417-1432`), which is
+/// what `users_api::can_read_user` walks.
+///
+/// A denied read is a 403 here, the way `render_unauthorized_action` answers it
+/// (`app/controllers/application_controller.rb:2321`). `api_show` is the one
+/// exception — it raises `RecordNotFound` instead
+/// (`app/controllers/users_controller.rb:1507-1509`), so `get_user` answers a
+/// 404 of its own.
+async fn authorize_user_read(
+    state: &AppState,
+    auth: &AuthUser,
+    raw_user_id: &str,
+) -> Result<i64, ApiError> {
+    let user_id = resolve_path_user(raw_user_id, auth.id)?;
+    ensure_user_exists(&state.db, user_id).await?;
+    if !crate::users_api::can_read_user(&state.db, auth, user_id).await? {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(user_id)
+}
+
+/// Whether the actor may read the target user's grades.
+///
+/// Canvas `users_controller#user_graded_submissions`
+/// (`app/controllers/users_controller.rb:2993-3000`) asks the resolved user
+/// for `:read_grades`. The *User* policy grants that right to
+///
+/// * the user themself (`app/models/user.rb:1472-1473`),
+/// * a teacher/ta/designer of a course the user is enrolled in, through
+///   `:read_reports` on that course (`app/models/user.rb:1524-1526`) --
+///   `check_courses_right?` walks the actor's enrollments
+///   (`app/models/user.rb:1390-1403`); and
+/// * an account admin holding `view_all_grades` on one of the user's
+///   accounts (`app/models/user.rb:1534-1535`). `view_all_grades` is
+///   `true_for: %w[TaEnrollment TeacherEnrollment AccountAdmin]`
+///   (`config/initializers/permissions_registry.rb:1962`).
+///
+/// star-lms has no per-right account permission table, so the account-admin
+/// row stands in for `view_all_grades` -- the same stand-in `:read` uses.
+async fn can_read_grades(
+    pool: &PgPool,
+    auth: &AuthUser,
+    target_user_id: i64,
+) -> Result<bool, ApiError> {
+    if target_user_id == auth.id || crate::users_api::is_site_admin(auth) {
+        return Ok(true);
+    }
+    let course_teacher: Option<(i32,)> = sqlx::query_as(
+        r#"
+        SELECT 1
+        FROM enrollments actor
+        JOIN enrollments target ON target.course_id = actor.course_id
+        WHERE actor.user_id = $1
+          AND actor.role IN ('teacher', 'ta', 'designer')
+          AND target.user_id = $2
+        LIMIT 1
+        "#,
+    )
+    .bind(auth.id)
+    .bind(target_user_id)
+    .fetch_optional(pool)
+    .await?;
+    if course_teacher.is_some() {
+        return Ok(true);
+    }
+    for account_id in crate::users_api::user_account_ids(pool, target_user_id).await? {
+        if crate::users_api::grants_manage_user_logins(pool, auth, account_id).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Canvas `authorized_action(user, @current_user, [:manage, :manage_user_details])`.
+///
+/// `:manage` on a user is granted to the user themself
+/// (`app/models/user.rb:1470-1497`). `:manage_user_details` needs
+/// `manage_user_logins` on one of the user's accounts *and* a subset of that
+/// account's permissions (`app/models/user.rb:1546-1550`).
+async fn authorize_user_manage(
+    state: &AppState,
+    auth: &AuthUser,
+    raw_user_id: &str,
+) -> Result<i64, ApiError> {
+    let user_id = resolve_path_user(raw_user_id, auth.id)?;
+    ensure_user_exists(&state.db, user_id).await?;
+    if !can_manage_user(&state.db, auth, user_id).await? {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(user_id)
+}
+
+/// Whether the actor may manage the target user's attributes.
+///
+/// Canvas grants `:manage` to the user themself
+/// (`app/models/user.rb:1470-1497`) and `:manage_user_details` to an account
+/// admin of one of the target's accounts (`app/models/user.rb:1546-1550`).
+async fn can_manage_user(
+    pool: &PgPool,
+    auth: &AuthUser,
+    target_user_id: i64,
+) -> Result<bool, ApiError> {
+    if target_user_id == auth.id || crate::users_api::is_site_admin(auth) {
+        return Ok(true);
+    }
+    for account_id in crate::users_api::user_account_ids(pool, target_user_id).await? {
+        if crate::users_api::grants_manage_user_logins(pool, auth, account_id).await?
+            && crate::users_api::has_subset_of_account_permissions(
+                pool,
+                auth,
+                target_user_id,
+                account_id,
+            )
+            .await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Resolve `{userId}` and enforce the rule Canvas applies to the endpoint that
+/// owns the call.
+///
+/// Only `POST /users/{userId}/files` uses it: Canvas creates the attachment
+/// against the target user and asks for `:create`
+/// (`app/controllers/users_controller.rb:1307-1314`), which the *Attachment*
+/// policy hands out on `manage_files_add`
+/// (`app/models/attachment.rb:1515-1518`). That right sits in the
+/// "yourself" block of the *User* policy (`app/models/user.rb:1481`) and
+/// `manage_user_logins` does not carry it (`app/models/user.rb:1528-1529`), so
+/// an account admin may not add a file to somebody else's account.
+async fn authorize_user_self_only(
     state: &AppState,
     auth: &AuthUser,
     raw_user_id: &str,
@@ -1252,26 +1511,28 @@ fn canvas_user_update(row: &CanvasUserRow) -> CanvasUserUpdate {
     }
 }
 
-/// GET /users/{id} — get a single user (self or admin only).
+/// GET /users/{id} — get a single user.
+///
+/// Canvas `api_show` (`app/controllers/users_controller.rb:1485-1510`) asks for
+/// `:api_show_user` and raises `RecordNotFound` when the caller does not hold
+/// it, so a caller without the right sees a 404 — not a 403.
 async fn get_user(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(user_id): Path<i64>,
 ) -> Result<Json<CanvasUserShow>, ApiError> {
-    let role = get_user_role(&state.db, auth.id).await?;
-    let role = role.unwrap_or_else(|| "student".to_string());
-    if !is_self(auth.id, user_id) && !is_admin(&role) {
-        return Err(ApiError::Forbidden);
-    }
-
     let row = load_canvas_user(&state.db, user_id)
         .await?
         .ok_or(ApiError::NotFound)?;
 
+    if !crate::users_api::can_read_user(&state.db, &auth, user_id).await? {
+        return Err(ApiError::NotFound);
+    }
+
     Ok(Json(canvas_user_show(&row)))
 }
 
-/// PUT /users/{id} — update a user (self or admin).
+/// PUT /users/{id} — update a user.
 /// Re-hashes password with argon2 if password field is present.
 /// Checks email uniqueness before update.
 async fn update_user(
@@ -1280,9 +1541,13 @@ async fn update_user(
     Path(user_id): Path<i64>,
     ApiJson(payload): ApiJson<UpdateUserRequest>,
 ) -> Result<Json<CanvasUserUpdate>, ApiError> {
-    let auth_role = get_user_role(&state.db, auth.id).await?;
-    let auth_role = auth_role.unwrap_or_else(|| "student".to_string());
-    if !is_self(auth.id, user_id) && !is_admin(&auth_role) {
+    // Canvas `update` (`app/controllers/users_controller.rb:2264`) has no
+    // blanket gate: it collects the attributes the caller may manage and
+    // answers 403 when that set is empty, or when the request carries an
+    // attribute outside it (`app/controllers/users_controller.rb:2323-2325`).
+    // The attributes an account admin may manage come from
+    // `manage_user_details` (`app/models/user.rb:1546-1550`).
+    if !can_manage_user(&state.db, &auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
 
@@ -1388,34 +1653,73 @@ async fn delete_user(
 
 /// GET /users/{userId}/settings (and /users/self/settings) — the Canvas
 /// boolean preference hash. Readable by the user themselves or an admin.
+/// Canvas' user settings body.
+///
+/// The field order is Canvas': `BOOLEAN_PREFS`
+/// (`app/controllers/users_controller.rb:1775-1786`) in the order it lists
+/// them, then the mobile settings it adds when they are asked for
+/// (`app/controllers/users_controller.rb:1839-1844`). A struct keeps that
+/// order; a `serde_json::Value` map does not, because it sorts its keys.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CanvasUserSettings {
+    pub manual_mark_as_read: bool,
+    pub collapse_global_nav: bool,
+    pub collapse_course_nav: bool,
+    pub hide_dashcard_color_overlays: bool,
+    pub release_notes_badge_disabled: bool,
+    pub comment_library_suggestions_enabled: bool,
+    pub elementary_dashboard_disabled: bool,
+    pub default_to_block_editor: bool,
+    pub widget_dashboard_user_preference: bool,
+    pub widget_dashboard_dark_mode: bool,
+    /// Canvas fills these from DynamicSettings (nil in a stock install) and
+    /// from the account's usage-metrics setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pendo_mobile_teacher_api_key: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pendo_mobile_parent_api_key: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pendo_mobile_student_api_key: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_metrics: Option<bool>,
+}
+
+impl From<&UserSettings> for CanvasUserSettings {
+    fn from(settings: &UserSettings) -> Self {
+        Self {
+            manual_mark_as_read: settings.manual_mark_as_read,
+            collapse_global_nav: settings.collapse_global_nav,
+            collapse_course_nav: settings.collapse_course_nav,
+            hide_dashcard_color_overlays: settings.hide_dashcard_color_overlays,
+            release_notes_badge_disabled: settings.release_notes_badge_disabled,
+            comment_library_suggestions_enabled: settings.comment_library_suggestions_enabled,
+            elementary_dashboard_disabled: settings.elementary_dashboard_disabled,
+            default_to_block_editor: settings.default_to_block_editor,
+            widget_dashboard_user_preference: settings.widget_dashboard_user_preference,
+            widget_dashboard_dark_mode: settings.widget_dashboard_dark_mode,
+            pendo_mobile_teacher_api_key: None,
+            pendo_mobile_parent_api_key: None,
+            pendo_mobile_student_api_key: None,
+            usage_metrics: None,
+        }
+    }
+}
+
 async fn get_user_settings(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(raw_user_id): Path<String>,
     Query(params): Query<SettingsQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let user_id = authorize_settings(&state, &auth, &raw_user_id).await?;
+) -> Result<Json<CanvasUserSettings>, ApiError> {
+    let user_id = authorize_user_read(&state, &auth, &raw_user_id).await?;
     let settings = load_user_settings(&state.db, user_id).await?;
 
-    let mut body = serde_json::to_value(&settings).map_err(|e| ApiError::Db(e.to_string()))?;
+    let mut body = CanvasUserSettings::from(&settings);
     if params.wants_mobile_settings() {
-        // Canvas fills these from DynamicSettings (nil in a stock install)
-        // and the account's usage-metrics setting.
-        if let Some(object) = body.as_object_mut() {
-            object.insert(
-                "pendo_mobile_teacher_api_key".into(),
-                serde_json::Value::Null,
-            );
-            object.insert(
-                "pendo_mobile_parent_api_key".into(),
-                serde_json::Value::Null,
-            );
-            object.insert(
-                "pendo_mobile_student_api_key".into(),
-                serde_json::Value::Null,
-            );
-            object.insert("usage_metrics".into(), serde_json::Value::Bool(false));
-        }
+        body.pendo_mobile_teacher_api_key = Some(serde_json::Value::Null);
+        body.pendo_mobile_parent_api_key = Some(serde_json::Value::Null);
+        body.pendo_mobile_student_api_key = Some(serde_json::Value::Null);
+        body.usage_metrics = Some(false);
     }
 
     Ok(Json(body))
@@ -1430,7 +1734,7 @@ async fn update_user_settings(
     Path(raw_user_id): Path<String>,
     ApiJson(payload): ApiJson<UpdateUserSettingsRequest>,
 ) -> Result<Json<UserSettings>, ApiError> {
-    let user_id = authorize_settings(&state, &auth, &raw_user_id).await?;
+    let user_id = authorize_user_manage(&state, &auth, &raw_user_id).await?;
     upsert_user_settings(&state.db, user_id, &payload)
         .await
         .map(Json)
@@ -1532,7 +1836,7 @@ async fn create_user_file(
     Path(raw_user_id): Path<String>,
     ApiJson(payload): ApiJson<CreateUserFileRequest>,
 ) -> Result<Json<UserFileResponse>, ApiError> {
-    let user_id = authorize_settings(&state, &auth, &raw_user_id).await?;
+    let user_id = authorize_user_self_only(&state, &auth, &raw_user_id).await?;
 
     // Canvas names the upload `name`; `filename` is the alias used by the rest
     // of this API.
@@ -1644,14 +1948,41 @@ async fn create_account_user(
         .user
         .name
         .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| ApiError::BadRequest("user[name] is required".into()))?;
+        .filter(|name| !name.is_empty());
     let email = payload
         .pseudonym
         .unique_id
+        .as_deref()
         .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| ApiError::BadRequest("pseudonym[unique_id] is required".into()))?;
+        .filter(|id| !id.is_empty());
+
+    // Canvas validates the pseudonym before it validates the user
+    // (`app/controllers/users_controller.rb:3414`), and a pseudonym that does
+    // not validate also invalidates the user's `pseudonyms` association.
+    let unique_id_errors = validate_unique_id(email.as_deref());
+    if !unique_id_errors.is_empty() {
+        let mut user_errors: BTreeMap<String, Vec<ReporterError>> = BTreeMap::new();
+        user_errors.insert(
+            "pseudonyms".into(),
+            vec![ReporterError {
+                attribute: Some("pseudonyms".into()),
+                message: "is invalid".into(),
+                kind: "invalid".into(),
+            }],
+        );
+        let mut pseudonym_errors: BTreeMap<String, Vec<ReporterError>> = BTreeMap::new();
+        pseudonym_errors.insert("unique_id".into(), unique_id_errors);
+        return Err(create_user_failure(user_errors, pseudonym_errors));
+    }
+
+    let Some(email) = email else {
+        // `validate_unique_id` has already reported the missing value, so this
+        // arm is unreachable; keep the function total for the type checker.
+        return Err(ApiError::canvas_message(
+            StatusCode::BAD_REQUEST,
+            "pseudonym[unique_id] is required",
+        ));
+    };
 
     let taken: Option<(i32,)> = sqlx::query_as("SELECT 1 FROM users WHERE email = $1")
         .bind(&email)
@@ -1659,16 +1990,38 @@ async fn create_account_user(
         .await
         .map_err(ApiError::from)?;
     if taken.is_some() {
-        return Err(ApiError::BadRequest("email has already been taken".into()));
+        // Canvas' `verify_unique_id` (`app/models/pseudonym.rb:440-444`).
+        let mut user_errors: BTreeMap<String, Vec<ReporterError>> = BTreeMap::new();
+        user_errors.insert(
+            "pseudonyms".into(),
+            vec![ReporterError {
+                attribute: Some("pseudonyms".into()),
+                message: "is invalid".into(),
+                kind: "invalid".into(),
+            }],
+        );
+        let mut pseudonym_errors: BTreeMap<String, Vec<ReporterError>> = BTreeMap::new();
+        pseudonym_errors.insert(
+            "unique_id".into(),
+            vec![ReporterError {
+                attribute: Some("unique_id".into()),
+                message: "ID already in use for this account and authentication provider".into(),
+                kind: "taken".into(),
+            }],
+        );
+        return Err(create_user_failure(user_errors, pseudonym_errors));
     }
 
-    let sortable_name = payload
-        .user
-        .sortable_name
-        .unwrap_or_else(|| match name.rsplit_once(' ') {
+    // Canvas falls back to the login id when the request carries no name
+    // (`app/controllers/users_controller.rb:3333`).
+    let name = name.unwrap_or_else(|| email.clone());
+    let sortable_name = match payload.user.sortable_name {
+        Some(sortable_name) => sortable_name,
+        None => match name.rsplit_once(' ') {
             Some((first, last)) => format!("{last}, {first}"),
             None => name.clone(),
-        });
+        },
+    };
     let password = payload
         .password
         .unwrap_or_else(|| SaltString::generate(&mut OsRng).as_str().to_string());
@@ -1699,13 +2052,23 @@ async fn create_account_user(
     Ok(Json(user))
 }
 
+/// A synthetic id for the `error_report_id` Canvas puts on its generic 500.
+///
+/// Canvas' id is the row it wrote to `error_reports`
+/// (`app/controllers/application_controller.rb:2284-2286`). The port does not
+/// keep that table, and the recorded answers wildcard the value anyway, so the
+/// port answers with a number of its own.
+fn error_report_id() -> String {
+    Utc::now().timestamp().to_string()
+}
+
 /// GET /users/{userId}/colors — Canvas `{custom_colors: {asset_string: hex}}`.
 async fn get_custom_colors(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(raw_user_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let user_id = authorize_settings(&state, &auth, &raw_user_id).await?;
+    let user_id = authorize_user_read(&state, &auth, &raw_user_id).await?;
     let colors = load_custom_colors(&state.db, user_id).await?;
     Ok(Json(serde_json::json!({ "custom_colors": colors })))
 }
@@ -1717,7 +2080,7 @@ async fn get_custom_color(
     auth: AuthUser,
     Path((raw_user_id, context)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let user_id = authorize_settings(&state, &auth, &raw_user_id).await?;
+    let user_id = authorize_user_read(&state, &auth, &raw_user_id).await?;
     let color: Option<(String,)> =
         sqlx::query_as("SELECT color FROM user_colors WHERE user_id = $1 AND context = $2")
             .bind(user_id)
@@ -1737,7 +2100,7 @@ async fn set_custom_color(
     Path((raw_user_id, context)): Path<(String, String)>,
     ApiJson(payload): ApiJson<SetCustomColorRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let user_id = authorize_settings(&state, &auth, &raw_user_id).await?;
+    let user_id = authorize_user_manage(&state, &auth, &raw_user_id).await?;
     if !asset_exists(&state.db, &context).await? {
         return Err(ApiError::NotFound);
     }
@@ -1772,7 +2135,7 @@ async fn get_dashboard_positions(
     auth: AuthUser,
     Path(raw_user_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let user_id = authorize_settings(&state, &auth, &raw_user_id).await?;
+    let user_id = authorize_user_read(&state, &auth, &raw_user_id).await?;
     let positions = load_dashboard_positions(&state.db, user_id).await?;
     Ok(Json(
         serde_json::json!({ "dashboard_positions": positions }),
@@ -1787,9 +2150,18 @@ async fn set_dashboard_positions(
     Path(raw_user_id): Path<String>,
     ApiJson(payload): ApiJson<UpdateDashboardPositionsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let user_id = authorize_settings(&state, &auth, &raw_user_id).await?;
+    let user_id = authorize_user_manage(&state, &auth, &raw_user_id).await?;
 
-    for (asset_string, value) in &payload.dashboard_positions {
+    // Canvas reads `params[:dashboard_positions]` and calls `.each` on it
+    // (`app/controllers/users_controller.rb:2152`). An absent parameter is
+    // `nil`, the call raises, and Canvas answers the 500 below.
+    let Some(positions) = payload.dashboard_positions.as_ref() else {
+        return Err(ApiError::canvas_internal_error_with_report(
+            error_report_id(),
+        ));
+    };
+
+    for (asset_string, value) in positions {
         if !asset_exists(&state.db, asset_string).await? {
             return Err(ApiError::NotFound);
         }
@@ -1838,38 +2210,37 @@ async fn set_dashboard_positions(
 /// ```
 ///
 /// `terminate_sessions` is deliberately **not** in the `given { |user| user == self }`
-/// block, so acting on yourself is not enough. `check_accounts_right?` looks at
-/// the accounts the *target* belongs to, and `manage_user_logins` is declared
-/// `account_only: :root`
-/// (`config/initializers/permissions_registry.rb:500`), so only a root account
-/// can grant it: the actor has to be an admin of a root account the target
-/// belongs to as well.
+/// block, so acting on yourself is not enough.
+///
+/// `check_accounts_right?` looks at the accounts the *target* belongs to
+/// (`app/models/user.rb:1417-1432`), and those are the target's
+/// `associated_accounts` (`app/models/user.rb:153`) — the accounts of the
+/// courses the target is enrolled in, not only the ones with an
+/// `account_users` row. `users_api::user_account_ids` walks both.
+///
+/// star-lms has no per-right account permission table, so
+/// `manage_user_logins` is stood in by the account-admin row, the same
+/// stand-in `users_api::grants_manage_user_logins` already uses for `:read`
+/// and `:api_show_user`. The `account_only: :root` note on the permission
+/// (`config/initializers/permissions_registry.rb:500-504`) restricts which
+/// account a *role override* may hand it out at
+/// (`app/models/role_override.rb:136`, `:360-362`); the built-in AccountAdmin
+/// role holds it outright.
 async fn can_terminate_sessions(
     pool: &PgPool,
-    actor_id: i64,
+    auth: &AuthUser,
     target_id: i64,
 ) -> Result<bool, ApiError> {
-    let row: Option<(i32,)> = sqlx::query_as(
-        r#"
-        SELECT 1
-        FROM account_users target_au
-        JOIN accounts acc ON acc.id = target_au.account_id
-        JOIN account_users actor_au ON actor_au.account_id = acc.id
-        WHERE target_au.user_id = $2
-          AND target_au.workflow_state = 'active'
-          AND actor_au.user_id = $1
-          AND actor_au.workflow_state = 'active'
-          AND acc.parent_account_id IS NULL
-          AND acc.workflow_state <> 'deleted'
-        LIMIT 1
-        "#,
-    )
-    .bind(actor_id)
-    .bind(target_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(ApiError::from)?;
-    Ok(row.is_some())
+    // Canvas does not let a user terminate their own sessions.
+    if target_id == auth.id {
+        return Ok(false);
+    }
+    for account_id in crate::users_api::user_account_ids(pool, target_id).await? {
+        if crate::users_api::grants_manage_user_logins(pool, auth, account_id).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// DELETE /users/{userId}/sessions — Canvas users#terminate_sessions: stamps
@@ -1881,7 +2252,7 @@ async fn terminate_sessions(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let user_id = resolve_path_user(&raw_user_id, auth.id)?;
     ensure_user_exists(&state.db, user_id).await?;
-    if !can_terminate_sessions(&state.db, auth.id, user_id).await? {
+    if !can_terminate_sessions(&state.db, &auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
 
@@ -2109,15 +2480,12 @@ async fn authorize_missing_submissions(
     raw_user_id: &str,
 ) -> Result<i64, ApiError> {
     let user_id = resolve_path_user(raw_user_id, auth.id)?;
-    // Permission runs before existence, matching the rest of this API: a
-    // non-admin probing a missing id gets 403, not 404.
-    if !is_self(auth.id, user_id) {
-        let role = get_user_role(&state.db, auth.id)
-            .await?
-            .unwrap_or_else(|| "student".to_string());
-        if !is_admin(&role) {
-            return Err(ApiError::Forbidden);
-        }
+    // Canvas asks for `:read` on the resolved user
+    // (`app/controllers/users_controller.rb:1192`), which is the same rule
+    // the settings and colours endpoints use -- not the `:read_grades` rule
+    // of `graded_submissions`.
+    if !crate::users_api::can_read_user(&state.db, auth, user_id).await? {
+        return Err(ApiError::Forbidden);
     }
     ensure_user_exists(&state.db, user_id).await?;
     Ok(user_id)
@@ -2126,10 +2494,8 @@ async fn authorize_missing_submissions(
 /// GET /users/{id}/graded_submissions — Canvas
 /// UsersController#user_graded_submissions.
 ///
-/// Canvas authorizes `read_grades` on the resolved user; the only callers
-/// that pass in this API are the user themself (admins technically pass too,
-/// but Canvas scopes the endpoint to a user's own submissions, so this
-/// implementation is self-only: any other caller is 403).
+/// Canvas authorizes `read_grades` on the resolved user; see
+/// `can_read_grades` for the rule.
 ///
 /// Simplifications documented against Canvas:
 /// - Canvas orders by `graded_at` DESC via a BookmarkedCollection; this
@@ -2147,20 +2513,13 @@ async fn graded_submissions(
     Path(user_id): Path<i64>,
     Query(pag): Query<Pagination>,
 ) -> Result<Json<Vec<GradedSubmission>>, ApiError> {
-    // Canvas order: authorize (read_grades) first — a non-admin is 403 even
-    // for a missing id — then resolve the user (404 when missing), then the
-    // self-only scope check (an admin asking for another user's grades is
-    // still 403 once that user exists).
-    if !is_self(auth.id, user_id) {
-        let role = get_user_role(&state.db, auth.id)
-            .await?
-            .unwrap_or_else(|| "student".to_string());
-        if !is_admin(&role) {
-            return Err(ApiError::Forbidden);
-        }
-        ensure_user_exists(&state.db, user_id).await?;
+    // Canvas order: authorize (read_grades) first — a caller without the
+    // right is 403 even for a missing id — then resolve the user (404 when
+    // missing). See `can_read_grades` for the rule.
+    if !can_read_grades(&state.db, &auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
+    ensure_user_exists(&state.db, user_id).await?;
     let (_page, per_page, offset) = pagination_values(pag.page, pag.per_page);
 
     let rows: Vec<GradedSubmissionRow> = sqlx::query_as(
@@ -2689,20 +3048,67 @@ async fn expire_mobile_sessions_impl(
 /// POST /users/self/pandata_events_token — Canvas
 /// UsersController#pandata_events_token.
 ///
-/// Canvas requires the request to be authenticated with an API access token
-/// (`@access_token`); bearer JWTs are not one, so the action's first guard
-/// fires: 400 `{"message": "Access token required"}`. This is a faithful
-/// pin, not a stub — the star-lms API has no access-token auth path.
-async fn pandata_events_token(_auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
-    // Canvas answers a request without an access token with
-    // `{"message":"Access token required"}` — 400
-    // (`app/controllers/users_controller.rb:2953`). A request *with* an
-    // access token whose developer key is not allowed gets
-    // `{"message":"Developer key not authorized"}` — 403 (same place, 2955).
+/// Canvas runs two guards (`app/controllers/users_controller.rb:2946-2960`):
+///
+/// ```ruby
+/// unless @access_token
+///   return render json: { message: "Access token required" }, status: :bad_request
+/// end
+///
+/// unless dk_ids.include?(@access_token.global_developer_key_id.to_s)
+///   return render json: { message: "Developer key not authorized" }, status: :forbidden
+/// end
+/// ```
+///
+/// `dk_ids` is `Setting.get("pandata_events_token_allowed_developer_key_ids", "")`,
+/// which is empty in a stock install, so every access token gets the 403 and
+/// the allow-list is never the reason a caller is turned away.
+///
+/// The first guard asks whether the request carried an *access token* at all.
+/// The port's API answers with one (`lib/authentication_methods.rb:144-177`),
+/// and its own signed session token is the only other caller — a session is
+/// not an access token, so it takes the 400.
+async fn pandata_events_token(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Some(token) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+    else {
+        return Err(ApiError::Unauthorized);
+    };
+
+    if !caller_used_access_token(&state, token).await? {
+        return Err(ApiError::canvas_message(
+            StatusCode::BAD_REQUEST,
+            "Access token required",
+        ));
+    }
+
     Err(ApiError::canvas_message(
-        StatusCode::BAD_REQUEST,
-        "Access token required",
+        StatusCode::FORBIDDEN,
+        "Developer key not authorized",
     ))
+}
+
+/// Whether the bearer token the request carried names an `access_tokens` row.
+///
+/// The port hashes the token the way `star_auth` does
+/// (`crates/star-auth/src/access_token.rs:40-50`) and looks the digest up, the
+/// same way `star_auth::access_token::authenticate` resolves the caller
+/// (`crates/star-auth/src/access_token.rs:128-143`).
+async fn caller_used_access_token(state: &AppState, token: &str) -> Result<bool, ApiError> {
+    let hash = star_auth::hashed_token(token, &state.jwt_secret);
+    // `SELECT 1` is an `int4` in PostgreSQL, so it decodes into an `i32`.
+    let row: Option<(i32,)> =
+        sqlx::query_as("SELECT 1 FROM access_tokens WHERE crypted_token = $1 LIMIT 1")
+            .bind(hash)
+            .fetch_optional(&state.db)
+            .await?;
+    Ok(row.is_some())
 }
 
 /// POST /users/{id}/clear_cache — Canvas UsersController#clear_cache.
@@ -3336,9 +3742,16 @@ async fn get_user_preference(
 /// Canvas users_controller#set_text_editor_preference (~line 2045).
 ///
 /// `api_find` (404) then `[:manage, :manage_user_details]` (self or admin).
-/// Canvas raises `ActiveRecord::RecordInvalid` for values outside
-/// rce/block_editor/"" — an unhandled 500; reproduced as a 500. The empty
-/// string clears the preference (stored as null, read back as null).
+/// Canvas raises `ActiveRecord::RecordInvalid` for a value outside
+/// rce/block_editor/"" — and for a value that is absent altogether, because
+/// `params[:text_editor_preference]` is then `nil` and `nil != ""`. The
+/// exception is an *expected* error type
+/// (`app/controllers/application_controller.rb:2143`), so Canvas answers 422;
+/// its body stays empty, because the error reporter's own JSON needs the
+/// record the exception was raised without
+/// (`app/controllers/application_controller.rb:2293-2294`) and the failsafe
+/// renders no body (`app/controllers/application_controller.rb:2225-2228`).
+/// The empty string clears the preference (stored as null, read back as null).
 async fn set_text_editor_preference(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -3348,13 +3761,17 @@ async fn set_text_editor_preference(
     let user_id = authorize_preference_update(&state, &auth, &raw_user_id).await?;
 
     let pref = payload.text_editor_preference.as_deref();
-    if !matches!(pref, Some("rce") | Some("block_editor") | Some("") | None) {
-        // Canvas: raise ActiveRecord::RecordInvalid -> 500
-        return Err(ApiError::Db("Record invalid".into()));
+    if !matches!(pref, Some("rce") | Some("block_editor") | Some("")) {
+        // Canvas: raise ActiveRecord::RecordInvalid -> 422 with no body.
+        return Err(ApiError::Canvas {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            body: String::new(),
+        });
     }
     let value = match pref {
-        Some("") | None => None,
+        Some("") => None,
         Some(v) => Some(serde_json::json!(v)),
+        None => None,
     };
     set_user_preference(&state.db, user_id, "text_editor_preference", value.as_ref()).await?;
     let stored = get_user_preference(&state.db, user_id, "text_editor_preference").await?;
@@ -3408,20 +3825,13 @@ pub struct FilesUiVersionRequest {
 }
 
 /// Resolve the user and enforce Canvas'
-/// `authorized_action(user, @current_user, [:manage, :manage_user_details])`:
-/// self or an admin (the star-lams stand-in for manage_user_details, which
-/// Canvas grants alongside manage_user_logins).
+/// `authorized_action(user, @current_user, [:manage, :manage_user_details])`.
 async fn authorize_preference_update(
     state: &AppState,
     auth: &AuthUser,
     raw_user_id: &str,
 ) -> Result<i64, ApiError> {
-    let user_id = resolve_path_user(raw_user_id, auth.id)?;
-    ensure_user_exists(&state.db, user_id).await?;
-    if !is_self(auth.id, user_id) && !is_admin(&auth.role) {
-        return Err(ApiError::Forbidden);
-    }
-    Ok(user_id)
+    authorize_user_manage(state, auth, raw_user_id).await
 }
 
 /// Canvas `valid_names` list for new_user_tutorial_statuses.
@@ -3455,7 +3865,12 @@ async fn get_new_user_tutorial_statuses(
     let user_id = resolve_path_user(&raw_user_id, auth.id)?;
     ensure_user_exists(&state.db, user_id).await?;
     if user_id != auth.id {
-        return Err(ApiError::Unauthorized);
+        // Canvas renders this failure with a single `message` key of its own
+        // (`app/controllers/users_controller.rb:1869`).
+        return Err(ApiError::canvas_message(
+            StatusCode::UNAUTHORIZED,
+            "This endpoint only works against the current user",
+        ));
     }
     let statuses = get_user_preference(&state.db, user_id, "new_user_tutorial_statuses").await?;
     let collapsed = statuses.as_object().cloned().unwrap_or_default();
@@ -3477,7 +3892,12 @@ async fn set_new_user_tutorial_status(
     let user_id = resolve_path_user(&raw_user_id, auth.id)?;
     ensure_user_exists(&state.db, user_id).await?;
     if user_id != auth.id {
-        return Err(ApiError::Unauthorized);
+        // Canvas renders this failure with a single `message` key of its own
+        // (`app/controllers/users_controller.rb:1879`).
+        return Err(ApiError::canvas_message(
+            StatusCode::UNAUTHORIZED,
+            "This endpoint only works against the current user",
+        ));
     }
     if !TUTORIAL_PAGE_NAMES.contains(&page_name.as_str()) {
         // Canvas renders this failure with a single `message` key of its own

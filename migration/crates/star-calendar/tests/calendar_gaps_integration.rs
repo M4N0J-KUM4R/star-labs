@@ -325,8 +325,10 @@ async fn participants_list_requires_a_manager_of_the_context() {
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    // Canvas answers a bare list of participants, not an object around it
+    // (`app/controllers/calendar_events_api_controller.rb:719-723`).
     let body: Value = resp.json();
-    let participants = body["participants"].as_array().cloned().unwrap_or_default();
+    let participants = body.as_array().cloned().unwrap_or_default();
     assert_eq!(participants.len(), 1);
     assert_eq!(participants[0]["id"], json!(student));
     assert_eq!(participants[0]["name"], json!("Student"));
@@ -345,7 +347,7 @@ async fn participants_list_requires_a_manager_of_the_context() {
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200);
-    assert_eq!(resp.json::<Value>()["participants"], json!([]));
+    assert_eq!(resp.json::<Value>(), json!([]));
 
     // A plain course event (no appointment group) answers [] for its teacher.
     let plain: i64 = sqlx::query_scalar(
@@ -365,7 +367,10 @@ async fn participants_list_requires_a_manager_of_the_context() {
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200);
-    assert_eq!(resp.json::<Value>()["participants"], json!([]));
+    // An event that is not an appointment group has no participants at all:
+    // Canvas answers an empty list
+    // (`app/controllers/calendar_events_api_controller.rb:717`).
+    assert_eq!(resp.json::<Value>(), json!([]));
 
     // Unknown event: 404.
     let resp = server
@@ -382,41 +387,73 @@ async fn participants_list_requires_a_manager_of_the_context() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn timetable_routes_answer_feature_off_shapes() {
+async fn timetable_routes_answer_canvas_shapes() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
     };
     let (teacher, student, course, _group, _slot) = scheduler_fixture(&pool, &prefix).await;
 
+    // Canvas renders the course's stored `timetable_data`
+    // (`app/controllers/calendar_events_api_controller.rb:1526-1527`); a
+    // course that never had a timetable has none, so the answer is an empty
+    // object.
     let resp = server
         .get(&format!("/courses/{course}/calendar_events/timetable"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    assert_eq!(resp.json::<Value>(), json!({ "timetable": [] }));
+    assert_eq!(resp.json::<Value>(), json!({}));
 
+    // Canvas reads `params[:timetables]` and calls `to_unsafe_h` on it
+    // (`app/controllers/calendar_events_api_controller.rb:1477`): without the
+    // parameter the call raises and Canvas answers a 500.
     let resp = server
         .post(&format!("/courses/{course}/calendar_events/timetable"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .json(&json!({ "timetable": { "1": ["monday"] } }))
+        .await;
+    assert_eq!(resp.status_code(), 500, "body: {}", resp.text());
+
+    // With the parameter Canvas stores the timetable and answers
+    // `{"status": "ok"}`.
+    let resp = server
+        .post(&format!("/courses/{course}/calendar_events/timetable"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .json(&json!({ "timetables": { "1": ["monday"] } }))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    assert_eq!(resp.json::<Value>(), json!({ "timetable": [] }));
+    assert_eq!(resp.json::<Value>(), json!({ "status": "ok" }));
+
+    // The same for `params[:events]`
+    // (`app/controllers/calendar_events_api_controller.rb:1567`).
+    let resp = server
+        .post(&format!(
+            "/courses/{course}/calendar_events/timetable_events"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 500, "body: {}", resp.text());
 
     let resp = server
         .post(&format!(
             "/courses/{course}/calendar_events/timetable_events"
         ))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .json(&json!({ "timetable": { "1": ["monday"] } }))
+        .json(&json!({ "events": [] }))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    assert_eq!(resp.json::<Value>(), json!({ "timetable_events": [] }));
+    assert_eq!(resp.json::<Value>(), json!({ "status": "ok" }));
 
-    // Students manage no calendar: 403.
+    // Students manage no calendar: 403. The gate runs before the parameter is
+    // read, so a student gets the 403 and not the 500.
     let resp = server
         .get(&format!("/courses/{course}/calendar_events/timetable"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .await;
+    assert_eq!(resp.status_code(), 403);
+
+    let resp = server
+        .post(&format!("/courses/{course}/calendar_events/timetable"))
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .await;
     assert_eq!(resp.status_code(), 403);
