@@ -3438,7 +3438,7 @@ mod tests {
         course_id: i64,
         auth: &AuthUser,
         title: &str,
-    ) -> LearningOutcomeGroup {
+    ) -> OutcomeGroupJson {
         let (status, Json(group)) = create_outcome_group(
             State(state.clone()),
             Path(course_id),
@@ -3473,14 +3473,14 @@ mod tests {
         let Json(shown) = show_outcome_group(State(state.clone()), Path(group.id), auth.clone())
             .await
             .expect("show outcome group");
-        assert_eq!(shown["id"], group.id);
-        assert_eq!(shown["title"], "Created Group");
-        assert_eq!(shown["context_type"], "Course");
+        assert_eq!(shown.id, group.id);
+        assert_eq!(shown.title, "Created Group");
+        assert_eq!(shown.context_type.as_deref(), Some("Course"));
         assert_eq!(
-            shown["url"],
+            shown.url,
             format!("/api/v1/courses/{course_id}/outcome_groups/{}", group.id)
         );
-        assert_eq!(shown["can_edit"], true);
+        assert!(shown.can_edit);
 
         // PUT /outcome_groups/{id} updates only the provided fields.
         let Json(updated) = update_outcome_group(
@@ -3496,10 +3496,18 @@ mod tests {
         )
         .await
         .expect("update outcome group");
-        assert_eq!(updated["title"], "Renamed Group");
-        assert_eq!(updated["description"], "updated description");
-        assert_eq!(updated["vendor_guid"], "customid9000");
-        assert_eq!(updated["workflow_state"], "active");
+        assert_eq!(updated.title, "Renamed Group");
+        assert_eq!(updated.description.as_deref(), Some("updated description"));
+        assert_eq!(updated.vendor_guid.as_deref(), Some("customid9000"));
+        // Canvas' `outcome_group_json` carries no workflow state, so the row
+        // is what proves the update did not delete the group.
+        let workflow_state: String =
+            sqlx::query_scalar("SELECT workflow_state FROM outcome_groups WHERE id = $1")
+                .bind(group.id)
+                .fetch_one(&pool)
+                .await
+                .expect("group state");
+        assert_eq!(workflow_state, "active");
 
         teardown(&pool, course_id, &[teacher_id]).await;
     }
@@ -3534,11 +3542,11 @@ mod tests {
         .await
         .expect("create and link outcome");
         assert_eq!(status, StatusCode::CREATED);
-        let outcome_id = link["outcome_id"].as_i64().expect("outcome id");
-        assert_eq!(link["outcome"]["title"], "Critical Thinking");
-        assert_eq!(link["outcome_group"]["id"], group.id);
-        assert_eq!(link["can_unlink"], true);
-        assert_eq!(link["assessed"], false);
+        let outcome_id = link.outcome.id;
+        assert_eq!(link.outcome.title, "Critical Thinking");
+        assert_eq!(link.outcome_group.id, group.id);
+        assert_eq!(link.can_unlink, Some(true));
+        assert!(!link.assessed);
 
         // GET returns the same link in Canvas OutcomeLink shape.
         let Json(list) =
@@ -3546,10 +3554,10 @@ mod tests {
                 .await
                 .expect("list group outcome links");
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0]["id"], link["id"]);
-        assert_eq!(list[0]["outcome"]["id"], outcome_id);
+        assert_eq!(list[0].outcome.id, outcome_id);
+        assert_eq!(list[0].outcome_group.id, group.id);
         assert_eq!(
-            list[0]["url"],
+            list[0].url,
             format!(
                 "/api/v1/courses/{course_id}/outcome_groups/{}/outcomes/{outcome_id}",
                 group.id
@@ -3564,7 +3572,7 @@ mod tests {
         )
         .await
         .expect("legacy group outcomes");
-        assert!(outcomes.iter().any(|outcome| outcome.id == outcome_id));
+        assert!(outcomes.iter().any(|link| link.outcome.id == outcome_id));
 
         sqlx::query("DELETE FROM learning_outcomes WHERE id = $1")
             .bind(outcome_id)
@@ -3658,9 +3666,14 @@ mod tests {
         let state = test_state(&pool);
 
         // The first request lazily creates the root group and redirects to it.
-        let response = root_outcome_group(State(state.clone()), Path(course_id), auth.clone())
-            .await
-            .expect("root outcome group");
+        let response = root_outcome_group(
+            State(state.clone()),
+            Path(course_id),
+            axum::http::HeaderMap::new(),
+            auth.clone(),
+        )
+        .await
+        .expect("root outcome group");
         assert_eq!(response.status(), StatusCode::FOUND);
         let location = response
             .headers()
@@ -3678,9 +3691,12 @@ mod tests {
         .await
         .expect("root group row");
         assert_eq!(root_course_id, Some(course_id));
+        // Rails' `redirect_to` makes the location absolute with the host the
+        // request arrived on; the port falls back to "localhost" when the
+        // request carries no Host header.
         assert_eq!(
             location,
-            format!("/api/v1/courses/{course_id}/outcome_groups/{root_id}")
+            format!("http://localhost/api/v1/courses/{course_id}/outcome_groups/{root_id}")
         );
 
         // Canvas titles the root group after its context.
@@ -3692,9 +3708,14 @@ mod tests {
         assert_eq!(root_title, course_name);
 
         // A second request reuses the row instead of creating another root.
-        let again = root_outcome_group(State(state.clone()), Path(course_id), auth.clone())
-            .await
-            .expect("root outcome group again");
+        let again = root_outcome_group(
+            State(state.clone()),
+            Path(course_id),
+            axum::http::HeaderMap::new(),
+            auth.clone(),
+        )
+        .await
+        .expect("root outcome group again");
         assert_eq!(again.status(), StatusCode::FOUND);
         assert_eq!(
             again
@@ -3717,9 +3738,12 @@ mod tests {
             show_course_outcome_group(State(state.clone()), Path((course_id, root_id)), auth)
                 .await
                 .expect("show root outcome group");
-        assert_eq!(shown["id"], root_id);
-        assert_eq!(shown["url"], location);
-        assert_eq!(shown["can_edit"], true);
+        assert_eq!(shown.id, root_id);
+        assert_eq!(
+            shown.url,
+            format!("/api/v1/courses/{course_id}/outcome_groups/{root_id}")
+        );
+        assert!(shown.can_edit);
 
         teardown(&pool, course_id, &[teacher_id]).await;
     }
@@ -3743,7 +3767,7 @@ mod tests {
             show_course_outcome_group(State(state.clone()), Path((course_id, group.id)), auth)
                 .await
                 .expect("show own group");
-        assert_eq!(shown["id"], group.id);
+        assert_eq!(shown.id, group.id);
 
         // Admin bypasses enrollment, so the 404 proves the context scoping.
         let admin = AuthUser {
@@ -3799,7 +3823,7 @@ mod tests {
         )
         .await
         .expect("link course outcome");
-        let outcome_id = link["outcome_id"].as_i64().expect("outcome id");
+        let outcome_id = link.outcome.id;
 
         let (_, Json(other_link)) = link_outcome_by_group_id(
             State(state.clone()),
@@ -3815,7 +3839,7 @@ mod tests {
         )
         .await
         .expect("link other course outcome");
-        let other_outcome_id = other_link["outcome_id"].as_i64().expect("other outcome id");
+        let other_outcome_id = other_link.outcome.id;
 
         // Only the links of the requested course are returned.
         let Json(rows) =
@@ -3823,18 +3847,17 @@ mod tests {
                 .await
                 .expect("list course links");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["id"], link["id"]);
-        assert_eq!(rows[0]["outcome_id"], outcome_id);
-        assert_eq!(rows[0]["outcome_group"]["id"], group.id);
+        assert_eq!(rows[0].outcome.id, outcome_id);
+        assert_eq!(rows[0].outcome_group.id, group.id);
         assert_eq!(
-            rows[0]["url"],
+            rows[0].url,
             format!(
                 "/api/v1/courses/{course_id}/outcome_groups/{}/outcomes/{outcome_id}",
                 group.id
             )
         );
-        assert_eq!(rows[0]["can_unlink"], true);
-        assert_eq!(rows[0]["assessed"], false);
+        assert_eq!(rows[0].can_unlink, Some(true));
+        assert!(!rows[0].assessed);
 
         // Assessing the outcome flips the Canvas `assessed` flag.
         sqlx::query(
@@ -3851,7 +3874,7 @@ mod tests {
             list_course_outcome_group_links(State(state.clone()), Path(course_id), auth)
                 .await
                 .expect("list assessed course links");
-        assert_eq!(rows[0]["assessed"], true);
+        assert!(rows[0].assessed);
 
         sqlx::query("DELETE FROM learning_outcome_results WHERE outcome_id = ANY($1)")
             .bind(vec![outcome_id, other_outcome_id])
@@ -4065,8 +4088,8 @@ mod tests {
         )
         .await
         .expect("show account group");
-        assert_eq!(shown["id"], group_id);
-        assert_eq!(shown["can_edit"], true);
+        assert_eq!(shown.id, group_id);
+        assert!(shown.can_edit);
 
         let Json(updated) = update_account_outcome_group(
             State(state.clone()),
@@ -4079,7 +4102,7 @@ mod tests {
         )
         .await
         .expect("update account group");
-        assert_eq!(updated["title"], format!("{prefix} renamed"));
+        assert_eq!(updated.title, format!("{prefix} renamed"));
 
         // Canvas orders subgroups by title.
         let Json(subgroups) = list_account_outcome_subgroups(
@@ -4091,11 +4114,11 @@ mod tests {
         .expect("list subgroups");
         assert_eq!(subgroups.len(), 2);
         assert_eq!(
-            subgroups[0]["title"],
+            subgroups[0].title,
             format!("{prefix} child alpha"),
             "subgroups are title-ordered"
         );
-        assert_eq!(subgroups[1]["id"], child_ids[0]);
+        assert_eq!(subgroups[1].id, child_ids[0]);
 
         // Canvas refuses to delete a context's **root** group — the group
         // without a parent (`outcome_groups_api_controller.rb:317-320`) — with
@@ -4123,7 +4146,14 @@ mod tests {
         )
         .await
         .expect("delete account group");
-        assert_eq!(deleted["workflow_state"], "deleted");
+        assert_eq!(deleted.id, child_ids[0]);
+        let deleted_state: String =
+            sqlx::query_scalar("SELECT workflow_state FROM outcome_groups WHERE id = $1")
+                .bind(child_ids[0])
+                .fetch_one(&pool)
+                .await
+                .expect("deleted group state");
+        assert_eq!(deleted_state, "deleted");
         let err = show_account_outcome_group(
             State(state.clone()),
             Path((account_id, child_ids[0])),
@@ -4313,15 +4343,26 @@ mod tests {
         )
         .await
         .expect("course-scoped update");
-        assert_eq!(updated["title"], "course scoped title");
-        assert_eq!(updated["can_edit"], true);
+        assert_eq!(updated.title, "course scoped title");
+        assert!(updated.can_edit);
 
-        // The group the port created has no parent, so it is its context's
-        // root, and Canvas refuses to delete a root group
-        // (`outcome_groups_api_controller.rb:317-320`).
+        // The group the port created is a CHILD of the course's root group:
+        // `create_outcome_group` makes the port's own creation Canvas-shaped,
+        // because Canvas' `create` only ever builds a child
+        // (`outcome_groups_api_controller.rb:654`). The refusal is for a group
+        // WITHOUT a parent — the context's root
+        // (`outcome_groups_api_controller.rb:313-320`).
+        let root_id: Option<i64> =
+            sqlx::query_scalar("SELECT parent_outcome_group_id FROM outcome_groups WHERE id = $1")
+                .bind(group.id)
+                .fetch_one(&pool)
+                .await
+                .expect("the created group's parent");
+        let root_id = root_id.expect("the created group is a child of the course's root");
+
         let err = delete_course_outcome_group(
             State(state.clone()),
-            Path((course_id, group.id)),
+            Path((course_id, root_id)),
             teacher.clone(),
         )
         .await
@@ -4346,7 +4387,10 @@ mod tests {
         )
         .await
         .expect("give the group a parent");
-        assert_eq!(reparented["parent_outcome_group_id"], parent.id);
+        assert_eq!(
+            reparented.parent_outcome_group.map(|group| group.id),
+            Some(parent.id)
+        );
 
         let Json(deleted) = delete_course_outcome_group(
             State(state.clone()),
@@ -4355,7 +4399,14 @@ mod tests {
         )
         .await
         .expect("course-scoped delete");
-        assert_eq!(deleted["workflow_state"], "deleted");
+        assert_eq!(deleted.id, group.id);
+        let deleted_state: String =
+            sqlx::query_scalar("SELECT workflow_state FROM outcome_groups WHERE id = $1")
+                .bind(group.id)
+                .fetch_one(&pool)
+                .await
+                .expect("deleted group state");
+        assert_eq!(deleted_state, "deleted");
 
         let err =
             delete_course_outcome_group(State(state.clone()), Path((course_id, group.id)), teacher)
