@@ -52,8 +52,11 @@
 //! `params[:filename]` out of whatever the client sent, so a multipart body
 //! carrying a `filename` **field** is a valid upload and a body without one
 //! is not: Canvas' preflight builds an attachment with no file name and
-//! raises on it (`app/models/attachment.rb:475-480` — `assert_attachment`
-//! throws `:abort` when the attachment has no file name), and
+//! raises on it — the measured backtrace names
+//! `app/models/attachment.rb:694` (`ajax_upload_params`, where
+//! `full_filename` is nil), and the validation behind it is
+//! `app/models/attachment.rb:475-480` (`assert_attachment` throws `:abort`
+//! when the attachment has no file name) — and
 //! the generic handler answers the 500 the port reproduces
 //! (`app/controllers/application_controller.rb:2321`).
 //!
@@ -797,8 +800,10 @@ fn percent_decode(raw: &str) -> String {
 /// `filename` is the field Canvas reads (`params[:filename]`,
 /// `lib/api/v1/attachment.rb:244-248`). A request without one is not a
 /// valid upload: Canvas' preflight builds an attachment with no file name
-/// and raises on it (`app/models/attachment.rb:475-480` — `assert_attachment`
-/// throws `:abort` when the attachment has no file name), and the generic
+/// and raises on it: the measured backtrace names
+/// `app/models/attachment.rb:694` (`ajax_upload_params`, `full_filename`
+/// nil), and the validation behind it is `app/models/attachment.rb:475-480`
+/// (`assert_attachment` throws `:abort` without a file name), so the generic
 /// handler answers the 500 the port reproduces.
 async fn upload_comment_file_for(
     state: &AppState,
@@ -816,8 +821,10 @@ async fn upload_comment_file_for(
     let filename = upload_filename(&upload);
 
     let Some(filename) = filename else {
-        // Canvas' preflight raises here (app/models/attachment.rb:475-480 —
-        // `assert_attachment` throws `:abort`) and
+        // Canvas' preflight raises here (the measured backtrace names
+        // app/models/attachment.rb:694 — `ajax_upload_params`, where
+        // `full_filename` is nil; the validation behind it is
+        // app/models/attachment.rb:475-480) and
         // the generic handler answers 500
         // (app/controllers/application_controller.rb:2321).
         return Err(ApiError::canvas_internal_error_with_report(
