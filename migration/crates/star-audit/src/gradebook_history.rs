@@ -411,7 +411,7 @@ async fn graded_submissions(
           AND ($4::bigint IS NULL OR s.assignment_id = $4)
           AND (
             $5::bigint IS NULL
-            OR CASE WHEN $5 = 0 THEN COALESCE(s.grader_id, 0) <= 0
+            OR CASE WHEN $5 = 0 THEN s.grader_id <= 0
                     ELSE s.grader_id = $5 END
           )
         "#,
@@ -435,7 +435,7 @@ async fn graded_submissions(
           AND ($4::bigint IS NULL OR s.assignment_id = $4)
           AND (
             $5::bigint IS NULL
-            OR CASE WHEN $5 = 0 THEN COALESCE(s.grader_id, 0) <= 0
+            OR CASE WHEN $5 = 0 THEN s.grader_id <= 0
                     ELSE s.grader_id = $5 END
           )
         ORDER BY s.graded_at DESC, s.id DESC

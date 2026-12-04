@@ -154,7 +154,7 @@ async fn seed_submission(pool: &PgPool, assignment_id: i64, student_id: i64) -> 
 async fn grade_submission(
     pool: &PgPool,
     submission_id: i64,
-    grader_id: i64,
+    grader_id: Option<i64>,
     score: f64,
     grade: &str,
     graded_at: &str,
@@ -243,8 +243,24 @@ async fn seed_world(pool: &PgPool, prefix: &str) -> World {
 
     // Two REAL grade changes: the first refreshes version 1 in place, the
     // second adds version 2 and a second index row.
-    grade_submission(pool, submission, teacher, 6.0, "6", "2026-03-04T10:00:00Z").await;
-    grade_submission(pool, submission, teacher, 9.0, "9", "2026-03-04T11:00:00Z").await;
+    grade_submission(
+        pool,
+        submission,
+        Some(teacher),
+        6.0,
+        "6",
+        "2026-03-04T10:00:00Z",
+    )
+    .await;
+    grade_submission(
+        pool,
+        submission,
+        Some(teacher),
+        9.0,
+        "9",
+        "2026-03-04T11:00:00Z",
+    )
+    .await;
 
     World {
         course,
@@ -416,7 +432,15 @@ async fn feed_paginates_over_the_index() {
     for index in 0..11 {
         let assignment = seed_assignment(&pool, course, &format!("{prefix}-P{index}")).await;
         let submission = seed_submission(&pool, assignment, student).await;
-        grade_submission(&pool, submission, teacher, 5.0, "5", "2026-03-04T10:00:00Z").await;
+        grade_submission(
+            &pool,
+            submission,
+            Some(teacher),
+            5.0,
+            "5",
+            "2026-03-04T10:00:00Z",
+        )
+        .await;
     }
 
     let resp = server
@@ -597,6 +621,45 @@ async fn submissions_collates_score_changing_versions() {
     assert_eq!(versions[0]["new_grader"], serde_json::json!("Teacher"));
     assert_eq!(versions[0]["new_score"], serde_json::json!(9.0));
     assert!(versions[0]["new_graded_at"].is_string());
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn submissions_route_grader_zero_is_the_autograded_bucket() {
+    let Some((server, pool, prefix)) = setup().await else {
+        eprintln!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let course = seed_course(&pool, &prefix, "CourseBucket").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, &format!("{prefix}-A1")).await;
+    let submission = seed_submission(&pool, assignment, student).await;
+    // A grade with no grader.
+    grade_submission(&pool, submission, None, 6.0, "6", "2026-03-04T10:00:00Z").await;
+
+    // Canvas' autograded bucket is `submissions.grader_id <= 0`
+    // (`canvas-src/lib/api/v1/gradebook_history.rb:155`), and `NULL <= 0` is
+    // not true: a submission with no grader is not in it.
+    let resp = server
+        .get(&format!(
+            "/courses/{course}/gradebook_history/{GRADED_DAY}/graders/0/assignments/{assignment}/submissions"
+        ))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(teacher, "teacher"),
+        )
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = serde_json::from_str(&resp.text()).expect("json");
+    assert!(
+        body.as_array().expect("array").is_empty(),
+        "body: {}",
+        resp.text()
+    );
 
     cleanup(&pool, &prefix).await;
 }
