@@ -247,12 +247,29 @@ async fn the_caller_who_owns_the_login_may_remove_the_user() {
     let body: Value = res.json();
     assert_eq!(body["id"], student_id);
 
-    let gone: Option<(i64,)> = sqlx::query_as("SELECT id FROM users WHERE id = $1")
+    // Canvas removes the user FROM THE ACCOUNT, not the user
+    // (`app/models/user.rb:1275-1328`), so the user row stays and its login
+    // and membership in the account are gone.
+    let still_there: Option<(i64,)> = sqlx::query_as("SELECT id FROM users WHERE id = $1")
         .bind(student_id)
         .fetch_optional(&pool)
         .await
         .expect("count users");
-    assert!(gone.is_none(), "the user must be gone");
+    assert!(still_there.is_some(), "the user itself must survive");
+
+    let logins: Option<(i64,)> = sqlx::query_as("SELECT id FROM pseudonyms WHERE user_id = $1")
+        .bind(student_id)
+        .fetch_optional(&pool)
+        .await
+        .expect("count logins");
+    assert!(logins.is_none(), "the login must be gone");
+
+    let members: Option<(i64,)> = sqlx::query_as("SELECT id FROM account_users WHERE user_id = $1")
+        .bind(student_id)
+        .fetch_optional(&pool)
+        .await
+        .expect("count members");
+    assert!(members.is_none(), "the membership must be gone");
 
     cleanup(&pool, &prefix).await;
 }

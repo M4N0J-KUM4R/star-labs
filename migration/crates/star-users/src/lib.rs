@@ -1656,6 +1656,11 @@ async fn update_user(
 /// perform that action"}]}` and the `no-store` / `pragma: no-cache` headers
 /// (`ApiError::Forbidden`).
 ///
+/// Canvas soft-deletes the user (`app/models/user.rb:1250-1253`: the
+/// `workflow_state` goes to "deleted"). The port's `users` table has no
+/// `workflow_state` column, so the row is deleted instead -- a known
+/// divergence, and the reason the logins are removed first.
+///
 /// `manage_site_settings` is `account_only: :site_admin`
 /// (`config/initializers/permissions_registry.rb:478-483`), so the port
 /// stands it in by "the caller is an admin of the root account".
@@ -1672,6 +1677,17 @@ async fn delete_user(
     if !has_manage_site_settings(&state.db, &auth).await? {
         return Err(ApiError::Forbidden);
     }
+
+    // Canvas' `User#destroy` (`app/models/user.rb:1248-1260`) starts with
+    // `remove_from_root_account(:all)`, which destroys the user's logins
+    // (line 1314). The port has to do the same before the row goes: the
+    // `pseudonyms` foreign key has no cascade, so a user with a login would
+    // otherwise make the delete fail.
+    sqlx::query("DELETE FROM pseudonyms WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::from)?;
 
     let result = sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(user_id)
