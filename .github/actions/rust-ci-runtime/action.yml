@@ -1,0 +1,42 @@
+name: Build native CI runtime
+description: Fast PR behavior binaries; preserve release profile in main, merge queue and dispatch.
+inputs:
+  binaries:
+    description: Space-separated set of named Cargo binaries.
+    required: true
+outputs:
+  directory:
+    description: Runtime binary directory relative to the migration workspace.
+    value: ${{ steps.compile.outputs.directory }}
+runs:
+  using: composite
+  steps:
+    # The caller provisions rustc (and rustfmt/clippy if it needs them).
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: migration -> target
+        shared-key: ${{ github.event_name == 'pull_request' && 'shard-1' || 'release-glibc' }}
+        save-if: false
+    - name: Compile the selected Cargo profile
+      id: compile
+      shell: bash
+      working-directory: migration
+      env:
+        CI_BINARIES: ${{ inputs.binaries }}
+      run: |
+        set -euo pipefail
+        read -r -a binaries <<< "$CI_BINARIES"
+        test "${#binaries[@]}" -gt 0
+        profile=release
+        args=(--release)
+        if [[ "$GITHUB_EVENT_NAME" = pull_request ]]; then
+          profile=debug
+          args=()
+        fi
+        for bin in "${binaries[@]}"; do
+          [[ "$bin" =~ ^[a-zA-Z0-9_-]+$ ]]
+          args+=(--bin "$bin")
+        done
+        cargo build --locked "${args[@]}"
+        printf 'directory=target/%s\n' "$profile" >> "$GITHUB_OUTPUT"
+        printf 'CI runtime profile: %s\n' "$profile" >> "$GITHUB_STEP_SUMMARY"
