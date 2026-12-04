@@ -211,7 +211,7 @@ async fn save_assignment_matches_canvas() {
     };
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
-    let course = seed_course(&pool, &prefix, "SaveCourse").await;
+    let course = seed_course(&pool, &prefix, "SaveAssignmentCourse").await;
     seed_enrollment(&pool, teacher, course, "teacher").await;
     let assignment = seed_assignment(&pool, course, "First draft").await;
     let section = seed_section(&pool, course, "Section one").await;
@@ -299,7 +299,7 @@ async fn save_assignment_is_refused_for_a_student() {
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let student = seed_user(&pool, &prefix, "Student", "student").await;
-    let course = seed_course(&pool, &prefix, "SaveCourse").await;
+    let course = seed_course(&pool, &prefix, "SaveAssignmentCourse").await;
     seed_enrollment(&pool, teacher, course, "teacher").await;
     seed_enrollment(&pool, student, course, "student").await;
     let assignment = seed_assignment(&pool, course, "First draft").await;
