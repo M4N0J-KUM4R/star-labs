@@ -204,9 +204,10 @@ async fn upload_file(
         .expect("the upload answers the success url")
         .to_string();
 
-    // 3. The success route.
+    // 3. The success route. The redirect carries the `/api/v1` prefix the
+    // app nests the router under; the test server mounts it at the root.
     let resp = server
-        .post(&location)
+        .post(&location.replace("/api/v1", ""))
         .add_header(
             axum::http::header::AUTHORIZATION,
             auth(uploader, uploader_role),
