@@ -1744,6 +1744,7 @@
       "AccountReport#delete_account_report_rows": "delete_account_report_rows(ctx).await",
       "AccountReport#run_report": "crate::account_report::run_report(ctx).await",
       "ContentExport#export": "crate::course_export::export_content(ctx).await",
+      "ContentMigration#import_content": "crate::course_copy::import_content(ctx).await",
       "OutcomeImport::run": "outcome_import_run(ctx).await"
     },
     "not_implemented": [
