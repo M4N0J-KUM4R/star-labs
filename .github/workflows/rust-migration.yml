@@ -117,7 +117,7 @@ jobs:
           - shard: 1
             cache_pool: 1
             crates: >-
-              -p star-assignments -p star-http -p star-api
+              -p star-http -p star-api
           - shard: 2
             cache_pool: 2
             crates: >-
@@ -129,11 +129,11 @@ jobs:
           - shard: 4
             cache_pool: 4
             crates: >-
-              -p star-graphql -p star-worker -p star-dashboard -p star-storage -p star-canvas-response
+              -p star-graphql -p star-worker -p star-storage -p star-canvas-response
           - shard: 5
             cache_pool: 1
             crates: >-
-              -p star-courses -p star-conferences -p star-announcements -p star-common
+              -p star-assignments -p star-courses -p star-conferences -p star-announcements -p star-common
           - shard: 6
             cache_pool: 2
             crates: >-
@@ -145,7 +145,7 @@ jobs:
           - shard: 8
             cache_pool: 4
             crates: >-
-              -p star-lti -p star-content -p star-files -p star-rubrics -p star-proxy
+              -p star-dashboard -p star-lti -p star-content -p star-files -p star-rubrics -p star-proxy
           - shard: 9
             cache_pool: 1
             crates: >-
