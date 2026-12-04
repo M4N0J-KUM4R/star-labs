@@ -3542,8 +3542,12 @@ dependencies = [
  "serde_json",
  "sqlx",
  "star-auth",
+ "star-canvas-response",
  "star-common",
  "star-db",
+ "star-files",
+ "star-permissions",
+ "star-storage",
  "tokio",
 ]
 
