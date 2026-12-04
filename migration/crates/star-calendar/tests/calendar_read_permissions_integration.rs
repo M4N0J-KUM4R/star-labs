@@ -233,7 +233,7 @@ async fn an_ordinary_event_has_no_participants() {
         .await;
     assert_eq!(res.status_code(), 200);
     let body: Value = res.json();
-    assert_eq!(body, Value::from(serde_json::json!([])));
+    assert_eq!(body, serde_json::json!([]));
 
     let res = server
         .get(&format!("/calendar_events/{event_id}/participants"))
@@ -304,7 +304,7 @@ async fn the_course_timetable_is_an_object_and_its_writes_need_the_parameter() {
         .await;
     assert_eq!(res.status_code(), 200);
     let body: Value = res.json();
-    assert_eq!(body, Value::from(serde_json::json!({})));
+    assert_eq!(body, serde_json::json!({}));
 
     // `manage_calendar` on the course is a teacher/admin right.
     let res = server

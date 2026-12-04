@@ -120,7 +120,6 @@ async fn seed_user(pool: &PgPool, prefix: &str, name: &str, role: &str) -> i64 {
 /// An account, a course that belongs to it, and the members the tests need.
 struct Fixture {
     account_id: i64,
-    course_id: i64,
     admin_id: i64,
     target_id: i64,
     stranger_id: i64,
@@ -167,7 +166,6 @@ async fn seed_fixture(pool: &PgPool, prefix: &str) -> Fixture {
 
     Fixture {
         account_id,
-        course_id,
         admin_id,
         target_id,
         stranger_id,
@@ -449,10 +447,7 @@ async fn a_user_creation_without_a_login_answers_canvas_error_object() {
         body["errors"]["pseudonym"]["unique_id"][1]["message"],
         Value::from("is too short (minimum is 1 character)")
     );
-    assert_eq!(
-        body["errors"]["observee"],
-        Value::from(serde_json::json!({}))
-    );
+    assert_eq!(body["errors"]["observee"], serde_json::json!({}));
     assert_eq!(body["errors"]["recaptcha"], Value::Null);
 
     cleanup(&pool, &prefix).await;
