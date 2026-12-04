@@ -59,10 +59,10 @@ test.use({ baseURL: PILOT_BASE_URL });
 
 const PASSWORD = 'SmokeTest-123!';
 
-const TEACHER_ID = 996011;
+const TEACHER_ID = 998011;
 const TEACHER_EMAIL = 'onboarding-teacher@test.local';
 
-const STUDENT_ID = 996012;
+const STUDENT_ID = 998012;
 const STUDENT_EMAIL = 'onboarding-student@test.local';
 
 // Canvas refuses this account at login: `pseudonym.user.unavailable?` is
@@ -71,7 +71,7 @@ const STUDENT_EMAIL = 'onboarding-student@test.local';
 // app/controllers/login/canvas_controller.rb:150-153 answers
 // "That user account has been deleted.  Please contact your system administrator
 // to have your account re-activated."
-const DELETED_ID = 996013;
+const DELETED_ID = 998013;
 const DELETED_EMAIL = 'onboarding-deleted@test.local';
 
 // The account the journey fails against ten times, to reach the limiter.
@@ -84,7 +84,7 @@ const BAD_PASS_EMAIL = 'onboarding-badpass@test.local';
 // An email that is in no row at all.
 const UNKNOWN_EMAIL = 'onboarding-nobody@test.local';
 
-const COURSE_ID = 996101;
+const COURSE_ID = 998101;
 
 // ---------------------------------------------------------------------------
 // Backend attribution
