@@ -52,11 +52,10 @@
 //! `params[:filename]` out of whatever the client sent, so a multipart body
 //! carrying a `filename` **field** is a valid upload and a body without one
 //! is not: Canvas' preflight builds an attachment with no file name and
-//! raises on it — the measured backtrace names
-//! `app/models/attachment.rb:694` (`ajax_upload_params`, where
-//! `full_filename` is nil), and the validation behind it is
-//! `app/models/attachment.rb:475-480` (`assert_attachment` throws `:abort`
-//! when the attachment has no file name) — and
+//! raises on it (`app/models/attachment.rb:474-480` — `assert_attachment`,
+//! wired as a `before_validation` at `:140`, adds the error and throws
+//! `:abort` when the attachment has no file name, so the save in
+//! `lib/api/v1/attachment.rb:487` never reaches the upload policy) — and
 //! the generic handler answers the 500 the port reproduces
 //! (`app/controllers/application_controller.rb:2321`).
 //!
@@ -123,9 +122,16 @@ pub struct CommentAttachment {
     pub size: i64,
     /// The MD5 of the stored bytes.
     ///
-    /// Canvas records it on the attachment
-    /// (`gems/attachment_fu/lib/attachment_fu.rb:377,394` — the local file
-    /// store digests the bytes it stored),
+    /// Canvas records it on the attachment: the local file store digests
+    /// the bytes it stores
+    /// (`gems/attachment_fu/lib/attachment_fu.rb:377,394`). Measured on the
+    /// pinned Canvas, a locally uploaded file lands on the attachment with
+    /// the MD5 of its bytes (`attachments.md5 =
+    /// 308cfaf2cbf3993e7f3df78f436ae2ca` for the 18 bytes of "this is a
+    /// test doc"), so the port answers what Canvas answers here. (The S3
+    /// path takes the etag instead -- `app/models/attachment.rb:651` -- and
+    /// the InstFS path the sha512 the client sent --
+    /// `app/controllers/files_controller.rb:1166`.)
     /// so a file uploaded through the port and the same file uploaded through
     /// Canvas carry the same digest.
     pub md5: Option<String>,
@@ -800,11 +806,12 @@ fn percent_decode(raw: &str) -> String {
 /// `filename` is the field Canvas reads (`params[:filename]`,
 /// `lib/api/v1/attachment.rb:244-248`). A request without one is not a
 /// valid upload: Canvas' preflight builds an attachment with no file name
-/// and raises on it: the measured backtrace names
-/// `app/models/attachment.rb:694` (`ajax_upload_params`, `full_filename`
-/// nil), and the validation behind it is `app/models/attachment.rb:475-480`
-/// (`assert_attachment` throws `:abort` without a file name), so the generic
-/// handler answers the 500 the port reproduces.
+/// and raises on it (`app/models/attachment.rb:474-480` — `assert_attachment`
+/// throws `:abort` without a file name, and it is wired as a
+/// `before_validation` at `:140`, so the save in
+/// `lib/api/v1/attachment.rb:487` refuses the attachment before the upload
+/// policy is built), so the generic handler answers the 500 the port
+/// reproduces.
 async fn upload_comment_file_for(
     state: &AppState,
     submission_id: i64,
@@ -821,10 +828,9 @@ async fn upload_comment_file_for(
     let filename = upload_filename(&upload);
 
     let Some(filename) = filename else {
-        // Canvas' preflight raises here (the measured backtrace names
-        // app/models/attachment.rb:694 — `ajax_upload_params`, where
-        // `full_filename` is nil; the validation behind it is
-        // app/models/attachment.rb:475-480) and
+        // Canvas' preflight raises here (app/models/attachment.rb:474-480 —
+        // `assert_attachment`, a `before_validation` at :140, throws
+        // `:abort` without a file name) and
         // the generic handler answers 500
         // (app/controllers/application_controller.rb:2321).
         return Err(ApiError::canvas_internal_error_with_report(
