@@ -37,9 +37,14 @@ use crate::{ApiError, Job};
 /// `AccountReport#run_report`.
 pub const ACCOUNT_REPORT_JOB_TAG: &str = "AccountReport#run_report";
 
-/// Canvas' `Delayed::LOW_PRIORITY`
-/// (`canvas-src/gems/.../inst-jobs-3.3.2/lib/delayed.rb`).
-pub const LOW_PRIORITY: i32 = -10;
+/// Canvas' `Delayed::LOW_PRIORITY`.
+///
+/// The gem's priority numbers count the other way round: the LOWER the
+/// priority, the HIGHER the number
+/// (`delayed_job.rb:4-10`: `HIGH_PRIORITY = 0`, `NORMAL_PRIORITY = 10`,
+/// `LOW_PRIORITY = 20`, `LOWER_PRIORITY = 50`). A report job is a
+/// `Delayed::LOW_PRIORITY` job, so its row carries 20.
+pub const LOW_PRIORITY: i32 = 20;
 
 /// Canvas' `max_attempts` for the report job.
 ///
@@ -53,10 +58,25 @@ pub const ACCOUNT_REPORT_MAX_ATTEMPTS: i32 = 1;
 ///
 /// Canvas' `n_strand: proc { |ar| ["account_reports", ar.account.root_account.global_id] }`
 /// (`canvas-src/app/models/account_report.rb:134`) becomes the strand
-/// `account_reports/account_<root_account_id>` — the gem joins the two parts
-/// with a slash and the global id of an account is `account_<id>`.
+/// `account_reports/<global id of the root account>` — the gem joins the two
+/// parts with a slash.
+///
+/// The global id of a Canvas record is `(shard id * 10000000000000) + local id`
+/// (`canvas-src/app/controllers/page_views_controller.rb:568`); the port has
+/// one shard, so the global id of an account is `10000000000000 + id`. The
+/// pinned Canvas answers `account_reports/10000000000006` for the report of
+/// root account 6.
 pub fn account_report_strand(root_account_id: i64) -> String {
-    format!("account_reports/account_{root_account_id}")
+    format!("account_reports/{}", account_global_id(root_account_id))
+}
+
+/// The Canvas global id of an account.
+///
+/// `(shard id * 10000000000000) + local id`
+/// (`canvas-src/app/controllers/page_views_controller.rb:568`), with the
+/// port's single shard.
+pub fn account_global_id(account_id: i64) -> i64 {
+    10_000_000_000_000 + account_id
 }
 
 /// The handler string of a report job: the tag and the payload that names the
@@ -150,6 +170,14 @@ mod tests {
 
     #[test]
     fn the_strand_is_the_canvas_strand() {
-        assert_eq!(account_report_strand(1), "account_reports/account_1");
+        // The pinned Canvas queues the report of root account 6 with the
+        // strand `account_reports/10000000000006`.
+        assert_eq!(account_report_strand(6), "account_reports/10000000000006");
+    }
+
+    #[test]
+    fn the_priority_is_canvas_low_priority() {
+        // The gem counts the other way round: LOW_PRIORITY is 20.
+        assert_eq!(LOW_PRIORITY, 20);
     }
 }

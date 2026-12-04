@@ -334,20 +334,22 @@ async fn a_request_queues_a_job_and_the_worker_produces_the_report() {
     let (status, report) = request_report(&server, admin, account, "public_courses_csv").await;
     assert_eq!(status, 200, "the report request answered: {report}");
     let report_id = report["id"].as_i64().expect("a report id");
-    assert_eq!(report["workflow_state"], "created");
+    // Canvas reports the report's state under `status`
+    // (`account_reports_controller.rb:353`), and the port does the same.
+    assert_eq!(report["status"], "created");
 
     // The job row is Canvas' job: the tag of `handle_asynchronously :run_report`
     // and the strand of the root account.
     let (job_id, tag, strand, priority, max_attempts) =
         report_job(&pool, report_id).await.expect("a job row");
     assert_eq!(tag, "AccountReport#run_report");
-    let expected_strand = format!("account_reports/account_{account}");
+    let expected_strand = format!("account_reports/{}", 10_000_000_000_000_i64 + account);
     assert_eq!(
         strand.as_deref(),
         Some(expected_strand.as_str()),
         "the strand is the root account's: {strand:?}"
     );
-    assert_eq!(priority, -10, "Canvas runs the report at LOW_PRIORITY");
+    assert_eq!(priority, 20, "Canvas runs the report at LOW_PRIORITY");
     assert_eq!(max_attempts, 1, "Canvas runs the report once");
 
     // The worker does the work.
