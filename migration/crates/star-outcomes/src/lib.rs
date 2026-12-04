@@ -1156,7 +1156,9 @@ async fn root_outcome_group(
     let group =
         fetch_or_create_context_root_outcome_group(&state.db, "Course", Some(course_id), &name)
             .await?;
-    let can_edit = check_group_manage_access(&state.db, auth.id, &group, &auth).await?;
+    // The redirect answers an EMPTY body, so the group's `can_edit` never
+    // reaches the client — but the manage check still runs.
+    check_group_manage_access(&state.db, auth.id, &group, &auth).await?;
     let host = headers
         .get(axum::http::header::HOST)
         .and_then(|value| value.to_str().ok())
