@@ -301,7 +301,7 @@ impl Serialize for AuthorDisplay {
             AuthorDisplay::User(user) => user.serialize(serializer),
             AuthorDisplay::Hidden => {
                 use serde::ser::SerializeMap;
-                let mut map = serializer.serialize_map(Some(0))?;
+                let map = serializer.serialize_map(Some(0))?;
                 map.end()
             }
         }
