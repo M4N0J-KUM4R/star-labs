@@ -223,6 +223,23 @@ jobs:
           docker cp canvas-oracle:/tmp/oracle/steps.log artifacts/steps.log
           docker cp canvas-oracle:/tmp/oracle/seed-summary.json artifacts/seed-summary.json
 
+      - name: Check the recorded pilot cases against this Canvas
+        run: |
+          set -euo pipefail
+          # The pilot's identities are compared with what CANVAS answers for
+          # them. The recording is committed, so it has to keep describing
+          # Canvas: this probes each identity inside the container -- where
+          # the bearers are -- and compares the answers here.
+          #
+          # A recording that no longer describes Canvas is a recording that
+          # proves nothing, and the pilot must not be widened on one.
+          docker exec canvas-oracle /bin/bash /oracle/probe_pilot_identities.sh
+          mkdir -p artifacts
+          docker cp canvas-oracle:/tmp/oracle/pilot_cases.json artifacts/pilot_cases.json
+          python3 migration/tools/parity/pilot_identity_cases.py check \
+            --answers artifacts/pilot_cases.json \
+            --cases migration/tools/parity/pilot_identity_cases.json
+
       - name: Assert the bootstrap expectations
         run: |
           set -euo pipefail

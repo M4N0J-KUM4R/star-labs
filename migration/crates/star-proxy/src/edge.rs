@@ -107,6 +107,54 @@
 //! is the verdict the edge established for that request; in `rails-all`
 //! nothing rests on the port's copy, so the value is `fresh` by that
 //! definition — the port's copy is not what answered.
+//!
+//! # The identity rule
+//!
+//! The allowlist says which request SHAPE may reach the port; it says
+//! nothing about WHO is asking. The edge's own rule is the method, the path
+//! and the query string, so on a shared endpoint an ordinary caller with a
+//! valid Canvas token reaches the Rust tier exactly as the pilot actor does.
+//! Giving only the pilot actor a credential does not exclude anybody.
+//!
+//! The identity gate is the rule that knows who is asking: the pilot
+//! credential is an access token issued under ONE dedicated developer key,
+//! and the environment variable `STAR_EDGE_PILOT_DEVELOPER_KEY_ID` names
+//! that key's id in the port's own `developer_keys` table. The id is not a
+//! secret and belongs in the unit; the key's secret stays in the protected
+//! EnvironmentFile and never reaches the port, the unit or the repository.
+//!
+//! The gate comes BEFORE freshness:
+//!
+//! * the allowlist says which request shape may reach the port;
+//! * the identity gate says who may be answered from the port's copy — every
+//!   other caller is delegated to Rails **with its own bearer**, whatever
+//!   the copy's age is, so Canvas decides what they see;
+//! * the freshness rule then says whether the copy may answer at all.
+//!
+//! For a delegated caller the freshness verdict is `fresh`: the port's copy
+//! was not consulted, so nothing rests on it. A stale or missing generation
+//! sends the pilot actor to Rails too.
+//!
+//! The pilot credential is resolved the way the port resolves every other
+//! bearer (`star_auth::access_token::authenticate`): a bearer that resolves
+//! to no row, to a row under another key, to a revoked row or to a revoked
+//! key is not the pilot actor. A credential table that cannot be read is not
+//! a pilot credential either — the gate fails closed.
+//!
+//! Every answer in a pilot posture carries the `x-star-edge-identity`
+//! header:
+//!
+//! | verdict | meaning |
+//! |---|---|
+//! | `pilot` | the gate established that the caller is the pilot actor |
+//! | `delegated` | the gate established that the caller is not the pilot actor; the request went to Rails with the caller's own bearer |
+//! | `open` | the gate did not decide: no gate is installed, or the request could not be affected by it (the edge's own health probe, a request the allowlist already hands to Rails, the rollback posture) |
+//!
+//! Unset `STAR_EDGE_PILOT_DEVELOPER_KEY_ID` means no gate is installed: the
+//! port answers as it did before the gate existed and says so in the header.
+//! That default exists because the historical posture installs no edge at
+//! all; the DEPLOYMENT must not be able to start without the gate, which is
+//! the unit's own guard.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -114,7 +162,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Extension, Request},
-    http::{HeaderName, HeaderValue, Method, StatusCode},
+    http::{header, HeaderName, HeaderValue, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -145,6 +193,21 @@ pub const FRESHNESS_SCOPE_ENV: &str = "STAR_EDGE_FRESHNESS_SCOPE";
 
 /// The environment variable carrying the freshness bound, in seconds.
 pub const FRESHNESS_MAX_AGE_ENV: &str = "STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS";
+
+/// The environment variable naming the developer key the pilot credential is
+/// issued under.
+///
+/// The value is the key's id in the port's own `developer_keys` table. It is
+/// an id, not a secret: the key's secret stays in the protected
+/// EnvironmentFile and never reaches the port.
+pub const PILOT_DEVELOPER_KEY_ENV: &str = "STAR_EDGE_PILOT_DEVELOPER_KEY_ID";
+
+/// The response header naming the identity verdict the decision was made
+/// under.
+///
+/// The value is one of `pilot`, `delegated` or `open` — the verdict itself,
+/// not a summary of it.
+pub const IDENTITY_HEADER: HeaderName = HeaderName::from_static("x-star-edge-identity");
 
 /// The edge's own liveness probe. Never delegated, in any mode.
 const HEALTH_PATH: &str = "/health";
@@ -264,6 +327,61 @@ pub struct AlwaysFresh;
 impl FreshnessProbe for AlwaysFresh {
     fn verdict(&self) -> BoxFuture<'_, FreshnessVerdict> {
         Box::pin(async { FreshnessVerdict::Fresh })
+    }
+}
+
+/// The identity verdict for one request: who the caller proved to be.
+///
+/// The verdict names the CALLER, not the backend: the pilot actor is
+/// `pilot` whether the port's copy answered or the freshness rule sent the
+/// request to Rails. The freshness verdict says which backend answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityVerdict {
+    /// The caller proved to be the pilot actor: its bearer resolved to the
+    /// developer key the environment names.
+    Pilot,
+    /// The caller did not prove to be the pilot actor. The request is
+    /// delegated to Rails with the caller's own bearer.
+    Delegated,
+    /// The gate did not decide this request: no gate is installed, or the
+    /// request could not be affected by it.
+    Open,
+}
+
+impl IdentityVerdict {
+    /// The value of the evidence header.
+    pub fn header_value(&self) -> &'static str {
+        match self {
+            Self::Pilot => "pilot",
+            Self::Delegated => "delegated",
+            Self::Open => "open",
+        }
+    }
+}
+
+/// The probe that answers whether the caller is the pilot actor.
+///
+/// The trait exists so this crate keeps no database dependency: the probe
+/// lives where the pool is (`star-http`), and the edge only ever asks the
+/// question.
+pub trait IdentityProbe: Send + Sync + 'static {
+    /// The verdict for the bearer the caller presented.
+    ///
+    /// `None` is a caller that presented no bearer at all.
+    fn verdict(&self, token: Option<&str>) -> BoxFuture<'_, IdentityVerdict>;
+}
+
+/// The probe that answers "nobody is the pilot actor".
+///
+/// It is the probe for a policy that has no gate installed and is asked
+/// anyway: a caller that cannot be established as the pilot actor is
+/// delegated to Rails.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoPilotActor;
+
+impl IdentityProbe for NoPilotActor {
+    fn verdict(&self, _token: Option<&str>) -> BoxFuture<'_, IdentityVerdict> {
+        Box::pin(async { IdentityVerdict::Delegated })
     }
 }
 
@@ -399,6 +517,7 @@ pub struct EdgePolicy {
     origin: Option<Arc<CanvasOrigin>>,
     rust_routes: Vec<EnabledRoute>,
     probe: Option<Arc<dyn FreshnessProbe>>,
+    identity: Option<Arc<dyn IdentityProbe>>,
 }
 
 impl EdgePolicy {
@@ -418,6 +537,7 @@ impl EdgePolicy {
             origin,
             rust_routes,
             probe: None,
+            identity: None,
         })
     }
 
@@ -432,6 +552,7 @@ impl EdgePolicy {
             origin,
             rust_routes,
             probe: None,
+            identity: None,
         })
     }
 
@@ -448,6 +569,21 @@ impl EdgePolicy {
     /// The freshness probe, when one is installed.
     pub fn probe(&self) -> Option<&Arc<dyn FreshnessProbe>> {
         self.probe.as_ref()
+    }
+
+    /// The policy with an identity probe installed.
+    ///
+    /// The probe is optional on purpose: a policy without one cannot tell
+    /// the pilot actor from an ordinary caller, so it answers as it did
+    /// before the gate existed — and says so in the identity header.
+    pub fn with_identity_probe(mut self, probe: Arc<dyn IdentityProbe>) -> Self {
+        self.identity = Some(probe);
+        self
+    }
+
+    /// The identity probe, when one is installed.
+    pub fn identity_probe(&self) -> Option<&Arc<dyn IdentityProbe>> {
+        self.identity.as_ref()
     }
 
     /// Whether the edge middleware must be installed. `rust-first` installs
@@ -507,41 +643,122 @@ impl EdgePolicy {
     /// the edge's own health probe. A request the allowlist hands to Rails
     /// is not gated: the answer does not come from the port's copy, so the
     /// copy's age cannot make the answer wrong.
+    ///
+    /// This is the freshness rule on its own: it does not consult the
+    /// identity gate, so the identity verdict of a decision made here is
+    /// `open`. [`EdgePolicy::decide_request`] is the decision the edge
+    /// makes.
     pub async fn decide_with_freshness(&self, method: &Method, path: &str) -> Decision {
+        let (backend, freshness) = self.freshness_decision(method, path).await;
+        Decision {
+            backend,
+            freshness,
+            identity: IdentityVerdict::Open,
+        }
+    }
+
+    /// The decision for a request, with the identity and freshness verdicts
+    /// it was made under.
+    ///
+    /// The gate comes BEFORE freshness:
+    ///
+    /// * the allowlist says which request shape may reach the port;
+    /// * the identity gate says who may be answered from the port's copy —
+    ///   every other caller is delegated to Rails **with its own bearer**,
+    ///   whatever the copy's age is;
+    /// * the freshness rule then says whether the copy may answer at all.
+    ///
+    /// A delegated caller gets the freshness verdict `fresh`: the port's
+    /// copy was not consulted, so nothing rests on it.
+    ///
+    /// The gate is consulted only where it can change the answer: the pilot
+    /// posture, a request the allowlist would hand to the port, and never
+    /// the edge's own health probe. Everywhere else the request goes to
+    /// Rails whatever the caller is, so the identity verdict is `open` — the
+    /// gate did not decide. A policy with no gate installed answers as it
+    /// did before the gate existed and says so in the same way.
+    pub async fn decide_request(
+        &self,
+        method: &Method,
+        path: &str,
+        bearer: Option<&str>,
+    ) -> Decision {
         let backend = self.decide(method, path);
-        if backend != Backend::Rust || self.mode != EdgeMode::RailsDefault || path == HEALTH_PATH {
+        let gated =
+            self.mode == EdgeMode::RailsDefault && path != HEALTH_PATH && backend == Backend::Rust;
+        let Some(probe) = self.identity.as_ref() else {
+            // No gate is installed: the port answers as it did before the
+            // gate existed, and the answer says so.
+            let (backend, freshness) = self.freshness_decision(method, path).await;
             return Decision {
                 backend,
-                freshness: FreshnessVerdict::Fresh,
+                freshness,
+                identity: IdentityVerdict::Open,
             };
+        };
+        if !gated {
+            let (backend, freshness) = self.freshness_decision(method, path).await;
+            return Decision {
+                backend,
+                freshness,
+                identity: IdentityVerdict::Open,
+            };
+        }
+        let identity = probe.verdict(bearer).await;
+        if identity != IdentityVerdict::Pilot {
+            // Not the pilot actor: Rails answers, with the caller's own
+            // bearer. The port's copy was not consulted at all, so nothing
+            // rests on it and the freshness verdict is `fresh`.
+            return Decision {
+                backend: Backend::Rails,
+                freshness: FreshnessVerdict::Fresh,
+                identity,
+            };
+        }
+        let (backend, freshness) = self.freshness_decision(method, path).await;
+        Decision {
+            backend,
+            freshness,
+            identity,
+        }
+    }
+
+    /// The decision the freshness rule makes on its own: which backend
+    /// answers, and the verdict it was made under.
+    async fn freshness_decision(&self, method: &Method, path: &str) -> (Backend, FreshnessVerdict) {
+        let backend = self.decide(method, path);
+        if backend != Backend::Rust || self.mode != EdgeMode::RailsDefault || path == HEALTH_PATH {
+            return (backend, FreshnessVerdict::Fresh);
         }
         let Some(probe) = self.probe.as_ref() else {
             // No probe: the port's copy cannot be verified, so it cannot
             // answer. An unverified copy is not a fresh copy.
-            return Decision {
-                backend: Backend::Rails,
-                freshness: FreshnessVerdict::NotFresh {
+            return (
+                Backend::Rails,
+                FreshnessVerdict::NotFresh {
                     reason: REASON_UNVERIFIABLE,
                 },
-            };
+            );
         };
         let freshness = probe.verdict().await;
         let backend = match freshness {
             FreshnessVerdict::Fresh => backend,
             FreshnessVerdict::NotFresh { .. } => Backend::Rails,
         };
-        Decision { backend, freshness }
+        (backend, freshness)
     }
 }
 
 /// The edge's decision for one request: which backend answers, and the
-/// freshness verdict the decision was made under.
+/// freshness and identity verdicts the decision was made under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Decision {
     /// Which backend answers.
     pub backend: Backend,
     /// The verdict the decision was made under.
     pub freshness: FreshnessVerdict,
+    /// The identity verdict the decision was made under.
+    pub identity: IdentityVerdict,
 }
 
 /// The allowlist from `STAR_EDGE_RUST_ROUTES`: entries are separated by
@@ -574,12 +791,16 @@ pub async fn middleware(
 ) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
-    let decision = policy.decide_with_freshness(&method, &path).await;
+    let bearer = bearer_of(&req);
+    let decision = policy
+        .decide_request(&method, &path, bearer.as_deref())
+        .await;
     match decision.backend {
         Backend::Rust => {
             let mut response = next.run(req).await;
             stamp(&mut response, "rust");
             stamp_freshness(&mut response, decision.freshness);
+            stamp_identity(&mut response, decision.identity);
             response
         }
         Backend::Rails => match policy.origin.clone() {
@@ -587,10 +808,26 @@ pub async fn middleware(
                 let mut response = origin.forward(req).await;
                 stamp(&mut response, "canvas");
                 stamp_freshness(&mut response, decision.freshness);
+                stamp_identity(&mut response, decision.identity);
                 response
             }
             None => forwarding_disabled(&method, &path),
         },
+    }
+}
+
+/// The bearer the caller presented, if any.
+///
+/// The port forwards the request as it came in, so a delegated caller keeps
+/// its own credential on the way to Rails; the gate reads the same header to
+/// decide who is asking.
+fn bearer_of(req: &Request) -> Option<String> {
+    let header = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?;
+    let token = header.strip_prefix("Bearer ")?.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_owned())
     }
 }
 
@@ -608,6 +845,16 @@ fn stamp_freshness(response: &mut Response, freshness: FreshnessVerdict) {
     response.headers_mut().insert(
         FRESHNESS_HEADER,
         HeaderValue::from_static(freshness.header_value()),
+    );
+}
+
+/// Name the identity verdict the decision was made under, so a pilot's
+/// traffic can be told apart from a pilot that answered a caller it could
+/// not establish as the pilot actor.
+fn stamp_identity(response: &mut Response, identity: IdentityVerdict) {
+    response.headers_mut().insert(
+        IDENTITY_HEADER,
+        HeaderValue::from_static(identity.header_value()),
     );
 }
 
@@ -959,5 +1206,136 @@ mod tests {
     async fn the_default_probe_answers_fresh() {
         let probe = AlwaysFresh;
         assert_eq!(probe.verdict().await, FreshnessVerdict::Fresh);
+    }
+
+    // -----------------------------------------------------------------------
+    // The identity rule
+    // -----------------------------------------------------------------------
+
+    /// A probe that answers with a fixed verdict, and records the bearer it
+    /// was asked about.
+    struct FixedIdentity(IdentityVerdict);
+
+    impl IdentityProbe for FixedIdentity {
+        fn verdict(&self, _token: Option<&str>) -> BoxFuture<'_, IdentityVerdict> {
+            Box::pin(async move { self.0 })
+        }
+    }
+
+    /// The pilot policy with a fresh generation and an identity verdict.
+    fn pilot_with_identity(identity: IdentityVerdict) -> EdgePolicy {
+        policy(EdgeMode::RailsDefault, &["GET /api/v1/courses"])
+            .with_probe(Arc::new(FixedProbe(FreshnessVerdict::Fresh)))
+            .with_identity_probe(Arc::new(FixedIdentity(identity)))
+    }
+
+    #[test]
+    fn the_identity_verdicts_name_themselves() {
+        assert_eq!(IdentityVerdict::Pilot.header_value(), "pilot");
+        assert_eq!(IdentityVerdict::Delegated.header_value(), "delegated");
+        assert_eq!(IdentityVerdict::Open.header_value(), "open");
+    }
+
+    #[tokio::test]
+    async fn the_pilot_actor_on_a_fresh_copy_reaches_rust() {
+        let policy = pilot_with_identity(IdentityVerdict::Pilot);
+        let decision = policy
+            .decide_request(&Method::GET, "/api/v1/courses", Some("the-pilot-bearer"))
+            .await;
+        assert_eq!(decision.backend, Backend::Rust);
+        assert_eq!(decision.identity, IdentityVerdict::Pilot);
+        assert_eq!(decision.freshness, FreshnessVerdict::Fresh);
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_caller_is_delegated_to_rails() {
+        let policy = pilot_with_identity(IdentityVerdict::Delegated);
+        let decision = policy
+            .decide_request(&Method::GET, "/api/v1/courses", Some("an-ordinary-bearer"))
+            .await;
+        assert_eq!(decision.backend, Backend::Rails);
+        assert_eq!(decision.identity, IdentityVerdict::Delegated);
+        // The port's copy was not consulted, so nothing rests on it: the
+        // freshness verdict is `fresh` by that definition.
+        assert_eq!(decision.freshness, FreshnessVerdict::Fresh);
+    }
+
+    #[tokio::test]
+    async fn a_caller_with_no_bearer_is_delegated_to_rails() {
+        let policy = pilot_with_identity(IdentityVerdict::Delegated);
+        let decision = policy
+            .decide_request(&Method::GET, "/api/v1/courses", None)
+            .await;
+        assert_eq!(decision.backend, Backend::Rails);
+        assert_eq!(decision.identity, IdentityVerdict::Delegated);
+    }
+
+    #[tokio::test]
+    async fn the_pilot_actor_on_a_stale_copy_goes_to_rails() {
+        let policy = policy(EdgeMode::RailsDefault, &["GET /api/v1/courses"])
+            .with_probe(Arc::new(FixedProbe(FreshnessVerdict::NotFresh {
+                reason: "stale",
+            })))
+            .with_identity_probe(Arc::new(FixedIdentity(IdentityVerdict::Pilot)));
+        let decision = policy
+            .decide_request(&Method::GET, "/api/v1/courses", Some("the-pilot-bearer"))
+            .await;
+        assert_eq!(decision.backend, Backend::Rails);
+        // The caller is still the pilot actor; the copy is what may not answer.
+        assert_eq!(decision.identity, IdentityVerdict::Pilot);
+        assert_eq!(decision.freshness.header_value(), "stale");
+    }
+
+    #[tokio::test]
+    async fn a_policy_without_a_gate_answers_as_it_did_before() {
+        let policy = policy(EdgeMode::RailsDefault, &["GET /api/v1/courses"])
+            .with_probe(Arc::new(FixedProbe(FreshnessVerdict::Fresh)));
+        let decision = policy
+            .decide_request(&Method::GET, "/api/v1/courses", Some("any-bearer"))
+            .await;
+        assert_eq!(decision.backend, Backend::Rust);
+        assert_eq!(decision.identity, IdentityVerdict::Open);
+        assert!(policy.identity_probe().is_none());
+    }
+
+    #[tokio::test]
+    async fn health_is_never_gated_by_the_identity_rule() {
+        let policy = pilot_with_identity(IdentityVerdict::Delegated);
+        let decision = policy.decide_request(&Method::GET, HEALTH_PATH, None).await;
+        assert_eq!(decision.backend, Backend::Rust);
+        assert_eq!(decision.identity, IdentityVerdict::Open);
+    }
+
+    #[tokio::test]
+    async fn a_pair_the_allowlist_does_not_enable_is_not_gated_by_the_identity_rule() {
+        let policy = pilot_with_identity(IdentityVerdict::Pilot);
+        let decision = policy
+            .decide_request(&Method::GET, "/api/v1/owned", Some("the-pilot-bearer"))
+            .await;
+        assert_eq!(decision.backend, Backend::Rails);
+        // The gate cannot change the answer here, so it did not decide.
+        assert_eq!(decision.identity, IdentityVerdict::Open);
+    }
+
+    #[tokio::test]
+    async fn the_rollback_posture_is_not_gated_by_the_identity_rule() {
+        let policy = policy(EdgeMode::RailsAll, &["GET /api/v1/courses"])
+            .with_probe(Arc::new(FixedProbe(FreshnessVerdict::Fresh)))
+            .with_identity_probe(Arc::new(FixedIdentity(IdentityVerdict::Pilot)));
+        let decision = policy
+            .decide_request(&Method::GET, "/api/v1/courses", Some("the-pilot-bearer"))
+            .await;
+        assert_eq!(decision.backend, Backend::Rails);
+        assert_eq!(decision.identity, IdentityVerdict::Open);
+    }
+
+    #[tokio::test]
+    async fn the_default_identity_probe_delegates_everybody() {
+        let probe = NoPilotActor;
+        assert_eq!(
+            probe.verdict(Some("any-bearer")).await,
+            IdentityVerdict::Delegated
+        );
+        assert_eq!(probe.verdict(None).await, IdentityVerdict::Delegated);
     }
 }
