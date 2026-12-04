@@ -884,7 +884,7 @@ async fn can_read_grades(
     auth: &AuthUser,
     target_user_id: i64,
 ) -> Result<bool, ApiError> {
-    if target_user_id == auth.id || crate::users_api::is_site_admin(auth) {
+    if target_user_id == auth.id {
         return Ok(true);
     }
     let course_teacher: Option<(i32,)> = sqlx::query_as(

@@ -400,10 +400,11 @@ async fn the_pandata_token_needs_an_access_token() {
     let plaintext = format!("{prefix}-pandata-token");
     let crypted = star_auth::hashed_token(&plaintext, "test-jwt-secret");
     sqlx::query(
-        "INSERT INTO access_tokens (user_id, crypted_token, workflow_state) \
-         VALUES ($1, $2, 'active')",
+        "INSERT INTO access_tokens (user_id, token, crypted_token, workflow_state) \
+         VALUES ($1, $2, $3, 'active')",
     )
     .bind(fx.admin_id)
+    .bind(&plaintext)
     .bind(&crypted)
     .execute(&pool)
     .await
