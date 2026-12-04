@@ -1603,7 +1603,7 @@ async fn list_horizon_accounts(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<Vec<(String, String)>>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Vec<AccountJson>>, ApiError> {
     let Some(user) = optional_user(&headers, &state).await else {
         return Ok(Json(Value::Array(Vec::new())));
     };
@@ -3334,7 +3334,7 @@ async fn get_account_terms_of_service(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<TermsOfServiceJson>, ApiError> {
     if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
