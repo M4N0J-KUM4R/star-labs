@@ -21,8 +21,8 @@ verdict, not a passing one.
 | Canvas capabilities (controllers with API routes) | 222 |
 | Capabilities with a recorded answer | 30 |
 | Capabilities with no recorded answer | 192 |
-| Recorded cases the port reproduces | 264 |
-| Recorded cases the port does not reproduce | 188 |
+| Recorded cases the port reproduces | 265 |
+| Recorded cases the port does not reproduce | 187 |
 | Recorded cases not attributed to a capability | 24 |
 
 ## Every capability
@@ -232,7 +232,7 @@ verdict, not a passing one.
 | smart_search | app/controllers/smart_search_controller.rb | star-search | 3 | 0 | 0 | 0 | not covered by the corpus |
 | study_assist | app/controllers/study_assist_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | sub_accounts | app/controllers/sub_accounts_controller.rb | star-accounts | 2 | 1 | 0 | 1 | differs — header link (missing key) ×1, body $ (length) ×1 |
-| submission_comments_api | app/controllers/submission_comments_api_controller.rb | star-submission-comments | 4 | 6 | 5 | 1 | differs — body $.author (value) ×1 |
+| submission_comments_api | app/controllers/submission_comments_api_controller.rb | star-submission-comments | 4 | 6 | 6 | 0 | matches the recorded answers |
 | submissions | app/controllers/submissions_controller.rb | star-assignments, star-ui | 2 | 2 | 0 | 2 | differs — body $[0] (value) ×2 |
 | submissions_api | app/controllers/submissions_api_controller.rb | star-assignments, star-ui | 44 | 42 | 28 | 14 | differs — body $.ungraded (value) ×2, body $ (value) ×2 |
 | support_helpers/asset_processor | app/controllers/support_helpers/asset_processor_controller.rb | star-lti | 3 | 0 | 0 | 0 | not covered by the corpus |
