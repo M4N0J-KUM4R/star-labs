@@ -21,6 +21,14 @@ class ReplayGate(unittest.TestCase):
             (corpus / f"{name}.toml").write_text(f"[response]\nstatus = {status}\n")
         self.baseline = "Passed: 1/2\n\n## Failing cases\n\n### one\n"
         self.perfect = "Passed: 2/2\n\nEvery case matches.\n"
+        # The gate's exemption list names recorded cases, and this corpus is
+        # a two-case stand-in, so the tests run against their own list
+        # rather than the corpus's.
+        exemptions = self.root / "replay_flaky_cases.txt"
+        exemptions.write_text("# no exemptions\n")
+        original = compare_replay.FLAKY_LIST
+        compare_replay.FLAKY_LIST = exemptions
+        self.addCleanup(setattr, compare_replay, "FLAKY_LIST", original)
 
     def gate(self, baseline, fresh, status=1):
         old, new = self.root / "old", self.root / "fresh"
@@ -76,3 +84,54 @@ class ReplayGate(unittest.TestCase):
             finally:
                 compare_replay.FLAKY_LIST = original
         self.assertEqual(code, 0, "an order-dependent case must not fail the gate")
+
+    def test_an_exemption_for_an_unrecorded_case_is_rejected(self) -> None:
+        """The exemption list must name cases the corpus holds.
+
+        An exemption for a case that was never recorded silences nothing
+        and hides the fact that the list was not maintained.
+        """
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            flaky = Path(tmp) / "replay_flaky_cases.txt"
+            flaky.write_text("# a case that was never recorded\nghost\n")
+            original = compare_replay.FLAKY_LIST
+            try:
+                compare_replay.FLAKY_LIST = flaky
+                code = self.gate(self.baseline, self.baseline)
+            finally:
+                compare_replay.FLAKY_LIST = original
+        self.assertEqual(code, 2, "a stale exemption must fail the gate")
+
+    def test_a_case_that_differs_only_in_the_volatile_cookie_is_not_a_regression(self) -> None:
+        """The CSRF cookie is random per response, so it is not a verdict.
+
+        The recorded value is a sample of the token's random shape and the
+        port writes a fresh random token on every response, so a case
+        whose only difference is that header passes or fails depending on
+        the bytes the token happened to be made of. The gate reports it
+        and does not fail on it.
+        """
+        volatile = (
+            "Passed: 1/2\n\n## Failing cases\n\n### one\n\n"
+            "at header set-cookie, line 1, column 4, char 3: "
+            "expected \"no-store\", got \"no-cache\"\n"
+        )
+        self.assertEqual(self.gate(volatile, self.perfect, 0), 0)
+
+    def test_a_case_that_differs_in_the_cookie_and_the_status_is_a_regression(self) -> None:
+        """A volatile field must not hide a real difference."""
+        volatile = (
+            "Passed: 1/2\n\n## Failing cases\n\n### one\n\n"
+            "at header set-cookie, line 1, column 4, char 3: "
+            "expected \"no-store\", got \"no-cache\"\n"
+        )
+        fresh = (
+            "Passed: 1/2\n\n## Failing cases\n\n### two\n\n"
+            "at header set-cookie, line 1, column 4, char 3: "
+            "expected \"no-store\", got \"no-cache\"\n\n"
+            "at status (200→403)\n"
+        )
+        self.assertEqual(self.gate(volatile, fresh, 1), 1)

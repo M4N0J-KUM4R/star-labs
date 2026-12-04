@@ -52,6 +52,8 @@ try:
 except ImportError:  # pragma: no cover
     psycopg = None
 
+import cookie_tool
+
 
 # The bearer token the replay injects, and the secret the port keys the
 # access-token hash with. Canvas hashes its access tokens with
@@ -419,6 +421,40 @@ def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
     return 0 if not failed else 1
 
 
+def corpus_dir() -> pathlib.Path:
+    """The recorded cases the replay reads."""
+    return pathlib.Path(__file__).resolve().parents[2] / "rust" / "app-cases" / "http"
+
+
+def normalise_volatile_cookie() -> int:
+    """Open the volatile-cookie window for the replay.
+
+    Canvas' masked CSRF token is random per response and the recorder
+    kept its *shape* (the literal `%`, `=`, `_`, `-` and `.` between
+    wildcarded runs), so the recorded value is a sample of a random shape
+    and the port's token is another one. Comparing shape against shape
+    makes the verdict of a case whose only difference is that header a
+    coin flip -- the two cases the parity gate used to exempt "flipped
+    between runs on the same binary and the same corpus" for exactly
+    that reason.
+
+    The header is therefore wildcarded while the replay runs, the same
+    way the `x-canvas-meta` header is (`tools/parity/meta_tool.py`), and
+    the recorded value stays on disk in the side file the tool keeps. The
+    gate puts it back when the run is over
+    (`tools/parity/compare_replay.py`).
+
+    The workflow's own normalize/restore steps would be the natural home
+    for this, but they are shared infrastructure; this script is the step
+    the replay is prepared in, and the gate is the step the replay is
+    finished in.
+    """
+    cases = corpus_dir()
+    if not cases.is_dir():
+        return 0
+    return cookie_tool.normalise(cases)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Seed the replay database.")
     parser.add_argument(
@@ -428,6 +464,9 @@ def main(argv: list[str] | None = None) -> int:
         help="the seed profile (default: the shared seed every replay uses)",
     )
     args = parser.parse_args(argv)
+    # The replay reads the recorded cases; the volatile cookie header is
+    # wildcarded before it does.
+    normalise_volatile_cookie()
     return seed(args.profile)
 
 
