@@ -529,16 +529,11 @@ struct MessageInsertRow {
     created_at: DateTime<Utc>,
 }
 
+/// The id of the submission a write touched — the payload answers the full
+/// submission object, which is read back from the row.
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct SubmissionInsertRow {
     id: i64,
-    assignment_id: i64,
-    user_id: i64,
-    body: Option<String>,
-    score: Option<f64>,
-    submitted_at: DateTime<Utc>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1115,7 +1110,7 @@ async fn create_submission(
                       submission_type = EXCLUDED.submission_type,
                       submitted_at = now(),
                       updated_at = now()
-        RETURNING id, assignment_id, user_id, body, score::float8, submitted_at, created_at, updated_at
+        RETURNING id
         "#,
     )
     .bind(assignment_id)
@@ -1176,7 +1171,7 @@ async fn update_submission_grade(
         UPDATE submissions
         SET score = $2::numeric, updated_at = now()
         WHERE id = $1
-        RETURNING id, assignment_id, user_id, body, score::float8, submitted_at, created_at, updated_at
+        RETURNING id
         "#,
     )
     .bind(sid)
