@@ -544,11 +544,11 @@ fn assignment_json(assignment: &HistoryAssignment) -> Value {
         "name": assignment.title,
         "description": assignment.description,
         "points_possible": assignment.points_possible,
-        "due_at": canvas_time(&json!(assignment.due_at)),
-        "lock_at": canvas_time(&json!(assignment.lock_at)),
-        "unlock_at": canvas_time(&json!(assignment.unlock_at)),
-        "created_at": canvas_time(&json!(assignment.created_at)),
-        "updated_at": canvas_time(&json!(assignment.updated_at)),
+        "due_at": canvas_timestamp(assignment.due_at),
+        "lock_at": canvas_naive_timestamp(assignment.lock_at),
+        "unlock_at": canvas_naive_timestamp(assignment.unlock_at),
+        "created_at": canvas_timestamp(assignment.created_at),
+        "updated_at": canvas_timestamp(assignment.updated_at),
         "workflow_state": assignment.workflow_state,
         // Canvas' `published` is the `published` scope, which is the
         // workflow state
@@ -659,6 +659,23 @@ fn parse_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
 fn canvas_time(value: Option<&Value>) -> Value {
     match parse_time(value) {
         Some(dt) => json!(dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        None => Value::Null,
+    }
+}
+
+/// A timestamp in Canvas' JSON shape: UTC, second precision, `Z` suffix.
+fn canvas_timestamp(value: Option<DateTime<Utc>>) -> Value {
+    match value {
+        Some(at) => json!(at.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+        None => Value::Null,
+    }
+}
+
+/// A naive timestamp in Canvas' JSON shape. The port's `lock_at` and
+/// `unlock_at` are `timestamp` without a zone; Canvas' are zoned.
+fn canvas_naive_timestamp(value: Option<NaiveDateTime>) -> Value {
+    match value {
+        Some(at) => json!(at.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
         None => Value::Null,
     }
 }
