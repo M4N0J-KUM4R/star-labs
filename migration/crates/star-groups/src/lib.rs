@@ -3578,6 +3578,19 @@ async fn list_category_users(
 }
 
 /// GET /group_categories/{groupCategoryId}/export — CSV export of category users
+/// GET /group_categories/{groupCategoryId}/export — CSV of the category's users.
+///
+/// Canvas `group_categories#export`
+/// (`app/controllers/group_categories_controller.rb:706-737`) writes the
+/// headers `name`, `canvas_user_id`, `user_id`, `login_id`, `sections`,
+/// `group_name`, `canvas_group_id` and `group_id`
+/// (`app/controllers/group_categories_controller.rb:812-825`) and one row per
+/// participating student of the context
+/// (`app/controllers/group_categories_controller.rb:792-810`).
+///
+/// The SIS columns are only written when the caller may read SIS data on the
+/// context (`app/controllers/group_categories_controller.rb:713`); the port has
+/// no SIS import, so the SIS ids are empty.
 async fn export_category_users(
     State(state): State<AppState>,
     Path(category_id): Path<i64>,
@@ -3588,25 +3601,136 @@ async fn export_category_users(
         return Err(ApiError::Forbidden);
     }
 
-    let users: Vec<(i64, String, String)> = sqlx::query_as(
+    let include_sis_id = match category.course_id {
+        Some(course_id) => {
+            star_permissions::check::can(
+                &state.db,
+                auth.id,
+                &star_permissions::check::PermissionContext::Course { course_id },
+                "read_sis",
+            )
+            .await?
+                || star_permissions::check::can(
+                    &state.db,
+                    auth.id,
+                    &star_permissions::check::PermissionContext::Course { course_id },
+                    "manage_sis",
+                )
+                .await?
+        }
+        None => false,
+    };
+
+    // The participating students of the context.
+    let students: Vec<(i64, String)> = match category.course_id {
+        Some(course_id) => {
+            sqlx::query_as(
+                r#"
+            SELECT u.id, COALESCE(u.sortable_name, u.name)
+            FROM users u
+            JOIN enrollments e ON e.user_id = u.id
+            WHERE e.course_id = $1
+              AND e.role = 'student'
+              AND e.workflow_state = 'active'
+            ORDER BY COALESCE(u.sortable_name, u.name) ASC
+            "#,
+            )
+            .bind(course_id)
+            .fetch_all(&state.db)
+            .await?
+        }
+        None => Vec::new(),
+    };
+
+    // The membership of each user in the category's groups.
+    let memberships: Vec<(i64, String, i64)> = sqlx::query_as(
         r#"
-        SELECT u.id, u.name, u.email
-        FROM users u
-        JOIN group_memberships gm ON gm.user_id = u.id
+        SELECT gm.user_id, g.name, g.id
+        FROM group_memberships gm
         JOIN groups g ON g.id = gm.group_id
         WHERE g.group_category_id = $1
           AND g.workflow_state != 'deleted'
           AND gm.workflow_state != 'deleted'
-        ORDER BY u.sortable_name ASC
         "#,
     )
     .bind(category_id)
     .fetch_all(&state.db)
     .await?;
+    let mut membership_by_user: std::collections::HashMap<i64, (String, i64)> =
+        std::collections::HashMap::new();
+    for (user_id, group_name, group_id) in memberships {
+        membership_by_user.insert(user_id, (group_name, group_id));
+    }
 
-    let mut csv = String::from("user_id,name,email\n");
-    for (id, name, email) in users {
-        csv.push_str(&format!("{id},{name},{email}\n"));
+    // The sections of each student.
+    let mut sections_by_user: std::collections::HashMap<i64, Vec<String>> =
+        std::collections::HashMap::new();
+    if let Some(course_id) = category.course_id {
+        let sections: Vec<(i64, String)> = sqlx::query_as(
+            r#"
+            SELECT e.user_id, cs.name
+            FROM enrollments e
+            JOIN course_sections cs ON cs.id = e.course_section_id
+            WHERE e.course_id = $1
+              AND e.workflow_state = 'active'
+              AND cs.workflow_state = 'active'
+            ORDER BY cs.id ASC
+            "#,
+        )
+        .bind(course_id)
+        .fetch_all(&state.db)
+        .await?;
+        for (user_id, name) in sections {
+            sections_by_user.entry(user_id).or_default().push(name);
+        }
+    }
+
+    let mut csv = String::new();
+    let mut headers = vec!["name".to_string(), "canvas_user_id".to_string()];
+    if include_sis_id {
+        headers.push("user_id".to_string());
+    }
+    headers.push("login_id".to_string());
+    headers.push("sections".to_string());
+    headers.push("group_name".to_string());
+    headers.push("canvas_group_id".to_string());
+    if include_sis_id {
+        headers.push("group_id".to_string());
+    }
+    csv.push_str(&headers.join(","));
+    csv.push('\n');
+
+    for (user_id, sortable_name) in students {
+        let membership = membership_by_user.get(&user_id);
+        let mut row = vec![sortable_name.clone(), user_id.to_string()];
+        if include_sis_id {
+            row.push(String::new());
+        }
+        row.push(String::new());
+        row.push(to_sentence(
+            sections_by_user
+                .get(&user_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        ));
+        row.push(membership.map(|(name, _)| name.clone()).unwrap_or_default());
+        if membership.is_some() {
+            row.push(
+                membership
+                    .map(|(_, group_id)| group_id.to_string())
+                    .unwrap_or_default(),
+            );
+        }
+        if include_sis_id {
+            row.push(String::new());
+        }
+        csv.push_str(
+            &row.iter()
+                .map(|field| csv_field(field))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        csv.push('\n');
     }
 
     let mut resp = csv.into_response();
@@ -3614,11 +3738,53 @@ async fn export_category_users(
         header::CONTENT_TYPE,
         header::HeaderValue::from_static("text/csv"),
     );
-    resp.headers_mut().insert(
-        header::CONTENT_DISPOSITION,
-        header::HeaderValue::from_static("attachment; filename=\"category_users.csv\""),
+    let filename = format!("{}.csv", category.name);
+    let disposition = format!(
+        "attachment; filename=\"{filename}\"; filename*=UTF-8''{}",
+        percent_encode(&filename)
     );
+    if let Ok(value) = header::HeaderValue::from_str(&disposition) {
+        resp.headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
     Ok((StatusCode::OK, resp))
+}
+
+/// One CSV field, quoted the way Ruby's CSV quotes it.
+fn csv_field(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+/// Ruby's `Array#to_sentence` — the list Canvas writes in the `sections`
+/// column (`app/controllers/group_categories_controller.rb:803`).
+fn to_sentence(items: &[String]) -> String {
+    match items.len() {
+        0 => String::new(),
+        1 => items[0].clone(),
+        2 => format!("{} and {}", items[0], items[1]),
+        _ => {
+            let head = items[..items.len() - 1].join(", ");
+            format!("{head}, and {}", items[items.len() - 1])
+        }
+    }
+}
+
+/// The percent encoding of a `Content-Disposition` filename*.
+fn percent_encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 /// POST /courses/{courseId}/group_categories/bulk_manage_differentiation_tag
