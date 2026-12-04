@@ -1132,6 +1132,50 @@
    }
   ]
  },
+ "submission_comments": {
+  "columns": [
+   "id",
+   "submission_id",
+   "author_id",
+   "comment",
+   "workflow_state",
+   "created_at",
+   "updated_at",
+   "edited_at"
+  ],
+  "rows": [
+   {
+    "author_id": 1,
+    "comment": "Parity teacher feedback, edited through the API.",
+    "created_at": "2026-12-03T18:53:14.937108",
+    "edited_at": "2026-12-03T18:55:04.605797",
+    "id": 1,
+    "submission_id": 14,
+    "updated_at": "2026-12-03T18:55:04.606148",
+    "workflow_state": "active"
+   },
+   {
+    "author_id": 3,
+    "comment": "Parity student reply on the parity submission.",
+    "created_at": "2026-12-03T18:53:15.920693",
+    "edited_at": null,
+    "id": 2,
+    "submission_id": 14,
+    "updated_at": "2026-12-03T18:53:15.920693",
+    "workflow_state": "active"
+   },
+   {
+    "author_id": 1,
+    "comment": "Parity teacher feedback on the parity submission, deleted by the API.",
+    "created_at": "2026-12-04T07:00:51",
+    "edited_at": null,
+    "id": 3,
+    "submission_id": 14,
+    "updated_at": "2026-12-04T07:00:51",
+    "workflow_state": "active"
+   }
+  ]
+ },
  "submissions": {
   "columns": [
    "id",

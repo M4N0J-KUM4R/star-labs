@@ -2,7 +2,9 @@
 #
 # The corpus was 460 cases at `cec2e525` (the baseline the ledger quotes:
 # 183/460 actual, 184/460 committed). #321 (`sprint/m-p2-recordings`) added
-# these 11 recorded cases, which bring the corpus to 471.
+# these 11 recorded cases, which bring the corpus to 471. #332
+# (`sprint/m-p5-oracle`, lane B) added 5 more per-actor cases, which bring
+# the corpus to 476.
 #
 # The list is here because a score that mixes the two hides a regression in
 # the original 460 behind a bigger total: a case that stops matching lowers
@@ -13,11 +15,17 @@
 # One name per line. The provenance is the PR that recorded them:
 #   #321 sprint/m-p2-recordings -- submission_comments_api and
 #   gradebook_history_api
+#   #332 sprint/m-p5-oracle -- gradebook_history_api, one case per actor
 #
 gradebook-history-api-get-courses-gradebook-history-2026-11-27-graders-0-assignments-1-submissio
 gradebook-history-api-get-courses-gradebook-history-2026-11-27
 gradebook-history-api-get-courses-gradebook-history-days-unauthenticated
 gradebook-history-api-get-courses-gradebook-history-days
+gradebook-history-api-get-courses-gradebook-history-days-observer
+gradebook-history-api-get-courses-gradebook-history-days-student
+gradebook-history-api-get-courses-gradebook-history-days-teacher-expired
+gradebook-history-api-get-courses-gradebook-history-days-teacher-revoked
+gradebook-history-api-get-courses-gradebook-history-days-unrelated
 gradebook-history-api-get-courses-gradebook-history-feed
 submission-comments-api-delete-courses-assignments-submissions-comments-3
 submission-comments-api-post-courses-assignments-submissions-annotation-notification

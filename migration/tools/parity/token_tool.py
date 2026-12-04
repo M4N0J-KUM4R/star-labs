@@ -10,10 +10,30 @@ recording must never be in it. The corpus stores a placeholder instead:
 A replay run substitutes a real token for the placeholder, runs the replay,
 and puts the placeholder back. The token never touches the repository.
 
+The token a case gets is the one its actor names. A case records its actor
+in its own `[case]` table:
+
+    [case]
+    actor = "student"
+
+The actor decides which `access_tokens` row the port resolves the caller
+from, so the corpus can express more than one identity: the parity teacher,
+a student, a user with no access to the course, an observer, an anonymous
+caller, or a revoked or expired credential. `tools/parity/actors.json` is
+the definition; `tools/parity/actor_tool.py` reads it.
+
+    teacher      -> the token itself (unchanged from before the per-actor corpus)
+    student      -> "<token>:student"
+    anonymous    -> no Authorization header at all
+
 The Rust side authenticates with a JWT (star-auth::create_token), so the
 injected token must be an HS256 JWT with the claims Rust expects:
 
     {"sub": <user_id>, "role": "<role>", "exp": <unix>}
+
+That path only carries the teacher. The per-actor corpus needs an
+access-token style token - the `access_tokens` row the port looks the caller
+up by - which is what the replay seeds.
 
 Usage:
     token_tool.py redact  <case-dir>            # placeholder in, token out
@@ -32,6 +52,10 @@ import os
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import actor_tool  # noqa: E402
 
 PLACEHOLDER = "Bearer __REPLAY_TOKEN__"
 HEADER = {"alg": "HS256", "typ": "JWT"}
@@ -72,10 +96,36 @@ def redact(case_dir: Path) -> int:
 
 
 def inject(case_dir: Path, token: str) -> int:
+    """Substitute each case's actor token for the placeholder.
+
+    Every case gets the token of the actor it names, so the port resolves
+    the caller the recording used. An anonymous case sends no Authorization
+    header, so there is nothing to substitute - and a case that claims to be
+    anonymous while carrying a header is corrupt, so it is refused.
+    """
     changed = 0
     for path in case_files(case_dir):
         text = path.read_text(encoding="utf-8")
-        new = text.replace(PLACEHOLDER, f"Bearer {token}")
+        alias = actor_tool.case_actor(text)
+        try:
+            actor = actor_tool.resolve(alias)
+        except (KeyError, ValueError) as exc:
+            raise SystemExit(f"token_tool: {path.name}: {exc}")
+        has_header = PLACEHOLDER in text
+        if actor.anonymous:
+            if has_header:
+                raise SystemExit(
+                    f"token_tool: {path.name}: the alias {alias!r} is anonymous "
+                    "but the case carries an Authorization header"
+                )
+            continue
+        if not has_header:
+            raise SystemExit(
+                f"token_tool: {path.name}: the alias {alias!r} is authenticated "
+                "but the case carries no Authorization header"
+            )
+        actor_token = actor_tool.token_for(alias, token)
+        new = text.replace(PLACEHOLDER, f"Bearer {actor_token}")
         if new != text:
             path.write_text(new, encoding="utf-8")
             changed += 1

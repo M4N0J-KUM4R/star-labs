@@ -23,6 +23,7 @@ verdict, not a passing one.
 | Capabilities with no recorded answer | 192 |
 | Recorded cases the port reproduces | 206 |
 | Recorded cases the port does not reproduce | 239 |
+| Recorded cases the committed report has not measured | 5 |
 | Recorded cases not attributed to a capability | 26 |
 
 ## Every capability
@@ -106,7 +107,7 @@ verdict, not a passing one.
 | folders | app/controllers/folders_controller.rb | star-files | 34 | 35 | 12 | 23 | differs — body ×10, header cache-control ×5 |
 | grade_change_audit_api | app/controllers/grade_change_audit_api_controller.rb | star-audit | 12 | 0 | 0 | 0 | not covered by the corpus |
 | gradebook_filters_api | app/controllers/gradebook_filters_api_controller.rb | star-courses | 5 | 0 | 0 | 0 | not covered by the corpus |
-| gradebook_history_api | app/controllers/gradebook_history_api_controller.rb | star-audit | 4 | 3 | 1 | 2 | differs — header link (missing key) ×1, header link (length) ×1 |
+| gradebook_history_api | app/controllers/gradebook_history_api_controller.rb | star-audit | 4 | 8 | 1 | 2 | differs — header link (missing key) ×1, header link (length) ×1 |
 | gradebook_settings | app/controllers/gradebook_settings_controller.rb | star-gradebook | 1 | 0 | 0 | 0 | not covered by the corpus |
 | gradebooks | app/controllers/gradebooks_controller.rb | star-gradebook | 2 | 0 | 0 | 0 | not covered by the corpus |
 | grading_period_sets | app/controllers/grading_period_sets_controller.rb | star-grading-standards | 4 | 0 | 0 | 0 | not covered by the corpus |

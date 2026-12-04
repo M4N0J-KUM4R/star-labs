@@ -1,0 +1,122 @@
+The F3 gate patch - for the owner of compare_replay.py and
+gate_negative_controls.py (lane A). It is NOT applied in this branch: those two
+files are another lane's, and this change does not touch them.
+
+What it does
+
+  * A committed baseline that covers FEWER cases than the corpus is a corpus
+    that grew. The gate stops refusing to run, and the final gate catches the
+    difference: the fresh report names the new cases and the job goes red
+    until the fresh report is committed as the new baseline.
+  * A committed baseline that covers MORE cases than the corpus still means a
+    recorded case was deleted, and is still refused.
+  * The fresh report must still cover the corpus exactly, so a replay that
+    skipped a case is not accepted as evidence.
+  * The gate's own controls compare the baseline with itself, so they run
+    against a baseline normalized to the corpus size when the corpus grew.
+
+Verified against this branch's corpus (476 cases) and its committed baseline
+(471 cases): all 9 controls behave as required, and the final gate reports
+the 5 new cases and exits 1 with "commit the fresh report".
+
+How to apply
+
+    cd <repo root>
+    patch -p1 -i migration/docs/f3-gate-patch.diff
+
+--- a/migration/tools/parity/compare_replay.py	2026-12-04 12:57:03
++++ b/migration/tools/parity/compare_replay.py	2026-12-04 12:57:03
+@@ -45,14 +45,21 @@
+     return out
+ 
+ 
+-def read(path: Path, cases: set[str]) -> set[str]:
++def read(path: Path, cases: set[str], allow_behind: bool = False) -> set[str]:
++    """The failing case names a report names.
++
++    `allow_behind` lets a report cover fewer cases than the corpus holds: a
++    committed baseline from before the corpus grew. The fresh report must
++    always cover the corpus exactly - a replay that skipped a case is not
++    evidence.
++    """
+     text = path.read_text(encoding="utf-8")
+     header, _, details = text.partition("## Failing cases\n")
+     counts = PASSED.findall(header)
+     if len(counts) != 1:
+         raise ValueError(f"{path}: expected one Passed: N/M line")
+     passed, total = map(int, counts[0])
+-    if not cases or total != len(cases):
++    if not cases or total > len(cases) or (not allow_behind and total != len(cases)):
+         raise ValueError(f"{path}: report covers {total}, corpus contains {len(cases)}")
+     if re.search(r"^Skipped: [1-9]\d*$", header, re.MULTILINE):
+         raise ValueError(f"{path}: skipped cases are not parity evidence")
+@@ -78,7 +85,10 @@
+     corpus = args.cases or args.fresh.parent / "http"
+     try:
+         cases = {p.stem for p in corpus.glob("*.toml")}
+-        committed = read(args.committed, cases)
++        # The committed baseline may be behind the corpus: a corpus-growing PR
++        # cannot have a baseline that measures the new cases yet. The fresh
++        # report must cover the corpus exactly.
++        committed = read(args.committed, cases, allow_behind=True)
+         fresh = read(args.fresh, cases)
+         if args.exit_code is not None and args.exit_code != int(bool(fresh)):
+             raise ValueError(f"replay exit {args.exit_code} inconsistent with {len(fresh)} failures")
+@@ -121,7 +131,12 @@
+             print(f"  {name}")
+ 
+     if newly_failing:
+-        print("\ncompare_replay: the fresh run regressed", file=sys.stderr)
++        print(
++            "\ncompare_replay: the fresh run regressed, or the corpus grew and "
++            "the committed report has not measured the new cases yet "
++            "(commit the fresh report)",
++            file=sys.stderr,
++        )
+         return 1
+     if moved:
+         print(f"\n{len(moved)} order-dependent case(s) moved (not gated):")
+--- a/migration/tools/parity/gate_negative_controls.py	2026-12-04 12:57:03
++++ b/migration/tools/parity/gate_negative_controls.py	2026-12-04 12:57:03
+@@ -83,12 +83,16 @@
+     return sorted(p.stem for p in cases.glob("*.toml") if p.stem not in failing)
+ 
+ 
+-def rewrite_report(text: str, *, passed: int | None = None, drop: str | None = None,
+-                   add: str | None = None, skipped: int | None = None) -> str:
++def rewrite_report(text: str, *, passed: int | None = None, total: int | None = None,
++                   drop: str | None = None, add: str | None = None,
++                   skipped: int | None = None) -> str:
+     """A copy of a report with one controlled change."""
+     out = text
+-    if passed is not None:
+-        out = PASSED.sub(f"Passed: {passed}/{PASSED.search(text).group(2)}", out, count=1)
++    if passed is not None or total is not None:
++        found = PASSED.search(text)
++        p = found.group(1) if passed is None else str(passed)
++        t = found.group(2) if total is None else str(total)
++        out = PASSED.sub(f"Passed: {p}/{t}", out, count=1)
+     if skipped is not None:
+         out = out.replace("Passed: ", f"Skipped: {skipped}\nPassed: ", 1)
+     if drop is not None:
+@@ -119,9 +123,19 @@
+         print("gate_negative_controls: the baseline has no failing or no passing case")
+         return 2
+     m = PASSED.search(baseline_text)
+-    if not m or int(m.group(2)) != total:
++    if not m or int(m.group(2)) > total:
++        # A baseline that covers more cases than the corpus means a recorded
++        # case was deleted: that is refused. A baseline that covers fewer
++        # means the corpus grew, and the final gate catches that difference.
+         print(f"gate_negative_controls: the baseline covers {m and m.group(2)}, corpus has {total}")
+         return 2
++    if int(m.group(2)) < total:
++        # The corpus grew. The controls below compare the baseline with
++        # itself, so they need a baseline that covers the corpus the same
++        # way the fresh report does.
++        baseline_text = rewrite_report(
++            baseline_text, passed=total - len(failing), total=total
++        )
+ 
+     controls = [
+         Control("reproduced baseline is accepted", True,
