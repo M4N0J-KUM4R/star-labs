@@ -20,7 +20,7 @@
 //! teardown so repeat runs against a shared database are safe.
 
 use axum_test::TestServer;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sqlx::PgPool;
 use star_common::AppState;
 
@@ -59,7 +59,13 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
     let server = TestServer::new(
         axum::Router::new()
             .merge(star_accounts::router())
-            .with_state(state),
+            .with_state(state.clone())
+            // The middleware is what turns the no-store marker into the
+            // headers Canvas sends (`migration/crates/star-canvas-response`).
+            .layer(axum::middleware::from_fn_with_state(
+                state,
+                star_canvas_response::canvas_response,
+            )),
     )
     .expect("build TestServer");
     Some((server, pool, run_prefix()))
@@ -126,10 +132,11 @@ async fn seed_pseudonym(pool: &PgPool, user_id: i64, account_id: i64, unique_id:
     sqlx::query(
         r#"
         INSERT INTO pseudonyms
-            (user_id, account_id, workflow_state, unique_id, crypted_password, password_salt,
-             persistence_token, single_access_token, perishable_token)
-        VALUES ($1, $2, 'active', $3, 'not-a-real-hash', 'salt', 'persistence',
-                'single', 'perishable')
+            (user_id, account_id, workflow_state, unique_id, unique_id_normalized,
+             crypted_password, password_salt, persistence_token, single_access_token,
+             perishable_token, unique_ids)
+        VALUES ($1, $2, 'active', $3, $3, 'not-a-real-hash', 'salt', 'persistence',
+                'single', 'perishable', '{}'::jsonb)
         "#,
     )
     .bind(user_id)

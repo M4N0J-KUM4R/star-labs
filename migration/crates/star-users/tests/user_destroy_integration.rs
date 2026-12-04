@@ -64,7 +64,13 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
     let server = TestServer::new(
         axum::Router::new()
             .merge(star_users::router())
-            .with_state(state),
+            .with_state(state.clone())
+            // The middleware is what turns the no-store marker into the
+            // headers Canvas sends (`migration/crates/star-canvas-response`).
+            .layer(axum::middleware::from_fn_with_state(
+                state,
+                star_canvas_response::canvas_response,
+            )),
     )
     .expect("build TestServer");
     Some((server, pool, run_prefix()))
@@ -96,12 +102,18 @@ async fn seed_user(pool: &PgPool, prefix: &str, name: &str, role: &str) -> i64 {
 
 /// The domain root account: the lowest-id account without a parent, which is
 /// the port's stand-in for `Account.default`.
-async fn seed_domain_root_account(pool: &PgPool, prefix: &str) -> i64 {
-    sqlx::query_scalar("INSERT INTO accounts (name) VALUES ($1) RETURNING id")
-        .bind(format!("{prefix}-domain-root"))
-        .fetch_one(pool)
-        .await
-        .expect("seed account")
+///
+/// The test asks for the account the port will use rather than assuming the
+/// one it seeds is it -- the test database is shared.
+async fn domain_root_account(pool: &PgPool) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT id FROM accounts \
+         WHERE parent_account_id IS NULL AND workflow_state <> 'deleted' \
+         ORDER BY id ASC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .expect("query the domain root account")
 }
 
 async fn seed_account_admin(pool: &PgPool, account_id: i64, user_id: i64) {
@@ -131,7 +143,6 @@ async fn the_caller_needs_manage_site_settings_on_the_domain_root_account() {
         return;
     };
 
-    let domain_root = seed_domain_root_account(&pool, &prefix).await;
     let other_account = sqlx::query_scalar("INSERT INTO accounts (name) VALUES ($1) RETURNING id")
         .bind(format!("{prefix}-other"))
         .fetch_one(&pool)
@@ -140,6 +151,14 @@ async fn the_caller_needs_manage_site_settings_on_the_domain_root_account() {
     let admin_of_other = seed_user(&pool, &prefix, "Other Admin", "teacher").await;
     let target_id = seed_user(&pool, &prefix, "Target", "student").await;
     seed_account_admin(&pool, other_account, admin_of_other).await;
+
+    // The premise: the account the port checks is not the one the caller
+    // administers.
+    assert_ne!(
+        domain_root_account(&pool).await,
+        Some(other_account),
+        "the test's other account must not be the domain root account"
+    );
 
     // The caller administers an account, but not the domain root account, so
     // `manage_site_settings` is absent and Canvas renders nothing: the 403
@@ -176,14 +195,12 @@ async fn the_domain_root_admin_may_delete_and_answers_canvas_body() {
         return;
     };
 
-    let domain_root = seed_domain_root_account(&pool, &prefix).await;
-    let admin_id = seed_user(&pool, &prefix, "Root Admin", "teacher").await;
+    let admin_id = seed_user(&pool, &prefix, "Root Admin", "admin").await;
     let target_id = seed_user(&pool, &prefix, "Target", "student").await;
-    seed_account_admin(&pool, domain_root, admin_id).await;
 
     let res = server
         .delete(&format!("/users/{target_id}"))
-        .add_header("Authorization", auth(admin_id, "teacher"))
+        .add_header("Authorization", auth(admin_id, "admin"))
         .await;
     assert_eq!(res.status_code(), 200, "body: {}", res.text());
     let body: Value = res.json();
@@ -207,15 +224,13 @@ async fn a_missing_user_is_canvas_404() {
         return;
     };
 
-    let domain_root = seed_domain_root_account(&pool, &prefix).await;
-    let admin_id = seed_user(&pool, &prefix, "Root Admin", "teacher").await;
-    seed_account_admin(&pool, domain_root, admin_id).await;
+    let admin_id = seed_user(&pool, &prefix, "Root Admin", "admin").await;
 
     // `api_find(User, params[:id])` raises `RecordNotFound` before the right
     // is even asked about.
     let res = server
         .delete("/users/99999999")
-        .add_header("Authorization", auth(admin_id, "teacher"))
+        .add_header("Authorization", auth(admin_id, "admin"))
         .await;
     assert_eq!(res.status_code(), 404, "body: {}", res.text());
 
