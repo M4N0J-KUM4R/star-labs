@@ -5,10 +5,10 @@ Why
 ---
 The corpus was 460 recorded cases at the baseline the ledger quotes
 (`cec2e525`: 183/460 actual, 184/460 committed). #321 added 11 more
-(recorded submission comments and gradebook history), so the corpus is 471
-cases now.
+(recorded submission comments and gradebook history) and #332 added 5
+per-actor cases, so the corpus is 476 cases now.
 
-A single number over 471 hides a regression in the original 460: a case that
+A single number over 476 hides a regression in the original 460: a case that
 stops matching lowers the total, a case that starts matching raises it, and
 the two cancel. The ledger's rule is explicit -- the original cases and the
 new recordings are reported separately, and gains from separate PRs are never

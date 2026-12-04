@@ -50,6 +50,19 @@ class TheShippedUnit(unittest.TestCase):
         self.assertEqual(posture.scope, "default")
         self.assertEqual(posture.bound_seconds, 30)
 
+    def test_the_unit_quotes_the_route_value(self) -> None:
+        # systemd splits an UNQUOTED `Environment=` assignment at the
+        # whitespace: `Environment=NAME=value with spaces` is two words,
+        # and the second one is not an assignment systemd reads, so the
+        # service would receive `GET` and never the path. The quotes are
+        # therefore part of the value, not decoration.
+        self.assertIn(
+            'Environment="STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"', self.text
+        )
+        self.assertNotIn(
+            "\nEnvironment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses", self.text
+        )
+
     def test_the_unit_states_no_secret(self) -> None:
         for name in ("DATABASE_URL", "STAR_JWT_SECRET"):
             self.assertNotIn(name, self.values)
@@ -191,7 +204,7 @@ class ThePureLogic(unittest.TestCase):
         text = "\n".join(
             [
                 "Environment=STAR_EDGE_MODE=rails-default",
-                "Environment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses",
+                'Environment="STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"',
                 "Environment=STAR_CANVAS_ORIGIN=http://canvas.internal:3000",
                 "Environment=STAR_EDGE_FRESHNESS_SCOPE=default",
                 "Environment=STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=30",
@@ -205,7 +218,7 @@ class ThePureLogic(unittest.TestCase):
         text = "\n".join(
             [
                 "Environment=STAR_EDGE_MODE=rails-default",
-                "Environment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses",
+                'Environment="STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"',
                 "Environment=STAR_CANVAS_ORIGIN=http://canvas.internal:3000",
                 "Environment=STAR_EDGE_FRESHNESS_SCOPE=default",
                 "Environment=STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=soon",
@@ -270,6 +283,256 @@ class ThePureLogic(unittest.TestCase):
             "/api/v1/courses",
         )
         self.assertIsNone(check.stand_in_path("[]"))
+
+
+class TheUnitIsReadTheWaySystemdReadsIt(unittest.TestCase):
+    """The posture is read with SYSTEMD's rules, not with Python's.
+
+    systemd splits an `Environment=` line into one assignment per
+    whitespace-separated word OUTSIDE quotes, strips the quotes, and
+    ignores a word that is not a `name=value` assignment with a name
+    systemd accepts (letters, digits and underscores). A unit whose
+    value carries an unquoted space is therefore a unit systemd would
+    read differently — and the check must refuse it, not repair it.
+    """
+
+    def test_a_quoted_value_stays_whole(self) -> None:
+        values = check.unit_environment(
+            'Environment="STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"\n'
+        )
+        self.assertEqual(
+            values, {"STAR_EDGE_RUST_ROUTES": "GET /api/v1/courses"}
+        )
+
+    def test_a_value_quoted_after_the_name_stays_whole(self) -> None:
+        values = check.unit_environment(
+            'Environment=STAR_EDGE_RUST_ROUTES="GET /api/v1/courses"\n'
+        )
+        self.assertEqual(
+            values, {"STAR_EDGE_RUST_ROUTES": "GET /api/v1/courses"}
+        )
+
+    def test_two_assignments_are_separated_by_whitespace(self) -> None:
+        values = check.unit_environment(
+            "Environment=STAR_EDGE_MODE=rails-default STAR_PORT=8080\n"
+        )
+        self.assertEqual(
+            values, {"STAR_EDGE_MODE": "rails-default", "STAR_PORT": "8080"}
+        )
+
+    def test_the_original_unquoted_unit_is_refused(self) -> None:
+        # The defect the owner found: the shipped unit left the route
+        # value unquoted, systemd split the assignment at the space, and
+        # the service would have received `GET`. Every test passed
+        # because they re-parsed the unit in Python.
+        original = "\n".join(
+            [
+                "Environment=STAR_EDGE_MODE=rails-default",
+                "Environment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses",
+                "Environment=STAR_CANVAS_ORIGIN=http://canvas.internal:3000",
+                "Environment=STAR_EDGE_FRESHNESS_SCOPE=default",
+                "Environment=STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=30",
+            ]
+        )
+        with self.assertRaises(ValueError):
+            check.unit_environment(original)
+        with self.assertRaises(ValueError):
+            check.posture_from_unit(original, UNIT_PATH)
+
+    def test_a_word_that_is_not_an_assignment_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            check.unit_environment("Environment=STAR_PORT=8080 /api/v1/courses\n")
+
+    def test_a_name_systemd_would_ignore_is_refused(self) -> None:
+        # systemd only accepts letters, digits and underscores in an
+        # environment variable name, and ignores the rest.
+        with self.assertRaises(ValueError):
+            check.unit_environment("Environment=/api/v1/courses=1\n")
+
+    def test_an_unterminated_quote_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            check.unit_environment('Environment="STAR_EDGE_RUST_ROUTES=GET\n')
+
+    def test_a_backslash_is_refused_rather_than_guessed(self) -> None:
+        # systemd reads escapes inside double quotes; this parser refuses
+        # to guess what they mean.
+        with self.assertRaises(ValueError):
+            check.unit_environment('Environment="A=a\\tb"\n')
+
+    def test_the_shipped_unit_is_read_the_way_systemd_reads_it(self) -> None:
+        values = check.unit_environment(UNIT_PATH.read_text())
+        self.assertEqual(
+            values["STAR_EDGE_RUST_ROUTES"], "GET /api/v1/courses"
+        )
+
+
+class TheUnitTheCheckRendersForSystemd(unittest.TestCase):
+    """The rendered unit is the shipped unit, with this run's paths.
+
+    The rendering rule is the repo's: every substituted literal must
+    appear exactly once in the shipped file, or the check refuses to
+    run. The route value is NOT substituted — the proof is that systemd
+    hands the running process the value the unit ships.
+    """
+
+    def _service(self) -> "check.SystemdService":
+        return check.SystemdService(
+            "/opt/star-labs/target/release/star-http",
+            "postgres://canvas:canvas@localhost:5432/canvas_replay",
+            "a-disposable-secret",
+            check.posture_from_unit(UNIT_PATH.read_text(), UNIT_PATH),
+            "http://127.0.0.1:34567",
+            34568,
+            REPO_ROOT / "migration" / "tools" / "parity",
+            UNIT_PATH.read_text(),
+            UNIT_PATH,
+        )
+
+    def test_the_rendered_unit_keeps_the_route_value_exactly(self) -> None:
+        rendered = self._service().render()
+        self.assertIn(
+            'Environment="STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"', rendered
+        )
+
+    def test_the_rendered_unit_points_at_this_run(self) -> None:
+        rendered = self._service().render()
+        self.assertIn(
+            "ExecStart=/opt/star-labs/target/release/star-http", rendered
+        )
+        self.assertIn("Environment=STAR_PORT=34568", rendered)
+        self.assertIn(
+            "Environment=STAR_CANVAS_ORIGIN=http://127.0.0.1:34567", rendered
+        )
+        self.assertNotIn("/usr/local/bin/star-lms", rendered)
+        self.assertNotIn("Environment=STAR_PORT=8080", rendered)
+
+
+class TheGuardsAreProvisioned(unittest.TestCase):
+    """Every variable the unit's guards require is provisioned.
+
+    A guard reads the unit's own environment: the `Environment=`
+    assignments plus the protected EnvironmentFile. A guard that names a
+    variable NOTHING carries refuses the unit at start, so the deployment
+    the check is about cannot come up at all. That is the failure the
+    owner saw in CI when the pilot key's guard shipped without the file
+    that carries the key's id.
+    """
+
+    def test_the_unit_requires_the_pilot_key_id(self) -> None:
+        self.assertIn(
+            check.PILOT_KEY_VAR, check.guard_variables(UNIT_PATH.read_text())
+        )
+
+    def test_the_protected_file_carries_the_pilot_key_id(self) -> None:
+        values = check.deployment_environment("dsn", "secret", "1")
+        self.assertEqual(values[check.PILOT_KEY_VAR], "1")
+        self.assertIn("DATABASE_URL", values)
+        self.assertIn("STAR_JWT_SECRET", values)
+
+    def test_no_guard_names_a_variable_nothing_provisions(self) -> None:
+        text = UNIT_PATH.read_text()
+        values = check.deployment_environment("dsn", "secret", "1")
+        self.assertEqual(check.unprovisioned_requirements(text, values), [])
+
+    def test_a_guard_naming_an_unprovisioned_variable_is_reported(self) -> None:
+        # The negative control for the rule itself: a guard that names a
+        # variable nothing carries has to be REPORTED, or the check would
+        # install a unit systemd refuses to start.
+        text = UNIT_PATH.read_text() + (
+            "\nExecStartPre=/bin/sh -c 'test -n \"$$STAR_EDGE_MISSING\"'\n"
+        )
+        values = check.deployment_environment("dsn", "secret", "1")
+        self.assertEqual(
+            check.unprovisioned_requirements(text, values), ["STAR_EDGE_MISSING"]
+        )
+
+    def test_the_check_refuses_a_unit_whose_guard_is_not_provisioned(self) -> None:
+        text = UNIT_PATH.read_text() + (
+            "\nExecStartPre=/bin/sh -c 'test -n \"$$STAR_EDGE_MISSING\"'\n"
+        )
+        service = check.SystemdService(
+            "/opt/star-labs/target/release/star-http",
+            "postgres://canvas:canvas@localhost:5432/canvas_replay",
+            "a-disposable-secret",
+            check.posture_from_unit(UNIT_PATH.read_text(), UNIT_PATH),
+            "http://127.0.0.1:34567",
+            34568,
+            REPO_ROOT / "migration" / "tools" / "parity",
+            text,
+            UNIT_PATH,
+        )
+        with self.assertRaises(RuntimeError) as caught:
+            service.check_the_guards_can_be_satisfied()
+        self.assertIn("STAR_EDGE_MISSING", str(caught.exception))
+
+
+class TheNegativeControl(unittest.TestCase):
+    """The control reproduces the defect the owner found.
+
+    The control starts the SHIPPED unit with the route value UNQUOTED
+    and reads what the running process received. It is what proves the
+    rule the parser and the proof share is systemd's rule and not
+    Python's — a test that cannot fail proves nothing.
+    """
+
+    def _service(self) -> "check.SystemdService":
+        return check.SystemdService(
+            "/opt/star-labs/target/release/star-http",
+            "postgres://canvas:canvas@localhost:5432/canvas_replay",
+            "a-disposable-secret",
+            check.posture_from_unit(UNIT_PATH.read_text(), UNIT_PATH),
+            "http://127.0.0.1:34567",
+            34568,
+            REPO_ROOT / "migration" / "tools" / "parity",
+            UNIT_PATH.read_text(),
+            UNIT_PATH,
+            unquoted=True,
+        )
+
+    def test_the_control_renders_the_defective_unit(self) -> None:
+        rendered = self._service().render()
+        self.assertIn(
+            "Environment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses", rendered
+        )
+        self.assertNotIn(
+            'Environment="STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"', rendered
+        )
+
+    def test_the_split_environment_is_reported_as_wrong(self) -> None:
+        # What systemd hands the process when the assignment is unquoted:
+        # the value `GET`, and nothing else.
+        entries = [
+            "STAR_EDGE_MODE=rails-default",
+            "STAR_EDGE_RUST_ROUTES=GET",
+            "STAR_EDGE_FRESHNESS_SCOPE=default",
+            "STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=30",
+        ]
+        posture = check.posture_from_unit(UNIT_PATH.read_text(), UNIT_PATH)
+        problems = check.route_value_problems(entries, posture)
+        self.assertTrue(problems)
+        self.assertIn("'GET'", problems[0])
+
+    def test_the_whole_pair_is_not_reported_as_wrong(self) -> None:
+        entries = [
+            "STAR_EDGE_MODE=rails-default",
+            "STAR_EDGE_RUST_ROUTES=GET /api/v1/courses",
+            "STAR_EDGE_FRESHNESS_SCOPE=default",
+            "STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=30",
+        ]
+        posture = check.posture_from_unit(UNIT_PATH.read_text(), UNIT_PATH)
+        self.assertEqual(check.route_value_problems(entries, posture), [])
+
+    def test_a_second_assignment_carrying_the_path_is_reported(self) -> None:
+        entries = [
+            "STAR_EDGE_MODE=rails-default",
+            "STAR_EDGE_RUST_ROUTES=GET",
+            "/api/v1/courses",
+            "STAR_EDGE_FRESHNESS_SCOPE=default",
+            "STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=30",
+        ]
+        posture = check.posture_from_unit(UNIT_PATH.read_text(), UNIT_PATH)
+        problems = check.route_value_problems(entries, posture)
+        self.assertTrue(any("/api/v1/courses" in problem for problem in problems))
 
 
 class TheRestoredRows(unittest.TestCase):

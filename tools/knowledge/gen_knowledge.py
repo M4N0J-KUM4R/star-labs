@@ -145,8 +145,55 @@ def star_registrations() -> dict[str, list[str]]:
     return out
 
 
+def replay_report_total() -> int:
+    """How many cases the committed replay report measured."""
+    report = REPO / "migration" / "rust" / "app-cases" / "replay-report.md"
+    if not report.is_file():
+        return 0
+    m = re.search(r"Passed:\s*(\d+)/(\d+)", report.read_text(errors="ignore"))
+    return int(m.group(2)) if m else 0
+
+
+def imports_manifest() -> list[dict]:
+    """The corpus's import history, oldest first.
+
+    Every import records the cases it added and how many the corpus held
+    before it, so a fact can tell what the committed report has measured.
+    """
+    path = REPO / "migration" / "rust" / "app-cases" / "http-imports.json"
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return []
+    return list(data.get("imports", []))
+
+
+def unmeasured_cases(corpus_size: int, report_total: int) -> set[str]:
+    """The cases the committed report has not measured.
+
+    A corpus that grew after the report was committed has cases the report
+    says nothing about. They must not be counted as passing: the report has
+    not run them, and a fact that calls them passing is wrong with the
+    confidence an agent would act on.
+    """
+    if report_total >= corpus_size:
+        return set()
+    out: set[str] = set()
+    for entry in imports_manifest():
+        cases = entry.get("cases", [])
+        before = entry.get("corpus_before", 0)
+        if report_total < before + len(cases):
+            out.update(cases)
+    return out
+
+
 def replay_status() -> dict[str, str]:
-    """Recorded case -> its replay verdict."""
+    """Recorded case -> its replay verdict.
+
+    `unmeasured` means the committed report does not cover the case yet.
+    """
     report = REPO / "migration" / "rust" / "app-cases" / "replay-report.md"
     if not report.is_file():
         return {}
@@ -159,10 +206,15 @@ def replay_status() -> dict[str, str]:
     # The report lists only failures in detail, each under a `### <case>`
     # heading; a case not listed passed.
     failures = set(re.findall(r"^### ([a-z0-9\-_]+)\s*$", text, re.M))
+    corpus = sorted((REPO / "migration" / "rust" / "app-cases" / "http").glob("*.toml"))
+    unmeasured = unmeasured_cases(len(corpus), total or 0)
     status = {}
-    for toml in sorted((REPO / "migration" / "rust" / "app-cases" / "http").glob("*.toml")):
+    for toml in corpus:
         name = toml.stem
-        status[name] = "fail" if name in failures else "pass"
+        if name in unmeasured:
+            status[name] = "unmeasured"
+        else:
+            status[name] = "fail" if name in failures else "pass"
     return status
 
 
@@ -405,6 +457,7 @@ def gen_parity_state(coverage: dict, replay: dict, cases: dict) -> str:
     total = len(cases)
     fails = sum(1 for v in replay.values() if v == "fail")
     passes = sum(1 for v in replay.values() if v == "pass")
+    unmeasured = sum(1 for v in replay.values() if v == "unmeasured")
     lines = [
         "---",
         "tags: [fact, generated, parity]",
@@ -434,7 +487,8 @@ def gen_parity_state(coverage: dict, replay: dict, cases: dict) -> str:
         "## Behavioural parity (the replay)",
         "",
         f"- recorded cases: **{total}**",
-        f"- replay passed: **{passes}**  ·  failed: **{fails}**",
+        f"- replay passed: **{passes}**  ·  failed: **{fails}**"
+        + (f"  ·  not measured yet: **{unmeasured}**" if unmeasured else ""),
         "",
         "A case passes only when the status, the headers Canvas sets and the body",
         "all match. The report is `migration/rust/app-cases/replay-report.md`;",
