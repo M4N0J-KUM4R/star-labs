@@ -661,7 +661,8 @@ impl LearningOutcome {
     }
 
     /// Canvas `LearningOutcome.alignments`
-    /// (`app/graphql/types/learning_outcome_type.rb:24-32`).
+    /// (`app/graphql/types/learning_outcome_type.rb:135-142`) — Canvas
+    /// declares both arguments required (`:136-137`).
     ///
     /// Canvas answers the alignments of the outcome inside the given
     /// context, and answers NULL when the caller does not hold the
@@ -681,14 +682,10 @@ impl LearningOutcome {
     async fn alignments(
         &self,
         ctx: &Context<'_>,
-        context_id: Option<ID>,
-        context_type: Option<String>,
+        context_id: ID,
+        context_type: String,
     ) -> Result<Option<Vec<crate::outcomes_media::OutcomeAlignment>>, async_graphql::Error> {
         let gctx = ctx.data::<crate::GraphQLContext>()?;
-        let (context_id, context_type) = match (context_id, context_type) {
-            (Some(context_id), Some(context_type)) => (context_id, context_type),
-            _ => return Ok(None),
-        };
         if !gctx.is_admin() {
             return Ok(None);
         }
