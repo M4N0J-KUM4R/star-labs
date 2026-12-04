@@ -749,7 +749,8 @@ fn update_payload(body: &[u8]) -> Result<UpdateComment, ApiError> {
 
 /// Percent-decode a form value.
 fn percent_decode(raw: &str) -> String {
-    let bytes = raw.replace('+', " ").as_bytes();
+    let replaced = raw.replace('+', " ");
+    let bytes = replaced.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
