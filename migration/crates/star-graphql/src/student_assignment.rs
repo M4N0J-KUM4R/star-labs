@@ -776,6 +776,33 @@ async fn fetch_assessment_requests(
     Ok(out)
 }
 
+/// The `attachments` rows with these ids, as the port's `File`s.
+///
+/// Canvas' `File` is an attachment (`app/graphql/types/file_type.rb`), so
+/// the port reads the `attachments` table and renders those rows as `File`s.
+pub(crate) async fn fetch_attachment_files(
+    pool: &PgPool,
+    attachment_ids: &[i64],
+) -> Result<Vec<File>, async_graphql::Error> {
+    if attachment_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<AttachmentRow> = sqlx::query_as(
+        r#"
+        SELECT id, filename, display_name, content_type, size, folder_id,
+               workflow_state, locked, lock_at, unlock_at, created_at, updated_at
+        FROM attachments
+        WHERE id = ANY($1)
+        ORDER BY id
+        "#,
+    )
+    .bind(attachment_ids.to_vec())
+    .fetch_all(pool)
+    .await
+    .map_err(crate::db_err)?;
+    Ok(rows.into_iter().map(|row| row.into_file()).collect())
+}
+
 /// The `attachments` rows of one submission, as Canvas `File`s.
 async fn fetch_submission_attachments(
     pool: &PgPool,

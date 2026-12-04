@@ -253,11 +253,10 @@ async fn fetch_draft_attachments(
 ) -> Result<Vec<File>, async_graphql::Error> {
     let rows: Vec<(i64,)> = sqlx::query_as(
         r#"
-        SELECT a.id
-        FROM submission_draft_attachments sda
-        JOIN attachments a ON a.id = sda.attachment_id
-        WHERE sda.submission_draft_id = $1
-        ORDER BY a.id
+        SELECT attachment_id
+        FROM submission_draft_attachments
+        WHERE submission_draft_id = $1
+        ORDER BY attachment_id
         "#,
     )
     .bind(submission_draft_id)
@@ -265,13 +264,8 @@ async fn fetch_draft_attachments(
     .await
     .map_err(db_err)?;
 
-    let mut files = Vec::with_capacity(rows.len());
-    for (attachment_id,) in rows {
-        if let Some(file) = crate::files::fetch_file(pool, attachment_id).await? {
-            files.push(file);
-        }
-    }
-    Ok(files)
+    let ids: Vec<i64> = rows.into_iter().map(|row| row.0).collect();
+    crate::student_assignment::fetch_attachment_files(pool, &ids).await
 }
 
 #[ComplexObject]
