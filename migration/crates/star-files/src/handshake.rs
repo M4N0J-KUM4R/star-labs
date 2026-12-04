@@ -366,7 +366,6 @@ pub async fn preflight(
     .to_string();
     let policy = UploadPolicy::for_upload(
         &object_path,
-        &filename,
         attachment_id,
         &expiration,
         Some(&content_type),

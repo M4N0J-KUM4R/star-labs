@@ -118,7 +118,6 @@ impl UploadPolicy {
     /// (`app/models/attachments/local_storage.rb:47-50`).
     pub fn for_upload(
         key: &str,
-        filename: &str,
         attachment_id: i64,
         expiration: &str,
         content_type: Option<&str>,
@@ -224,7 +223,6 @@ mod tests {
     fn the_policy_round_trips() {
         let policy = UploadPolicy::for_upload(
             "0000/0053/probe.txt",
-            "probe.txt",
             53,
             "2026-12-04T07:49:23Z",
             Some("text/plain"),
@@ -237,7 +235,7 @@ mod tests {
 
     #[test]
     fn the_signature_is_verified() {
-        let policy = UploadPolicy::for_upload("k", "k", 1, "2026-12-04T07:49:23Z", None);
+        let policy = UploadPolicy::for_upload("k", 1, "2026-12-04T07:49:23Z", None);
         let encoded = policy.encode();
         let signature = sign_policy(&encoded, "secret");
         assert!(verify_policy(&encoded, &signature, "secret"));
@@ -247,10 +245,9 @@ mod tests {
 
     #[test]
     fn an_expired_policy_is_expired() {
-        let policy = UploadPolicy::for_upload("k", "k", 1, "2020-12-04T07:49:23Z", None);
+        let policy = UploadPolicy::for_upload("k", 1, "2020-12-04T07:49:23Z", None);
         assert!(policy.is_expired(chrono::Utc::now()));
         let fresh = UploadPolicy::for_upload(
-            "k",
             "k",
             1,
             &(chrono::Utc::now() + chrono::Duration::seconds(60)).to_rfc3339(),
