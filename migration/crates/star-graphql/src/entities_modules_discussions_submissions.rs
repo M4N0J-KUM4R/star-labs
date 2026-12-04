@@ -9,10 +9,13 @@
 //! data via the caller check, teacher/admin writes via the enrollment
 //! check reused from the mutation batches.
 
-use async_graphql::{Context, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 
-use crate::{db_err, graphql_enums_inputs as leaf, GraphQLContext};
+use crate::{
+    db_err, external_tools::ExternalTool, files::File, graphql_enums_inputs as leaf,
+    graphql_enums_inputs::URL, outcomes_media::MediaObject, GraphQLContext, User,
+};
 
 // ---------------------------------------------------------------------------
 // Module family (0001 modules, 0002 module_items, 0039 completions)
@@ -177,14 +180,240 @@ pub struct DiscussionEntryVersion {
 
 /// Canvas `SubmissionDraft` (submission_draft_type.rb, subset backed by
 /// 0225 submission_drafts).
+///
+/// Canvas declares it in `schema.graphql` as
+/// `type SubmissionDraft implements LegacyIDInterface`. The fields the
+/// frontend's `SubmissionDraft` fragment asks for are resolved on the
+/// [`ComplexObject`] impl below, because they need the database.
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct SubmissionDraft {
+    /// Canvas `SubmissionDraft._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
     pub id: ID,
+    /// Canvas `SubmissionDraft.submissionId`.
     pub submission_id: ID,
+    /// Canvas `SubmissionDraft.submissionAttempt`.
     pub submission_attempt: Option<i32>,
+    /// Canvas `SubmissionDraft.body` — the text the student typed. The
+    /// GraphQL field is the `body` method on the [`ComplexObject`] impl,
+    /// which carries Canvas' `rewriteUrls` argument.
+    #[graphql(skip)]
     pub body: Option<String>,
-    pub url: Option<String>,
-    pub active_submission_type: Option<String>,
+    /// Canvas `SubmissionDraft.url`.
+    pub url: Option<URL>,
+    /// Canvas `SubmissionDraft.activeSubmissionType`.
+    pub active_submission_type: Option<leaf::DraftableSubmissionType>,
+    /// 0225 `submission_drafts.context_external_tool_id` — the LTI tool the
+    /// draft was started with.
+    pub context_external_tool_id: Option<i64>,
+    /// 0225 `submission_drafts.media_object_id`.
+    pub media_object_id: Option<String>,
+    /// 0225 `submission_drafts.lti_launch_url`.
+    pub lti_launch_url: Option<String>,
+    /// 0225 `submission_drafts.resource_link_lookup_uuid`.
+    pub resource_link_lookup_uuid: Option<String>,
+}
+
+impl SubmissionDraft {
+    /// The numeric draft id, or a GraphQL error when the id is not one.
+    fn id_num(&self) -> Result<i64, async_graphql::Error> {
+        self.id
+            .0
+            .parse()
+            .map_err(|_| async_graphql::Error::new("invalid submission draft id"))
+    }
+
+    /// The numeric submission id, or a GraphQL error when the id is not one.
+    fn submission_id_num(&self) -> Result<i64, async_graphql::Error> {
+        self.submission_id
+            .0
+            .parse()
+            .map_err(|_| async_graphql::Error::new("invalid submission id"))
+    }
+
+    /// The assignment the draft's submission belongs to.
+    async fn assignment_id(&self, pool: &sqlx::PgPool) -> Result<i64, async_graphql::Error> {
+        let submission_id = self.submission_id_num()?;
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT assignment_id FROM submissions WHERE id = $1")
+                .bind(submission_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(db_err)?;
+        row.map(|r| r.0)
+            .ok_or_else(|| async_graphql::Error::new("submission not found"))
+    }
+}
+
+/// The files one draft carries (0225 submission_draft_attachments).
+async fn fetch_draft_attachments(
+    pool: &sqlx::PgPool,
+    submission_draft_id: i64,
+) -> Result<Vec<File>, async_graphql::Error> {
+    let rows: Vec<(i64,)> = sqlx::query_as(
+        r#"
+        SELECT a.id
+        FROM submission_draft_attachments sda
+        JOIN attachments a ON a.id = sda.attachment_id
+        WHERE sda.submission_draft_id = $1
+        ORDER BY a.id
+        "#,
+    )
+    .bind(submission_draft_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let mut files = Vec::with_capacity(rows.len());
+    for (attachment_id,) in rows {
+        if let Some(file) = crate::files::fetch_file(pool, attachment_id).await? {
+            files.push(file);
+        }
+    }
+    Ok(files)
+}
+
+#[ComplexObject]
+impl SubmissionDraft {
+    /// Canvas `SubmissionDraft.body(rewriteUrls: Boolean): String`
+    /// (`app/graphql/types/submission_draft_type.rb:38`).
+    ///
+    /// Canvas runs the body through `GraphQLHelpers::UserContent.process`
+    /// with `rewrite_api_urls: rewrite_urls`, which rewrites the api urls
+    /// inside the body text. The port stores the body as typed and has no
+    /// content-processing pass, so it answers the stored body either way.
+    async fn body(&self, _ctx: &Context<'_>, rewrite_urls: Option<bool>) -> Option<String> {
+        let _rewrite_urls = rewrite_urls.unwrap_or(true);
+        self.body.clone()
+    }
+
+    /// Canvas `SubmissionDraft.attachments: [File!]` — the files the draft
+    /// carries (0225 submission_draft_attachments).
+    async fn attachments(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<Vec<Option<File>>>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let rows = fetch_draft_attachments(&gctx.pool, self.id_num()?).await?;
+        Ok(Some(rows.into_iter().map(Some).collect()))
+    }
+
+    /// Canvas `SubmissionDraft.externalTool: ExternalTool` — the LTI tool the
+    /// draft was started with (0225 submission_drafts.context_external_tool_id).
+    async fn external_tool(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<ExternalTool>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let Some(tool_id) = self.context_external_tool_id else {
+            return Ok(None);
+        };
+        crate::external_tools::fetch_external_tool(&gctx.pool, tool_id).await
+    }
+
+    /// Canvas `SubmissionDraft.ltiLaunchUrl: URL`
+    /// (0225 submission_drafts.lti_launch_url).
+    async fn lti_launch_url(&self, _ctx: &Context<'_>) -> Option<URL> {
+        self.lti_launch_url.clone().map(|text| URL { text })
+    }
+
+    /// Canvas `SubmissionDraft.mediaObject: MediaObject`
+    /// (0225 submission_drafts.media_object_id).
+    async fn media_object(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<MediaObject>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let Some(media_id) = self.media_object_id.as_deref() else {
+            return Ok(None);
+        };
+        crate::outcomes_media::fetch_media_object_for_caller(&gctx.pool, gctx, media_id).await
+    }
+
+    /// Canvas `SubmissionDraft.resourceLinkLookupUuid: String`
+    /// (0225 submission_drafts.resource_link_lookup_uuid).
+    async fn resource_link_lookup_uuid(&self, _ctx: &Context<'_>) -> Option<String> {
+        self.resource_link_lookup_uuid.clone()
+    }
+
+    /// Canvas `SubmissionDraft.meetsMediaRecordingCriteria: Boolean!`
+    /// (`app/models/submission_draft.rb:81-83`): the draft names a media
+    /// object.
+    async fn meets_media_recording_criteria(&self, _ctx: &Context<'_>) -> bool {
+        self.media_object_id.is_some()
+    }
+
+    /// Canvas `SubmissionDraft.meetsTextEntryCriteria: Boolean!`
+    /// (`app/models/submission_draft.rb:85-87`): the draft has a body.
+    async fn meets_text_entry_criteria(&self, _ctx: &Context<'_>) -> bool {
+        self.body
+            .as_deref()
+            .is_some_and(|body| !body.trim().is_empty())
+    }
+
+    /// Canvas `SubmissionDraft.meetsUploadCriteria: Boolean!`
+    /// (`app/models/submission_draft.rb:89-91`): the draft has attachments.
+    async fn meets_upload_criteria(&self, ctx: &Context<'_>) -> Result<bool, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let count: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM submission_draft_attachments WHERE submission_draft_id = $1",
+        )
+        .bind(self.id_num()?)
+        .fetch_one(&gctx.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(count.0 > 0)
+    }
+
+    /// Canvas `SubmissionDraft.meetsUrlCriteria: Boolean!`
+    /// (`app/models/submission_draft.rb:93-102`): the draft carries a url.
+    async fn meets_url_criteria(&self, _ctx: &Context<'_>) -> bool {
+        self.url.is_some()
+    }
+
+    /// Canvas `SubmissionDraft.meetsBasicLtiLaunchCriteria: Boolean!`
+    /// (`app/models/submission_draft.rb:108-118`): the draft carries an LTI
+    /// launch url.
+    async fn meets_basic_lti_launch_criteria(&self, _ctx: &Context<'_>) -> bool {
+        self.lti_launch_url.is_some()
+    }
+
+    /// Canvas `SubmissionDraft.meetsStudentAnnotationCriteria: Boolean!`
+    /// (`app/models/submission_draft.rb:104-106`): the draft belongs to a
+    /// student annotation. star-lms' `submission_drafts` table has no
+    /// annotation column, so the port answers false.
+    async fn meets_student_annotation_criteria(&self, _ctx: &Context<'_>) -> bool {
+        false
+    }
+
+    /// Canvas `SubmissionDraft.meetsAssignmentCriteria: Boolean!`
+    /// (`app/models/submission_draft.rb:120-136`): the draft satisfies one of
+    /// the assignment's submission types.
+    async fn meets_assignment_criteria(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<bool, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let assignment_id = self.assignment_id(&gctx.pool).await?;
+        let types =
+            crate::assignment::fetch_assignment_submission_types(&gctx.pool, assignment_id).await?;
+        for submission_type in types {
+            let met = match submission_type.as_str() {
+                "media_recording" => self.meets_media_recording_criteria(ctx).await,
+                "online_text_entry" => self.meets_text_entry_criteria(ctx).await,
+                "online_upload" => self.meets_upload_criteria(ctx).await?,
+                "online_url" => self.meets_url_criteria(ctx).await,
+                "basic_lti_launch" => self.meets_basic_lti_launch_criteria(ctx).await,
+                "student_annotation" => self.meets_student_annotation_criteria(ctx).await,
+                _ => false,
+            };
+            if met {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// Canvas `SubmissionHistory` — the per-attempt snapshots (0230
@@ -245,14 +474,33 @@ pub struct ModeratedGrading {
 
 /// Canvas `AssessmentRequest` (assessment_request_type.rb; 0104
 /// assessment_requests — Canvas's peer review assignment rows).
+///
+/// Canvas declares the type in `schema.graphql` as
+/// `type AssessmentRequest implements LegacyIDInterface & Timestamped`.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct AssessmentRequest {
+    /// Canvas `AssessmentRequest._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
     pub id: ID,
-    pub user_id: ID,
-    pub assessor_id: ID,
-    pub asset_id: ID,
-    pub asset_type: Option<String>,
-    pub workflow_state: Option<String>,
+    /// Canvas `AssessmentRequest.user` — the assessor.
+    pub user: User,
+    /// Canvas `AssessmentRequest.anonymizedUser` — the student whose
+    /// submission is under review. Canvas answers null when the assignment
+    /// runs anonymous peer reviews; star-lms has no
+    /// `assignments.anonymous_peer_reviews` column, so the port always
+    /// answers the student.
+    pub anonymized_user: Option<User>,
+    /// Canvas `AssessmentRequest.anonymousId` — the submission's anonymous
+    /// id, which Canvas only answers for anonymous peer reviews. The port
+    /// has no anonymous-peer-review column, so it answers null.
+    pub anonymous_id: Option<String>,
+    /// Canvas `AssessmentRequest.assetId` — the reviewed submission.
+    pub asset_id: String,
+    /// Canvas `AssessmentRequest.assetSubmissionType` — the reviewed
+    /// submission's submission type.
+    pub asset_submission_type: Option<String>,
+    /// Canvas `AssessmentRequest.workflowState`.
+    pub workflow_state: String,
 }
 
 /// Canvas `PeerReviewDates` (peer_review_dates_type.rb) — the review
@@ -397,15 +645,24 @@ pub struct AnonymousUser {
     pub display_name: Option<String>,
 }
 
-/// Canvas `LockInfo` (lock_info_type.rb) — derived: whether the
-/// object is locked for the caller and why (context/asset strings).
+/// Canvas `LockInfo` (lock_info_type.rb) — whether the object is locked for
+/// the caller and when it locks and unlocks.
+///
+/// Canvas declares it in `schema.graphql` as
+/// `type LockInfo { canView: Boolean, isLocked: Boolean!, lockAt: DateTime,
+/// lockedObject: Lockable, module: Module, unlockAt: DateTime }`. The port
+/// answers the four fields the port's own tables carry; `lockedObject` and
+/// `module` would name the object itself and have no port-side row.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct LockInfo {
-    pub locked: bool,
+    /// Canvas `LockInfo.canView`.
+    pub can_view: Option<bool>,
+    /// Canvas `LockInfo.isLocked` — whether the object is locked right now.
+    pub is_locked: bool,
+    /// Canvas `LockInfo.lockAt`.
     pub lock_at: Option<DateTime<Utc>>,
+    /// Canvas `LockInfo.unlockAt`.
     pub unlock_at: Option<DateTime<Utc>>,
-    pub context_module_id: Option<ID>,
-    pub asset_string: Option<String>,
 }
 
 /// Canvas `Lockable` interface — star-lms materializes it as the LockInfo
@@ -428,8 +685,14 @@ pub struct ExternalUrl {
 
 /// Canvas `ExternalToolSettings` — the settings map on external tools
 /// (0085 tool_configuration subset).
+///
+/// Canvas declares it in `schema.graphql` as
+/// `type ExternalToolSettings { iconUrl: URL, selectionHeight: Int,
+/// selectionWidth: Int, openInNewTab: Boolean, privacyLevel: String }`.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct ExternalToolSettings {
+    /// Canvas `ExternalToolSettings.iconUrl`.
+    pub icon_url: Option<URL>,
     pub selection_width: Option<i32>,
     pub selection_height: Option<i32>,
     pub open_in_new_tab: Option<bool>,

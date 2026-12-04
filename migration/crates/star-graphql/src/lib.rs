@@ -82,6 +82,7 @@ mod root_data;
 mod root_mutations;
 mod root_types;
 mod rubrics;
+mod student_assignment;
 mod submission;
 mod terms_sections;
 mod user_channels;
@@ -563,6 +564,11 @@ pub struct User {
     /// Canvas `User.avatarUrl` — backed by `user_profiles.avatar_url`
     /// (migration 0051); users without a profile row resolve null.
     pub(crate) avatar_url: Option<String>,
+    /// Canvas `User.shortName` — the name the user picked for less formal
+    /// places (`app/graphql/types/user_type.rb:91-94`). Canvas falls back
+    /// to the user's name (`app/models/user.rb:1213-1215`), which is what
+    /// the port answers: star-lms has no preferred-name column.
+    pub(crate) short_name: Option<String>,
     pub(crate) created_at: DateTime<Utc>,
 }
 
@@ -606,6 +612,16 @@ impl User {
 
     async fn avatar_url(&self) -> Option<&str> {
         self.avatar_url.as_deref()
+    }
+
+    /// Canvas `User.shortName` — `field :short_name, String, null: true`
+    /// (`app/graphql/types/user_type.rb:91-94`).
+    ///
+    /// Canvas answers the user's preferred name and falls back to the
+    /// user's name (`app/models/user.rb:1213-1215`); star-lms has no
+    /// preferred-name column, so the port answers the user's name.
+    async fn short_name(&self) -> Option<&str> {
+        self.short_name.as_deref()
     }
 
     async fn created_at(&self) -> DateTime<Utc> {
@@ -847,6 +863,7 @@ pub(crate) async fn fetch_user(
         sis_user_id: None,
         sortable_name: row.sortable_name,
         avatar_url: row.avatar_url,
+        short_name: Some(row.name.clone()),
         created_at: row.created_at,
     }))
 }
@@ -1045,6 +1062,7 @@ async fn graphql_handler(
     };
 
     let schema = Schema::build(Query, Mutation::new(), EmptySubscription)
+        .register_output_type::<student_assignment::SubmissionInterface>()
         .data(GraphQLContext {
             pool: state.db.clone(),
             auth_user,

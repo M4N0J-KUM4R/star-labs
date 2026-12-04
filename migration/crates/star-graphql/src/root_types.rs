@@ -1324,6 +1324,12 @@ pub struct Rubric {
     pub(crate) points_possible: f64,
     pub(crate) workflow_state: String,
     pub(crate) criteria: Vec<RubricCriterion>,
+    /// Canvas `rubrics.free_form_criterion_comments` (migration 0231).
+    pub(crate) free_form_criterion_comments: bool,
+    /// Canvas `rubric_associations.hide_score_total` — whether the rubric's
+    /// total is hidden. Canvas reads it off the rubric's association
+    /// (`app/graphql/types/rubric_type.rb:47-49`).
+    pub(crate) hide_score_total: bool,
     /// star-lms extension (not in Canvas' `Rubric`).
     pub(crate) created_at: DateTime<Utc>,
     /// star-lms extension (not in Canvas' `Rubric`).
@@ -1374,6 +1380,20 @@ impl Rubric {
     /// Canvas `Rubric.criteria` — the criteria that make up this rubric.
     async fn criteria(&self) -> Vec<RubricCriterion> {
         self.criteria.clone()
+    }
+
+    /// Canvas `Rubric.freeFormCriterionComments`
+    /// (`app/graphql/types/rubric_type.rb:41-44`) — whether the rubric's
+    /// criteria take free-form comments.
+    async fn free_form_criterion_comments(&self) -> bool {
+        self.free_form_criterion_comments
+    }
+
+    /// Canvas `Rubric.hideScoreTotal`
+    /// (`app/graphql/types/rubric_type.rb:47-49`) — whether the rubric's
+    /// total is hidden.
+    async fn hide_score_total(&self) -> bool {
+        self.hide_score_total
     }
 
     /// Canvas `Rubric.criteriaCount`.

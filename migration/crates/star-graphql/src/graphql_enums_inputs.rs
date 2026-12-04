@@ -309,20 +309,48 @@ pub struct SubmissionHistoryFilterInput {
 // not declare a second copy.
 
 /// Canvas `SubmissionState` enum.
+///
+/// The six members of `enum SubmissionState` in Canvas' `schema.graphql`
+/// (`deleted`, `graded`, `pending_review`, `submitted`, `ungraded`,
+/// `unsubmitted`). Canvas spells them in snake case, so the derive renames
+/// the Rust variants to snake case too — otherwise the port would answer
+/// `GRADED` where Canvas answers `graded`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
 pub enum SubmissionState {
     Unsubmitted,
     Graded,
     PendingReview,
     Submitted,
+    Deleted,
+    Ungraded,
 }
 
 /// Canvas `SubmissionGradingStatus` enum.
+///
+/// The four members of `enum SubmissionGradingStatus` in Canvas'
+/// `schema.graphql` (`excused`, `graded`, `needs_grading`, `needs_review`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
 pub enum SubmissionGradingStatus {
     Graded,
     NeedsGrading,
     NeedsReview,
+    Excused,
+}
+
+/// Canvas `LatePolicyStatusType` enum.
+///
+/// The four members of `enum LatePolicyStatusType` in Canvas'
+/// `schema.graphql` (`extended`, `late`, `missing`, `none`) — the values
+/// Canvas stores in `submissions.late_policy_status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
+pub enum LatePolicyStatusType {
+    Extended,
+    Late,
+    Missing,
+    None,
 }
 
 /// Canvas `SubmissionPostingStatus` enum.
@@ -350,7 +378,10 @@ pub enum SubmissionCommentStatusType {
 }
 
 /// Canvas `SubmissionType` enum (Canvas Submission#submission_types).
+///
+/// The seventeen members of `enum SubmissionType` in Canvas' `schema.graphql`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
 pub enum SubmissionType {
     OnlineTextEntry,
     OnlineUrl,
@@ -361,10 +392,18 @@ pub enum SubmissionType {
     ExternalTool,
     NotGraded,
     None,
+    Ams,
+    Attendance,
+    BasicLtiLaunch,
+    DiscussionTopic,
+    OnPaper,
+    PeerReview,
+    WikiPage,
 }
 
 /// Canvas `DraftableSubmissionType` enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
 pub enum DraftableSubmissionType {
     OnlineTextEntry,
     OnlineUpload,
@@ -442,13 +481,19 @@ pub enum CourseFilterableEnrollmentType {
 }
 
 /// Canvas `GradingType` enum (Canvas Assignment#grading_type).
+///
+/// The six members of `enum GradingType` in Canvas' `schema.graphql`
+/// (`gpa_scale`, `letter_grade`, `not_graded`, `pass_fail`, `percent`,
+/// `points`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
 pub enum GradingType {
     PassFail,
     Percent,
     LetterGrade,
     Points,
     GpaScale,
+    NotGraded,
 }
 
 /// Canvas `GradingRole` enum.
@@ -595,6 +640,7 @@ pub enum MediaTrackWorkflowState {
 
 /// Canvas `MediaType` enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[graphql(rename_items = "snake_case")]
 pub enum MediaType {
     Video,
     Audio,

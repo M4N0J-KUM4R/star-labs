@@ -451,6 +451,7 @@ pub(crate) async fn fetch_institutional_tag_users(
                 sis_user_id: None,
                 sortable_name: row.sortable_name,
                 avatar_url: row.avatar_url,
+                short_name: Some(row.name.clone()),
                 created_at: row.created_at,
             },
         })
@@ -742,6 +743,49 @@ pub(crate) async fn fetch_rubric_association(
     )
     .bind(rubric_id)
     .bind(course_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(row.map(|row| crate::root_types::RubricAssociation {
+        id: row.id,
+        association_id: row.association_id.to_string(),
+        association_type: row.association_type,
+        use_for_grading: row.use_for_grading,
+        hide_score_total: row.hide_score_total,
+        hide_points: row.hide_points,
+        hide_outcome_results: row.hide_outcome_results,
+    }))
+}
+
+/// Canvas `Assignment.rubricAssociation` — the association between an
+/// assignment and the rubric it uses (0071 rubric_associations).
+pub(crate) async fn fetch_assignment_rubric_association(
+    pool: &PgPool,
+    assignment_id: i64,
+) -> Result<Option<crate::root_types::RubricAssociation>, async_graphql::Error> {
+    #[derive(Debug, Clone, sqlx::FromRow)]
+    struct RubricAssociationRow {
+        id: i64,
+        association_id: i64,
+        association_type: String,
+        use_for_grading: bool,
+        hide_score_total: bool,
+        hide_points: bool,
+        hide_outcome_results: bool,
+    }
+
+    let row: Option<RubricAssociationRow> = sqlx::query_as(
+        r#"
+        SELECT id, association_id, association_type, use_for_grading,
+               hide_score_total, hide_points, hide_outcome_results
+        FROM rubric_associations
+        WHERE association_type = 'Assignment' AND association_id = $1
+        ORDER BY id
+        LIMIT 1
+        "#,
+    )
+    .bind(assignment_id)
     .fetch_optional(pool)
     .await
     .map_err(db_err)?;
@@ -1127,6 +1171,7 @@ struct RubricRow {
     workflow_state: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    free_form_criterion_comments: bool,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -1155,7 +1200,8 @@ pub(crate) async fn fetch_rubric(
     let row: Option<RubricRow> = sqlx::query_as(
         r#"
         SELECT id, course_id, title, points_possible::float8 AS points_possible,
-               workflow_state, created_at, updated_at
+               workflow_state, created_at, updated_at,
+               COALESCE(free_form_criterion_comments, false) AS free_form_criterion_comments
         FROM rubrics
         WHERE id = $1
         "#,
@@ -1168,6 +1214,22 @@ pub(crate) async fn fetch_rubric(
     let Some(row) = row else {
         return Ok(None);
     };
+
+    // Canvas reads `hideScoreTotal` off the rubric's association
+    // (`app/graphql/types/rubric_type.rb:47-49`).
+    let hide_score_total: Option<(bool,)> = sqlx::query_as(
+        r#"
+        SELECT hide_score_total
+        FROM rubric_associations
+        WHERE rubric_id = $1
+        ORDER BY id
+        LIMIT 1
+        "#,
+    )
+    .bind(row.id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
 
     let criterion_rows: Vec<RubricCriterionRow> = sqlx::query_as(
         r#"
@@ -1227,6 +1289,8 @@ pub(crate) async fn fetch_rubric(
         points_possible: row.points_possible,
         workflow_state: row.workflow_state,
         criteria,
+        free_form_criterion_comments: row.free_form_criterion_comments,
+        hide_score_total: hide_score_total.map(|r| r.0).unwrap_or(false),
         created_at: row.created_at,
         updated_at: row.updated_at,
     }))
@@ -1297,19 +1361,19 @@ pub(crate) async fn fetch_assignment_by_id(
     let wants_peer =
         include_types.contains(&crate::root_types::AssignmentTypeEnum::PeerReviewSubAssignment);
 
-    let row: Option<crate::assignment::AssignmentRow> = sqlx::query_as(
+    let sql = format!(
         r#"
-        SELECT id, course_id, title AS name, description,
-               points_possible::float8 AS points_possible, due_at,
-               created_at, updated_at
+        SELECT {columns}
         FROM assignments
         WHERE id = $1
         "#,
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
+        columns = crate::assignment::ASSIGNMENT_COLUMNS
+    );
+    let row: Option<crate::assignment::AssignmentRow> = sqlx::query_as(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
 
     let Some(row) = row else {
         return Ok(None);

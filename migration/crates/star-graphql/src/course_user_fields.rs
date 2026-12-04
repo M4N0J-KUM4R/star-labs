@@ -222,6 +222,7 @@ impl From<UserJoinRow> for User {
             sis_user_id: None,
             sortable_name: row.sortable_name,
             avatar_url: row.avatar_url,
+            short_name: Some(row.name.clone()),
             created_at: row.created_at,
         }
     }
