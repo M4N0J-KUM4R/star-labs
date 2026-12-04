@@ -3962,13 +3962,13 @@ mod tests {
                 .await
                 .expect("account admin lists groups");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["id"], active_group_id);
-        assert_eq!(rows[0]["context_type"], "Account");
+        assert_eq!(rows[0].id, active_group_id);
+        assert_eq!(rows[0].context_type.as_deref(), Some("Account"));
         assert_eq!(
-            rows[0]["url"],
+            rows[0].url,
             format!("/api/v1/accounts/{account_id}/outcome_groups/{active_group_id}")
         );
-        assert_eq!(rows[0]["can_edit"], true);
+        assert!(rows[0].can_edit);
 
         // Non-admins may not read account outcomes.
         let outsider = AuthUser {
