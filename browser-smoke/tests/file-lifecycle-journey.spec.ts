@@ -178,6 +178,9 @@ test.describe('file lifecycle: preflight -> upload -> finalise -> bytes -> range
     const uploaded = await page.request.post(uploadPath, {
       headers: { Authorization: `Bearer ${token}` },
       multipart,
+      // The upload answers a redirect to the success url; the journey wants
+      // to see that redirect itself, not the answer behind it.
+      maxRedirects: 0,
     });
     expect(uploaded.status()).toBe(302);
     const location = uploaded.headers()['location'];
