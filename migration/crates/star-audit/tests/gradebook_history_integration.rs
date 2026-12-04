@@ -505,6 +505,24 @@ async fn days_groups_by_day_graders_and_assignments() {
     let assignments = graders[0]["assignments"].as_array().expect("assignments");
     assert_eq!(assignments.len(), 1);
     assert_eq!(assignments[0]["id"], serde_json::json!(w.assignment));
+    // The grader's assignment entry is a lite `assignment_json`: Canvas'
+    // key names, and the fields the port's `assignments` table carries.
+    assert_eq!(
+        assignments[0]["name"],
+        serde_json::json!(format!("{prefix}-A1"))
+    );
+    assert_eq!(assignments[0]["course_id"], serde_json::json!(w.course));
+    assert_eq!(assignments[0]["points_possible"], serde_json::json!(10.0));
+    assert_eq!(
+        assignments[0]["workflow_state"],
+        serde_json::json!("published")
+    );
+    assert_eq!(assignments[0]["published"], serde_json::json!(true));
+    assert!(assignments[0].get("due_at").is_some());
+    assert!(assignments[0].get("created_at").is_some());
+    // Canvas' `secure_params` is a signed Canvas JWT; the port does not
+    // pretend to have one.
+    assert!(assignments[0].get("secure_params").is_none());
 
     // The pagination link, the way Canvas builds it for this route.
     let link = link_header(resp.headers());

@@ -35,10 +35,12 @@
 //! Known deviations, all of them Canvas-side behaviour the port cannot
 //! reproduce from its own tables:
 //!
-//! - the `assignments` entries inside a grader are the port's lite
-//!   assignment shape (`id`, `course_id`, `name`, `points_possible`), not
-//!   Canvas' full `assignment_json` (Canvas renders ~70 keys there, several
-//!   of them Canvas-only like `secure_params`);
+//! - the `assignments` entries inside a grader are a lite `assignment_json`:
+//!   Canvas' key names, and the twenty-four fields the port's
+//!   `assignments` table carries. Canvas renders the whole assignment there
+//!   (about seventy keys); the ones the port's schema does not keep — the
+//!   counts, the per-user overrides and Canvas' signed `secure_params` — are
+//!   not in the answer;
 //! - Canvas groups the days by `graded_at.in_time_zone.to_date` in the
 //!   **course's** time zone. The port's `courses.time_zone` is not part of
 //!   this route's data, so the port groups by the UTC calendar day.
@@ -173,13 +175,38 @@ struct IndexedVersion {
     submission_types: Option<String>,
 }
 
-/// Assignment fields needed for the `graders[].assignments[]` entries.
+/// The assignment fields the `graders[].assignments[]` entries carry.
+///
+/// This is a lite `assignment_json`: Canvas renders the whole assignment
+/// (`canvas-src/lib/api/v1/assignment.rb:126`, ~70 keys) inside a grader
+/// entry, and the port has a column for the fields below. The keys keep
+/// Canvas' names, so the entry reads the way Canvas' reads.
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct HistoryAssignment {
     id: i64,
     course_id: i64,
     title: String,
-    points_possible: f64,
+    description: Option<String>,
+    points_possible: Option<f64>,
+    due_at: Option<DateTime<Utc>>,
+    lock_at: Option<NaiveDateTime>,
+    unlock_at: Option<NaiveDateTime>,
+    created_at: Option<DateTime<Utc>>,
+    updated_at: Option<DateTime<Utc>>,
+    workflow_state: Option<String>,
+    published: Option<bool>,
+    grading_type: Option<String>,
+    submission_types: Option<String>,
+    assignment_group_id: Option<i64>,
+    group_category_id: Option<i64>,
+    grading_standard_id: Option<i64>,
+    allowed_attempts: Option<i32>,
+    position: Option<i32>,
+    muted: Option<bool>,
+    peer_reviews: Option<bool>,
+    intra_group_peer_reviews: Option<bool>,
+    anonymous_grading: Option<bool>,
+    max_name_length: Option<i32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -483,8 +510,13 @@ async fn load_assignments(
         return Ok(map);
     }
     let rows: Vec<HistoryAssignment> = sqlx::query_as(
-        r#"SELECT id, course_id, title,
-                  points_possible::double precision AS points_possible
+        r#"SELECT id, course_id, title, description,
+                  points_possible::double precision AS points_possible,
+                  due_at, lock_at, unlock_at, created_at, updated_at,
+                  workflow_state, published, grading_type, submission_types,
+                  assignment_group_id, group_category_id, grading_standard_id,
+                  allowed_attempts, position, muted, peer_reviews,
+                  intra_group_peer_reviews, anonymous_grading, max_name_length
            FROM assignments WHERE id = ANY($1)"#,
     )
     .bind(assignment_ids)
@@ -496,16 +528,49 @@ async fn load_assignments(
     Ok(map)
 }
 
-/// The port's lite assignment shape. Canvas renders the full
-/// `assignment_json` here (`Api::V1::Assignment#assignment_json`); the port
-/// has no equivalent of Canvas' ~70 keys, several of which are Canvas-only
-/// (`secure_params`).
+/// The grader's assignment entry: a lite `assignment_json`.
+///
+/// Canvas renders the whole assignment
+/// (`Api::V1::Assignment#assignment_json`,
+/// `canvas-src/lib/api/v1/assignment.rb:126`) — about seventy keys, of
+/// which `secure_params` is a signed Canvas JWT and several are counts the
+/// port does not keep. The port renders the keys below, with Canvas' names:
+/// `name` is Canvas' key for the title, and `submission_types` is a list in
+/// Canvas and a single type in the port.
 fn assignment_json(assignment: &HistoryAssignment) -> Value {
     json!({
         "id": assignment.id,
         "course_id": assignment.course_id,
         "name": assignment.title,
+        "description": assignment.description,
         "points_possible": assignment.points_possible,
+        "due_at": canvas_time(&json!(assignment.due_at)),
+        "lock_at": canvas_time(&json!(assignment.lock_at)),
+        "unlock_at": canvas_time(&json!(assignment.unlock_at)),
+        "created_at": canvas_time(&json!(assignment.created_at)),
+        "updated_at": canvas_time(&json!(assignment.updated_at)),
+        "workflow_state": assignment.workflow_state,
+        // Canvas' `published` is the `published` scope, which is the
+        // workflow state
+        // (`canvas-src/app/models/abstract_assignment.rb:3526`).
+        "published": assignment
+            .published
+            .or_else(|| assignment.workflow_state.as_deref().map(|state| state == "published")),
+        "grading_type": assignment.grading_type,
+        "submission_types": assignment
+            .submission_types
+            .as_deref()
+            .map(|types| json!([types])),
+        "assignment_group_id": assignment.assignment_group_id,
+        "group_category_id": assignment.group_category_id,
+        "grading_standard_id": assignment.grading_standard_id,
+        "allowed_attempts": assignment.allowed_attempts,
+        "position": assignment.position,
+        "muted": assignment.muted,
+        "peer_reviews": assignment.peer_reviews,
+        "intra_group_peer_reviews": assignment.intra_group_peer_reviews,
+        "anonymous_grading": assignment.anonymous_grading,
+        "max_name_length": assignment.max_name_length,
     })
 }
 
@@ -953,8 +1018,13 @@ async fn gradebook_history_submissions(
     // Canvas `::Assignment.find(assignment_id)` — unknown assignment 404
     // (the manage_grades gate already ran).
     let assignment: Option<HistoryAssignment> = sqlx::query_as(
-        r#"SELECT id, course_id, title,
-                  points_possible::double precision AS points_possible
+        r#"SELECT id, course_id, title, description,
+                  points_possible::double precision AS points_possible,
+                  due_at, lock_at, unlock_at, created_at, updated_at,
+                  workflow_state, published, grading_type, submission_types,
+                  assignment_group_id, group_category_id, grading_standard_id,
+                  allowed_attempts, position, muted, peer_reviews,
+                  intra_group_peer_reviews, anonymous_grading, max_name_length
            FROM assignments WHERE id = $1"#,
     )
     .bind(assignment_id)
