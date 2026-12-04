@@ -20,7 +20,7 @@
 //! teardown so repeat runs against a shared database are safe.
 
 use axum_test::TestServer;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sqlx::PgPool;
 use star_common::AppState;
 
