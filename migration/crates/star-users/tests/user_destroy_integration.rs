@@ -131,7 +131,10 @@ async fn the_caller_needs_manage_site_settings_on_the_domain_root_account() {
         return;
     };
 
-    let domain_root = seed_domain_root_account(&pool, &prefix).await;
+    // The domain root account must EXIST for the premise (the caller's right
+    // is checked against it), but this test does not administer it, so its
+    // id is not needed.
+    let _ = seed_domain_root_account(&pool, &prefix).await;
     let other_account = sqlx::query_scalar("INSERT INTO accounts (name) VALUES ($1) RETURNING id")
         .bind(format!("{prefix}-other"))
         .fetch_one(&pool)
