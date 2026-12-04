@@ -25,6 +25,10 @@ Three classes of difference:
 | **stale** | the oracle has moved on since the recording (the probes deleted an outcome, moved a group's memberships, changed a timestamp's precision), so the seed holds the recording-time value | no - a stale dump looks wrong, which is the point |
 | **rewrite** | the seed holds a value the oracle never held, or the dump rewrites one | **yes** - that is what this audit is for |
 
+The classes are declared, column by column, in `audit_seed.py`. A
+difference with no class is a rewrite, and the audit **fails** on it. The
+STALE, MAPPED and SUBSET classes report and pass.
+
 ## The audit
 
 The counts below are the audit's own: `same` is the number of values the
@@ -133,6 +137,58 @@ drifted from the thing it claims to be. A relative timestamp in a fixture is
 the same class of bug as a stale dump. The two sides now read one constant
 (`actor_tool.EXPIRED_AT`), so the oracle's row and the replay's row cannot
 drift apart.
+
+## The audit as a standing gate
+
+The audit runs in two places, because half of it needs an oracle and half
+does not.
+
+**Without an oracle** - `.github/workflows/seed-audit.yml` (new), on every
+push and pull request that touches `migration/tools/parity/**`, the seed or
+the oracle scripts:
+
+```
+python3 tools/parity/audit_seed.py --lint
+```
+
+The lint checks what the seed and the dump tool can be caught at without
+asking Canvas anything:
+
+* a dump expression that branches on a row's **id** rewrites that row. The
+  account-6 rewrite was exactly that - `CASE WHEN id = 6 THEN 5` - and it
+  made the dump disagree with its source while looking perfectly correct.
+* a table the seed holds with no dump spec, or a column the seed holds that
+  the spec does not, means the seed and the tool have drifted apart.
+* a class the audit declares for a column the seed does not hold is a
+  declaration that would never be checked.
+
+The lint is what keeps the class of defect that bit us from coming back
+through the dump. It found two real drifts when it was written: the courses
+spec had lost `workflow_state`, and the enrollments spec selected a column
+it did not list.
+
+**With an oracle** - the "Rails oracle bootstrap" workflow, which boots the
+pinned Canvas and seeds it, now runs the full audit against that oracle:
+
+```
+ORACLE_PSQL_COMMAND="docker exec postgres psql -U ${PG_USER} -d ${PG_DATABASE} -At -c {sql}" \
+  python3 tools/parity/audit_seed.py
+```
+
+That is the check that fails on a value the seed invented: the seed's value
+against the oracle's raw value, field by field, with the classes declared
+and nothing else allowed.
+
+**What still needs wiring.** The oracle-side audit only runs when that
+workflow is dispatched, because booting Rails for every pull request is
+expensive. The coordinator's call is whether to give that workflow a
+`pull_request` trigger on the seed paths, or to keep it a manual
+diagnostic and run the audit locally (`python3 tools/parity/audit_seed.py`
+against the disposable oracle) before a seed change is merged.
+
+The local disposable oracle is the **independent** source: the CI oracle is
+seeded from the fixture itself, so it can only show the oracle seed script's
+own transformations, never a value the dump invented.
 
 ## The corpus does not move
 

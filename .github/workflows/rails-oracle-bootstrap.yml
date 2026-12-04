@@ -282,6 +282,19 @@ jobs:
           print("bootstrap expectations met")
           PY
 
+      - name: Audit the replay seed against the oracle
+        # The replay seed is what the port is measured against, so it has to
+        # be the oracle's own rows. The audit asks the oracle for the raw
+        # value behind every row the seed carries and compares it field by
+        # field: a value that differs for a declared reason (the port's own
+        # vocabulary, a row the oracle has moved on from) is reported, and a
+        # value that differs for no reason - one the seed invented - fails.
+        run: |
+          set -euo pipefail
+          cd migration
+          ORACLE_PSQL_COMMAND="docker exec postgres psql -U ${PG_USER} -d ${PG_DATABASE} -At -c {sql}" \
+            python3 tools/parity/audit_seed.py
+
       - name: Publish the evidence summary
         if: always()
         run: |

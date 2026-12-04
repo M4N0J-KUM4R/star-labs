@@ -21,8 +21,6 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-import yaml
-
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "replay-seed.json"
 
@@ -68,7 +66,7 @@ TABLES: dict[str, dict] = {
         "columns": ["id", "name", "course_code", "account_id", "created_at", "start_at",
                     "end_at", "default_view", "enrollment_term_id", "is_public", "root_account_id",
                     "uuid", "public_syllabus", "public_syllabus_to_auth", "is_public_to_auth_users",
-                    "time_zone", "storage_quota"],
+                    "time_zone", "storage_quota", "workflow_state"],
         "canvas": "id, name, course_code, account_id, created_at, start_at, end_at, default_view, "
                   "enrollment_term_id, is_public, root_account_id, uuid, public_syllabus, "
                   "public_syllabus_to_auth, is_public_to_auth_users, time_zone, storage_quota",
@@ -86,8 +84,14 @@ TABLES: dict[str, dict] = {
         # submission summary, so it is not one in the port either.
         "columns": ["id", "user_id", "course_id", "role", "workflow_state", "type",
                     "course_section_id", "root_account_id", "role_id"],
+        # The port keeps the role in its own column (`enrollments.role`), and
+        # Canvas keeps it in the enrollment's type, so the role is the type
+        # under the port's names.
         "canvas": "id, user_id, course_id, type, workflow_state, "
-                  "type AS enrollment_type, course_section_id, root_account_id, role_id",
+                  "CASE type WHEN 'TeacherEnrollment' THEN 'teacher' "
+                  "WHEN 'TaEnrollment' THEN 'ta' WHEN 'DesignerEnrollment' THEN 'designer' "
+                  "WHEN 'StudentViewEnrollment' THEN 'observer' ELSE 'student' END AS role, "
+                  "course_section_id, root_account_id, role_id",
         "from": "enrollments",
         "role_from_type": True,
     },
@@ -415,26 +419,33 @@ KEEP_IDS = {
 # The snapshot conversion
 # ---------------------------------------------------------------------------
 
-class _CanvasYaml(yaml.SafeLoader):
-    """Ruby's YAML, with the two Rails objects Canvas' snapshots carry."""
+def _yaml_loader():
+    """Ruby's YAML, with the two Rails objects Canvas' snapshots carry.
 
+    PyYAML is imported here and not at the top: only the snapshot conversion
+    needs it, and the tools that only read the dump tool's specs (the audit's
+    lint) must run without it.
+    """
+    import yaml
 
-def _time_with_zone(loader, node):
-    # `ActiveSupport::TimeWithZone` serialises as {utc:, zone:, time:}; the
-    # instant is the `time` value.
-    mapping = loader.construct_mapping(node, deep=True)
-    return mapping.get("time") or mapping.get("utc")
+    class CanvasYaml(yaml.SafeLoader):
+        pass
 
+    def time_with_zone(loader, node):
+        # `ActiveSupport::TimeWithZone` serialises as {utc:, zone:, time:};
+        # the instant is the `time` value.
+        mapping = loader.construct_mapping(node, deep=True)
+        return mapping.get("time") or mapping.get("utc")
 
-def _time_zone(loader, node):
-    mapping = loader.construct_mapping(node, deep=True)
-    return mapping.get("name")
+    def time_zone(loader, node):
+        mapping = loader.construct_mapping(node, deep=True)
+        return mapping.get("name")
 
-
-_CanvasYaml.add_constructor(
-    "!ruby/object:ActiveSupport::TimeWithZone", _time_with_zone)
-_CanvasYaml.add_constructor(
-    "!ruby/object:ActiveSupport::TimeZone", _time_zone)
+    CanvasYaml.add_constructor(
+        "!ruby/object:ActiveSupport::TimeWithZone", time_with_zone)
+    CanvasYaml.add_constructor(
+        "!ruby/object:ActiveSupport::TimeZone", time_zone)
+    return CanvasYaml
 
 
 def _iso(value):
@@ -456,7 +467,9 @@ def snapshot_to_json(text: str) -> str:
     """
     if not text:
         return text
-    data = yaml.load(text, Loader=_CanvasYaml) or {}
+    import yaml
+
+    data = yaml.load(text, Loader=_yaml_loader()) or {}
     if not isinstance(data, dict):
         return json.dumps(data)
     out = {}
