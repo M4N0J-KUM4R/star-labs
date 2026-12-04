@@ -95,20 +95,23 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install rust-anything
-        run: cargo install rust-anything --version 5.0.1 --locked
+      - uses: ./.github/actions/pinned-replay-cli
 
-      - name: Build the migration binary
-        run: cargo build --locked --release --bin star-http
+      - name: Build the CI runtime
+        id: runtime
+        uses: ./.github/actions/rust-ci-runtime
+        with:
+          binaries: star-http
 
       - name: Prepare the replay database
         env:
+          RUNTIME_DIR: ${{ steps.runtime.outputs.directory }}
           STAR_PORT: "8097"
         run: |
           # The schema comes from the binary itself: it runs star_db::MIGRATOR
           # on start. Start it once so the migrations are applied, wait for it
           # to answer, and stop it again.
-          ./target/release/star-http &
+          "$RUNTIME_DIR/star-http" &
           server_pid=$!
           for _ in $(seq 1 180); do
             if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
@@ -130,11 +133,14 @@ jobs:
         # prefixed with their position, because the runner walks the
         # corpus in file name order. The committed corpus is never
         # touched.
+        env:
+          RUNTIME_DIR: ${{ steps.runtime.outputs.directory }}
+          PROOF_ORDERS: ${{ inputs.orders || 'default,reverse,shuffle' }}
         run: |
           python3 tools/parity/replay_order_proof.py \
-            --binary target/release/star-http \
+            --binary "$RUNTIME_DIR/star-http" \
             --database-url "$DATABASE_URL" \
-            --orders "${{ inputs.orders || 'default,reverse,shuffle' }}" \
+            --orders "$PROOF_ORDERS" \
             --cases rubrics-api-post-courses-rubrics-download-rubrics,users-post-users-split \
             --work replay-order-proof \
             --out replay-order-proof.json \

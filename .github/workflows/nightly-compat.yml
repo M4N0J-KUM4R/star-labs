@@ -328,7 +328,10 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: migration -> target
+          # cargo llvm-cov builds into this separate instrumented target.
+          workspaces: migration -> target/llvm-cov-target
+          shared-key: llvm-cov-native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Run tests with coverage
         run: cargo llvm-cov --workspace --exclude star-http --locked --lcov --output-path lcov.info
