@@ -1605,7 +1605,7 @@ async fn list_horizon_accounts(
     Query(params): Query<Vec<(String, String)>>,
 ) -> Result<Json<Vec<AccountJson>>, ApiError> {
     let Some(user) = optional_user(&headers, &state).await else {
-        return Ok(Json(Value::Array(Vec::new())));
+        return Ok(Json(Vec::new()));
     };
 
     let (per_page, offset) = page_params(&params);
