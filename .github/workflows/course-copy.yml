@@ -6,8 +6,8 @@ name: course-copy
 # when the job is retried, and an unrelated tenant sees none of it.
 #
 # The lane runs the copy's suite against a real PostgreSQL and a real byte
-# store, and it then measures the same thing through the binaries the release
-# ships — the kill is a real SIGKILL of the real worker process there.
+# store and measures the same effect via real binaries. PRs use debug;
+# other events use release. The kill remains a real SIGKILL.
 
 on:
   push:
@@ -22,6 +22,11 @@ permissions:
 concurrency:
   group: course-copy-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
 
 jobs:
   copy:
@@ -99,23 +104,23 @@ jobs:
       - name: The check's own unit tests
         run: python3 -m unittest discover -s tools/parity -p 'test_course_copy_check.py' -v
 
-      - name: Build the binaries the release ships
-        # The same build the release makes (`production-build.yml`), from the
-        # same workspace manifest, so the binaries measured below are the
-        # binaries that ship.
-        run: cargo build --locked --release --bin star-http --bin star-worker --bin mint_token
+      - name: Build the CI runtime
+        id: runtime
+        uses: ./.github/actions/rust-ci-runtime
+        with:
+          binaries: star-http star-worker mint_token
 
-      - name: The shipped binaries copy the course
+      - name: Prove the CI binaries copy the course
         # The suite above proves the copy inside the process. This proves it
-        # through the shipped binaries: `star-http` takes the requests and
+        # through the running binaries: `star-http` takes the requests and
         # serves the downloads, `star-worker` does the work, the bytes land in
         # the real byte store, and the worker is killed with a real SIGKILL
         # in the middle of a second copy.
         env:
           STAR_STORAGE_DIR: ${{ runner.temp }}/star-course-copy
-          HTTP_BIN: target/release/star-http
-          WORKER_BIN: target/release/star-worker
-          MINT_BIN: target/release/mint_token
+          HTTP_BIN: ${{ steps.runtime.outputs.directory }}/star-http
+          WORKER_BIN: ${{ steps.runtime.outputs.directory }}/star-worker
+          MINT_BIN: ${{ steps.runtime.outputs.directory }}/mint_token
           STAR_PORT: "18081"
         run: |
           set -euo pipefail
