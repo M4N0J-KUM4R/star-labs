@@ -575,7 +575,8 @@ async fn the_comment_json_is_canvases_shape() {
         "the author object keeps Canvas' key order: {raw}"
     );
     let author_start = raw.find("\"author\":{").expect("the author object");
-    let author = &raw[author_start + 9..];
+    // `"author":{` is ten characters.
+    let author = &raw[author_start + "\"author\":{".len()..];
     let author = &author[..author.find('}').expect("the author object ends") + 1];
     let keys: Vec<&str> = author
         .split(',')
