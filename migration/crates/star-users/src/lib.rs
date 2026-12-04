@@ -861,6 +861,58 @@ async fn authorize_user_read(
     Ok(user_id)
 }
 
+/// Whether the actor may read the target user's grades.
+///
+/// Canvas `users_controller#user_graded_submissions`
+/// (`app/controllers/users_controller.rb:2993-3000`) asks the resolved user
+/// for `:read_grades`. The *User* policy grants that right to
+///
+/// * the user themself (`app/models/user.rb:1472-1473`),
+/// * a teacher/ta/designer of a course the user is enrolled in, through
+///   `:read_reports` on that course (`app/models/user.rb:1524-1526`) --
+///   `check_courses_right?` walks the actor's enrollments
+///   (`app/models/user.rb:1390-1403`); and
+/// * an account admin holding `view_all_grades` on one of the user's
+///   accounts (`app/models/user.rb:1534-1535`). `view_all_grades` is
+///   `true_for: %w[TaEnrollment TeacherEnrollment AccountAdmin]`
+///   (`config/initializers/permissions_registry.rb:1962`).
+///
+/// star-lms has no per-right account permission table, so the account-admin
+/// row stands in for `view_all_grades` -- the same stand-in `:read` uses.
+async fn can_read_grades(
+    pool: &PgPool,
+    auth: &AuthUser,
+    target_user_id: i64,
+) -> Result<bool, ApiError> {
+    if target_user_id == auth.id || crate::users_api::is_site_admin(auth) {
+        return Ok(true);
+    }
+    let course_teacher: Option<(i32,)> = sqlx::query_as(
+        r#"
+        SELECT 1
+        FROM enrollments actor
+        JOIN enrollments target ON target.course_id = actor.course_id
+        WHERE actor.user_id = $1
+          AND actor.role IN ('teacher', 'ta', 'designer')
+          AND target.user_id = $2
+        LIMIT 1
+        "#,
+    )
+    .bind(auth.id)
+    .bind(target_user_id)
+    .fetch_optional(pool)
+    .await?;
+    if course_teacher.is_some() {
+        return Ok(true);
+    }
+    for account_id in crate::users_api::user_account_ids(pool, target_user_id).await? {
+        if crate::users_api::grants_manage_user_logins(pool, auth, account_id).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Canvas `authorized_action(user, @current_user, [:manage, :manage_user_details])`.
 ///
 /// `:manage` on a user is granted to the user themself
@@ -2389,15 +2441,10 @@ async fn authorize_missing_submissions(
     raw_user_id: &str,
 ) -> Result<i64, ApiError> {
     let user_id = resolve_path_user(raw_user_id, auth.id)?;
-    // Permission runs before existence, matching the rest of this API: a
-    // non-admin probing a missing id gets 403, not 404.
-    if !is_self(auth.id, user_id) {
-        let role = get_user_role(&state.db, auth.id)
-            .await?
-            .unwrap_or_else(|| "student".to_string());
-        if !is_admin(&role) {
-            return Err(ApiError::Forbidden);
-        }
+    // Canvas authorizes `read_grades` on the resolved user
+    // (`app/controllers/users_controller.rb:2997-3000`); see `can_read_grades`.
+    if !can_read_grades(&state.db, auth, user_id).await? {
+        return Err(ApiError::Forbidden);
     }
     ensure_user_exists(&state.db, user_id).await?;
     Ok(user_id)
@@ -2406,10 +2453,8 @@ async fn authorize_missing_submissions(
 /// GET /users/{id}/graded_submissions — Canvas
 /// UsersController#user_graded_submissions.
 ///
-/// Canvas authorizes `read_grades` on the resolved user; the only callers
-/// that pass in this API are the user themself (admins technically pass too,
-/// but Canvas scopes the endpoint to a user's own submissions, so this
-/// implementation is self-only: any other caller is 403).
+/// Canvas authorizes `read_grades` on the resolved user; see
+/// `can_read_grades` for the rule.
 ///
 /// Simplifications documented against Canvas:
 /// - Canvas orders by `graded_at` DESC via a BookmarkedCollection; this
@@ -2427,20 +2472,13 @@ async fn graded_submissions(
     Path(user_id): Path<i64>,
     Query(pag): Query<Pagination>,
 ) -> Result<Json<Vec<GradedSubmission>>, ApiError> {
-    // Canvas order: authorize (read_grades) first — a non-admin is 403 even
-    // for a missing id — then resolve the user (404 when missing), then the
-    // self-only scope check (an admin asking for another user's grades is
-    // still 403 once that user exists).
-    if !is_self(auth.id, user_id) {
-        let role = get_user_role(&state.db, auth.id)
-            .await?
-            .unwrap_or_else(|| "student".to_string());
-        if !is_admin(&role) {
-            return Err(ApiError::Forbidden);
-        }
-        ensure_user_exists(&state.db, user_id).await?;
+    // Canvas order: authorize (read_grades) first — a caller without the
+    // right is 403 even for a missing id — then resolve the user (404 when
+    // missing). See `can_read_grades` for the rule.
+    if !can_read_grades(&state.db, &auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
+    ensure_user_exists(&state.db, user_id).await?;
     let (_page, per_page, offset) = pagination_values(pag.page, pag.per_page);
 
     let rows: Vec<GradedSubmissionRow> = sqlx::query_as(
