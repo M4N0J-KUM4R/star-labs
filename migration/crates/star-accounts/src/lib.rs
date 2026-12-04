@@ -3065,6 +3065,11 @@ async fn remove_account_user(
         return Err(ApiError::NotFound);
     }
 
+    // The caller has to be an admin of the account as well.
+    if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
+        return Err(ApiError::Forbidden);
+    }
+
     // The account's admin role is the one that carries the right to delete an
     // account user, so anyone else is refused.
     let target_is_admin: Option<(i32,)> = sqlx::query_as(

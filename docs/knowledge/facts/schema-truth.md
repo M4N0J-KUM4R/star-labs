@@ -167,7 +167,7 @@ All recorded fields exist as columns.
 
 ## `group_categories`
 
-Rust columns: 21  ·  missing vs Canvas: **10**
+Rust columns: 23  ·  missing vs Canvas: **10**
 
 ```
 allows_multiple_memberships
@@ -184,7 +184,7 @@ user_id
 
 ## `groups`
 
-Rust columns: 35  ·  missing vs Canvas: **2**
+Rust columns: 36  ·  missing vs Canvas: **2**
 
 ```
 sis_group_id
