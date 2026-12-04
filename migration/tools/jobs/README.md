@@ -7,8 +7,20 @@ what enqueues it, what its options are and whether the port has it.
 Canvas keeps its background work in many places — `handle_asynchronously` on a
 model, a class method delayed job runs through a `Delayed::PerformableMethod`,
 a `delay` call on a model or a service object, a `Progress#process_job` call, a
-periodic entry in `config/initializers/periodic_jobs.rb`, and the jobs a plugin
-adds. The inventory is the one list that holds all of them.
+worker object that is enqueued on its own, a batch of jobs, a periodic entry in
+`config/initializers/periodic_jobs.rb`, and the jobs a plugin adds. The
+inventory is the one list that holds all of them.
+
+## The tag
+
+The tag of a job is the name delayed job writes into the queue row: the class
+of the object the job runs on and the method it runs (`Class#method` for an
+instance, `Class.method` for a class), or the class of the worker object
+itself. The target of a `process_job` call is often a local variable
+(`progress.process_job(report, :run_report, ...)`), so the class is found by
+the method the job runs: the class that defines it is the class the job runs
+on. A target that no class in the tree can be resolved is recorded as
+`Class#<dynamic>` and says so in its effect.
 
 ## The files
 
