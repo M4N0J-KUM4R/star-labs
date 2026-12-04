@@ -3693,9 +3693,14 @@ async fn export_category_users(
     headers.push("login_id".to_string());
     headers.push("sections".to_string());
     headers.push("group_name".to_string());
-    headers.push("canvas_group_id".to_string());
-    if include_sis_id {
-        headers.push("group_id".to_string());
+    // Canvas only writes the group columns when the category has groups
+    // (`app/controllers/group_categories_controller.rb:820-823`).
+    let groups_exist = !membership_by_user.is_empty();
+    if groups_exist {
+        headers.push("canvas_group_id".to_string());
+        if include_sis_id {
+            headers.push("group_id".to_string());
+        }
     }
     csv.push_str(&headers.join(","));
     csv.push('\n');

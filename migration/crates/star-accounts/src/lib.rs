@@ -1243,27 +1243,30 @@ async fn account_settings(pool: &PgPool, account_id: i64) -> Result<Value, ApiEr
 }
 
 /// The root account of an account (None when the account is the root).
+///
+/// Canvas `Account#root_account?` (`app/models/account.rb:854-862`) is
+/// `local_root_account_id.zero?`: the account whose `root_account_id` is 0 is
+/// its own root, and `Account#root_account` (`app/models/account.rb:868-872`)
+/// then returns that account. The port keeps the column (migration 0289), so
+/// the answer comes from it — the parent chain is a different question.
 async fn root_account_of(pool: &PgPool, account_id: i64) -> Result<Option<i64>, ApiError> {
-    let row: Option<(i64,)> = sqlx::query_as(
-        r#"
-        WITH RECURSIVE ancestors AS (
-            SELECT id, parent_account_id, 0 AS depth FROM accounts WHERE id = $1
-            UNION ALL
-            SELECT a.id, a.parent_account_id, anc.depth + 1
-            FROM accounts a JOIN ancestors anc ON a.id = anc.parent_account_id
-        )
-        SELECT id FROM ancestors ORDER BY depth DESC LIMIT 1
-        "#,
-    )
-    .bind(account_id)
-    .fetch_optional(pool)
-    .await?;
+    let row: Option<(Option<i64>,)> =
+        sqlx::query_as("SELECT root_account_id FROM accounts WHERE id = $1")
+            .bind(account_id)
+            .fetch_optional(pool)
+            .await?;
 
     Ok(match row {
-        Some((root,)) if root == account_id => None,
-        Some((root,)) => Some(root),
-        None => None,
+        Some((Some(root),)) if root != 0 => Some(root),
+        _ => None,
     })
+}
+
+/// The id of an account's root account — the account itself when it is one.
+async fn root_account_id_of(pool: &PgPool, account_id: i64) -> Result<i64, ApiError> {
+    Ok(root_account_of(pool, account_id)
+        .await?
+        .unwrap_or(account_id))
 }
 
 /// The account and its ancestors (Canvas `Account#account_chain`).
@@ -3278,8 +3281,7 @@ async fn get_account_terms_of_service(
     // account's** Terms of Service row — `id`, `terms_type`, `passive` and
     // `account_id` — together with the content of the policy and the
     // *requested* account's self-registration type.
-    let roots = account_root_ids(&state.db, &[account_id]).await?;
-    let root_id = roots.get(&account_id).copied().unwrap_or(account_id);
+    let root_id = root_account_id_of(&state.db, account_id).await?;
 
     let row: Option<(i64, String, bool, Option<i64>)> = sqlx::query_as(
         r#"
