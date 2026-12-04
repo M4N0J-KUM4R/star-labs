@@ -606,14 +606,12 @@ pub(crate) async fn fetch_account_chain_page(
         })
         .collect();
 
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
+    let end_cursor = edges.last().map(|edge| edge.cursor.clone());
+
     Ok(crate::course_user_fields::AccountConnection {
         edges,
-        page_info: PageInfo::new(
-            has_next_page,
-            after_id.is_some(),
-            edges.first().map(|edge| edge.cursor.clone()),
-            edges.last().map(|edge| edge.cursor.clone()),
-        ),
+        page_info: PageInfo::new(has_next_page, after_id.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -884,7 +882,7 @@ pub(crate) async fn fetch_group_outcomes_page(
     let window: Vec<&GroupOutcomeRow> = rows.iter().skip(start).take(page_size).collect();
     let has_next_page = rows.len() > start + window.len();
 
-    let edges = window
+    let edges: Vec<crate::root_types::ContentTag> = window
         .iter()
         .map(|row| crate::root_types::ContentTag {
             id: ID(row.link_id.to_string()),

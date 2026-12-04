@@ -1052,7 +1052,7 @@ async fn create_submission(
     //
     // and answers a `validation_error` (an `attribute` plus a `message`)
     // when the type's argument is missing.
-    let blank = |value: Option<&String>| value.map(str::trim).unwrap_or("").is_empty();
+    let blank = |value: Option<&String>| value.map(|text| text.trim()).unwrap_or("").is_empty();
     let validation = match input.submission_type {
         OnlineSubmissionType::BasicLtiLaunch => match blank(input.url.as_ref()) {
             true => Some(("url", "LTI submissions require a URL to submit".to_string())),
