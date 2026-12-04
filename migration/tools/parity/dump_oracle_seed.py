@@ -21,8 +21,6 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-import yaml
-
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "replay-seed.json"
 
@@ -421,26 +419,33 @@ KEEP_IDS = {
 # The snapshot conversion
 # ---------------------------------------------------------------------------
 
-class _CanvasYaml(yaml.SafeLoader):
-    """Ruby's YAML, with the two Rails objects Canvas' snapshots carry."""
+def _yaml_loader():
+    """Ruby's YAML, with the two Rails objects Canvas' snapshots carry.
 
+    PyYAML is imported here and not at the top: only the snapshot conversion
+    needs it, and the tools that only read the dump tool's specs (the audit's
+    lint) must run without it.
+    """
+    import yaml
 
-def _time_with_zone(loader, node):
-    # `ActiveSupport::TimeWithZone` serialises as {utc:, zone:, time:}; the
-    # instant is the `time` value.
-    mapping = loader.construct_mapping(node, deep=True)
-    return mapping.get("time") or mapping.get("utc")
+    class CanvasYaml(yaml.SafeLoader):
+        pass
 
+    def time_with_zone(loader, node):
+        # `ActiveSupport::TimeWithZone` serialises as {utc:, zone:, time:};
+        # the instant is the `time` value.
+        mapping = loader.construct_mapping(node, deep=True)
+        return mapping.get("time") or mapping.get("utc")
 
-def _time_zone(loader, node):
-    mapping = loader.construct_mapping(node, deep=True)
-    return mapping.get("name")
+    def time_zone(loader, node):
+        mapping = loader.construct_mapping(node, deep=True)
+        return mapping.get("name")
 
-
-_CanvasYaml.add_constructor(
-    "!ruby/object:ActiveSupport::TimeWithZone", _time_with_zone)
-_CanvasYaml.add_constructor(
-    "!ruby/object:ActiveSupport::TimeZone", _time_zone)
+    CanvasYaml.add_constructor(
+        "!ruby/object:ActiveSupport::TimeWithZone", time_with_zone)
+    CanvasYaml.add_constructor(
+        "!ruby/object:ActiveSupport::TimeZone", time_zone)
+    return CanvasYaml
 
 
 def _iso(value):
@@ -462,7 +467,9 @@ def snapshot_to_json(text: str) -> str:
     """
     if not text:
         return text
-    data = yaml.load(text, Loader=_CanvasYaml) or {}
+    import yaml
+
+    data = yaml.load(text, Loader=_yaml_loader()) or {}
     if not isinstance(data, dict):
         return json.dumps(data)
     out = {}
