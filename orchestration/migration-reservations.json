@@ -3,7 +3,7 @@
  "free": [
   "0111"
  ],
- "max_merged": "0283",
+ "max_merged": "0285",
  "next_available": "0290",
  "reservations": {
   "0001": {
@@ -994,6 +994,16 @@
   "0283": {
    "issue": 55,
    "note": "lane E (COMM-01), submission_comments_api parity: the comment rows Canvas' model carries and the port's table did not (draft, attempt, author_name, anonymous), the upload's bytes and MD5, and the delete that removes the row the way Canvas' destroy! does",
+   "status": "merged"
+  },
+  "0284": {
+   "issue": null,
+   "note": "lane F (JOB-01/JOB-02), the jobs lane: the queue's strand and singleton rules -- Canvas' own delayed-job triggers, on the port's two queue tables",
+   "status": "merged"
+  },
+  "0285": {
+   "issue": null,
+   "note": "lane F (JOB-02), the jobs lane: attachments.storage_key, where an attachment's bytes live, the way Canvas' file store keys them",
    "status": "merged"
   }
  }
