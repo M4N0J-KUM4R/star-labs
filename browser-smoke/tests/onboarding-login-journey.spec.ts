@@ -821,6 +821,18 @@ test.describe('journey: onboarding — the login page, the credential post, the 
     const logoutForm = page.locator('form[action="/logout"]');
     await expect(logoutForm).toBeVisible();
     await expect(logoutForm.locator('input[name="_method"][value="delete"]')).toHaveCount(1);
+
+    // The port compares the token's issue time with the logout stamp in WHOLE
+    // seconds — it derives the issue time from `exp` (star-ui/src/session.rs:120)
+    // and compares it with `last_logged_out.timestamp()` (:121) — so the stamp
+    // has to fall in a LATER second than the token for the rule to bite. The
+    // stamp is a fixed value (the moment of the logout), so waiting for the
+    // clock to advance cannot move it: the LOGIN has to be spaced out from the
+    // logout instead. A second and a bit is enough, and it makes the
+    // comparison a fact about the row rather than a race with the clock.
+    const issuedAt = decodeJwt(token).exp - 7 * 24 * 60 * 60;
+    await page.waitForTimeout(1200);
+
     await page.locator('#global_nav_logout_link').click();
     await expect(page).toHaveURL(/\/login\/?$/);
 
@@ -846,29 +858,20 @@ test.describe('journey: onboarding — the login page, the credential post, the 
     // (lib/authentication_methods.rb:209-220 — "Invalidating session: Session
     // created before user logged out.").
     //
-    // Both sides of that comparison are whole seconds — the port derives the
-    // token's issue time from `exp` (star-ui/src/session.rs:120) and compares
-    // it with `last_logged_out.timestamp()` (:121) — so the stamp has to fall
-    // in a LATER second than the token for the rule to bite. Wait for that
-    // rather than hope for it.
-    const issuedAt = decodeJwt(token).exp - 7 * 24 * 60 * 60;
-    await expect
-      .poll(
-        async () =>
-          Number(
-            sql(
-              `SELECT floor(extract(epoch from last_logged_out))::bigint ` +
-                `FROM users WHERE id = ${TEACHER_ID}`,
-            ),
-          ),
-        {
-          message:
-            'the logout stamp must land in a later second than the token, or ' +
-            "the port's own comparison cannot bite",
-          timeout: 10_000,
-        },
-      )
-      .toBeGreaterThan(issuedAt);
+    // The precondition is read back out of the row, so the refusal below is a
+    // fact about the database and not a hope about the clock: the stamp's
+    // second must be later than the token's issue second.
+    const stampedSecond = Number(
+      sql(
+        `SELECT floor(extract(epoch from last_logged_out))::bigint ` +
+          `FROM users WHERE id = ${TEACHER_ID}`,
+      ),
+    );
+    expect(
+      stampedSecond,
+      'the logout stamp must land in a later second than the token, or the ' +
+        "port's own comparison cannot bite",
+    ).toBeGreaterThan(issuedAt);
 
     await page.context().addCookies([
       { name: 'star_session', value: token, url: PILOT_BASE_URL, httpOnly: true, sameSite: 'Lax' },
