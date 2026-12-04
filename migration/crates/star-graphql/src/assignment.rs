@@ -175,9 +175,7 @@ impl Assignment {
     /// assignment accepts. Canvas stores them comma-separated in
     /// `assignments.allowed_extensions`.
     async fn allowed_extensions(&self) -> Option<Vec<String>> {
-        self.allowed_extensions
-            .as_deref()
-            .map(|value| split_csv(value))
+        self.allowed_extensions.as_deref().map(split_csv)
     }
 
     /// Canvas `Assignment.assignmentGroup`
