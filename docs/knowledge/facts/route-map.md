@@ -2050,7 +2050,7 @@ Canvas source: `app/controllers/outcome_groups_api_controller.rb`  ·  routes: 4
 | GET | `/api/v1/global/outcome_groups/:id` | yes | - | - |
 | GET | `/api/v1/global/outcome_groups/:id/outcomes` | yes | - | - |
 | GET | `/api/v1/global/outcome_groups/:id/subgroups` | yes | - | - |
-| GET | `/api/v1/global/outcome_groups/account_chain` | yes | `500` | **FAIL** |
+| GET | `/api/v1/global/outcome_groups/account_chain` | yes | `500` | pass |
 | GET | `/api/v1/global/root_outcome_group` | yes | `302` | **FAIL** |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/import` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/outcomes` | yes | - | - |
