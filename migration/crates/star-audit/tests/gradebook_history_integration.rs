@@ -256,8 +256,12 @@ async fn seed_world(pool: &PgPool, prefix: &str) -> World {
     }
 }
 
-/// The `link` header's URLs, without the host, so the assertions do not
-/// depend on the test server's port.
+/// The `link` header's relations and their absolute URLs.
+///
+/// The URL is kept whole: Canvas builds the header from an absolute `_url`
+/// helper
+/// (`canvas-src/app/controllers/gradebook_history_api_controller.rb:305`),
+/// so the scheme, the host, the path and the query are all compared.
 fn link_targets(link: &str) -> Vec<(String, String)> {
     link.split(',')
         .map(|part| {
@@ -274,15 +278,16 @@ fn link_targets(link: &str) -> Vec<(String, String)> {
                 .and_then(|rest| rest.split('"').next())
                 .unwrap_or_default()
                 .to_string();
-            let target = url
-                .split_once("://")
-                .map(|(_, rest)| rest.split_once('/').map(|(_, path)| path.to_string()))
-                .flatten()
-                .unwrap_or_default();
-            (rel, target)
+            (rel, url)
         })
         .collect()
 }
+
+/// The host the test server answers on. Canvas builds the `link` header from
+/// an absolute `_url` helper
+/// (`canvas-src/app/controllers/gradebook_history_api_controller.rb:305`), so
+/// the whole URL is compared — scheme, host, path and query.
+const TEST_HOST: &str = "localhost";
 
 /// The `link` header of a response, if any.
 fn link_header(headers: &axum::http::HeaderMap) -> String {
@@ -350,21 +355,16 @@ async fn feed_reads_the_submission_versions_index() {
     // `format` the way Canvas' URL helper builds it.
     let link = link_header(resp.headers());
     let targets = link_targets(&link);
+    let feed_url = format!(
+        "http://{TEST_HOST}/api/v1/courses/{}/gradebook_history/feed?course_id={}&format=json&page=1&per_page=10",
+        w.course, w.course
+    );
     assert_eq!(
         targets,
         vec![
-            (
-                "current".to_string(),
-                format!("/api/v1/courses/{}/gradebook_history/feed?course_id={}&format=json&page=1&per_page=10", w.course, w.course)
-            ),
-            (
-                "first".to_string(),
-                format!("/api/v1/courses/{}/gradebook_history/feed?course_id={}&format=json&page=1&per_page=10", w.course, w.course)
-            ),
-            (
-                "last".to_string(),
-                format!("/api/v1/courses/{}/gradebook_history/feed?course_id={}&format=json&page=1&per_page=10", w.course, w.course)
-            ),
+            ("current".to_string(), feed_url.clone()),
+            ("first".to_string(), feed_url.clone()),
+            ("last".to_string(), feed_url),
         ],
         "link: {link}"
     );
@@ -496,9 +496,10 @@ async fn days_groups_by_day_graders_and_assignments() {
     assert_eq!(
         targets[0].1,
         format!(
-            "/api/v1/courses/{}/gradebook_history/days?page=1&per_page=10",
+            "http://{TEST_HOST}/api/v1/courses/{}/gradebook_history/days?page=1&per_page=10",
             w.course
-        )
+        ),
+        "link: {link}"
     );
 
     cleanup(&pool, &prefix).await;
