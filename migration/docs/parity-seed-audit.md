@@ -31,42 +31,62 @@ STALE, MAPPED and SUBSET classes report and pass.
 
 ## The audit
 
-The counts below are the audit's own: `same` is the number of values the
-seed and the oracle hold identically, `mapped` the number that differ for a
-declared reason, `diff` the number that differ for no declared reason.
+**The counts below are a SNAPSHOT, not a fact about the seed.** The oracle is
+a live database that the probes keep moving -- they delete outcomes, move a
+group's memberships, reactivate an enrollment -- so the numbers change with
+it. The table is the TOOL'S OWN OUTPUT, pasted at the moment below, and the
+tool is the source of truth:
 
-| table | rows | same | mapped | diff | what the differences are |
-| --- | ---: | ---: | ---: | ---: | --- |
-| accounts | 5 | 20 | 0 | 0 | the parent is the oracle's own value now (the rewrite is gone) |
-| account_users | 1 | 2 | 0 | **3** | **stale + mapping**: the seed holds the oracle's *row 3* (the active parity membership) under the port's own id 1; the oracle's row 1 is a deleted account-4 membership the probes left behind. The role name is the port's own short form (`admin`, `star-accounts` uses it) |
-| assignments | 1 | 5 | 0 | 0 | - |
-| calendar_events | 1 | 7 | 0 | 2 | **stale**: the timestamps' precision (the seed holds the recording's second precision) |
-| course_sections | 3 | 12 | 0 | 0 | the seed holds sections 1-3; the oracle holds the other sections too (a deliberate subset) |
-| courses | 10 | 40 | 0 | 0 | the seed holds courses 1-10; the oracle holds the other seeded courses (a deliberate subset) |
-| discussion_entries | 1 | 6 | 0 | 0 | - |
-| discussion_topic_summaries | 1 | 5 | 0 | **3** | **rewrite**: `dynamic_content_hash`, `llm_config_version` and `locale` are hand-written values the oracle does not hold |
-| discussion_topics | 1 | 7 | 0 | 0 | - |
-| enrollments | 4 | 25 | 6 | **1** | **rewrite**: enrollment 12's `workflow_state` is `active` in the oracle and `completed` in the seed (the invented "concluded" enrollment) |
-| external_tools | 1 | 8 | 1 | 0 | the state name is the port's own (`active` where Canvas says `public`) |
-| files | 1 | 7 | 1 | 3 | **stale**: the timestamps' precision; the state name is the port's own (`processed` where Canvas says `pending_upload`) |
-| folders | 4 | 24 | 0 | 4 | **stale**: the seed's folder 7 is the recording's account "files" folder; the oracle's folder 7 is the probes' user "unfiled" folder |
-| group_categories | 1 | 3 | 0 | 0 | - |
-| group_memberships | 2 | 3 | 0 | **7** | **stale**: the seed holds group 1's memberships under the port's own ids; the oracle's rows 1 and 2 are the probes' memberships for groups 2 and 3 |
-| groups | 1 | 6 | 0 | 0 | the seed holds group 1 (the account-6 group); the oracle also holds groups 2-5 under account 4 (a deliberate subset) |
-| learning_outcomes | 4 | 25 | 0 | 3 | **stale**: the probes deleted the outcomes; the seed holds the recording's `active` |
-| lti_registrations | 1 | 6 | 0 | 0 | - |
-| outcome_groups | 4 | 30 | 2 | 0 | the global root group's scope is **normalised** from Canvas' NULL/NULL to the port's `Global`/0 - the port's global routes read `context_type = 'Global' AND context_id = 0`, so the normalisation is required, and it is declared |
-| outcome_links | 5 | 18 | 3 | 3 | **stale**: the probes deleted the links; the seed holds the recording's `active` |
-| page_revisions | 1 | - | - | - | the oracle holds no page revisions any more, so there is nothing to compare against |
-| pages | 1 | 4 | 1 | 0 | the state name is the port's own (`published` where Canvas says `active`) |
-| role_overrides | 10 | 47 | 7 | **16** | **stale**: the oracle's rows carry different permissions under the same ids (the ids moved); the `locked` flag is the seed's own safeguard, which keeps the corpus' DELETE routes from taking a seeded resource with it |
-| rubric_associations | 1 | 7 | 1 | **2** | **rewrite**: the seed's association points at the *assignment*; the oracle's points at the *course* |
-| rubrics | 1 | 5 | 0 | 0 | - |
-| submission_comments | 3 | 15 | 0 | 0 | - |
-| submission_versions | 15 | 105 | 0 | 0 | - |
-| submissions | 2 | 20 | 0 | 2 | **stale**: the timestamps' precision |
-| users | 9 | 27 | 0 | 0 | - |
-| versions | 4 | 20 | 0 | 0 | the snapshot is the port's JSON where Canvas keeps Ruby's YAML |
+    python3 tools/parity/audit_seed.py
+
+Snapshot taken 2026-12-05, against the disposable oracle
+`canvas-boot-postgres-1` / `canvas_production` (the pinned Canvas at
+`1c9f0bb8013ed69c4f2efe11fd483025469b7e6c`, seeded by
+`tools/rails_oracle/seed_from_replay_seed.rb`).
+
+The tool's columns are `same` (the seed's row is the oracle's row, field for
+field), `mapped` (the difference is a type mapping the port's schema
+requires, every one declared in `MAPPINGS`), `stale` (the oracle has moved
+on since the recording, so the seed keeps the recording's value) and `diff`
+(the value was rewritten, or nothing declared it -- this is the class the
+audit exists to catch, and it FAILS the audit).
+```
+    table                       rows   same  mapped  stale  diff  note
+    account_users                  1      2       1      2     0  the recorded account case reads the parity account's membership; the oracle also holds the deleted site-admin membership
+    accounts                       5     20       0      0     0  
+    assignments                    1      5       0      0     0  
+    calendar_events                1      7       0      2     0  
+    course_sections                3     12       0      0     0  the course-1 cases read section 1; the oracle also holds the other sections
+    courses                       10     40       0      0     0  the course-1 cases read course 1; the oracle also holds the other seeded courses
+    discussion_entries             1      6       0      0     0  
+    discussion_topic_summaries     1      8       0      0     0  
+    discussion_topics              1      7       0      0     0  
+    enrollments                    4     27       4      0     1  the course-1 cases read enrollments 9-12; the oracle also holds the course-3 and course-5 enrollments
+        1 value(s) rewritten:
+          row 12 workflow_state: oracle='active' seed='completed'
+    external_tools                 1      8       1      0     0  
+    files                          1      7       1      3     0  the recorded file case reads file 7; the oracle also holds the other files
+    folders                        4     24       0      4     0  the recorded folder cases read folders 1, 2, 4 and 7; the oracle also holds the other folders
+    group_categories               1      3       0      0     0  
+    group_memberships              2      3       0      7     0  
+    groups                         1      6       0      0     0  the account-6 cases read group 1; the oracle also holds groups 2-5 under account 4
+    learning_outcomes              4     25       0      3     0  
+    lti_registrations              1      6       0      0     0  
+    outcome_groups                 4     30       2      0     0  
+    outcome_links                  5     18       3      3     0  
+    page_revisions                 1      -       -     -  the oracle holds no page revisions any more
+    pages                          1      4       1      0     0  
+    role_overrides                10     47      17      6     0  
+    rubric_associations            1     10       0      0     0  
+    rubrics                        1      5       0      0     0  
+    submission_comments            3     15       0      0     0  
+    submission_versions           15    105       0      0     0  
+    submissions                    2     20       0      2     0  
+    users                          9     27       0      0     0  
+    versions                       4     20       0      0     0  
+    
+    audit_seed: 1 value(s) in the seed are not the oracle's value and nothing explains them: the seed invented them
+```
 
 ### The rewrite that hid a port defect - gone
 
@@ -101,21 +121,39 @@ under no parent, the oracle's value and the recording's value.
 
 ### The other rewrites
 
-Three of the remaining rewrites are hand-written values that the oracle
-never held:
+Three rows were hand-written values that the oracle never held. **Two of them
+now carry the oracle's values and are no longer differences at all** — the
+`discussion_topic_summaries` row's `dynamic_content_hash`, `llm_config_version`
+and `locale`, and the `rubric_associations` row's target (the seed pointed at
+the *assignment*, the oracle at the *course*). The audit's own table above
+shows both tables clean.
 
-* `enrollments` row 12's `workflow_state` is `completed` in the seed and
-  `active` in the oracle. The seed invented a concluded enrollment (the
-  `concluded` actor alias leans on it). The oracle's row has been `active`
-  since the seed, so this is not a stale dump.
-* `discussion_topic_summaries` row 1's `dynamic_content_hash`,
-  `llm_config_version` and `locale` are hand-written values.
-* `rubric_associations` row 1 points at the *assignment*; the oracle's
-  points at the *course*.
+**The third one — `enrollments` row 12's `workflow_state` — is NOT a rewrite,
+and the coordinator's MEASUREMENT disproved the claim.** The seed says
+`completed`; the oracle says `active`. The reasoning here used to be "the
+seed invented a concluded enrollment, so this is not a stale dump". That is
+wrong, because the recording is the contract, not the oracle's current state:
 
-None of them moves a recorded answer today, but they are the same class:
-a value in the seed that the oracle does not hold. They are listed here so
-the coordinator can sequence them with the next baseline regeneration.
+  * The recording was captured against the oracle as it stood THEN, and the
+    oracle has moved on since.
+  * The proof is a recorded case. `group-categories-get-group-categories-export`
+    lists ONE member — "Student, Parity", user 3. When the seed's row 12 was
+    changed to the oracle's `active`, the export listed a SECOND member —
+    "Student, Parity Throwaway", user 9 — and the case FAILED.
+  * So the recording saw the concluded enrollment. The seed was RIGHT and the
+    oracle has since reactivated it. That is **stale**, and a stale row keeps
+    the recording's value.
+
+The rule, in both directions:
+  * **stale** — the oracle has moved on since the recording; the seed KEEPS
+    the recording's value and must never be changed to the oracle's current
+    one. How to tell it apart from a rewrite: MEASURE IT. If applying the
+    oracle's value turns a passing case into a failing one, the seed was
+    right.
+  * **rewrite** — the seed holds a value the recording never saw AND no
+    recorded case depends on it; the oracle's value is then the best available.
+  * A row the recording cannot resolve must be reported as **unresolved** and
+    left alone: changing it is a coin flip that can break a case.
 
 ## The expired credential's moment
 
