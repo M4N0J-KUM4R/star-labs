@@ -178,8 +178,20 @@ pub struct OutcomeResultsQuery {
 // Global context helpers
 // ---------------------------------------------------------------------------
 
-/// Check whether a global (context_type = "Global") outcome group exists and
-/// is not soft-deleted.
+/// Canvas' global scope: `LearningOutcomeGroup.global`
+/// (`app/models/learning_outcome_group.rb:298`) — `where(context_id: nil)`.
+///
+/// `LearningOutcomeGroup.for_context(nil)` is what the global routes read
+/// through (`app/models/learning_outcome_group.rb:302-304`), so a group that
+/// belongs to a course or an account is **not in the global scope at all**:
+/// the global route answers 404, it does not answer "forbidden".
+///
+/// The port stores the global scope as `context_type = 'Global'` — the
+/// lazily created root group gets `context_id = 0`
+/// (`ensure_root_outcome_group`), while a group seeded with Canvas' shape
+/// keeps `context_id IS NULL`. Either way `context_type = 'Global'` is the
+/// port's equivalent of Canvas' `context_id IS NULL`, and it is what keeps a
+/// course's or an account's group out of the global scope.
 async fn fetch_global_outcome_group(
     pool: &PgPool,
     group_id: i64,
@@ -220,14 +232,28 @@ async fn check_global_group_manage_access(
     Ok(is_global_admin(auth))
 }
 
-/// Check global outcome group read access: global admin only.
+/// Check global outcome group read access.
+///
+/// Canvas grants `read_global_outcomes` on the site-admin account to **every**
+/// logged-in user (`app/models/account.rb:1748-1750`):
+///
+/// ```ruby
+/// # any logged in user can read global outcomes, but must be checked against the site admin
+/// given { |user| site_admin? && user }
+/// can :read_global_outcomes
+/// ```
+///
+/// The rule only asks that there *is* a user, so the read is not an admin
+/// right: a teacher may read the global outcome groups. It is `manage_global_
+/// outcomes` — not the read — that the site admin keeps to itself, and the
+/// manage check is a separate function.
 async fn check_global_group_read_access(
     _pool: &PgPool,
     _user_id: i64,
     _group: &LearningOutcomeGroup,
-    auth: &AuthUser,
+    _auth: &AuthUser,
 ) -> Result<bool, ApiError> {
-    Ok(is_global_admin(auth))
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -704,10 +730,7 @@ async fn show_course_outcome_group(
         return Err(ApiError::Forbidden);
     }
 
-    let group = fetch_outcome_group(&state.db, group_id).await?;
-    if group.course_id != Some(course_id) {
-        return Err(ApiError::NotFound);
-    }
+    let group = fetch_course_outcome_group(&state.db, course_id, group_id).await?;
 
     let can_edit = check_group_manage_access(&state.db, auth.id, &group, &auth).await?;
     Ok(Json(group_json(&group, can_edit)))
@@ -771,6 +794,22 @@ async fn apply_outcome_group_update(
     payload: UpdateOutcomeGroup,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let group_id = group.id;
+
+    // Canvas refuses to update a context's root group, with the same check
+    // and the same body as the delete
+    // (`app/controllers/outcome_groups_api_controller.rb:271-278`):
+    //
+    // ```ruby
+    // @outcome_group = context_outcome_groups.find(params[:id])
+    // if @outcome_group.learning_outcome_group_id.nil?
+    //   render json: "error".to_json, status: :bad_request
+    //   return
+    // end
+    // ```
+    //
+    // The refusal comes before the update, so the group keeps its old title,
+    // description and parent.
+    refuse_root_group_change(&group)?;
 
     if payload
         .title
@@ -876,16 +915,61 @@ async fn fetch_account_outcome_group(
     Ok(group)
 }
 
+/// Canvas `context_outcome_groups.find` for a course context.
+///
+/// `course.learning_outcome_groups` is `has_many :learning_outcome_groups,
+/// as: :context` (`lib/learning_outcome_context.rb:26`), so the scope is
+/// *the group's context is this course*: `context_type = 'Course'` and
+/// `context_id = course_id`. A global group or an account's group under a
+/// course's URL is 404, not 403.
 async fn fetch_course_outcome_group(
     pool: &PgPool,
     course_id: i64,
     group_id: i64,
 ) -> Result<LearningOutcomeGroup, ApiError> {
     let group = fetch_outcome_group(pool, group_id).await?;
-    if group.course_id != Some(course_id) {
+    if group.context_type != "Course" || group.context_id != Some(course_id) {
         return Err(ApiError::NotFound);
     }
     Ok(group)
+}
+
+/// Canvas refuses to change a context's **root** outcome group.
+///
+/// Both actions carry the same check — `update`
+/// (`app/controllers/outcome_groups_api_controller.rb:275-278`) and `destroy`
+/// (`:317-320`):
+///
+/// ```ruby
+/// if @outcome_group.learning_outcome_group_id.nil?
+///   render json: "error".to_json, status: :bad_request
+///   return
+/// end
+/// ```
+///
+/// `learning_outcome_group_id` is the group's **parent**: a group without one
+/// is its context's root. The port's `parent_outcome_group_id` is the same
+/// column. The refusal comes before the change, so the group and its outcome
+/// links are left exactly as they were — this is the "a refused delete
+/// preserves the group and its links" half of the contract.
+///
+/// Canvas' `destroy` is one action for all three contexts (course, account
+/// and global), so the rule is the same for each of them.
+///
+/// The port also carries a `root_group` marker column (migration 0059) for the
+/// lazily created context root, but Canvas' rule is the *parent*: every group
+/// Canvas creates is a child (`child_outcome_groups.build`,
+/// `outcome_groups_api_controller.rb:654`), so a group without a parent is the
+/// root. The marker says which parentless group was the one Canvas created;
+/// the parent says whether a group is a root at all.
+fn refuse_root_group_change(group: &LearningOutcomeGroup) -> Result<(), ApiError> {
+    if group.parent_outcome_group_id.is_none() {
+        return Err(ApiError::Canvas {
+            status: StatusCode::BAD_REQUEST,
+            body: "\"error\"".to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Canvas `#destroy` for context-scoped routes: soft-delete and render the
@@ -894,6 +978,8 @@ async fn destroy_scoped_outcome_group(
     pool: &PgPool,
     group: LearningOutcomeGroup,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    refuse_root_group_change(&group)?;
+
     let row: Option<LearningOutcomeGroup> = sqlx::query_as(
         r#"
         UPDATE outcome_groups
@@ -1409,6 +1495,30 @@ async fn list_account_group_outcome_links(
     list_group_outcome_links_core(&state, group, &auth).await
 }
 
+/// GET /global/outcome_groups/{id}/outcomes
+///
+/// Canvas' `outcomes` action (`app/controllers/outcome_groups_api_controller.rb:343-351`)
+/// looks the group up in `context_outcome_groups`, which for the global route
+/// is `LearningOutcomeGroup.global` — the groups that have no context
+/// (`app/models/learning_outcome_group.rb:298,302-304`). A group that belongs
+/// to a course or to an account is **not found** (404): the global route
+/// cannot read across contexts, it does not answer "forbidden" for a group
+/// from another context.
+///
+/// The read itself is `read_global_outcomes`, which every logged-in user
+/// holds (`app/models/account.rb:1748-1750`).
+async fn list_global_group_outcome_links(
+    State(state): State<AppState>,
+    Path(group_id): Path<i64>,
+    auth: AuthUser,
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let group = fetch_global_outcome_group(&state.db, group_id).await?;
+    if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
+        return Err(ApiError::Forbidden);
+    }
+    list_group_outcome_links_core(&state, group, &auth).await
+}
+
 /// Shared OutcomeLink list body; the group is fetched and authorized by the
 /// caller so each context can scope it to its own URL parameters.
 async fn list_group_outcome_links_core(
@@ -1776,51 +1886,112 @@ async fn list_outcome_results(
 // --- Global root redirect ---
 
 /// GET /global/root_outcome_group — 302 redirect to the global root group.
-/// Only global admins can access this route.
+///
+/// Canvas' `redirect` action (`app/controllers/outcome_groups_api_controller.rb:149-163`)
+///
+/// ```ruby
+/// def redirect
+///   return unless can_read_outcomes
+///
+///   @outcome_group = if @context
+///                      @context.root_outcome_group
+///                    else
+///                      LearningOutcomeGroup.global_root_outcome_group
+///                    end
+///   redirect_to polymorphic_path [:api_v1, @context || :global, :outcome_group], id: @outcome_group.id
+/// end
+/// ```
+///
+/// The read is `read_global_outcomes`, which every logged-in user holds
+/// (`app/models/account.rb:1748-1750`) — it is not an admin right. The
+/// redirect itself is a 302 with an absolute location and **no body**, which
+/// is what Canvas' `redirect_to` answers for an API request.
 async fn global_root_outcome_group(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
-    if !is_global_admin(&auth) {
+    let group = ensure_root_outcome_group(&state.db, "Global", 0, "Global Root").await?;
+
+    if !check_global_group_read_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
     }
 
-    let group = ensure_root_outcome_group(&state.db, "Global", 0, "Global Root").await?;
-    let location = format!("/api/v1/global/outcome_groups/{}", group.id);
+    // Rails' `redirect_to` makes the location absolute with the host the
+    // request arrived on.
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    let location = format!("http://{host}/api/v1/global/outcome_groups/{}", group.id);
 
-    Ok((
-        StatusCode::FOUND,
-        [(LOCATION, location)],
-        Json(group_json(&group, true)),
-    )
-        .into_response())
+    Ok(Response::builder()
+        .status(StatusCode::FOUND)
+        .header(LOCATION, location)
+        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(axum::body::Body::empty())
+        .expect("the redirect response is well formed"))
 }
 
 // --- Account chain ---
 
-/// GET /global/outcome_groups/account_chain — list the root global group only.
+/// GET /global/outcome_groups/account_chain — Canvas answers a 500 here.
+///
+/// Canvas' `account_chain` action (`app/controllers/outcome_groups_api_controller.rb:380`)
+/// asks for `manage_outcomes` on the context:
+///
+/// ```ruby
+/// def account_chain
+///   return unless authorized_action(@context, @current_user, :manage_outcomes)
+///   ...
+/// ```
+///
+/// The global route has no `@context`, so `authorized_action` is called with
+/// `nil` and raises. Canvas' exception handler answers its generic 500
+/// (`app/controllers/application_controller.rb:2325`) and records the failure
+/// in `ErrorReport`, whose id the body carries
+/// (`app/controllers/application_controller.rb:2284-2286`).
+///
+/// **The 500 is the contract for this route.** It is Canvas' behaviour at the
+/// pin, not a defect in the port to repair, so the port must not "improve" it
+/// into a 403 or a list.
 async fn global_outcome_group_account_chain(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    if !is_global_admin(&auth) {
-        return Err(ApiError::Forbidden);
-    }
+    let report_id = record_global_account_chain_failure(&state.db, auth.id).await?;
+    let body = format!(
+        "{{\"errors\":[{{\"message\":\"An error occurred.\",\"error_code\":\"internal_server_error\"}}],\
+         \"error_report_id\":{report_id}}}"
+    );
+    Err(ApiError::Canvas {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        body,
+    })
+}
 
-    // There is only one global root group (context_type = 'Global', context_id = 0).
-    let rows: Vec<LearningOutcomeGroup> = sqlx::query_as(
+/// Canvas records the failure in `ErrorReport` before it answers the 500
+/// (`app/controllers/application_controller.rb:2284-2286`).
+///
+/// The port's `error_reports` table (`migration/crates/star-db/migrations/0219_account_settings_career_error_reports.sql`)
+/// holds the same columns. The user is only attached when the id names a row
+/// in `users` — a global id does not, and the column is nullable.
+async fn record_global_account_chain_failure(pool: &PgPool, user_id: i64) -> Result<i64, ApiError> {
+    let report_id: i64 = sqlx::query_scalar(
         r#"
-        SELECT id, course_id, context_type, context_id, parent_outcome_group_id,
-               title, description, vendor_guid, workflow_state, created_at, updated_at
-        FROM outcome_groups
-        WHERE context_type = 'Global' AND context_id = 0 AND workflow_state = 'active'
-        ORDER BY id ASC
+        INSERT INTO error_reports (user_id, subject, description)
+        VALUES (
+            (SELECT id FROM users WHERE id = $1),
+            'outcome_groups_api',
+            'global outcome group account chain'
+        )
+        RETURNING id
         "#,
     )
-    .fetch_all(&state.db)
+    .bind(user_id)
+    .fetch_one(pool)
     .await?;
-
-    Ok(Json(rows.iter().map(|g| group_json(g, true)).collect()))
+    Ok(report_id)
 }
 
 /// GET /accounts/{accountId}/outcome_groups/account_chain
@@ -1936,7 +2107,12 @@ async fn delete_global_outcome_group(
     if !check_global_manage_access(&auth) {
         return Err(ApiError::Forbidden);
     }
-    let _group = fetch_global_outcome_group(&state.db, group_id).await?;
+    let group = fetch_global_outcome_group(&state.db, group_id).await?;
+
+    // Canvas' `destroy` refuses to delete a context's root group for the
+    // global scope too — it is one action for all three contexts
+    // (`app/controllers/outcome_groups_api_controller.rb:317-320`).
+    refuse_root_group_change(&group)?;
 
     let result = sqlx::query(
         "UPDATE outcome_groups SET workflow_state = 'deleted', updated_at = now() WHERE id = $1",
@@ -2502,7 +2678,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/global/outcome_groups/{id}/outcomes",
-            get(list_group_outcome_links).post(link_global_outcome),
+            get(list_global_group_outcome_links).post(link_global_outcome),
         )
         .route(
             "/global/outcome_groups/{id}/outcomes/{outcomeId}",
