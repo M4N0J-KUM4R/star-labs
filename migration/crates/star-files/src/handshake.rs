@@ -776,6 +776,27 @@ async fn overwrite_the_duplicate(state: &AppState, file_id: i64) -> Result<(), A
         .bind(replaced_id)
         .execute(&state.db)
         .await?;
+
+        // The files that pointed at the replaced file now point at the new
+        // one, so the chain stays connected to the newest file. Canvas caps
+        // this at the first fifty: "files that get overwritten thousands of
+        // times cause serious database pain, so don't update beyond the
+        // first 50 overwrites" (`app/models/attachment.rb:891-897`).
+        let children: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM files WHERE course_id = $1 AND replacement_attachment_id = $2 \
+             ORDER BY id LIMIT 50",
+        )
+        .bind(row.course_id)
+        .bind(replaced_id)
+        .fetch_all(&state.db)
+        .await?;
+        if !children.is_empty() {
+            sqlx::query("UPDATE files SET replacement_attachment_id = $1 WHERE id = ANY($2)")
+                .bind(file_id)
+                .bind(children)
+                .execute(&state.db)
+                .await?;
+        }
     }
     Ok(())
 }
