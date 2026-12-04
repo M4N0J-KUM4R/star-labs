@@ -117,6 +117,7 @@ def main() -> int:
     recorded_capabilities = 0
     all_passed: set[str] = set()
     all_failed: set[str] = set()
+    all_pending: set[str] = set()
 
     rows: list[tuple] = []
     for controller, controller_routes in sorted(by_controller.items()):
@@ -127,13 +128,17 @@ def main() -> int:
         case_names = [name for name, shape in case_shapes.items() if shape in shapes]
         passed = [name for name in case_names if verdict.get(name) == "pass"]
         failed = [name for name in case_names if verdict.get(name) == "fail"]
+        pending = [name for name in case_names if verdict.get(name) == "unmeasured"]
         all_passed.update(passed)
         all_failed.update(failed)
+        all_pending.update(pending)
         if case_names:
             recorded_capabilities += 1
 
         if not case_names:
             state = "not covered by the corpus"
+        elif pending and not failed:
+            state = "not measured by the committed report"
         elif not failed:
             state = "matches the recorded answers"
         else:
@@ -164,7 +169,11 @@ def main() -> int:
     lines.append(f"| Capabilities with no recorded answer | {total_capabilities - recorded_capabilities} |")
     lines.append(f"| Recorded cases the port reproduces | {len(all_passed)} |")
     lines.append(f"| Recorded cases the port does not reproduce | {len(all_failed)} |")
-    unattributed = len(cases) - len(all_passed) - len(all_failed)
+    if all_pending:
+        lines.append(
+            f"| Recorded cases the committed report has not measured | {len(all_pending)} |"
+        )
+    unattributed = len(cases) - len(all_passed) - len(all_failed) - len(all_pending)
     if unattributed:
         lines.append(f"| Recorded cases not attributed to a capability | {unattributed} |")
     lines.append("")
