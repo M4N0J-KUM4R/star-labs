@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0279",
- "next_available": "0280",
+ "max_merged": "0286",
+ "next_available": "0287",
  "reservations": {
   "0001": {
    "issue": null,
@@ -979,6 +979,11 @@
   "0279": {
    "issue": null,
    "note": "submission_files carries the bytes of a submission upload (storage_key, md5, file_state), the way Canvas' attachments do",
+   "status": "merged"
+  },
+  "0286": {
+   "issue": null,
+   "note": "files carries the replacement history of an overwritten attachment (replacement_attachment_id)",
    "status": "merged"
   }
  }
