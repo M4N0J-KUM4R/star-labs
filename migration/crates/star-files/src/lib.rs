@@ -2661,14 +2661,17 @@ async fn get_group_file(
     Path((group_id, file_id)): Path<(i64, i64)>,
     auth: AuthUser,
 ) -> Result<Json<GroupFileResponse>, ApiError> {
-    let course_id: Option<i64> = sqlx::query_scalar(
+    // `groups.course_id` is nullable — an account-level group carries a NULL
+    // (`migration/crates/star-db/migrations/0018_groups.sql:20`) — so the
+    // column is decoded as an option of an option: the outer option is "the
+    // group exists", the inner one "the group belongs to a course".
+    let group_course_id: Option<Option<i64>> = sqlx::query_scalar(
         "SELECT course_id FROM groups WHERE id = $1 AND workflow_state <> 'deleted'",
     )
     .bind(group_id)
     .fetch_optional(&state.db)
-    .await?
-    .flatten()
-    .ok_or(ApiError::NotFound)?;
+    .await?;
+    let course_id = group_course_id.flatten().ok_or(ApiError::NotFound)?;
 
     let mut can_manage = is_admin(&auth);
     if !can_manage {
@@ -3063,7 +3066,14 @@ async fn get_group_files_quota(
             .fetch_optional(&state.db)
             .await?;
     let (used,): (i64,) = sqlx::query_as(
-        "SELECT COALESCE(SUM(GREATEST(size, $2)), 0)::bigint FROM files          WHERE context_type = 'Group' AND context_id = $1            AND file_state = 'available' AND root_attachment_id IS NULL",
+        // Canvas' own sum (`app/models/attachment.rb:791-793`):
+        // `COALESCE(SUM(COALESCE(CASE when size < min THEN min ELSE size END, 0)), 0)`.
+        // The inner COALESCE is what makes a NULL size contribute nothing;
+        // Postgres' GREATEST would ignore the NULL and hand it the floor.
+        "SELECT COALESCE(SUM(COALESCE(CASE WHEN size < $2 THEN $2 ELSE size END, 0)), 0)::bigint \
+         FROM files \
+         WHERE context_type = 'Group' AND context_id = $1 \
+           AND file_state = 'available' AND root_attachment_id IS NULL",
     )
     .bind(group_id_val)
     .bind(MINIMUM_SIZE_FOR_QUOTA)
@@ -3885,8 +3895,12 @@ async fn files_quota(
     // `app/models/attachment.rb:786-793`; `active` is `file_state:
     // "available"`, `app/models/attachment.rb:2303`).
     let (used,): (i64,) = sqlx::query_as(
+        // Canvas' own sum (`app/models/attachment.rb:791-793`):
+        // `COALESCE(SUM(COALESCE(CASE when size < min THEN min ELSE size END, 0)), 0)`.
+        // The inner COALESCE is what makes a NULL size contribute nothing;
+        // Postgres' GREATEST would ignore the NULL and hand it the floor.
         r#"
-        SELECT COALESCE(SUM(GREATEST(size, $2)), 0)::bigint
+        SELECT COALESCE(SUM(COALESCE(CASE WHEN size < $2 THEN $2 ELSE size END, 0)), 0)::bigint
         FROM files
         WHERE ((context_type = 'Course' AND context_id = $1)
                OR (context_type IS NULL AND course_id = $1))

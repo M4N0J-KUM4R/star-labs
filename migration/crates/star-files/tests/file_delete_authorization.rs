@@ -22,8 +22,8 @@
 //!   through the shared evaluator's account-membership path;
 //! - cross-account isolation: a teacher of another course in another account
 //!   is denied, state untouched;
-//! - uploader identity alone no longer grants: a student who uploaded the file
-//!   cannot delete it.
+//! - uploader identity alone no longer grants: an observer who uploaded the
+//!   file cannot delete it.
 //!
 //! Skipped cleanly when DATABASE_URL is not set. Run with:
 //! DATABASE_URL=postgres://... cargo test -p star-files --test file_delete_authorization
@@ -236,13 +236,21 @@ fn canvas_key(attachment_id: i64, filename: &str) -> String {
     format!("{}/{filename}", chunks.join("/"))
 }
 
-/// Grant the right to add a file to the student role of a course.
+/// Grant the right to add a file to the observer role of a course.
 ///
-/// The student role is role id 1 (`StudentEnrollment`).
+/// The observer role is role id 5 (`ObserverEnrollment`).
+///
+/// The observer role does not carry `manage_files_add` by default — the
+/// registry's `true_for` names Ta, Designer, Teacher and AccountAdmin
+/// (`config/initializers/permissions_registry.rb:1058-1068`) — but it *may*
+/// be overridden, because `available_to` names `ObserverEnrollment`. A
+/// student role could not be given the right at all: `StudentEnrollment` is
+/// in neither list, so Canvas locks the value to the default
+/// (`app/models/role_override.rb:344`, and the early return at `:368`).
 async fn grant_manage_files_add(pool: &PgPool, course_id: i64) {
     sqlx::query(
         "INSERT INTO role_overrides (permission, enabled, locked, context_type, context_id, role_id) \
-         VALUES ('manage_files_add', true, false, 'Course', $1, 1) \
+         VALUES ('manage_files_add', true, false, 'Course', $1, 5) \
          ON CONFLICT (context_type, context_id, role_id, permission) DO UPDATE \
          SET enabled = true",
     )
@@ -646,8 +654,8 @@ async fn a_teacher_of_another_account_is_denied() {
 
 /// Uploader identity is not authorization: before the fix the port answered
 /// 204 for the uploader regardless of the policy; Canvas never grants
-/// `:delete` for being the uploader of a course file — a student who
-/// uploaded it is still a student in the file's context.
+/// `:delete` for being the uploader of a course file — an observer who
+/// uploaded it is still an observer in the file's context.
 #[tokio::test]
 async fn the_uploader_alone_is_not_authorized() {
     let Some((server, pool, prefix)) = setup().await else {
@@ -657,21 +665,24 @@ async fn the_uploader_alone_is_not_authorized() {
 
     let account = seed_account(&pool, &prefix, "Account").await;
     let course = seed_course_in_account(&pool, &prefix, "Course", account).await;
-    let student = seed_user(&pool, &prefix, "Student", "student").await;
-    seed_enrollment(&pool, student, course, "student").await;
-    // The right to add a file is a course right, and the student role does
-    // not carry it (`manage_files_add`,
-    // `config/initializers/permissions_registry.rb`); Canvas hands it to a
-    // student through a role override (`app/models/role_override.rb:79`).
+    let observer = seed_user(&pool, &prefix, "Observer", "observer").await;
+    seed_enrollment(&pool, observer, course, "observer").await;
+    // The right to add a file is a course right that the observer role does
+    // not carry (`manage_files_add`,
+    // `config/initializers/permissions_registry.rb`); Canvas hands it to an
+    // observer through a role override, because `ObserverEnrollment` is in
+    // the permission's `available_to` (`app/models/role_override.rb:79`).
+    // A student could not be given it this way — see
+    // `grant_manage_files_add`.
     grant_manage_files_add(&pool, course).await;
 
-    let contents = b"student bytes";
+    let contents = b"observer bytes";
     let file = upload_file(
         &server,
-        student,
-        "student",
+        observer,
+        "observer",
         course,
-        "student-file.txt",
+        "observer-file.txt",
         contents,
     )
     .await;
@@ -681,7 +692,10 @@ async fn the_uploader_alone_is_not_authorized() {
 
     let resp = server
         .delete(&format!("/files/{file}"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(observer, "observer"),
+        )
         .await;
 
     assert_eq!(resp.status_code(), 401, "body: {}", resp.text());
@@ -694,5 +708,5 @@ async fn the_uploader_alone_is_not_authorized() {
         contents
     );
 
-    cleanup(&pool, &prefix, &[(file, "student-file.txt")]).await;
+    cleanup(&pool, &prefix, &[(file, "observer-file.txt")]).await;
 }

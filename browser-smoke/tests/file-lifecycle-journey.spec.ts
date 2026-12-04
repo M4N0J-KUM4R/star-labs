@@ -18,14 +18,20 @@ import { createHash } from 'node:crypto';
 //
 // The same spec proves the rest of the lifecycle against the same answers:
 // the bytes that were uploaded are the bytes that come back (compared by
-// digest, not by size), a byte range answers the slice, an upload over the
-// quota changes nothing, and a deleted file is gone.
+// digest, not by size), a byte range answers the slice, a private file is
+// not readable by another user, an upload over the quota changes nothing, and
+// a deleted file is gone.
 //
 // The spec drives the port in the `rails-default` posture, where every answer
 // carries the `x-star-edge-backend` header — so each step can say which
 // backend answered it instead of guessing from the body.
 
 const TEACHER_EMAIL = 'journey-teacher@test.local';
+// A real user of another tenant, enrolled nowhere in the journey course
+// (`browser-smoke/fixtures/seed-journey.sql:62-72`). It is what makes the
+// access-policy check an authorization decision rather than a login failure.
+const OUTSIDER_EMAIL = 'journey-outsider@test.local';
+const OUTSIDER_ID = 997013;
 const PASSWORD = 'SmokeTest-123!';
 
 const COURSE_ID = 997101; // "Journey Parity Course" — the journey fixture's course
@@ -97,23 +103,34 @@ function md5(bytes: Buffer | string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Log the teacher in through the real form flow and mint an API token.
+ * Mint an API token for a user.
  *
  * The browser session answers the API calls; the token answers the routes
  * that read the bearer header (the download of a course file does).
+ */
+async function mintToken(
+  context: APIRequestContext,
+  email: string,
+): Promise<string> {
+  const response = await context.post('/api/v1/auth/login', {
+    data: { email, password: PASSWORD },
+  });
+  expect(response.status()).toBe(200);
+  const body = await response.json();
+  const token = body.token as string;
+  expect(token).toBeTruthy();
+  return token;
+}
+
+/**
+ * Log the teacher in through the real form flow and mint an API token.
  */
 async function login(page: Page): Promise<string> {
   // The API token comes FIRST: before the browser session exists there is no
   // session cookie, so the login call is an ordinary API call. Afterwards
   // every call carries the token, which the session bridge leaves alone
   // (an explicit credential short-circuits the cookie transport).
-  const response = await page.request.post('/api/v1/auth/login', {
-    data: { email: TEACHER_EMAIL, password: PASSWORD },
-  });
-  expect(response.status()).toBe(200);
-  const body = await response.json();
-  const token = body.token as string;
-  expect(token).toBeTruthy();
+  const token = await mintToken(page.request, TEACHER_EMAIL);
 
   // The real form flow as well, so the journey proves the session works.
   await page.goto('/dashboard');
@@ -227,6 +244,39 @@ test.describe('file lifecycle: preflight -> upload -> finalise -> bytes -> range
       `bytes 0-3/${Buffer.byteLength(CONTENT)}`,
     );
     expect((await ranged.body()).toString('utf8')).toBe(CONTENT.slice(0, 4));
+  });
+
+  test('the file is private: another user cannot read it', async ({ request }) => {
+    // The file is private — Canvas' `file_state` for an uploaded file is
+    // "available", and only a "public" attachment is readable without a
+    // right in its context (`app/models/attachment.rb`).
+    expect(sql(`SELECT file_state FROM files WHERE id = ${fileId}`)).toBe('available');
+
+    // The outsider is a real, logged-in user of another tenant: the denial is
+    // an authorization decision, not an authentication failure. The fixture
+    // says why: the outsider holds no enrollment in this course.
+    const enrollments = sql(
+      `SELECT count(*) FROM enrollments WHERE course_id = ${COURSE_ID} ` +
+        `AND user_id = ${OUTSIDER_ID}`,
+    );
+    expect(Number(enrollments), 'the outsider must hold no enrollment').toBe(0);
+
+    const outsiderToken = await mintToken(request, OUTSIDER_EMAIL);
+
+    // No verifier, no JWT: the outsider holds nothing but their own token, so
+    // the port must refuse — Canvas answers `render_unauthorized_action`
+    // (`app/controllers/application_controller.rb:1372`) for an attachment the
+    // caller may not read.
+    const denied = await request.get(`/api/v1/files/${fileId}/download`, {
+      headers: { Authorization: `Bearer ${outsiderToken}` },
+    });
+    expect(denied.status()).toBe(403);
+    expect(backendOf(denied.headers())).toBe('rust');
+
+    // The refusal leaks neither the bytes nor their digest.
+    const body = await denied.body();
+    expect(body.toString('utf8')).not.toContain(CONTENT);
+    expect(md5(body)).not.toBe(md5(CONTENT));
   });
 
   test('an upload over the quota is refused and changes nothing', async ({ page }) => {

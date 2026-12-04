@@ -313,13 +313,18 @@ pub async fn preflight(
     let (context_type, context_id, course_id) = match context {
         UploadContext::Course(id) => ("Course", id, id),
         UploadContext::Group(id) => {
-            let course_id: Option<i64> =
+            // `groups.course_id` is nullable — an account-level group carries a
+            // NULL (`migration/crates/star-db/migrations/0018_groups.sql:20`,
+            // `ON DELETE SET NULL`) — so the column is decoded as an option of
+            // an option: the outer option is "the group exists", the inner one
+            // "the group belongs to a course". A single `Option<i64>` would
+            // decode the *column* as an `i64` and fail on the NULL.
+            let course_id: Option<Option<i64>> =
                 sqlx::query_scalar("SELECT course_id FROM groups WHERE id = $1")
                     .bind(id)
                     .fetch_optional(&state.db)
-                    .await?
-                    .flatten();
-            let Some(course_id) = course_id else {
+                    .await?;
+            let Some(course_id) = course_id.flatten() else {
                 return Err(ApiError::NotFound);
             };
             ("Group", id, course_id)
@@ -439,7 +444,9 @@ async fn context_quota(state: &AppState, context: UploadContext) -> Result<i64, 
 /// The used part of a context's quota.
 ///
 /// Canvas sums `max(size, MINIMUM_SIZE_FOR_QUOTA)` over the context's active
-/// root attachments (`app/models/attachment.rb:791-793`).
+/// root attachments (`app/models/attachment.rb:791-793`). The *sum* is
+/// coalesced, not the column: a NULL size contributes nothing, while a size
+/// below the floor contributes the floor.
 async fn context_quota_used(state: &AppState, context: UploadContext) -> Result<i64, ApiError> {
     let (context_type, context_id) = match context {
         UploadContext::Course(id) => ("Course", id),
@@ -450,7 +457,7 @@ async fn context_quota_used(state: &AppState, context: UploadContext) -> Result<
     // to a folder of the course is not one of the course's attachments
     // (`context.attachments.active.where(root_attachment_id: nil)`,
     // `app/models/attachment.rb:786`).
-    let sizes: Vec<i64> = sqlx::query_scalar(
+    let sizes: Vec<Option<i64>> = sqlx::query_scalar(
         "SELECT size FROM files \
          WHERE ((context_type = $1 AND context_id = $2) \
                 OR (context_type IS NULL AND course_id = $3)) \
@@ -463,7 +470,10 @@ async fn context_quota_used(state: &AppState, context: UploadContext) -> Result<
     .await?;
     Ok(sizes
         .iter()
-        .map(|size| (*size).max(crate::MINIMUM_SIZE_FOR_QUOTA))
+        .map(|size| match size {
+            Some(size) => (*size).max(crate::MINIMUM_SIZE_FOR_QUOTA),
+            None => 0,
+        })
         .sum())
 }
 
