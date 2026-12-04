@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use star_auth::AuthUser;
 use star_common::{ApiError, ApiJson, AppState};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -27,10 +27,11 @@ use std::collections::HashSet;
 /// avatar, role, leader, submission flag, concluded flag and the
 /// non-collaborative flag). The columns below are the port's mirror of that
 /// set; migration 0248 adds the ones the port was missing.
-const GROUP_COLUMNS: &str = "id, course_id, name, description, workflow_state, join_level, \
+const GROUP_COLUMNS: &str =
+    "id, course_id, account_id, name, description, workflow_state, join_level, \
      group_category_id, created_at, updated_at, is_public, max_membership, members_count, \
      storage_quota_mb, context_type, context_name, avatar_url, role, leader, has_submission, \
-     concluded, non_collaborative";
+     concluded, non_collaborative, sis_source_id, sis_batch_id";
 
 /// The group columns with a table alias, for the queries that join the
 /// groups table with another one.
@@ -47,6 +48,8 @@ fn group_columns(alias: &str) -> String {
 pub struct Group {
     pub id: i64,
     pub course_id: Option<i64>,
+    /// Canvas `groups.account_id` — the account of an account-scoped group.
+    pub account_id: Option<i64>,
     pub name: String,
     pub description: Option<String>,
     pub workflow_state: String,
@@ -78,6 +81,10 @@ pub struct Group {
     pub concluded: bool,
     /// Canvas `groups.non_collaborative`.
     pub non_collaborative: bool,
+    /// Canvas `groups.sis_source_id` — rendered as `sis_group_id`.
+    pub sis_source_id: Option<i64>,
+    /// Canvas `groups.sis_batch_id` — rendered as `sis_import_id`.
+    pub sis_batch_id: Option<i64>,
 }
 
 /// Canvas `group_json` — the key set Canvas returns for a group
@@ -96,15 +103,39 @@ pub struct GroupResponse {
     pub members_count: i64,
     pub storage_quota_mb: Option<i64>,
     pub context_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub course_id: Option<i64>,
+    /// Canvas `context_data` names the context id after the context type
+    /// (`lib/api/v1/context.rb:37-40`), so an account-scoped group carries
+    /// `account_id` and no `course_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<i64>,
     pub context_name: Option<String>,
     pub avatar_url: Option<String>,
     pub role: Option<String>,
     /// Canvas renders the leader with `user_display_json`, or null.
     pub leader: Option<serde_json::Value>,
+    /// Canvas `lib/api/v1/group.rb:88-89`: `group.sis_source_id`, present only
+    /// when the caller may read SIS data on the group's root account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sis_group_id: Option<serde_json::Value>,
+    /// Canvas `lib/api/v1/group.rb:91-92`: `group.sis_batch_id`, present only
+    /// when the caller may manage SIS data on the group's root account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sis_import_id: Option<serde_json::Value>,
     pub has_submission: bool,
     pub concluded: bool,
     pub non_collaborative: bool,
+}
+
+/// What the caller may see of a group's SIS data
+/// (`lib/api/v1/group.rb:88-92`).
+#[derive(Debug, Clone, Copy)]
+struct GroupSis {
+    /// `group.root_account.grants_any_right?(user, :read_sis, :manage_sis)`
+    read_sis: bool,
+    /// `group.root_account.grants_right?(user, :manage_sis)`
+    manage_sis: bool,
 }
 
 /// Canvas' `anonymous_id` is the user id in base 36
@@ -164,7 +195,14 @@ async fn load_leader_displays(
 fn group_response(
     group: Group,
     leaders: &std::collections::HashMap<i64, serde_json::Value>,
+    sis: GroupSis,
 ) -> GroupResponse {
+    // Canvas `context_data` (`lib/api/v1/context.rb:37-40`) names the context
+    // id after the context type, so only one of the two is rendered.
+    let (course_id, account_id) = match group.context_type.as_deref() {
+        Some("Account") => (None, group.account_id.or(group.course_id)),
+        _ => (group.course_id, None),
+    };
     GroupResponse {
         id: group.id,
         name: group.name,
@@ -177,11 +215,18 @@ fn group_response(
         members_count: group.members_count,
         storage_quota_mb: group.storage_quota_mb,
         context_type: group.context_type,
-        course_id: group.course_id,
+        course_id,
+        account_id,
         context_name: group.context_name,
         avatar_url: group.avatar_url,
         role: group.role,
         leader: group.leader.and_then(|id| leaders.get(&id).cloned()),
+        sis_group_id: sis
+            .read_sis
+            .then(|| serde_json::Value::from(group.sis_source_id)),
+        sis_import_id: sis
+            .manage_sis
+            .then(|| serde_json::Value::from(group.sis_batch_id)),
         has_submission: group.has_submission,
         concluded: group.concluded,
         non_collaborative: group.non_collaborative,
@@ -192,18 +237,156 @@ fn group_response(
 async fn group_responses(
     pool: &PgPool,
     groups: Vec<Group>,
+    sis: &HashMap<i64, GroupSis>,
 ) -> Result<Vec<GroupResponse>, ApiError> {
     let leaders = load_leader_displays(pool, &groups).await?;
-    Ok(groups
-        .into_iter()
-        .map(|group| group_response(group, &leaders))
-        .collect())
+    let mut responses = Vec::with_capacity(groups.len());
+    for group in groups {
+        let visibility = sis.get(&group.id).copied().unwrap_or(GroupSis {
+            read_sis: false,
+            manage_sis: false,
+        });
+        responses.push(group_response(group, &leaders, visibility));
+    }
+    Ok(responses)
 }
 
 /// Build the Canvas group response for one group.
-async fn group_response_for(pool: &PgPool, group: Group) -> Result<GroupResponse, ApiError> {
+async fn group_response_for(
+    pool: &PgPool,
+    group: Group,
+    sis: &HashMap<i64, GroupSis>,
+) -> Result<GroupResponse, ApiError> {
     let leaders = load_leader_displays(pool, std::slice::from_ref(&group)).await?;
-    Ok(group_response(group, &leaders))
+    let visibility = sis.get(&group.id).copied().unwrap_or(GroupSis {
+        read_sis: false,
+        manage_sis: false,
+    });
+    Ok(group_response(group, &leaders, visibility))
+}
+
+/// The SIS visibility of each context, keyed by context id.
+///
+/// Canvas renders `sis_group_id` / `sis_group_category_id` when the caller may
+/// read SIS data on the context's root account, and `sis_import_id` when the
+/// caller may manage it (`lib/api/v1/group.rb:88-92`,
+/// `lib/api/v1/group_category.rb:49-58`).
+///
+/// Each context is given as its id and the id of the account it belongs to.
+async fn sis_visibility(
+    pool: &PgPool,
+    user_id: i64,
+    contexts: &[(i64, Option<i64>)],
+) -> Result<HashMap<i64, GroupSis>, ApiError> {
+    let mut account_ids: Vec<i64> = Vec::new();
+    for (_, account_id) in contexts {
+        if let Some(account_id) = account_id {
+            if !account_ids.contains(account_id) {
+                account_ids.push(*account_id);
+            }
+        }
+    }
+
+    // The root account of each account.
+    let mut root_of: HashMap<i64, i64> = HashMap::new();
+    if !account_ids.is_empty() {
+        let rows: Vec<(i64, Option<i64>)> =
+            sqlx::query_as("SELECT id, root_account_id FROM accounts WHERE id = ANY($1)")
+                .bind(&account_ids)
+                .fetch_all(pool)
+                .await?;
+        for (id, root_account_id) in rows {
+            // Canvas `Account#root_account?` (`app/models/account.rb:854-862`)
+            // is `root_account_id.zero?`; `Account#root_account`
+            // (`app/models/account.rb:868-872`) then returns the account itself.
+            let root = match root_account_id {
+                Some(root) if root != 0 => root,
+                _ => id,
+            };
+            root_of.insert(id, root);
+        }
+    }
+
+    let mut root_cache: HashMap<i64, GroupSis> = HashMap::new();
+    let mut out = HashMap::new();
+    for (context_id, account_id) in contexts {
+        let Some(account_id) = account_id else {
+            continue;
+        };
+        let root = root_of.get(account_id).copied().unwrap_or(*account_id);
+        let visibility = match root_cache.get(&root) {
+            Some(visibility) => *visibility,
+            None => {
+                let visibility = GroupSis {
+                    read_sis: account_any_permission_enabled(
+                        pool,
+                        user_id,
+                        root,
+                        &["read_sis", "manage_sis"],
+                    )
+                    .await?,
+                    manage_sis: account_permission_enabled(pool, user_id, root, "manage_sis")
+                        .await?,
+                };
+                root_cache.insert(root, visibility);
+                visibility
+            }
+        };
+        out.insert(*context_id, visibility);
+    }
+    Ok(out)
+}
+
+/// The SIS visibility of every group, keyed by group id.
+///
+/// The root account of a group is the root account of its context — Canvas
+/// `Group#root_account` (`app/models/group.rb:626` sets it from the context's
+/// root account).
+async fn group_sis_visibility(
+    pool: &PgPool,
+    user_id: i64,
+    groups: &[Group],
+) -> Result<HashMap<i64, GroupSis>, ApiError> {
+    if groups.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<i64> = groups.iter().map(|g| g.id).collect();
+    let contexts: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        r#"
+        SELECT g.id, COALESCE(c.account_id, g.account_id)
+        FROM groups g
+        LEFT JOIN courses c ON c.id = g.course_id
+        WHERE g.id = ANY($1)
+        "#,
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    sis_visibility(pool, user_id, &contexts).await
+}
+
+/// The SIS visibility of every group category, keyed by category id.
+async fn group_category_sis_visibility(
+    pool: &PgPool,
+    user_id: i64,
+    categories: &[GroupCategoryRow],
+) -> Result<HashMap<i64, GroupSis>, ApiError> {
+    if categories.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<i64> = categories.iter().map(|c| c.id).collect();
+    let contexts: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        r#"
+        SELECT gc.id, COALESCE(c.account_id, gc.account_id)
+        FROM group_categories gc
+        LEFT JOIN courses c ON c.id = gc.course_id
+        WHERE gc.id = ANY($1)
+        "#,
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    sis_visibility(pool, user_id, &contexts).await
 }
 
 /// Refresh the group's `members_count` — Canvas counts the participating
@@ -386,16 +569,30 @@ pub struct PermissionsQuery {
     pub permissions: Option<Vec<String>>,
 }
 
-/// User row joined with the group membership state (Canvas User shape).
+/// Canvas `user_json` for the members of a group.
+///
+/// Canvas renders the attributes `id`, `name` and `created_at`, the methods
+/// `sortable_name` and `short_name`
+/// (`lib/api/v1/user.rb:26-29`, `API_USER_JSON_OPTS`) and — for a caller who
+/// may read SIS data — the pseudonym's `sis_user_id` and `integration_id`
+/// (`lib/api/v1/user.rb:74-77`) and the login id (`lib/api/v1/user.rb:83-85`).
+/// The membership state and the role are not part of the user JSON.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct GroupUser {
     pub id: i64,
     pub name: String,
+    pub created_at: DateTime<Utc>,
     pub sortable_name: String,
-    pub email: String,
-    pub role: String,
-    /// State of this user's membership in the group.
-    pub workflow_state: String,
+    /// Canvas `User#short_name` falls back to the name
+    /// (`app/models/user.rb:1213-1215`).
+    pub short_name: String,
+    /// The SIS ids of the user's pseudonym. The port has no SIS import, so
+    /// they are null — but the keys are part of the answer.
+    pub sis_user_id: Option<i64>,
+    pub integration_id: Option<i64>,
+    /// The user's unique id, which Canvas takes from the pseudonym
+    /// (`lib/api/v1/user.rb:84`). The port keeps the login in `users.email`.
+    pub login_id: Option<String>,
 }
 
 /// Group-scoped file metadata (Canvas File shape; no upload/storage).
@@ -426,9 +623,17 @@ struct GroupCategoryRow {
     auto_leader: Option<String>,
     non_collaborative: bool,
     created_at: DateTime<Utc>,
+    /// Canvas `group_categories.sis_source_id` — `sis_group_category_id`.
+    sis_source_id: Option<i64>,
+    /// Canvas `group_categories.sis_batch_id` — `sis_import_id`.
+    sis_batch_id: Option<i64>,
 }
 
 /// Group category response matching the Canvas API v1 shape.
+///
+/// Canvas `group_category_json` (`lib/api/v1/group_category.rb:31-37`) renders
+/// the attributes, the context data, the SIS keys and the category data — and
+/// nothing else, so `non_collaborative` is not part of the response.
 #[derive(Debug, Clone, Serialize)]
 pub struct GroupCategory {
     pub id: i64,
@@ -438,16 +643,25 @@ pub struct GroupCategory {
     pub self_signup_end_at: Option<DateTime<Utc>>,
     pub group_limit: Option<i32>,
     pub auto_leader: Option<String>,
+    pub created_at: DateTime<Utc>,
     pub context_type: String,
+    /// Canvas `context_data` (`lib/api/v1/context.rb:37-40`) names the context
+    /// id after the context type, so only one of the two is rendered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub course_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<i64>,
-    pub non_collaborative: bool,
+    /// Canvas `lib/api/v1/group_category.rb:52`: present only when the caller
+    /// may read SIS data on the category's root account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sis_group_category_id: Option<serde_json::Value>,
+    /// Canvas `lib/api/v1/group_category.rb:55`: present only when the caller
+    /// may manage SIS data on the category's root account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sis_import_id: Option<serde_json::Value>,
     pub protected: bool,
     pub allows_multiple_memberships: bool,
     pub is_member: bool,
-    pub created_at: DateTime<Utc>,
 }
 
 /// Request to create a group category.
@@ -509,7 +723,8 @@ pub struct AssignedGroupMembers {
 }
 
 const GROUP_CATEGORY_COLUMNS: &str = "id, course_id, account_id, name, role, self_signup, \
-     self_signup_end_at, group_limit, auto_leader, non_collaborative, created_at";
+     self_signup_end_at, group_limit, auto_leader, non_collaborative, created_at, \
+     sis_source_id, sis_batch_id";
 
 /// Canvas protects built-in categories with a role other than "imported".
 fn is_protected_role(role: Option<&str>) -> bool {
@@ -540,7 +755,7 @@ fn validate_group_category_fields(
 ) -> Result<(), ApiError> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(ApiError::BadRequest("Name is required".into()));
+        return Err(name_required_error());
     }
     if name.chars().count() > 255 {
         return Err(ApiError::BadRequest("Enter a shorter category name".into()));
@@ -569,11 +784,44 @@ fn validate_group_category_fields(
     Ok(())
 }
 
-fn group_category_json(row: GroupCategoryRow, is_member: bool) -> GroupCategory {
+/// Canvas' validation error body for a group category without a name.
+///
+/// Canvas saves the category and renders the model's errors when the save
+/// fails (`app/controllers/group_categories_controller.rb:1069-1072`:
+///
+/// ```ruby
+/// render json: @group_category.errors, status: :bad_request
+/// ```
+///
+/// and the model adds the message `Name is required`
+/// (`app/models/group_category.rb:59` and `:64`). The body is the model's
+/// errors grouped by attribute, each with its attribute, message and type.
+fn name_required_error() -> ApiError {
+    ApiError::canvas_json(
+        axum::http::StatusCode::BAD_REQUEST,
+        serde_json::json!({
+            "errors": {
+                "name": [{
+                    "attribute": "name",
+                    "message": "Name is required",
+                    "type": "Name is required",
+                }],
+            },
+        }),
+    )
+}
+
+fn group_category_json(row: GroupCategoryRow, is_member: bool, sis: GroupSis) -> GroupCategory {
     let context_type = if row.course_id.is_some() {
         "Course"
     } else {
         "Account"
+    };
+    // Canvas `context_data` (`lib/api/v1/context.rb:37-40`) names the context
+    // id after the context type, so only one of the two is rendered.
+    let (course_id, account_id) = match context_type {
+        "Course" => (row.course_id, None),
+        _ => (None, row.account_id),
     };
     GroupCategory {
         id: row.id,
@@ -585,13 +833,36 @@ fn group_category_json(row: GroupCategoryRow, is_member: bool) -> GroupCategory 
         self_signup_end_at: row.self_signup_end_at,
         group_limit: row.group_limit,
         auto_leader: row.auto_leader,
-        context_type: context_type.to_string(),
-        course_id: row.course_id,
-        account_id: row.account_id,
-        non_collaborative: row.non_collaborative,
-        is_member,
         created_at: row.created_at,
+        context_type: context_type.to_string(),
+        course_id,
+        account_id,
+        sis_group_category_id: sis
+            .read_sis
+            .then(|| serde_json::Value::from(row.sis_source_id)),
+        sis_import_id: sis
+            .manage_sis
+            .then(|| serde_json::Value::from(row.sis_batch_id)),
+        is_member,
     }
+}
+
+/// The SIS visibility of one group category.
+async fn category_sis(
+    pool: &PgPool,
+    user_id: i64,
+    category: &GroupCategoryRow,
+) -> Result<GroupSis, ApiError> {
+    Ok(
+        group_category_sis_visibility(pool, user_id, std::slice::from_ref(category))
+            .await?
+            .get(&category.id)
+            .copied()
+            .unwrap_or(GroupSis {
+                read_sis: false,
+                manage_sis: false,
+            }),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -604,6 +875,98 @@ fn is_admin(auth: &AuthUser) -> bool {
 
 fn is_teacher(auth: &AuthUser) -> bool {
     auth.role == "teacher" || auth.role == "admin"
+}
+
+/// The built-in `AccountAdmin` role the port seeds
+/// (`migration/crates/star-db/migrations/0267_builtin_account_roles.sql`).
+const ACCOUNT_ADMIN_ROLE_ID: i64 = 6;
+
+/// Canvas resolves an account-scoped right through the caller's `AccountUser`
+/// rows on the account **and its ancestors**.
+///
+/// Canvas `Account#grants_right?` (`app/models/account.rb:1693-1710`) asks each
+/// of the caller's `AccountUser`s whether the role carries the permission, and
+/// `Account#account_users_for` (`app/models/account.rb:1618-1650`) collects
+/// those rows over the account's `account_chain`, so a right held on an
+/// ancestor account is held on the account too. The role that carries the
+/// right must be `AccountAdmin` (`app/models/account_user.rb:171-178` asks
+/// `RoleOverride.enabled_for?` for that role); the port stores the role name
+/// in `account_users.role`.
+///
+/// This does not use `star_permissions::is_account_admin`: that helper accepts
+/// any `account_users` row, while Canvas only grants an account right to the
+/// `AccountAdmin` role.
+async fn account_permission_enabled(
+    pool: &PgPool,
+    user_id: i64,
+    account_id: i64,
+    permission: &str,
+) -> Result<bool, ApiError> {
+    let holds_role: Option<(i64,)> = sqlx::query_as(
+        r#"
+        WITH RECURSIVE account_chain AS (
+            SELECT id, parent_account_id, 0 AS depth
+            FROM accounts
+            WHERE id = $1 AND workflow_state <> 'deleted'
+            UNION ALL
+            SELECT parent.id, parent.parent_account_id, chain.depth + 1
+            FROM accounts parent
+            JOIN account_chain chain ON parent.id = chain.parent_account_id
+            WHERE parent.workflow_state <> 'deleted'
+              AND chain.depth < 10
+        )
+        SELECT 1
+        FROM account_users au
+        JOIN account_chain chain ON chain.id = au.account_id
+        WHERE au.user_id = $2
+          AND au.workflow_state = 'active'
+          AND au.role = 'admin'
+        LIMIT 1
+        "#,
+    )
+    .bind(account_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    if holds_role.is_none() {
+        return Ok(false);
+    }
+
+    // A role override on the account or an ancestor wins over the default
+    // (`star_permissions::resolve_role_override` walks the same chain).
+    if let Some(enabled) =
+        star_permissions::resolve_role_override(pool, account_id, ACCOUNT_ADMIN_ROLE_ID, permission)
+            .await?
+    {
+        return Ok(enabled);
+    }
+
+    // Otherwise the permission's default for the `AccountAdmin` role
+    // (`RoleOverride#uncached_permission_for` -> `enabled`).
+    Ok(match star_permissions::lookup_permission(permission) {
+        Some(spec) => {
+            star_permissions::default_grant(spec, star_permissions::RoleKind::AccountAdmin)
+        }
+        None => false,
+    })
+}
+
+/// Canvas `authorized_action(context, user, rights)` grants when the actor
+/// holds **any** of the rights
+/// (`app/controllers/application_controller.rb:1331-1332` calls
+/// `grants_any_right?`).
+async fn account_any_permission_enabled(
+    pool: &PgPool,
+    user_id: i64,
+    account_id: i64,
+    permissions: &[&str],
+) -> Result<bool, ApiError> {
+    for permission in permissions {
+        if account_permission_enabled(pool, user_id, account_id, permission).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Check if user is enrolled as teacher in a course (or is admin).
@@ -1150,9 +1513,10 @@ async fn create_group(
         .fetch_one(&state.db)
         .await?;
 
+    let sis = group_sis_visibility(&state.db, auth.id, std::slice::from_ref(&group)).await?;
     Ok((
         StatusCode::CREATED,
-        Json(group_response_for(&state.db, group).await?),
+        Json(group_response_for(&state.db, group, &sis).await?),
     ))
 }
 
@@ -1203,7 +1567,8 @@ async fn list_groups(
         .fetch_all(&state.db)
         .await?;
 
-    Ok(Json(group_responses(&state.db, groups).await?))
+    let sis = group_sis_visibility(&state.db, auth.id, &groups).await?;
+    Ok(Json(group_responses(&state.db, groups, &sis).await?))
 }
 
 /// GET /groups/{id} — get a single group by ID.
@@ -1249,7 +1614,8 @@ async fn get_group(
         }
     }
 
-    Ok(Json(group_response_for(&state.db, group).await?))
+    let sis = group_sis_visibility(&state.db, auth.id, std::slice::from_ref(&group)).await?;
+    Ok(Json(group_response_for(&state.db, group, &sis).await?))
 }
 
 /// PUT/PATCH /groups/{id} — update a group (teacher/admin only)
@@ -1310,7 +1676,8 @@ async fn update_group(
         .fetch_one(&state.db)
         .await?;
 
-    Ok(Json(group_response_for(&state.db, updated).await?))
+    let sis = group_sis_visibility(&state.db, auth.id, std::slice::from_ref(&updated)).await?;
+    Ok(Json(group_response_for(&state.db, updated, &sis).await?))
 }
 
 /// DELETE /groups/{id} — soft-delete a group (teacher/admin only)
@@ -1766,8 +2133,12 @@ async fn list_group_users(
 
     let users: Vec<GroupUser> = sqlx::query_as(
         r#"
-        SELECT u.id, u.name, COALESCE(u.sortable_name, u.name) AS sortable_name,
-               u.email, u.role, gm.workflow_state
+        SELECT u.id, u.name, u.created_at,
+               COALESCE(u.sortable_name, u.name) AS sortable_name,
+               COALESCE(u.short_name, u.name) AS short_name,
+               NULL::BIGINT AS sis_user_id,
+               NULL::BIGINT AS integration_id,
+               u.email AS login_id
         FROM group_memberships gm
         JOIN users u ON u.id = gm.user_id
         WHERE gm.group_id = $1
@@ -1777,7 +2148,7 @@ async fn list_group_users(
               OR u.name ILIKE '%' || $2 || '%'
               OR u.email ILIKE '%' || $2 || '%'
           )
-        ORDER BY u.name
+        ORDER BY u.sortable_name ASC
         "#,
     )
     .bind(group_id)
@@ -1987,8 +2358,11 @@ async fn invite_group_users(
         .map(|invitee| normalize_invitee(&invitee))
         .filter(|invitee| !invitee.is_empty())
         .collect();
+    // Canvas builds the membership list from the invitees and renders it
+    // (`app/controllers/groups_controller.rb:884-895`); with no invitees the
+    // list is empty and the answer is `200 []`, not a 400.
     if invitees.is_empty() {
-        return Err(ApiError::BadRequest("invitees is required".into()));
+        return Ok(Json(Vec::new()));
     }
 
     let mut memberships = Vec::new();
@@ -2128,7 +2502,8 @@ async fn list_self_groups(
         .fetch_all(&state.db)
         .await?;
 
-    Ok(Json(group_responses(&state.db, groups).await?))
+    let sis = group_sis_visibility(&state.db, auth.id, &groups).await?;
+    Ok(Json(group_responses(&state.db, groups, &sis).await?))
 }
 
 // ---------------------------------------------------------------------------
@@ -2204,7 +2579,8 @@ async fn create_group_category(
         }
     }
 
-    Ok(Json(group_category_json(category, false)))
+    let sis = category_sis(&state.db, auth.id, &category).await?;
+    Ok(Json(group_category_json(category, false, sis)))
 }
 
 /// GET /courses/{courseId}/group_categories — list categories (teacher/admin only)
@@ -2253,15 +2629,17 @@ async fn list_group_categories(
     .await?;
     let member_ids: HashSet<i64> = member_category_ids.into_iter().collect();
 
-    Ok(Json(
-        categories
-            .into_iter()
-            .map(|category| {
-                let is_member = member_ids.contains(&category.id);
-                group_category_json(category, is_member)
-            })
-            .collect(),
-    ))
+    let sis = group_category_sis_visibility(&state.db, auth.id, &categories).await?;
+    let mut response = Vec::with_capacity(categories.len());
+    for category in categories {
+        let is_member = member_ids.contains(&category.id);
+        let visibility = sis.get(&category.id).copied().unwrap_or(GroupSis {
+            read_sis: false,
+            manage_sis: false,
+        });
+        response.push(group_category_json(category, is_member, visibility));
+    }
+    Ok(Json(response))
 }
 
 /// GET /group_categories/{id} — get a single category (enrolled/admin)
@@ -2277,7 +2655,8 @@ async fn get_group_category(
     }
 
     let is_member = category_is_member(&state.db, category.id, auth.id).await?;
-    Ok(Json(group_category_json(category, is_member)))
+    let sis = category_sis(&state.db, auth.id, &category).await?;
+    Ok(Json(group_category_json(category, is_member, sis)))
 }
 
 /// PUT /group_categories/{id} — update a category (teacher/admin only)
@@ -2347,7 +2726,8 @@ async fn update_group_category(
         .await?;
 
     let is_member = category_is_member(&state.db, category.id, auth.id).await?;
-    Ok(Json(group_category_json(category, is_member)))
+    let sis = category_sis(&state.db, auth.id, &category).await?;
+    Ok(Json(group_category_json(category, is_member, sis)))
 }
 
 /// DELETE /group_categories/{id} — soft-delete a category and its groups
@@ -2405,7 +2785,8 @@ async fn delete_group_category(
     .await?;
     tx.commit().await?;
 
-    Ok(Json(group_category_json(existing, false)))
+    let sis = category_sis(&state.db, auth.id, &existing).await?;
+    Ok(Json(group_category_json(existing, false, sis)))
 }
 
 /// GET /group_categories/{id}/groups — list active groups in a category
@@ -2434,7 +2815,8 @@ async fn list_category_groups(
         .fetch_all(&state.db)
         .await?;
 
-    Ok(Json(group_responses(&state.db, groups).await?))
+    let sis = group_sis_visibility(&state.db, auth.id, &groups).await?;
+    Ok(Json(group_responses(&state.db, groups, &sis).await?))
 }
 
 // ---------------------------------------------------------------------------
@@ -2443,16 +2825,43 @@ async fn list_category_groups(
 
 /// GET /accounts/{accountId}/group_categories — account-scoped categories
 /// (Canvas group_categories#index, `collaboration_state` filter).
+///
+/// Canvas `group_categories#index` authorizes the read with the granular
+/// group and tag permissions of the account
+/// (`app/controllers/group_categories_controller.rb:134`):
+///
+/// ```ruby
+/// if authorized_action(@context, @current_user, RoleOverride::GRANULAR_MANAGE_GROUPS_PERMISSIONS + RoleOverride::GRANULAR_MANAGE_TAGS_PERMISSIONS)
+/// ```
+///
+/// The two sets are `app/models/role_override.rb:82` and
+/// `app/models/role_override.rb:107`; `authorized_action` grants when the
+/// actor holds any of them
+/// (`app/controllers/application_controller.rb:1331-1332`).
 async fn list_account_group_categories(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     Query(query): Query<AccountCategoriesQuery>,
     auth: AuthUser,
 ) -> Result<Json<Vec<GroupCategory>>, ApiError> {
-    if !is_admin(&auth) {
+    ensure_account_exists(&state.db, account_id).await?;
+    if !account_any_permission_enabled(
+        &state.db,
+        auth.id,
+        account_id,
+        &[
+            "manage_groups_add",
+            "manage_groups_manage",
+            "manage_groups_delete",
+            "manage_tags_add",
+            "manage_tags_manage",
+            "manage_tags_delete",
+        ],
+    )
+    .await?
+    {
         return Err(ApiError::Forbidden);
     }
-    ensure_account_exists(&state.db, account_id).await?;
 
     let collaboration_state = query
         .collaboration_state
@@ -2486,10 +2895,15 @@ async fn list_account_group_categories(
         .fetch_all(&state.db)
         .await?;
 
+    let sis = group_category_sis_visibility(&state.db, auth.id, &categories).await?;
     let mut response = Vec::with_capacity(categories.len());
     for category in categories {
         let is_member = category_is_member(&state.db, category.id, auth.id).await?;
-        response.push(group_category_json(category, is_member));
+        let visibility = sis.get(&category.id).copied().unwrap_or(GroupSis {
+            read_sis: false,
+            manage_sis: false,
+        });
+        response.push(group_category_json(category, is_member, visibility));
     }
     Ok(Json(response))
 }
@@ -2503,10 +2917,13 @@ async fn create_account_group_category(
     auth: AuthUser,
     ApiJson(payload): ApiJson<CreateGroupCategory>,
 ) -> Result<Json<GroupCategory>, ApiError> {
-    if !is_admin(&auth) {
+    ensure_account_exists(&state.db, account_id).await?;
+    // Canvas `check_group_authorization` with `action_category: :add`
+    // (`app/helpers/group_permission_helper.rb:22-34` and `:83-91`) asks the
+    // account for `:manage_groups_add`.
+    if !account_permission_enabled(&state.db, auth.id, account_id, "manage_groups_add").await? {
         return Err(ApiError::Forbidden);
     }
-    ensure_account_exists(&state.db, account_id).await?;
 
     let name = payload.name.trim().to_string();
     validate_group_category_fields(&name, None, None, None)?;
@@ -2529,7 +2946,8 @@ async fn create_account_group_category(
         .fetch_one(&state.db)
         .await?;
 
-    Ok(Json(group_category_json(category, false)))
+    let sis = category_sis(&state.db, auth.id, &category).await?;
+    Ok(Json(group_category_json(category, false, sis)))
 }
 
 /// POST /groups — create a group from its category's context (Canvas
@@ -2645,7 +3063,8 @@ async fn create_group_standalone(
         .fetch_one(&state.db)
         .await?;
 
-    Ok(Json(group_response_for(&state.db, group).await?))
+    let sis = group_sis_visibility(&state.db, auth.id, std::slice::from_ref(&group)).await?;
+    Ok(Json(group_response_for(&state.db, group, &sis).await?))
 }
 
 /// POST /group_categories/{id}/assign_unassigned_members — distribute course
@@ -2764,16 +3183,28 @@ async fn assign_unassigned_members(
 // ---------------------------------------------------------------------
 
 /// GET /accounts/{accountId}/groups — list groups in an account context
+///
+/// Canvas `groups#context_index` authorizes the read with the account's
+/// `:read_roster` right (`app/controllers/groups_controller.rb:298`):
+///
+/// ```ruby
+/// return unless authorized_action(@context, @current_user, :read_roster)
+/// ```
+///
+/// The right is the account's, not a site-wide one: it is held by the
+/// `AccountAdmin` role (`config/initializers/permissions_registry.rb:1765`
+/// lists `AccountAdmin` in `true_for`), which the caller holds on the account
+/// or on one of its ancestors.
 async fn list_account_groups(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     Query(params): Query<AccountGroupsQuery>,
     auth: AuthUser,
 ) -> Result<Json<Vec<GroupResponse>>, ApiError> {
-    if !is_admin(&auth) {
+    ensure_account_exists(&state.db, account_id).await?;
+    if !account_permission_enabled(&state.db, auth.id, account_id, "read_roster").await? {
         return Err(ApiError::Forbidden);
     }
-    ensure_account_exists(&state.db, account_id).await?;
 
     let search_term = params
         .search_term
@@ -2799,7 +3230,8 @@ async fn list_account_groups(
         .fetch_all(&state.db)
         .await?;
 
-    Ok(Json(group_responses(&state.db, groups).await?))
+    let sis = group_sis_visibility(&state.db, auth.id, &groups).await?;
+    Ok(Json(group_responses(&state.db, groups, &sis).await?))
 }
 
 /// GET /groups/{groupId}/permissions — return permission flags for current user
@@ -2968,9 +3400,10 @@ async fn create_group_in_category(
         .fetch_one(&state.db)
         .await?;
 
+    let sis = group_sis_visibility(&state.db, auth.id, std::slice::from_ref(&group)).await?;
     Ok((
         StatusCode::CREATED,
-        Json(group_response_for(&state.db, group).await?),
+        Json(group_response_for(&state.db, group, &sis).await?),
     ))
 }
 
@@ -2988,7 +3421,12 @@ async fn activity_stream(
     Ok(Json(Vec::new()))
 }
 
-/// GET /groups/{groupId}/activity_stream/summary — summarized stream
+/// GET /groups/{groupId}/activity_stream/summary — summarized stream.
+///
+/// Canvas renders the summary as an **array**
+/// (`Api::V1::StreamItem#api_render_stream_summary`, `lib/api/v1/stream_item.rb:187-190`:
+/// `render json: items`), and the group has no stream items of its own, so the
+/// answer is an empty array — not an object with `entries`.
 async fn activity_stream_summary(
     State(state): State<AppState>,
     Path(group_id): Path<i64>,
@@ -2998,23 +3436,24 @@ async fn activity_stream_summary(
         return Err(ApiError::Forbidden);
     }
 
-    Ok(Json(serde_json::json!({
-        "entries": [],
-        "unread_count": 0,
-    })))
+    Ok(Json(serde_json::json!([])))
 }
 
-/// GET /courses/{courseId}/bulk_user_tags — list all user tags for a course
+/// GET /courses/{courseId}/bulk_user_tags — list all user tags for a course.
+///
+/// Canvas builds a hash of `user_id => [group_id, …]`
+/// (`app/controllers/groups_controller.rb:495-508`) and renders it, so the
+/// answer is an **object**, not an array.
 async fn list_bulk_user_tags(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     if !check_course_read_access(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
 
-    Ok(Json(Vec::new()))
+    Ok(Json(serde_json::json!({})))
 }
 
 /// POST /group_categories/{groupCategoryId}/import — CSV import of users into category groups
@@ -3094,22 +3533,38 @@ async fn list_category_users(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty());
 
+    // Canvas searches the category's users in the *course* with
+    // `enrollment_type: "student"`
+    // (`app/controllers/group_categories_controller.rb:903-905`), so only the
+    // students of the course are listed — not the teacher.
     let users: Vec<GroupUser> = sqlx::query_as(
         r#"
-        SELECT u.id, u.name, u.sortable_name, u.email, u.role,
-               gm.workflow_state
+        SELECT u.id, u.name, u.created_at,
+               COALESCE(u.sortable_name, u.name) AS sortable_name,
+               COALESCE(u.short_name, u.name) AS short_name,
+               NULL::BIGINT AS sis_user_id,
+               NULL::BIGINT AS integration_id,
+               u.email AS login_id
         FROM users u
         JOIN group_memberships gm ON gm.user_id = u.id
         JOIN groups g ON g.id = gm.group_id
         WHERE g.group_category_id = $1
           AND g.workflow_state != 'deleted'
           AND gm.workflow_state != 'deleted'
+          AND ($3::BIGINT IS NULL OR EXISTS (
+                SELECT 1 FROM enrollments e
+                WHERE e.user_id = u.id
+                  AND e.course_id = $3
+                  AND e.role = 'student'
+                  AND e.workflow_state != 'deleted'
+          ))
           AND ($2::TEXT IS NULL OR u.name ILIKE '%' || $2 || '%' OR u.email ILIKE '%' || $2 || '%')
         ORDER BY u.sortable_name ASC
         "#,
     )
     .bind(category_id)
     .bind(search)
+    .bind(category.course_id)
     .fetch_all(&state.db)
     .await?;
 
@@ -3612,8 +4067,17 @@ mod tests {
             auto_leader: None,
             non_collaborative: false,
             created_at: Utc::now(),
+            sis_source_id: None,
+            sis_batch_id: None,
         };
-        let json = group_category_json(row, true);
+        let json = group_category_json(
+            row,
+            true,
+            GroupSis {
+                read_sis: false,
+                manage_sis: false,
+            },
+        );
         assert_eq!(json.context_type, "Course");
         assert_eq!(json.course_id, Some(3));
         assert!(json.protected);

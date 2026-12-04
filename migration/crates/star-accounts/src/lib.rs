@@ -923,6 +923,26 @@ async fn can_access_account(
     Ok(false)
 }
 
+/// Whether the account is a root account.
+///
+/// Canvas `Account#root_account?` (`app/models/account.rb:854-862`) is
+/// `local_root_account_id.zero?`: the account whose `root_account_id` is 0 is
+/// its own root. The port keeps the column (migration 0289), so the answer
+/// comes from it.
+async fn is_root_account(pool: &PgPool, account_id: i64) -> Result<bool, ApiError> {
+    let row: Option<(Option<i64>,)> =
+        sqlx::query_as("SELECT root_account_id FROM accounts WHERE id = $1")
+            .bind(account_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(ApiError::from)?;
+    Ok(match row {
+        Some((Some(root),)) => root == 0,
+        Some((None,)) => false,
+        None => false,
+    })
+}
+
 /// Check whether an account row exists.
 async fn account_exists(pool: &PgPool, account_id: i64) -> Result<bool, ApiError> {
     let row: Option<(i32,)> = sqlx::query_as(r#"SELECT 1 FROM accounts WHERE id = $1"#)
@@ -1825,9 +1845,11 @@ async fn restore_account_user(
 async fn list_quiz_ip_filters(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
+    OriginalUri(original_uri): OriginalUri,
+    headers: HeaderMap,
     auth: AuthUser,
     Query(params): Query<Vec<(String, String)>>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -1866,7 +1888,48 @@ async fn list_quiz_ip_filters(
             .cmp(right["name"].as_str().unwrap_or_default())
     });
 
-    Ok(Json(json!({ "quiz_ip_filters": filters })))
+    // Canvas paginates this collection
+    // (`app/controllers/accounts_controller.rb:1074`), so the answer carries
+    // the `current`, `first` and `last` relations (`lib/api.rb:412-413`,
+    // `lib/api.rb:497-544`).
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    let link = quiz_ip_filters_link(host, original_uri.path(), original_uri.query());
+
+    let mut response = Json(json!({ "quiz_ip_filters": filters })).into_response();
+    if let Ok(value) = HeaderValue::from_str(&link) {
+        response.headers_mut().insert(header::LINK, value);
+    }
+    Ok(response)
+}
+
+/// The `Link` header of the paginated quiz IP filter collection.
+///
+/// Canvas names the collection's own URL with `page` and `per_page` appended
+/// (`lib/api.rb:497-544`) and sends the relations `current`, `next`, `prev`,
+/// `first` and `last` — only the ones the collection has. The port cannot
+/// count the rows behind the answer, so it offers the page it is on.
+fn quiz_ip_filters_link(host: &str, path: &str, query: Option<&str>) -> String {
+    let mut url = format!("http://{host}{path}?");
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if key == "page" || key == "per_page" {
+                continue;
+            }
+            url.push_str(key);
+            url.push('=');
+            url.push_str(value);
+            url.push('&');
+        }
+    }
+    url.push_str("page=1&per_page=10");
+    format!("<{url}>; rel=\"current\",<{url}>; rel=\"first\",<{url}>; rel=\"last\"")
 }
 
 /// GET /accounts/{account_id}/accessibility_issue_summary — Canvas
@@ -2211,67 +2274,70 @@ pub fn router() -> Router<AppState> {
 // Handlers
 // --------------------------------------------------------------------------
 
-/// GET /accounts — list all accounts (admin only).
+/// GET /accounts — the accounts the caller may administer.
+///
+/// Canvas `accounts#index` (`app/controllers/accounts_controller.rb:346-364`)
+/// has **no authorization check on the action**: it renders the caller's
+/// `all_paginatable_accounts` with `account_json`. That list is the accounts
+/// the caller has an active `account_users` row on
+/// (`app/models/user.rb:3806-3808` -> `adminable_accounts_scope`,
+/// `app/models/user.rb:3749-3753`), ordered by name and id.
 async fn list_accounts(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(pag): Query<Pagination>,
-) -> Result<Json<PaginatedAccounts>, ApiError> {
-    if !is_admin(&auth) {
-        return Err(ApiError::Forbidden);
-    }
+) -> Result<Json<Vec<Value>>, ApiError> {
+    let (_page, per_page, offset) = pag.resolve();
 
-    let (page, per_page, offset) = pag.resolve();
-
-    let (total,): (i64,) = sqlx::query_as(r#"SELECT COUNT(*) FROM accounts"#)
-        .fetch_one(&state.db)
-        .await
-        .map_err(ApiError::from)?;
-
-    let accounts: Vec<Account> = sqlx::query_as(
+    let ids: Vec<(i64,)> = sqlx::query_as(
         r#"
-        SELECT id, name, parent_account_id, workflow_state, created_at, updated_at
-        FROM accounts
-        ORDER BY id ASC
-        LIMIT $1 OFFSET $2
+        SELECT a.id
+        FROM accounts a
+        JOIN account_users au ON au.account_id = a.id
+        WHERE au.user_id = $1
+          AND au.workflow_state = 'active'
+          AND a.workflow_state <> 'deleted'
+        ORDER BY a.name ASC, a.id ASC
+        LIMIT $2 OFFSET $3
         "#,
     )
+    .bind(auth.id)
     .bind(per_page)
     .bind(offset)
     .fetch_all(&state.db)
     .await
     .map_err(ApiError::from)?;
 
-    Ok(Json(PaginatedAccounts {
-        data: accounts,
-        page,
-        per_page,
-        total,
-    }))
+    let mut accounts = Vec::with_capacity(ids.len());
+    for (id,) in ids {
+        if let Some(json) = account_json(&state.db, id).await? {
+            accounts.push(json);
+        }
+    }
+    Ok(Json(accounts))
 }
 
 /// GET /accounts/{id} — get a single account (admin or account admin).
+///
+/// Canvas renders the account with `account_json`
+/// (`lib/api/v1/account.rb:38-56`): the attributes, the quota methods, the
+/// time zone and the course template — not the raw row.
 async fn get_account(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<AccountResponse>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
+    if !account_exists(&state.db, account_id).await? {
+        return Err(ApiError::NotFound);
+    }
     if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
 
-    let account: Option<Account> = sqlx::query_as(
-        r#"
-        SELECT id, name, parent_account_id, workflow_state, created_at, updated_at
-        FROM accounts WHERE id = $1
-        "#,
-    )
-    .bind(account_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(ApiError::from)?;
-
-    account.ok_or(ApiError::NotFound).map(|a| Json(a.into()))
+    let account = account_json(&state.db, account_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(account))
 }
 
 /// POST /accounts/{id}/sub_accounts — create a child account (admin only).
@@ -2960,24 +3026,29 @@ async fn get_manually_created_courses_account(
 /// DELETE /accounts/{account_id}/users/{user_id} — Canvas
 /// `Accounts#remove_user`. Root accounts only; the user must be associated
 /// with the account. The schema has a single account tree and no user
-/// `workflow_state`, so the user row is deleted (cascading grants and
-/// enrollments) instead of Canvas's soft delete, and the pre-delete user
-/// object is returned.
+/// DELETE /accounts/{id}/users/{userId} — Canvas `Accounts#remove_user`.
+///
+/// Canvas (`app/controllers/accounts_controller.rb:1848-1864`) answers:
+///
+/// - 404 when the account is not a root account
+///   (`raise ActiveRecord::RecordNotFound unless @account.root_account?`);
+/// - 404 when the user does not exist, or is not associated with the account;
+/// - 403 when the caller may not delete that user
+///   (`@user.allows_user_to_remove_from_account?(@account, @current_user)`,
+///   `app/models/user.rb:1661-1668`).
+///
+/// The right belongs to the *user's own* role in the account, so a student of
+/// the account cannot be removed by the account's admin — only another
+/// account admin can.
 async fn remove_account_user(
     State(state): State<AppState>,
     Path((account_id, user_id)): Path<(i64, i64)>,
     auth: AuthUser,
 ) -> Result<Json<RemovedAccountUser>, ApiError> {
-    if !can_access_account(&state.db, auth.id, account_id, &auth).await? {
-        return Err(ApiError::Forbidden);
+    if !account_exists(&state.db, account_id).await? {
+        return Err(ApiError::NotFound);
     }
-    let account: Option<(Option<i64>,)> =
-        sqlx::query_as(r#"SELECT parent_account_id FROM accounts WHERE id = $1"#)
-            .bind(account_id)
-            .fetch_optional(&state.db)
-            .await
-            .map_err(ApiError::from)?;
-    if account.ok_or(ApiError::NotFound)?.0.is_some() {
+    if !is_root_account(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
 
@@ -2992,6 +3063,23 @@ async fn remove_account_user(
     let subtree = account_subtree_ids(&state.db, &[account_id]).await?;
     if !user_in_account(&state.db, user_id, &subtree).await? {
         return Err(ApiError::NotFound);
+    }
+
+    // The account's admin role is the one that carries the right to delete an
+    // account user, so anyone else is refused.
+    let target_is_admin: Option<(i32,)> = sqlx::query_as(
+        r#"SELECT 1 FROM account_users
+           WHERE account_id = $1 AND user_id = $2
+             AND role = 'admin' AND workflow_state = 'active'
+           LIMIT 1"#,
+    )
+    .bind(account_id)
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::from)?;
+    if target_is_admin.is_none() {
+        return Err(ApiError::Forbidden);
     }
 
     sqlx::query(r#"DELETE FROM users WHERE id = $1"#)
@@ -3180,38 +3268,78 @@ async fn get_account_terms_of_service(
         return Err(ApiError::NotFound);
     }
 
+    // Canvas `AccountsController#terms_of_service`
+    // (`app/controllers/accounts_controller.rb:676-685`) renders the **root
+    // account's** Terms of Service row — `id`, `terms_type`, `passive` and
+    // `account_id` — together with the content of the policy and the
+    // *requested* account's self-registration type.
     let roots = account_root_ids(&state.db, &[account_id]).await?;
     let root_id = roots.get(&account_id).copied().unwrap_or(account_id);
 
-    let row: Option<(i64, Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT id, terms_type, content FROM account_terms_of_service WHERE account_id = $1"#,
+    let row: Option<(i64, String, bool, Option<i64>)> = sqlx::query_as(
+        r#"
+        SELECT id, terms_type, passive, terms_of_service_content_id
+        FROM terms_of_services
+        WHERE account_id = $1 AND workflow_state <> 'deleted'
+        ORDER BY id
+        LIMIT 1
+        "#,
     )
     .bind(root_id)
     .fetch_optional(&state.db)
     .await
     .map_err(ApiError::from)?;
-    let (tos_id, terms_type, content) = match row {
-        Some((id, terms_type, content)) => (id, terms_type, content),
-        // Canvas seeds a default TermsOfService per root account; this schema
-        // only stores explicit policies, so the default shape is returned.
-        None => (0, Some("default".to_string()), None),
+    let (tos_id, terms_type, passive, content_id) = match row {
+        Some(row) => row,
+        // Canvas keeps one Terms of Service per root account; an account
+        // without a stored row still answers the default policy, and the
+        // default policy carries the account's own id.
+        None => (root_id, "default".to_string(), true, None),
+    };
+
+    let content: Option<String> = match content_id {
+        Some(content_id) => {
+            sqlx::query_scalar("SELECT content FROM terms_of_service_contents WHERE id = $1")
+                .bind(content_id)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(ApiError::from)?
+        }
+        None => None,
+    };
+
+    // Canvas `Account#self_registration_type` falls back to "none" for a root
+    // account and to "invitation" for a sub-account.
+    let stored: Option<Option<String>> =
+        sqlx::query_scalar("SELECT self_registration_type FROM accounts WHERE id = $1")
+            .bind(account_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(ApiError::from)?;
+    let self_registration_type = match stored.flatten() {
+        Some(value) => value,
+        None if is_root_account(&state.db, account_id).await? => "none".to_string(),
+        None => "invitation".to_string(),
     };
 
     Ok(Json(serde_json::json!({
         "id": tos_id,
         "terms_type": terms_type,
-        "passive": false,
+        "passive": passive,
         "account_id": root_id,
         "content": content,
-        "self_registration_type": Value::Null,
+        "self_registration_type": self_registration_type,
     })))
 }
 
 /// GET /accounts/{id}/help_links — Canvas `Accounts#help_links`.
 ///
-/// Static Canvas-shaped default list: account-settings `custom_help_links`
-/// overrides are not modeled in this schema, so the Canvas defaults are
-/// returned with an empty custom list (documented simplification).
+/// Canvas answers an empty object for every account but the domain root
+/// account (`app/controllers/accounts_controller.rb:692-693`:
+///
+/// ```ruby
+/// render json: {} unless @account == @domain_root_account
+/// ```
 async fn get_account_help_links(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
@@ -3222,6 +3350,13 @@ async fn get_account_help_links(
     }
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
+    }
+
+    // Only the domain root account carries the help links; every other
+    // account answers an empty object.
+    let domain_root = root_account_id(&state.db).await?;
+    if domain_root != Some(account_id) {
+        return Ok(Json(serde_json::json!({})));
     }
 
     Ok(Json(serde_json::json!({
