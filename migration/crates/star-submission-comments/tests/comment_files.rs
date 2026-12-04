@@ -10,7 +10,8 @@
 //! - the upload reads `params[:filename]`
 //!   (`lib/api/v1/attachment.rb:244-248`), so a request without one is not
 //!   an upload at all — Canvas' preflight raises
-//!   (`app/models/attachment.rb:475-480`) and the generic handler answers the
+//!   (`app/models/attachment.rb:474-480` — `assert_attachment` throws
+//!   `:abort` without a file name) and the generic handler answers the
 //!   500 this suite expects;
 //! - only the author may edit a comment, and only when the author may
 //!   modify grader comments (`app/models/submission_comment.rb:217-221`);
@@ -339,7 +340,8 @@ async fn an_upload_without_a_filename_is_canvases_own_500() {
     // A body with no `filename` parameter at all — the recorded corpus case
     // `submission-comments-api-post-courses-assignments-submissions-comments-files`
     // sends exactly this. Canvas' preflight builds an attachment with no file
-    // name and raises on it (`app/models/attachment.rb:475-480`), and the generic
+    // name and raises on it (`app/models/attachment.rb:474-480` —
+    // `assert_attachment`), and the generic
     // handler answers:
     //   {"errors":[{"message":"An error occurred.","error_code":"internal_server_error"}],
     //    "error_report_id":…}
