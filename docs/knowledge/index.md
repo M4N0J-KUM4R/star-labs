@@ -89,6 +89,7 @@ cause, fix.
 | [[traps/nginx-add-header-success-codes]] | nginx `add_header` stamps only 2xx/3xx — identification headers need `always`, or the 401/404/500 answers say nothing |
 | [[traps/canvas-enrollment-role-record]] | Canvas renders an enrollment's role from the ROLE RECORD — a student view carries the StudentEnrollment role, not an observer's |
 | [[traps/recording-compared-only-with-itself]] | a recording compared only with a stand-in that replays it proves nothing — compare the port's own copy too |
+| [[traps/canvas-url-scalar-not-object]] | Canvas' `Url` is a SCALAR — a wrapper object makes every document that selects a url fail validation |
 | [[traps/nginx-compiled-temp-paths]] | nginx creates every temp directory it was compiled with at startup — name all five, or an unprivileged edge dies on `/var/lib/nginx/fastcgi` |
 
 ## Decisions — why things are the way they are
