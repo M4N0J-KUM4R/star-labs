@@ -108,6 +108,10 @@ pub async fn dispatch(ctx: &JobCtx<'_>) -> Result<(), JobError> {
     match ctx.tag.as_str() {
         "AccountReport#delete_account_report_rows" => delete_account_report_rows(ctx).await,
         "OutcomeImport::run" => outcome_import_run(ctx).await,
+        // Canvas' tag for the account report job:
+        // `handle_asynchronously :run_report`
+        // (`canvas-src/app/models/account_report.rb:131`).
+        "AccountReport#run_report" => crate::account_report::run_report(ctx).await,
         // Canvas' tag for the course content export:
         // `handle_asynchronously :export`
         // (`canvas-src/app/models/content_export.rb:172`).
@@ -129,7 +133,7 @@ pub async fn dispatch(ctx: &JobCtx<'_>) -> Result<(), JobError> {
 pub fn not_implemented(tag: &str) -> JobError {
     let detail = match tag {
         "AccountReport#generate" => {
-            "star-lms has no account report runner (Canvas runs AccountReportRunner)"
+            "the port runs the account report under Canvas' tag AccountReport#run_report"
         }
         "ContentMigration#import_content" => {
             "the port runs the course copy under Canvas' tag ContentMigration#import_content"
@@ -137,7 +141,12 @@ pub fn not_implemented(tag: &str) -> JobError {
         "ContentExport#export_content" => {
             "the port runs the course content export under Canvas' tag ContentExport#export"
         }
-        "SisBatch#process_instructure_csv_zip" => {
+        // Canvas' tag for the SIS import is `SisBatch.process_all_for_account`
+        // — a dot, because the job runs a class method
+        // (`canvas-src/app/models/sis_batch.rb:181`; delayed job's
+        // `Delayed::PerformableMethod#display_name` writes `Class.method` for a
+        // module and `Class#method` for an instance).
+        "SisBatch.process_all_for_account" | "SisBatch#process_all_for_account" => {
             "star-lms has no SIS CSV importer and no file byte storage"
         }
         "AccountNotification#create_alert" => {
@@ -230,6 +239,14 @@ mod tests {
         assert!(error
             .message()
             .starts_with("not implemented: AccountReport#generate"));
+    }
+
+    #[test]
+    fn the_sis_import_is_named_the_way_canvas_names_it() {
+        // Canvas runs the SIS import as a class method, so delayed job's tag
+        // is `SisBatch.process_all_for_account` — with a dot.
+        let error = not_implemented("SisBatch.process_all_for_account");
+        assert!(error.message().contains("star-lms has no SIS CSV importer"));
     }
 
     #[test]

@@ -1,0 +1,637 @@
+#!/usr/bin/env python3
+"""The job inventory of the pinned Canvas — the machine-checked list.
+
+Canvas does not keep its background work in one directory. A job is:
+
+* a `handle_asynchronously :method` declaration on a model
+  (`app/models/content_export.rb:172`),
+* a class method that delayed job runs through a `Delayed::PerformableMethod`
+  (`app/models/sis_batch.rb:181`),
+* a `delay` call on a model or a service object,
+* a `Progress#process_job` call,
+* a periodic entry (`config/initializers/periodic_jobs.rb`),
+* or a job a plugin adds.
+
+This tool reads the pinned Canvas tree and writes the inventory: for every job
+it finds, where the job is defined, what enqueues it, what the job's options
+are (priority, attempts, the failure hook, the strand) and whether the port
+has it. The port side is read from the Rust sources, so the inventory cannot
+drift away from the code that runs the jobs.
+
+Two modes:
+
+    python3 migration/tools/jobs/job_inventory.py extract --canvas <canvas-src>
+    python3 migration/tools/jobs/job_inventory.py check
+
+`extract` needs the Canvas tree (a checkout of the pinned commit). `check`
+needs only this repository: it re-derives the port side of the committed
+inventory from the Rust sources and fails when the two disagree. That is the
+check CI runs, so a handler that is added, renamed or removed without the
+inventory being updated fails the build.
+
+The inventory is the discovery half of the jobs lane (JOB-01): one entry per
+externally visible effect a background job can produce.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+from dataclasses import dataclass, field
+from typing import Iterable
+
+from effects import JOB_EFFECTS, SCHEDULED_EFFECTS
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+
+# The commit the inventory was extracted from. The pinned Canvas tree.
+CANVAS_PIN = "1c9f0bb8013ed69c4f2efe11fd483025469b7e6c"
+
+# Where the tool writes and reads the inventory.
+INVENTORY_DIR = pathlib.Path(__file__).resolve().parent
+INVENTORY_JSON = INVENTORY_DIR / "job-inventory.json"
+INVENTORY_MD = INVENTORY_DIR / "job-inventory.md"
+
+# The directories of the Canvas tree that hold job definitions and enqueue
+# sites. The plugins are included: a plugin can add a job.
+CANVAS_DIRS = ("app", "lib", "plugins", "gems", "config")
+
+RUBY_SUFFIXES = (".rb", ".rake")
+
+# `handle_asynchronously :export, priority: ..., max_attempts: 1, ...`
+HANDLE_ASYNCHRONOUS = re.compile(
+    r"handle_asynchronously\s+(?::(?P<method>\w+)|[\"'](?P<method_str>\w+)[\"'])"
+    r"(?P<options>[^\n]*)"
+)
+
+# `Delayed::Job.enqueue(work, ...)` with `Work.new(Klass, :method, ...)`
+PERFORMABLE = re.compile(
+    r"(?:Delayed::)?PerformableMethod\.new\(\s*(?P<klass>[A-Z][\w:]*)"
+    r"\s*,\s*:(?P<method>\w+)"
+)
+
+# `SisBatch::Work.new(SisBatch, :process_all_for_account, ...)` — the work
+# object of a class method. delayed job writes `Class.method` for a module and
+# `Class#method` for an instance
+# (`delayed/performable_method.rb:22-28`), so the tag of a class method has a
+# dot in it.
+WORK_NEW = re.compile(
+    r"\bWork\.new\(\s*(?P<klass>[A-Z][\w:]*)\s*,\s*:(?P<method>\w+)"
+)
+
+# `Delayed::Job.enqueue(Delayed::PerformableMethod.new(...))` — the class
+# method form.
+CLASS_METHOD_JOB = re.compile(
+    r"Delayed::Job\.enqueue\(\s*"
+    r"(?:Delayed::)?PerformableMethod\.new\(\s*(?P<klass>[A-Z][\w:]*)"
+    r"\s*,\s*:(?P<method>\w+)"
+)
+
+# `delay.priority: ... .deliver_later` and `delay(...)` calls.
+DELAY_CALL = re.compile(r"\bdelay\b(?:\s*\([^()]*\))?\s*\.\s*(?P<method>\w+)")
+
+# `delay.priority(...).method(...)` — the chained form.
+DELAY_PRIORITY = re.compile(r"\bdelay\.priority\b")
+
+# `progress.process_job(context, :method, options)`
+PROCESS_JOB = re.compile(r"\.process_job\(\s*(?P<target>[\w.]+)\s*,\s*:(?P<method>\w+)")
+
+# `Delayed::Periodic.cron "name", "crontab"`
+PERIODIC_CRON = re.compile(
+    r"Delayed::Periodic\.cron\s+\"(?P<name>[^\"]+)\"\s*,\s*\"(?P<cron>[^\"]+)\""
+)
+
+# A continuation line of a statement: an option name and its value.
+OPTION_LINE = re.compile(r"^\s+[a-z_]+:\s")
+
+# `class Foo` / `module Foo` at the left margin.
+CLASS_DECL = re.compile(r"^(?P<kind>class|module)\s+(?P<name>[A-Z][\w:]*)")
+
+# The options of a `handle_asynchronously` call.
+OPTION_PRIORITY = re.compile(r"priority:\s*(?P<value>[\w:.]+)")
+OPTION_MAX_ATTEMPTS = re.compile(r"max_attempts:\s*(?P<value>\d+)")
+OPTION_ON_FAILURE = re.compile(r"on_permanent_failure:\s*(?P<value>[\w:!]+)")
+OPTION_N_STRAND = re.compile(r"n_strand:\s*(?P<value>.+?)(?:,\s*\w+:|$)")
+OPTION_STRAND = re.compile(r"strand:\s*(?P<value>.+?)(?:,\s*\w+:|$)")
+
+
+@dataclass
+class JobFact:
+    """One job the pinned Canvas can run."""
+
+    tag: str
+    kind: str
+    defined_at: str
+    options: dict = field(default_factory=dict)
+    enqueue_sites: list = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        effect, source = JOB_EFFECTS.get(self.tag, (None, None))
+        return {
+            "tag": self.tag,
+            "kind": self.kind,
+            "defined_at": self.defined_at,
+            "options": self.options,
+            "enqueue_sites": sorted(set(self.enqueue_sites)),
+            "effect": effect,
+            "effect_source": source,
+            "effect_status": "described" if effect else "not_described",
+        }
+
+
+@dataclass
+class ScheduledFact:
+    """One periodic entry of the pinned Canvas."""
+
+    name: str
+    cron: str
+    defined_at: str
+    method: str
+
+    def as_dict(self) -> dict:
+        effect, source = SCHEDULED_EFFECTS.get(self.name, (None, None))
+        return {
+            "name": self.name,
+            "cron": self.cron,
+            "method": self.method,
+            "defined_at": self.defined_at,
+            "effect": effect,
+            "effect_source": source,
+            "effect_status": "described" if effect else "not_described",
+        }
+
+
+def ruby_files(canvas: pathlib.Path) -> Iterable[pathlib.Path]:
+    for directory in CANVAS_DIRS:
+        root = canvas / directory
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*")):
+            if path.suffix in RUBY_SUFFIXES and path.is_file():
+                yield path
+
+
+def strip_comment(line: str) -> str:
+    """The line without its Ruby comment.
+
+    Canvas documents the job shapes in comments ("Rather than
+    `obj.delay.long_method`, use `progress.process_job(...)`"), and a comment
+    is not a job. The scanner tracks the quotes so a `#` inside a string is
+    left alone, and `#{` interpolation is not a comment either.
+    """
+    out: list[str] = []
+    quote: str | None = None
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote is not None:
+            out.append(char)
+            if char == "\\" and index + 1 < len(line):
+                out.append(line[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+            out.append(char)
+        elif char == "#":
+            if index + 1 < len(line) and line[index + 1] == "{":
+                out.append(char)
+            else:
+                break
+        else:
+            out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def class_at(lines: list[str], index: int) -> str:
+    """The class or module the line at `index` is in.
+
+    The class declaration is the last one at the left margin above the line.
+    """
+    name = ""
+    for line in lines[:index]:
+        match = CLASS_DECL.match(line)
+        if match:
+            name = match.group("name")
+    return name
+
+
+def statement_options(lines: list[str], index: int, first: str) -> str:
+    """The options of a statement that may continue on the lines below.
+
+    Canvas writes the options of `handle_asynchronously` under the call, one
+    per line, indented. The continuation lines are the ones that start with
+    an option name.
+    """
+    parts = [first]
+    for line in lines[index + 1 :]:
+        if not OPTION_LINE.match(line):
+            break
+        parts.append(line.strip())
+    return " ".join(parts)
+
+
+def options_of(text: str) -> dict:
+    options: dict = {}
+    priority = OPTION_PRIORITY.search(text)
+    if priority:
+        options["priority"] = priority.group("value")
+    attempts = OPTION_MAX_ATTEMPTS.search(text)
+    if attempts:
+        options["max_attempts"] = int(attempts.group("value"))
+    failure = OPTION_ON_FAILURE.search(text)
+    if failure:
+        options["on_permanent_failure"] = failure.group("value")
+    strand = OPTION_N_STRAND.search(text) or OPTION_STRAND.search(text)
+    if strand:
+        options["strand"] = strand.group("value").strip().rstrip(",")
+    return options
+
+
+def extract(canvas: pathlib.Path) -> tuple[list[JobFact], list[ScheduledFact]]:
+    """Read the pinned Canvas tree and return its jobs and its schedule."""
+    jobs: dict[str, JobFact] = {}
+    scheduled: list[ScheduledFact] = []
+
+    for path in ruby_files(canvas):
+        relative = path.relative_to(canvas).as_posix()
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+
+        for index, raw_line in enumerate(lines):
+            number = index + 1
+            where = f"{relative}:{number}"
+            line = strip_comment(raw_line)
+            if not line.strip():
+                continue
+
+            match = HANDLE_ASYNCHRONOUS.search(line)
+            if match:
+                method = match.group("method") or match.group("method_str")
+                owner = class_at(lines, index)
+                if owner and method:
+                    tag = f"{owner}#{method}"
+                    fact = jobs.get(tag)
+                    if fact is None:
+                        fact = JobFact(tag=tag, kind="handle_asynchronously", defined_at=where)
+                        jobs[tag] = fact
+                    # The options often sit on the lines below the call:
+                    #   handle_asynchronously :run_report,
+                    #                     priority: Delayed::LOW_PRIORITY,
+                    fact.options.update(options_of(statement_options(lines, index, match.group("options") or "")))
+
+            match = WORK_NEW.search(line)
+            if match:
+                klass = match.group("klass")
+                method = match.group("method")
+                tag = f"{klass}.{method}"
+                fact = jobs.get(tag)
+                if fact is None:
+                    fact = JobFact(tag=tag, kind="class_method", defined_at=where)
+                    jobs[tag] = fact
+
+            match = CLASS_METHOD_JOB.search(line)
+            if match:
+                klass = match.group("klass")
+                method = match.group("method")
+                tag = f"{klass}.{method}"
+                fact = jobs.get(tag)
+                if fact is None:
+                    fact = JobFact(tag=tag, kind="class_method", defined_at=where)
+                    jobs[tag] = fact
+
+            match = PERFORMABLE.search(line)
+            if match:
+                klass = match.group("klass")
+                method = match.group("method")
+                tag = f"{klass}#{method}"
+                fact = jobs.get(tag)
+                if fact is None:
+                    fact = JobFact(tag=tag, kind="performable_method", defined_at=where)
+                    jobs[tag] = fact
+
+            match = PROCESS_JOB.search(line)
+            if match:
+                method = match.group("method")
+                owner = class_at(lines, index)
+                if owner and method:
+                    tag = f"{owner}#{method}"
+                    fact = jobs.get(tag)
+                    if fact is None:
+                        fact = JobFact(tag=tag, kind="progress_process_job", defined_at=where)
+                        jobs[tag] = fact
+                    fact.enqueue_sites.append(where)
+
+            match = DELAY_CALL.search(line)
+            if match and not DELAY_PRIORITY.search(line):
+                method = match.group("method")
+                owner = class_at(lines, index)
+                if owner and method:
+                    if method in ("send", "__send__"):
+                        # `delay(...).__send__(method)` — the method is a
+                        # runtime argument, so the tag is only known when the
+                        # job runs.
+                        tag = f"{owner}#<dynamic>"
+                        fact = jobs.get(tag)
+                        if fact is None:
+                            fact = JobFact(tag=tag, kind="dynamic_dispatch", defined_at=where)
+                            jobs[tag] = fact
+                        fact.enqueue_sites.append(where)
+                        continue
+                    tag = f"{owner}#{method}"
+                    fact = jobs.get(tag)
+                    if fact is None:
+                        fact = JobFact(tag=tag, kind="delay", defined_at=where)
+                        jobs[tag] = fact
+                    fact.enqueue_sites.append(where)
+
+            match = PERIODIC_CRON.search(line)
+            if match:
+                scheduled.append(
+                    ScheduledFact(
+                        name=match.group("name"),
+                        cron=match.group("cron"),
+                        method=match.group("name"),
+                        defined_at=where,
+                    )
+                )
+
+    # An `handle_asynchronously` declaration is also the place the job is
+    # enqueued from: the declaration is what makes the method a job.
+    for fact in jobs.values():
+        if fact.kind == "handle_asynchronously" and not fact.enqueue_sites:
+            fact.enqueue_sites.append(fact.defined_at)
+
+    return sorted(jobs.values(), key=lambda fact: fact.tag), scheduled
+
+
+# ---------------------------------------------------------------------------
+# The port side
+# ---------------------------------------------------------------------------
+
+HANDLERS_RS = REPO_ROOT / "migration/crates/star-worker/src/handlers.rs"
+
+# The dispatch arms of the handler registry.
+DISPATCH_ARM = re.compile(r'"(?P<tag>[^"]+)"\s*=>\s*(?P<call>[^,]+),')
+
+# The `not_implemented` arms.
+NOT_IMPLEMENTED_ARM = re.compile(r'"(?P<tag>[^"]+)"\s*=>\s*\{?')
+
+# The enqueue sites of the port: the tags the port writes into a queue row.
+PORT_ENQUEUE = re.compile(r"'(?P<tag>[A-Za-z_][\w.]*#[\w.]+)'")
+PORT_TAG_CONST = re.compile(r'pub const (?P<name>\w+): &str = "(?P<tag>[^"]+)"')
+
+
+def port_handlers() -> dict:
+    """The tags the port's handler registry knows, and what it does with them."""
+    text = HANDLERS_RS.read_text(encoding="utf-8")
+
+    dispatch_start = text.find("pub async fn dispatch")
+    dispatch_end = text.find("\n}", dispatch_start)
+    dispatch = text[dispatch_start:dispatch_end] if dispatch_start >= 0 else ""
+
+    implemented = {}
+    for match in DISPATCH_ARM.finditer(dispatch):
+        call = match.group("call")
+        if "not_implemented" in call:
+            continue
+        implemented[match.group("tag")] = call.strip()
+
+    not_implemented = set()
+    start = text.find("pub fn not_implemented")
+    if start >= 0:
+        end = text.find("\n}", start)
+        block = text[start:end] if end > 0 else text[start:]
+        for match in NOT_IMPLEMENTED_ARM.finditer(block):
+            not_implemented.add(match.group("tag"))
+
+    return {"implemented": implemented, "not_implemented": sorted(not_implemented)}
+
+
+def port_enqueued_tags() -> dict:
+    """The tags the port writes into a queue row, and where it writes them."""
+    found: dict[str, list[str]] = {}
+    crates = REPO_ROOT / "migration/crates"
+    for path in sorted(crates.glob("*/src/**/*.rs")):
+        relative = path.relative_to(REPO_ROOT).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for match in PORT_ENQUEUE.finditer(text):
+            tag = match.group("tag")
+            found.setdefault(tag, []).append(relative)
+        for match in PORT_TAG_CONST.finditer(text):
+            tag = match.group("tag")
+            found.setdefault(tag, []).append(relative)
+    return found
+
+
+def port_status(tag: str, handlers: dict, enqueued: dict) -> dict:
+    """What the port has for one job tag."""
+    if tag in handlers["implemented"]:
+        status = "implemented"
+    elif tag in handlers["not_implemented"]:
+        status = "not_implemented"
+    elif tag in enqueued:
+        status = "queued_only"
+    else:
+        status = "absent"
+    return {
+        "status": status,
+        "handler": handlers["implemented"].get(tag),
+        "enqueued_by": sorted(set(enqueued.get(tag, []))),
+    }
+
+
+# ---------------------------------------------------------------------------
+# The inventory
+# ---------------------------------------------------------------------------
+
+
+def build(canvas: pathlib.Path) -> dict:
+    jobs, scheduled = extract(canvas)
+    handlers = port_handlers()
+    enqueued = port_enqueued_tags()
+
+    entries = []
+    for fact in jobs:
+        entry = fact.as_dict()
+        entry["port"] = port_status(fact.tag, handlers, enqueued)
+        entries.append(entry)
+
+    # The tags the port knows that the pinned Canvas does not name — the port
+    # invented a tag, or Canvas renamed one. They are listed so the gap is
+    # visible.
+    canvas_tags = {fact.tag for fact in jobs}
+    extra = []
+    for tag in sorted(set(handlers["implemented"]) | set(handlers["not_implemented"])):
+        if tag in canvas_tags:
+            continue
+        extra.append({"tag": tag, "port": port_status(tag, handlers, enqueued)})
+
+    return {
+        "canvas_pin": CANVAS_PIN,
+        "jobs": entries,
+        "scheduled": [fact.as_dict() for fact in scheduled],
+        "port_only_tags": extra,
+        "port_handlers": handlers,
+    }
+
+
+def render_markdown(inventory: dict) -> str:
+    lines = [
+        "# The job inventory of the pinned Canvas",
+        "",
+        f"Canvas commit `{inventory['canvas_pin']}`.",
+        "",
+        "Generated by `migration/tools/jobs/job_inventory.py` — re-run it with",
+        "`python3 migration/tools/jobs/job_inventory.py extract --canvas <canvas-src>`.",
+        "The `check` mode compares the port side of this file with the Rust",
+        "sources and fails when the two disagree.",
+        "",
+        "Every entry names the **externally visible effect** the job produces",
+        "and the pinned source line that produces it. A queued row in",
+        "`delayed_jobs` is not an effect: it is the record that the work is",
+        "pending.",
+        "",
+        "| job | kind | defined at | enqueued from | effect | effect source | port |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for entry in inventory["jobs"]:
+        enqueued = "<br>".join(entry["enqueue_sites"]) or "—"
+        lines.append(
+            "| `{tag}` | {kind} | `{where}` | {enqueued} | {effect} | `{source}` | **{status}** |".format(
+                tag=entry["tag"],
+                kind=entry["kind"],
+                where=entry["defined_at"],
+                enqueued=enqueued,
+                effect=entry["effect"] or "—",
+                source=entry["effect_source"] or "—",
+                status=entry["port"]["status"],
+            )
+        )
+    lines.append("")
+    lines.append("## The periodic schedule")
+    lines.append("")
+    lines.append("| entry | cron | defined at | effect | effect source |")
+    lines.append("|---|---|---|---|---|")
+    for entry in inventory["scheduled"]:
+        lines.append(
+            f"| `{entry['name']}` | `{entry['cron']}` | `{entry['defined_at']}` | "
+            f"{entry['effect'] or '—'} | `{entry['effect_source'] or '—'}` |"
+        )
+    lines.append("")
+    lines.append("## Tags the port has that the pinned Canvas does not name")
+    lines.append("")
+    if inventory["port_only_tags"]:
+        for entry in inventory["port_only_tags"]:
+            lines.append(f"- `{entry['tag']}` — {entry['port']['status']}")
+    else:
+        lines.append("None.")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def check() -> int:
+    """Compare the committed inventory with the port's Rust sources."""
+    if not INVENTORY_JSON.exists():
+        print(f"::error::the inventory {INVENTORY_JSON} is missing")
+        return 1
+    committed = json.loads(INVENTORY_JSON.read_text(encoding="utf-8"))
+
+    handlers = port_handlers()
+    enqueued = port_enqueued_tags()
+    problems: list[str] = []
+
+    for entry in committed["jobs"]:
+        expected = port_status(entry["tag"], handlers, enqueued)
+        if expected != entry["port"]:
+            problems.append(
+                f"{entry['tag']}: the inventory says {entry['port']} and the port says {expected}"
+            )
+
+    # A tag the port has that the pinned Canvas does not name is a finding:
+    # the port invented a tag, or Canvas renamed one. The inventory records
+    # them, so a NEW one fails the check.
+    canvas_tags = {entry["tag"] for entry in committed["jobs"]}
+    recorded = {entry["tag"] for entry in committed["port_only_tags"]}
+    port_only = set(handlers["implemented"]) | set(handlers["not_implemented"])
+    for tag in sorted(port_only - canvas_tags):
+        if tag not in recorded:
+            problems.append(
+                f"{tag}: the port's handler registry has a tag the inventory does not list"
+            )
+    for tag in sorted(recorded - port_only):
+        problems.append(
+            f"{tag}: the inventory lists a port-only tag the handler registry does not have"
+        )
+
+    # Every entry names the effect it produces. An entry without one is a
+    # discovery that was not finished, and the inventory must not pretend it
+    # was.
+    for entry in committed["jobs"]:
+        if not entry.get("effect"):
+            problems.append(f"{entry['tag']}: the inventory does not name the effect of the job")
+    for entry in committed["scheduled"]:
+        if not entry.get("effect"):
+            problems.append(f"{entry['name']}: the inventory does not name the effect of the entry")
+
+    if problems:
+        print("::error::the job inventory does not match the port's job surface")
+        for problem in problems:
+            print(f"  - {problem}")
+        print("  re-run: python3 migration/tools/jobs/job_inventory.py extract --canvas <canvas-src>")
+        return 1
+
+    print(
+        f"the job inventory matches the port's job surface: "
+        f"{len(committed['jobs'])} jobs, {len(committed['scheduled'])} periodic entries"
+    )
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    extract_parser = sub.add_parser("extract", help="read a Canvas tree and write the inventory")
+    extract_parser.add_argument(
+        "--canvas",
+        required=True,
+        type=pathlib.Path,
+        help="the pinned Canvas checkout",
+    )
+
+    sub.add_parser("check", help="compare the committed inventory with the port")
+
+    args = parser.parse_args()
+
+    if args.command == "extract":
+        if not args.canvas.is_dir():
+            print(f"::error::{args.canvas} is not a directory")
+            return 1
+        inventory = build(args.canvas)
+        INVENTORY_JSON.write_text(
+            json.dumps(inventory, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        INVENTORY_MD.write_text(render_markdown(inventory), encoding="utf-8")
+        print(
+            f"wrote {INVENTORY_JSON} and {INVENTORY_MD}: "
+            f"{len(inventory['jobs'])} jobs, {len(inventory['scheduled'])} periodic entries"
+        )
+        return 0
+
+    return check()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
