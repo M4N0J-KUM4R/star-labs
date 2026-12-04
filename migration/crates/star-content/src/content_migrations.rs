@@ -25,9 +25,11 @@
 //!   `settings[content_export_id]`)
 //! - a create without an upload is queued (workflow_state `exporting`, API
 //!   `running`); `do_not_run` keeps it in `created`; a selective course copy
-//!   stops in `exported` → `waiting_for_select`. No worker runs in this
-//!   workspace, so migrations stay in those states until star-jobs advances
-//!   them.
+//!   stops in `exported` → `waiting_for_select`. A plain course copy is a
+//!   job: it is queued as `ContentMigration#import_content` (Canvas'
+//!   `queue_migration`, `canvas-src/app/models/content_migration.rb:407-455`)
+//!   and the worker imports the archive of the source course into the course
+//!   the copy writes into.
 //! - pre_processing uploads older than one hour are failed with a migration
 //!   issue on index/show (`check_for_pre_processing_timeout`)
 //!
@@ -54,6 +56,23 @@ use star_common::{ApiError, AppState};
 /// Canvas `ContentMigration::UPLOAD_TIMEOUT` — pre_processing uploads older
 /// than this are failed on the next index/show.
 const UPLOAD_TIMEOUT_HOURS: i64 = 1;
+
+/// Canvas' tag for the course copy job.
+///
+/// `ContentMigration#queue_migration` queues
+/// `delay(**queue_opts, on_permanent_failure: :fail_with_error!).import_content`
+/// (`canvas-src/app/models/content_migration.rb:430`), and delayed job's tag
+/// is `Class#method`
+/// (`canvas-src/db/migrate/20101216224513_create_delayed_jobs.rb:49`).
+pub const COURSE_COPY_JOB_TAG: &str = "ContentMigration#import_content";
+
+/// Canvas' `max_attempts: 1` for the migration job
+/// (`canvas-src/app/models/content_migration.rb:419`): the copy runs once and
+/// a failure is permanent.
+const COURSE_COPY_MAX_ATTEMPTS: i32 = 1;
+
+/// Canvas' queue name (`canvas-src/config/initializers/delayed_job.rb:80`).
+const COURSE_COPY_QUEUE: &str = "canvas_queue";
 
 /// `date_shift_options` keys Canvas `set_date_shift_options` persists.
 const DATE_SHIFT_KEYS: [&str; 8] = [
@@ -648,6 +667,31 @@ async fn create_migration_for_context(
         source_course_id = Some(source_id);
     }
 
+    // The archive a course copy consumes is the export of the *source* course:
+    // Canvas' `CourseCopyWorker` exports the source course and imports that
+    // export (`canvas-src/lib/canvas/migration/worker/course_copy_worker.rb:35-64`),
+    // so the export belongs to the source course and not to the course the
+    // copy writes into. A copy that names an export must name a finished one.
+    if migration_type == "course_copy_importer" {
+        if let Some(export_id) = object_i64(settings, "source_export_id") {
+            let export: Option<(Option<i64>, String)> = sqlx::query_as(
+                "SELECT course_id, workflow_state FROM content_exports WHERE id = $1",
+            )
+            .bind(export_id)
+            .fetch_optional(&state.db)
+            .await?;
+            let Some((export_course_id, export_state)) = export else {
+                return Ok(Err(bad_request("invalid content export")));
+            };
+            if export_course_id != source_course_id {
+                return Ok(Err(bad_request("invalid content export")));
+            }
+            if export_state != "exported" {
+                return Ok(Err(bad_request("content export is incomplete")));
+            }
+        }
+    }
+
     // Canvas::Migration::Validators::ZipImporterValidator.
     if migration_type == "zip_file_importer" {
         let Some(folder_id) = object_i64(settings, "folder_id") else {
@@ -733,6 +777,18 @@ async fn create_migration_for_context(
         merged.insert("import_immediately".to_string(), Value::Bool(true));
     }
 
+    // Canvas `copy_course` (`canvas-src/app/controllers/courses_controller.rb:3082-3089`):
+    // a plain course copy imports everything and imports it right away.
+    if migration_type == "course_copy_importer" && !selective_import && !do_not_run {
+        merged
+            .entry("copy_options".to_string())
+            .or_insert_with(|| json!({ "everything": true }));
+        merged
+            .entry("migration_ids_to_import".to_string())
+            .or_insert_with(|| json!({ "copy": { "everything": true } }));
+        merged.insert("import_immediately".to_string(), Value::Bool(true));
+    }
+
     let now = Utc::now();
     let (workflow_state, started_at) = if pre_attachment.is_some() {
         ("pre_processing", Some(now))
@@ -740,6 +796,10 @@ async fn create_migration_for_context(
         ("exported", None)
     } else if do_not_run {
         ("created", None)
+    } else if migration_type == "course_copy_importer" {
+        // Canvas: `workflow_state = "importing"` before `queue_migration`
+        // (`canvas-src/app/controllers/courses_controller.rb:3088-3090`).
+        ("importing", Some(now))
     } else {
         ("exporting", Some(now))
     };
@@ -766,7 +826,48 @@ async fn create_migration_for_context(
     .bind(started_at)
     .fetch_one(&state.db)
     .await?;
+
+    // Canvas `copy_course` queues the migration it built
+    // (`canvas-src/app/controllers/courses_controller.rb:3090`): a plain course
+    // copy is a job, and the worker imports the archive of the source course
+    // into the course the copy writes into.
+    if migration_type == "course_copy_importer" && !selective_import && !do_not_run {
+        enqueue_course_copy(&state.db, auth.id, id).await?;
+    }
+
     Ok(Ok(id))
+}
+
+/// The handler string of a course copy job: the tag and the payload that names
+/// the migration row.
+fn course_copy_handler(migration_id: i64) -> String {
+    format!(
+        "{COURSE_COPY_JOB_TAG} {}",
+        json!({ "content_migration_id": migration_id })
+    )
+}
+
+/// Enqueue the course copy job for a migration row.
+///
+/// The row goes into Canvas' `delayed_jobs` table — the queue Canvas runs the
+/// copy in — with the tag, the handler payload, `max_attempts: 1` and
+/// `Delayed::LOW_PRIORITY`
+/// (`canvas-src/app/models/content_migration.rb:407-455`).
+async fn enqueue_course_copy(db: &PgPool, user_id: i64, migration_id: i64) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO delayed_jobs (tag, handler, queue, workflow_state, progress,
+                                  user_id, context_type, context_id, max_attempts, priority)
+         VALUES ($1, $2, $3, 'queued', 0, $4, 'ContentMigration', $5, $6, 0)",
+    )
+    .bind(COURSE_COPY_JOB_TAG)
+    .bind(course_copy_handler(migration_id))
+    .bind(COURSE_COPY_QUEUE)
+    .bind(user_id)
+    .bind(migration_id)
+    .bind(COURSE_COPY_MAX_ATTEMPTS)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// GET /courses/{courseId}/content_migrations/{id} — Canvas `show`.
