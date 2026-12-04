@@ -43,6 +43,7 @@ import hashlib
 import hmac
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -206,19 +207,35 @@ def check_seeded(case_dir: Path, database_url: str, secret: str, base_token: str
                             "permanent_expires_at"
                         )
             # The negative control proper: the wrong alias' credential must
-            # find a different user, or the case could be answered as the
-            # wrong actor and still pass.
+            # not find the other alias' row, or the case could be answered as
+            # the wrong actor and still pass. Two aliases may share a user
+            # when their credential states differ - a revoked token and a
+            # working one are different things to the port - but then only
+            # one of them resolves a caller at all.
             for alias, found in rows.items():
                 if found is None:
                     continue
                 for other, other_found in rows.items():
                     if other == alias or other_found is None:
                         continue
-                    if other_found[1] == found[1] and other != alias:
+                    if other_found[0] == found[0]:
                         failures.append(
                             f"the aliases {alias!r} and {other!r} resolve to the "
-                            f"same user {found[1]}: a case run as one of them "
-                            "would be answered as the other"
+                            f"same access token {found[0]}: a case run as one of "
+                            "them would be answered as the other"
+                        )
+                    now = datetime.now(timezone.utc)
+                    usable_a = found[2] == "active" and (
+                        found[3] is None or found[3] > now
+                    )
+                    usable_b = other_found[2] == "active" and (
+                        other_found[3] is None or other_found[3] > now
+                    )
+                    if usable_a and usable_b and found[1] == other_found[1]:
+                        failures.append(
+                            f"the aliases {alias!r} and {other!r} both resolve to "
+                            f"user {found[1]} with a working credential: they are "
+                            "the same actor under two names"
                         )
     return checked
 
