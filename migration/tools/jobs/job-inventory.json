@@ -444,12 +444,9 @@
       "kind": "delay",
       "options": {},
       "port": {
-        "enqueued_by": [
-          "migration/crates/star-content/src/content_migrations.rs",
-          "migration/crates/star-worker/src/course_copy.rs"
-        ],
-        "handler": "crate::course_copy::import_content(ctx).await",
-        "status": "implemented"
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
       },
       "tag": "ContentMigration#import_content"
     },

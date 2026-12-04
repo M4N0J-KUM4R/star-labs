@@ -18,7 +18,7 @@ Canvas something.
 | API routes mounted | 1292 | 918 | **3** |
 | Permissions declared | 160 | 160 | **0** |
 | Models with a table | 351 | 32 | **319** |
-| Columns missing (models with a table) | — | — | **438** |
+| Columns missing (models with a table) | — | — | **439** |
 | GraphQL types | 621 | 252 | **427** |
 | GraphQL query fields | 28 | 32 | **0** |
 | GraphQL mutations | 100 | 103 | **0** |
@@ -79,7 +79,7 @@ the port invented. Each needs a decision: keep as an alias, or delete.
 
 ## Columns the port's tables still owe
 
-31 models, 438 columns total.
+31 models, 439 columns total.
 
 ### `Announcement` — 47 missing
 
@@ -600,6 +600,14 @@ private_hash
 tags
 ```
 
+### `Delayed::Backend::ActiveRecord::Job` — 3 missing
+
+```
+expires_at
+source
+strand_order_override
+```
+
 ### `LiveAssessments::Submission` — 3 missing
 
 ```
@@ -622,14 +630,6 @@ regrade_option
 quiz_id
 quiz_version
 user_id
-```
-
-### `Quizzes::QuizRegradeRun` — 3 missing
-
-```
-finished_at
-quiz_regrade_id
-started_at
 ```
 
 ## GraphQL
