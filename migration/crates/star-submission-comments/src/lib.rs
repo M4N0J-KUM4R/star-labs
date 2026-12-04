@@ -52,8 +52,10 @@
 //! `params[:filename]` out of whatever the client sent, so a multipart body
 //! carrying a `filename` **field** is a valid upload and a body without one
 //! is not: Canvas' preflight builds an attachment with no file name and
-//! raises on it (`app/models/attachment.rb:475-480` — `assert_attachment`
-//! throws `:abort` when the attachment has no file name), and
+//! raises on it (`app/models/attachment.rb:474-480` — `assert_attachment`,
+//! wired as a `before_validation` at `:140`, adds the error and throws
+//! `:abort` when the attachment has no file name, so the save in
+//! `lib/api/v1/attachment.rb:487` never reaches the upload policy) — and
 //! the generic handler answers the 500 the port reproduces
 //! (`app/controllers/application_controller.rb:2321`).
 //!
@@ -120,9 +122,16 @@ pub struct CommentAttachment {
     pub size: i64,
     /// The MD5 of the stored bytes.
     ///
-    /// Canvas records it on the attachment
-    /// (`gems/attachment_fu/lib/attachment_fu.rb:377,394` — the local file
-    /// store digests the bytes it stored),
+    /// Canvas records it on the attachment: the local file store digests
+    /// the bytes it stores
+    /// (`gems/attachment_fu/lib/attachment_fu.rb:377,394`). Measured on the
+    /// pinned Canvas, a locally uploaded file lands on the attachment with
+    /// the MD5 of its bytes (`attachments.md5 =
+    /// 308cfaf2cbf3993e7f3df78f436ae2ca` for the 18 bytes of "this is a
+    /// test doc"), so the port answers what Canvas answers here. (The S3
+    /// path takes the etag instead -- `app/models/attachment.rb:651` -- and
+    /// the InstFS path the sha512 the client sent --
+    /// `app/controllers/files_controller.rb:1166`.)
     /// so a file uploaded through the port and the same file uploaded through
     /// Canvas carry the same digest.
     pub md5: Option<String>,
@@ -156,7 +165,7 @@ pub struct CommentDetail {
     /// Canvas' `user_display_json` of the author
     /// (`lib/api/v1/user.rb:222-246`), or `{}` when the caller may not read
     /// the author.
-    pub author: serde_json::Value,
+    pub author: AuthorDisplay,
 }
 
 /// Canvas' `anonymous_moderated_submission_comments_json`
@@ -235,19 +244,68 @@ fn user_display_json(
     display_name: &str,
     base_url: &str,
     course_id: Option<i64>,
-) -> serde_json::Value {
+) -> UserDisplay {
     let html_url = match course_id {
         Some(course_id) => format!("{base_url}/courses/{course_id}/users/{user_id}"),
         None => format!("{base_url}/users/{user_id}"),
     };
-    serde_json::json!({
-        "id": user_id,
-        "anonymous_id": to_base36(user_id),
-        "display_name": display_name,
-        "avatar_image_url": format!("{base_url}/images/messages/avatar-50.png"),
-        "html_url": html_url,
-        "pronouns": serde_json::Value::Null,
-    })
+    UserDisplay {
+        id: user_id,
+        anonymous_id: to_base36(user_id),
+        display_name: display_name.to_string(),
+        avatar_image_url: format!("{base_url}/images/messages/avatar-50.png"),
+        html_url,
+        pronouns: None,
+    }
+}
+
+/// Canvas' `user_display_json` (`lib/api/v1/user.rb:222-246`).
+///
+/// The field order is the contract: Canvas writes `id`, `anonymous_id`,
+/// `display_name`, `avatar_image_url`, `html_url` and `pronouns` in that
+/// order, and the recorded comment answer is compared as it was sent. A
+/// `serde_json::Map` sorts its keys alphabetically, so this is a struct and
+/// not a map — the map rendered `id` last.
+#[derive(Debug, Clone, Serialize)]
+pub struct UserDisplay {
+    pub id: i64,
+    pub anonymous_id: String,
+    pub display_name: String,
+    pub avatar_image_url: String,
+    pub html_url: String,
+    /// The port's user table carries no pronouns, so this is always `null`
+    /// — the same value Canvas answers for a user without them.
+    pub pronouns: Option<String>,
+}
+
+/// The `author` member of Canvas' `submission_comment_json`.
+///
+/// Either Canvas' `user_display_json` of the author, or `{}` when the caller
+/// may not read the author (`lib/api/v1/submission_comment.rb:62-73`).
+///
+/// It is serialized by hand because the order of the keys is part of the
+/// answer: a `serde_json::Map` sorts its keys, and the recorded comment
+/// answer is compared as it was sent.
+#[derive(Debug, Clone)]
+pub enum AuthorDisplay {
+    User(UserDisplay),
+    Hidden,
+}
+
+impl Serialize for AuthorDisplay {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            AuthorDisplay::User(user) => user.serialize(serializer),
+            AuthorDisplay::Hidden => {
+                use serde::ser::SerializeMap;
+                let map = serializer.serialize_map(Some(0))?;
+                map.end()
+            }
+        }
+    }
 }
 
 /// The request's `scheme://host` — the base Canvas builds absolute URLs from.
@@ -586,7 +644,7 @@ async fn load_comment_detail(
             attempt: row.attempt,
             comment: row.comment,
             attachments,
-            author: serde_json::json!({}),
+            author: AuthorDisplay::Hidden,
         });
     }
 
@@ -600,7 +658,12 @@ async fn load_comment_detail(
         attempt: row.attempt,
         comment: row.comment,
         attachments,
-        author: user_display_json(row.author_id, &display_name, base_url, Some(course_id)),
+        author: AuthorDisplay::User(user_display_json(
+            row.author_id,
+            &display_name,
+            base_url,
+            Some(course_id),
+        )),
     })
 }
 
@@ -797,9 +860,12 @@ fn percent_decode(raw: &str) -> String {
 /// `filename` is the field Canvas reads (`params[:filename]`,
 /// `lib/api/v1/attachment.rb:244-248`). A request without one is not a
 /// valid upload: Canvas' preflight builds an attachment with no file name
-/// and raises on it (`app/models/attachment.rb:475-480` — `assert_attachment`
-/// throws `:abort` when the attachment has no file name), and the generic
-/// handler answers the 500 the port reproduces.
+/// and raises on it (`app/models/attachment.rb:474-480` — `assert_attachment`
+/// throws `:abort` without a file name, and it is wired as a
+/// `before_validation` at `:140`, so the save in
+/// `lib/api/v1/attachment.rb:487` refuses the attachment before the upload
+/// policy is built), so the generic handler answers the 500 the port
+/// reproduces.
 async fn upload_comment_file_for(
     state: &AppState,
     submission_id: i64,
@@ -816,8 +882,9 @@ async fn upload_comment_file_for(
     let filename = upload_filename(&upload);
 
     let Some(filename) = filename else {
-        // Canvas' preflight raises here (app/models/attachment.rb:475-480 —
-        // `assert_attachment` throws `:abort`) and
+        // Canvas' preflight raises here (app/models/attachment.rb:474-480 —
+        // `assert_attachment`, a `before_validation` at :140, throws
+        // `:abort` without a file name) and
         // the generic handler answers 500
         // (app/controllers/application_controller.rb:2321).
         return Err(ApiError::canvas_internal_error_with_report(

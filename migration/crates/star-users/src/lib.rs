@@ -1669,7 +1669,7 @@ async fn delete_user(
     auth: AuthUser,
     Path(user_id): Path<i64>,
 ) -> Result<Json<DeleteUserResult>, ApiError> {
-    // `api_find(User, params[:id])` — the user is looked up globally.
+    // `api_find(User, params[:id])` -- the user is looked up globally.
     if load_canvas_user(&state.db, user_id).await?.is_none() {
         return Err(ApiError::NotFound);
     }

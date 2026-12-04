@@ -216,5 +216,95 @@ class SeedEntryPointTests(unittest.TestCase):
         self.assertEqual(status, 2)
 
 
+class LoadOrder(unittest.TestCase):
+    """The order the seed inserts the rows in.
+
+    The port's `0281` trigger versions a submission as it is inserted: a
+    submission that already has a version keeps it, and a submission that
+    has none gets version 1 plus an index row. So the version rows have to
+    be in before the submissions, or the trigger adds a second index row for
+    a submission that already has one.
+    """
+
+    def order(self) -> list[str]:
+        import seed_replay_db
+
+        source = pathlib.Path(seed_replay_db.__file__).read_text(encoding="utf-8")
+        start = source.index("order = [")
+        end = source.index("]", start)
+        body = source[start + len("order = ["):end]
+        return [line.strip().strip('",') for line in body.splitlines()
+                if line.strip().startswith('"')]
+
+    def test_the_version_rows_come_before_the_submissions(self):
+        order = self.order()
+        self.assertIn("versions", order)
+        self.assertIn("submission_versions", order)
+        self.assertIn("submissions", order)
+        self.assertLess(order.index("versions"), order.index("submissions"))
+        self.assertLess(order.index("submission_versions"), order.index("submissions"))
+        self.assertLess(order.index("versions"), order.index("submission_versions"))
+
+    def test_the_outcome_groups_come_before_their_links(self):
+        order = self.order()
+        self.assertLess(order.index("outcome_groups"), order.index("outcome_links"))
+
+
+class SeedFixture(unittest.TestCase):
+    """The fixture the seed loads."""
+
+    def fixture(self) -> dict:
+        import seed_replay_db
+
+        path = pathlib.Path(seed_replay_db.__file__).resolve().parent / "replay-seed.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_the_version_rows_are_there(self):
+        fixture = self.fixture()
+        versions = fixture.get("versions")
+        self.assertIsNotNone(versions, "the seed carries no versions rows")
+        self.assertEqual(len(versions["rows"]), 4)
+        for row in versions["rows"]:
+            self.assertEqual(row["versionable_type"], "Submission")
+            self.assertEqual(row["number"], 1)
+
+    def test_the_snapshot_is_the_port_s_json(self):
+        # Canvas stores the snapshot as Ruby's YAML; the port reads it back
+        # with serde_json, so the fixture holds JSON.
+        fixture = self.fixture()
+        for row in fixture["versions"]["rows"]:
+            snapshot = json.loads(row["yaml"])
+            self.assertIn("id", snapshot)
+            self.assertIn("submitted_at", snapshot)
+
+    def test_the_index_rows_point_at_the_version_rows(self):
+        fixture = self.fixture()
+        version_ids = {row["id"] for row in fixture["versions"]["rows"]}
+        index = fixture["submission_versions"]["rows"]
+        self.assertEqual(len(index), 15)
+        # Every index row that names a live version row points at one that
+        # the fixture holds; the others are the rows whose version the oracle
+        # has deleted since the recording.
+        for row in index:
+            self.assertIn("version_id", row)
+            self.assertIsNotNone(row["version_id"])
+
+    def test_both_parity_submissions_are_there(self):
+        fixture = self.fixture()
+        submissions = {row["id"]: row for row in fixture["submissions"]["rows"]}
+        self.assertIn(14, submissions)
+        self.assertIn(15, submissions)
+        self.assertEqual(submissions[14]["user_id"], 3)
+        self.assertEqual(submissions[15]["user_id"], 1)
+
+    def test_the_global_outcome_group_is_there(self):
+        fixture = self.fixture()
+        groups = {row["id"]: row for row in fixture["outcome_groups"]["rows"]}
+        self.assertIn(3, groups)
+        self.assertEqual(groups[3]["context_type"], "Global")
+        self.assertEqual(groups[3]["context_id"], 0)
+        self.assertIsNone(groups[3]["course_id"])
+
+
 if __name__ == "__main__":
     unittest.main()

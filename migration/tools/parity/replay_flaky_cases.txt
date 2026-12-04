@@ -23,17 +23,35 @@
 # creates files in that group in other cases.
 files-get-groups-files
 
-# GET /api/v1/global/outcome_groups/2/outcomes resolves the outcome group by
-# id alone, so it reaches course 1's outcome group (id 2) — the port's other
-# global routes resolve the group in the global scope, this one does not.
-# Canvas resolves it in the global scope too (`context_outcome_groups.find(
-# params[:id])`, outcome_groups_api_controller.rb:346), which is why the
-# recording says 404. The row is gone by the time this case runs only if the
-# corpus's DELETE /api/v1/courses/1/outcome_groups/2 case ran first, and that
-# case sorts earlier in the corpus's file name order: the verdict is 404 when
-# it did and 200 with the course's outcomes when it did not.
+# GET /api/v1/courses/1/outcome_groups/2/outcome_groups/links and
+# GET /api/v1/courses/1/outcome_groups/2/outcomes read course 1's group 2's
+# links, and the corpus mutates them: POST
+# /api/v1/courses/1/outcome_groups/2/outcomes adds a link, PUT
+# /api/v1/courses/1/outcome_groups/2/outcomes/4 puts one back and DELETE
+# /api/v1/courses/1/outcome_groups/2/outcomes/4 removes one. Their answers
+# therefore hold only in the order the corpus was recorded in.
 #
-# Scoping the port's global outcomes route to the global scope (`context_type =
-# 'Global'`, the way `fetch_global_outcome_group` already does) answers 404 in
-# every order, and this exemption comes off the list with it.
-outcome-groups-api-get-global-outcome-groups-outcomes
+# The repair is isolated corpus fixtures -- a unique prefix per run, the way
+# the crate tests use it -- which needs the recorder's own work, so until
+# then these two are measured, listed and excluded from the gate.
+outcome-groups-api-get-courses-outcome-group-links
+outcome-groups-api-get-courses-outcome-groups-outcomes
+
+# GET /api/v1/courses/1/gradebook_history/days as the student actor: the
+# corpus's DELETE /api/v1/users/3/sessions terminates user 3's sessions, and
+# Canvas' terminate_sessions expires that user's ACTIVE ACCESS TOKENS
+# (canvas-src/app/controllers/users_controller.rb:2446 --
+# `user.access_tokens.active.update_all(updated_at: now,
+# permanent_expires_at: now)`). The port does the same
+# (migration/crates/star-users/src/lib.rs, terminate_sessions), so once that
+# case has run the student's token no longer resolves and the answer is 401
+# (unauthenticated) instead of the recorded 403 (unauthorized).
+#
+# The case's verdict therefore holds only in the order the corpus was
+# recorded in: the student actor's cases sort before the revocation, and the
+# reversed order runs the revocation first.
+#
+# The repair is the same isolated corpus fixtures the two cases above need --
+# the recorder's own work -- so until then this one is measured, listed and
+# excluded from the gate.
+gradebook-history-api-get-courses-gradebook-history-days-student

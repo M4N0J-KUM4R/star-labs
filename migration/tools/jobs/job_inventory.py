@@ -575,6 +575,15 @@ def check() -> int:
             f"{tag}: the inventory lists a port-only tag the handler registry does not have"
         )
 
+    # The committed snapshot of the handler registry must be the one the
+    # sources produce. The checks above compare the *per job* port status,
+    # so a hand-patched entry that leaves the snapshot stale passes them
+    # all: the snapshot is compared here, so it cannot drift quietly.
+    if committed.get("port_handlers") != handlers:
+        problems.append(
+            "the committed port_handlers block is not the one the Rust sources produce"
+        )
+
     # Every entry names the effect it produces. An entry without one is a
     # discovery that was not finished, and the inventory must not pretend it
     # was.

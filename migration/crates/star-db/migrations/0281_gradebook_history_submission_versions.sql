@@ -6,7 +6,7 @@
 --     (`canvas-src/lib/api/v1/gradebook_history.rb:141-165`,
 --     `submissions_set`), and
 --   * `feed` reads the `submission_versions` index and the `versions`
---     snapshots (`canvas-src/app/controllers/gradebook_history_api_controller.rb:242-258`).
+--     snapshots (`canvas-src/app/controllers/gradebook_history_api_controller.rb:294-312`).
 --
 -- The port had both tables (migration 0225) but nothing ever wrote them, so
 -- the routes answered from the port's own `grade_change_events` audit trail
@@ -20,13 +20,13 @@
 --                    when: ->(model) { model.new_version_needed? },
 --                    on_create: ->(_model, version) { SubmissionVersion.index_version(version) }
 --
---   canvas-src/app/models/submission_version.rb:40-45
+--   canvas-src/app/models/submission_version.rb:36-39
 --       def index_version(version)
 --         attributes = extract_version_attributes(version)
 --         SubmissionVersion.create(attributes) if attributes
 --       end
 --
--- `canvas-src/gems/plugins/simply_versioned/lib/simply_versioned.rb:250-270`
+-- `canvas-src/gems/plugins/simply_versioned/lib/simply_versioned.rb:250-272`
 -- creates a NEW `versions` row for every save that changes the submission,
 -- and the `on_create` callback fires for every new row -- so every version
 -- gets an index row. A grading is such a save: Canvas' grading paths run
@@ -54,7 +54,7 @@
 -- submission was graded before
 -- (`canvas-src/app/models/abstract_assignment.rb:2569`), and `explicit:
 -- true` keeps the last version up to date otherwise
--- (`canvas-src/gems/plugins/simply_versioned/lib/simply_versioned.rb:252-262`).
+-- (`canvas-src/gems/plugins/simply_versioned/lib/simply_versioned.rb:259-262`).
 --
 -- The trigger lives in the schema rather than in a route because the port
 -- creates and grades submissions in several crates (`star-assignments`,
@@ -92,7 +92,7 @@ BEGIN
     IF TG_OP = 'UPDATE' THEN
         -- Canvas only versions a save that changes something worth
         -- versioning (`new_version_needed?`,
-        -- `canvas-src/app/models/submission.rb:569-580`); the columns it
+        -- `canvas-src/app/models/submission.rb:572-582`); the columns it
         -- excludes are listed there.
         IF (to_jsonb(NEW) - ARRAY['updated_at', 'posted_at', 'processed',
                                    'grade_matches_current_submission',
@@ -107,8 +107,12 @@ BEGIN
         END IF;
 
         -- Canvas' `previously_graded`
-        -- (`canvas-src/app/models/abstract_assignment.rb:2560`): the
+        -- (`canvas-src/app/models/abstract_assignment.rb:2511`): the
         -- submission already carries a grade, a grader and a grading time.
+        --
+        -- Canvas reads the grade string there; the port's grading paths do
+        -- not all write one (some write only the score), so the port treats
+        -- a recorded score as a grade as well.
         v_was_graded := (
             (OLD.grade IS NOT NULL AND OLD.grade <> '')
             OR OLD.score IS NOT NULL

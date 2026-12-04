@@ -54,18 +54,46 @@ struct Client {
 struct Response {
     status: u16,
     body: Value,
+    /// The response headers, lower-cased names.
+    headers: Vec<(String, String)>,
+}
+
+impl Response {
+    fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 impl Client {
     fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Response, String> {
         let payload = body.map(|b| b.to_string()).unwrap_or_default();
-        let req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{payload}",
+        self.request_raw(method, path, "application/json", payload.as_bytes())
+    }
+
+    /// A request with a body of a given content type — the upload step of
+    /// Canvas' handshake sends a multipart body
+    /// (`files#api_create`, `app/controllers/files_controller.rb:1051-1079`).
+    fn request_raw(
+        &self,
+        method: &str,
+        path: &str,
+        content_type: &str,
+        payload: &[u8],
+    ) -> Result<Response, String> {
+        let mut req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
             host = self.host,
             port = self.port,
             token = self.token,
+            content_type = content_type,
             len = payload.len(),
-        );
+        )
+        .into_bytes();
+        req.extend_from_slice(payload);
 
         let mut stream = TcpStream::connect((self.host.as_str(), self.port)).map_err(|e| {
             format!(
@@ -78,7 +106,7 @@ impl Client {
             .set_read_timeout(Some(Duration::from_secs(15)))
             .map_err(|e| e.to_string())?;
         stream
-            .write_all(req.as_bytes())
+            .write_all(&req)
             .map_err(|e| format!("{method} {path} write failed: {e}"))?;
 
         let mut raw = Vec::new();
@@ -113,9 +141,16 @@ impl Client {
             serde_json::from_str(body_text.trim())
                 .map_err(|e| format!("{method} {path}: body parse failed: {e}: {body_text}"))?
         };
+        let headers = head
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .map(|(key, value)| (key.trim().to_ascii_lowercase(), value.trim().to_string()))
+            .collect();
         Ok(Response {
             status,
             body: parsed,
+            headers,
         })
     }
 
@@ -215,29 +250,117 @@ fn file_metadata_create_defaults_display_name_to_filename() {
     );
     let course_id = courses[0]["id"].as_i64().expect("course id");
 
-    // Create file metadata WITHOUT display_name -> must default to filename
-    // (Canvas attachment.rb: self.display_name ||= unencoded_filename).
-    let created = client
+    // Canvas' upload is three steps: the preflight answers where the bytes
+    // go, the client sends the bytes there, and the success route finalises
+    // the upload (`lib/api/v1/attachment.rb:301-470`,
+    // `app/controllers/files_controller.rb:1051-1079`, `:1228-1246`).
+    let contents = b"parity test bytes";
+    let preflight = client
         .post(
             &format!("/api/v1/courses/{course_id}/files"),
             json!({
                 "filename": "parity-test-display-name.txt",
                 "content_type": "text/plain",
-                "size": 42
+                "size": contents.len()
             }),
         )
-        .unwrap_or_else(|e| panic!("create file metadata failed: {e}"));
+        .unwrap_or_else(|e| panic!("upload preflight failed: {e}"));
     assert_eq!(
-        created.status, 201,
-        "create file should return 201, got {}: {}",
+        preflight.status, 200,
+        "the preflight should answer 200, got {}: {}",
+        preflight.status, preflight.body
+    );
+    assert!(
+        preflight.body["upload_url"].is_string(),
+        "the preflight answers the upload url: {}",
+        preflight.body
+    );
+    assert_eq!(
+        preflight.body["file_param"], "attachment[uploaded_data]",
+        "the preflight answers the file param Canvas answers: {}",
+        preflight.body
+    );
+
+    // The bytes go to the upload url with the signed policy.
+    let boundary = "starboundary";
+    let mut body: Vec<u8> = Vec::new();
+    if let Some(params) = preflight.body["upload_params"].as_object() {
+        for (key, value) in params {
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{key}\"\r\n\r\n").as_bytes(),
+            );
+            body.extend_from_slice(value.as_str().unwrap_or_default().as_bytes());
+            body.extend_from_slice(b"\r\n");
+        }
+    }
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"{}\"; filename=\"parity-test-display-name.txt\"\r\n",
+            preflight.body["file_param"].as_str().unwrap_or("attachment[uploaded_data]")
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(b"Content-Type: text/plain\r\n\r\n");
+    body.extend_from_slice(contents);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let upload_path = preflight.body["upload_url"]
+        .as_str()
+        .expect("an upload url")
+        .split("/api/v1")
+        .next()
+        .map(|prefix| format!("{prefix}/files_api"))
+        .unwrap_or_else(|| "/files_api".to_string());
+    let uploaded = client
+        .request_raw(
+            "POST",
+            &upload_path,
+            &format!("multipart/form-data; boundary={boundary}"),
+            &body,
+        )
+        .unwrap_or_else(|e| panic!("upload bytes failed: {e}"));
+    assert_eq!(
+        uploaded.status, 302,
+        "the upload redirects to the success url, got {}: {}",
+        uploaded.status, uploaded.body
+    );
+    let location = uploaded
+        .header("location")
+        .expect("the upload answers the success url")
+        .to_string();
+    let (id, uuid) = {
+        let mut parts = location.splitn(2, '?');
+        let id = parts
+            .next()
+            .and_then(|path| path.rsplit('/').next())
+            .and_then(|id| id.parse::<i64>().ok())
+            .expect("the success url names the attachment");
+        let uuid = parts
+            .next()
+            .and_then(|query| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("uuid="))
+                    .map(|value| value.to_string())
+            })
+            .expect("the success url carries the uuid");
+        (id, uuid)
+    };
+
+    let created = client
+        .post(
+            &format!("/api/v1/files/{id}/create_success?uuid={uuid}"),
+            json!({}),
+        )
+        .unwrap_or_else(|e| panic!("create_success failed: {e}"));
+    assert_eq!(
+        created.status, 200,
+        "create_success should return 200, got {}: {}",
         created.status, created.body
     );
 
-    assert!(
-        created.body["id"].as_i64().is_some(),
-        "created file should have an id, got: {}",
-        created.body
-    );
     let display_name = created.body["display_name"]
         .as_str()
         .expect("response must include display_name");
@@ -256,7 +379,6 @@ fn file_metadata_create_defaults_display_name_to_filename() {
     }
 
     // GET /files/{id} must also surface display_name.
-    let id = created.body["id"].as_i64().unwrap();
     let fetched = client
         .get(&format!("/api/v1/files/{id}"))
         .unwrap_or_else(|e| panic!("get file failed: {e}"));
