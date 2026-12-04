@@ -1215,15 +1215,16 @@ pub(crate) async fn fetch_rubric(
         return Ok(None);
     };
 
-    // Canvas reads `hideScoreTotal` off the rubric's association
-    // (`app/graphql/types/rubric_type.rb:47-49`).
+    // Canvas reads `hideScoreTotal` off the RUBRIC
+    // (`app/graphql/types/rubric_type.rb:47-49`: `!!object.hide_score_total`),
+    // not off the rubric's association. Canvas copies the association's value
+    // into the rubric when it is saved (`app/models/rubric.rb:340`), so the
+    // rubric's own column is the one the API answers with.
     let hide_score_total: Option<(bool,)> = sqlx::query_as(
         r#"
-        SELECT hide_score_total
-        FROM rubric_associations
-        WHERE rubric_id = $1
-        ORDER BY id
-        LIMIT 1
+        SELECT COALESCE(hide_score_total, false)
+        FROM rubrics
+        WHERE id = $1
         "#,
     )
     .bind(row.id)
