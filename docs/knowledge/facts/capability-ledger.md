@@ -21,8 +21,8 @@ verdict, not a passing one.
 | Canvas capabilities (controllers with API routes) | 222 |
 | Capabilities with a recorded answer | 29 |
 | Capabilities with no recorded answer | 193 |
-| Recorded cases the port reproduces | 189 |
-| Recorded cases the port does not reproduce | 253 |
+| Recorded cases the port reproduces | 184 |
+| Recorded cases the port does not reproduce | 258 |
 | Recorded cases not attributed to a capability | 24 |
 
 ## Every capability
@@ -34,7 +34,7 @@ verdict, not a passing one.
 | account_calendars_api | app/controllers/account_calendars_api_controller.rb | star-calendar | 6 | 0 | 0 | 0 | not covered by the corpus |
 | account_notifications | app/controllers/account_notifications_controller.rb | star-accounts | 8 | 0 | 0 | 0 | not covered by the corpus |
 | account_reports | app/controllers/account_reports_controller.rb | star-account-reports | 6 | 0 | 0 | 0 | not covered by the corpus |
-| accounts | app/controllers/accounts_controller.rb | star-accounts, star-courses, star-users | 22 | 26 | 7 | 19 | differs — header cache-control (missing key) ×6, header link (missing key) ×5 |
+| accounts | app/controllers/accounts_controller.rb | star-accounts, star-courses, star-users | 22 | 26 | 7 | 19 | differs — header cache-control (missing key) ×5, header link (missing key) ×4 |
 | admins | app/controllers/admins_controller.rb | star-accounts | 4 | 0 | 0 | 0 | not covered by the corpus |
 | ai_conversations | app/controllers/ai_conversations_controller.rb | star-courses | 8 | 0 | 0 | 0 | not covered by the corpus |
 | ai_experiences | app/controllers/ai_experiences_controller.rb | star-courses | 9 | 0 | 0 | 0 | not covered by the corpus |
@@ -81,7 +81,7 @@ verdict, not a passing one.
 | course_pacing/student_enrollment_paces_api | app/controllers/course_pacing/student_enrollment_paces_api_controller.rb | star-modules | 4 | 0 | 0 | 0 | not covered by the corpus |
 | course_reports | app/controllers/course_reports_controller.rb | star-account-reports | 3 | 0 | 0 | 0 | not covered by the corpus |
 | course_tag_conversion | app/controllers/course_tag_conversion_controller.rb | star-courses | 2 | 0 | 0 | 0 | not covered by the corpus |
-| courses | app/controllers/courses_controller.rb | star-accounts, star-courses, star-files, star-quizzes, star-ui | 38 | 38 | 7 | 31 | differs — header cache-control (missing key) ×13, status (200→415) ×5 |
+| courses | app/controllers/courses_controller.rb | star-accounts, star-courses, star-files, star-quizzes, star-ui | 38 | 38 | 7 | 31 | differs — header cache-control (missing key) ×12, status (200→415) ×5 |
 | csp_settings | app/controllers/csp_settings_controller.rb | star-features | 8 | 0 | 0 | 0 | not covered by the corpus |
 | custom_data | app/controllers/custom_data_controller.rb | star-users | 6 | 0 | 0 | 0 | not covered by the corpus |
 | custom_gradebook_column_data_api | app/controllers/custom_gradebook_column_data_api_controller.rb | star-gradebook | 3 | 0 | 0 | 0 | not covered by the corpus |
@@ -232,7 +232,7 @@ verdict, not a passing one.
 | smart_search | app/controllers/smart_search_controller.rb | star-search | 3 | 0 | 0 | 0 | not covered by the corpus |
 | study_assist | app/controllers/study_assist_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | sub_accounts | app/controllers/sub_accounts_controller.rb | star-accounts | 2 | 1 | 0 | 1 | differs — header link (missing key) ×1, body $ (length) ×1 |
-| submission_comments_api | app/controllers/submission_comments_api_controller.rb | star-submission-comments | 4 | 6 | 6 | 0 | matches the recorded answers |
+| submission_comments_api | app/controllers/submission_comments_api_controller.rb | star-submission-comments | 4 | 6 | 1 | 5 | differs — status (200→404) ×2, header set-cookie ×2 |
 | submissions | app/controllers/submissions_controller.rb | star-assignments, star-ui | 2 | 2 | 0 | 2 | differs — body $[0] (value) ×2 |
 | submissions_api | app/controllers/submissions_api_controller.rb | star-assignments, star-ui | 44 | 42 | 27 | 15 | differs — body $ (value) ×4, body $[0] (value) ×2 |
 | support_helpers/asset_processor | app/controllers/support_helpers/asset_processor_controller.rb | star-lti | 3 | 0 | 0 | 0 | not covered by the corpus |
