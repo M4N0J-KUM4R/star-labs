@@ -712,9 +712,9 @@ fn snapshot_field(snapshot: &Value, key: &str) -> Value {
 ///
 /// Canvas escapes the HTML entities in its JSON answers: `config/application.rb:182`
 /// turns `escape_html_entities_in_json` on, and ActiveSupport's encoder then
-/// rewrites `>`, `<` and `&`
-/// (`activesupport-8.0.5/lib/active_support/json/encoding.rb:64-68`).
-/// `serde_json` does not escape them, and the replay compares the body as
+/// rewrites `>`, `<` and `&`, and the two line separators
+/// (`activesupport-8.0.5/lib/active_support/json/encoding.rb:64-70`).
+/// `serde_json` escapes none of them, and the replay compares the body as
 /// text (`rust-anything`'s `text_matches`, `src/app.rs:940`), so a body that
 /// carries a `&` differs from Canvas' answer unless the port escapes it the
 /// way Canvas does.
@@ -723,6 +723,8 @@ fn canvas_json<T: serde::Serialize>(value: &T) -> String {
     raw.replace('>', "\\u003e")
         .replace('<', "\\u003c")
         .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 /// One version's answer, in the order Canvas renders it.
@@ -795,7 +797,7 @@ struct VersionWithAliases {
 }
 
 /// One submission's versions — Canvas' `{submission_id, versions: [...]}`
-/// (`canvas-src/lib/api/v1/gradebook_history.rb:114`).
+/// (`canvas-src/lib/api/v1/gradebook_history.rb:130`).
 #[derive(Debug, Clone, serde::Serialize)]
 struct SubmissionVersions {
     submission_id: i64,
