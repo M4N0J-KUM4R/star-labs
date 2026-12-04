@@ -1643,10 +1643,6 @@ async fn update_group(
         return Err(ApiError::Forbidden);
     }
 
-    let name = payload.name.unwrap_or(existing.name);
-    let description = payload.description.or(existing.description);
-    let join_level = payload.join_level.unwrap_or(existing.join_level);
-
     // Canvas validates only the attributes the request carries
     // (`app/controllers/groups_controller.rb:795-820` takes the attributes
     // from `params[:group]`); a group whose stored `join_level` is outside the
@@ -1665,6 +1661,10 @@ async fn update_group(
             ));
         }
     }
+
+    let name = payload.name.unwrap_or(existing.name);
+    let description = payload.description.or(existing.description);
+    let join_level = payload.join_level.unwrap_or(existing.join_level);
 
     let sql = format!(
         r#"
