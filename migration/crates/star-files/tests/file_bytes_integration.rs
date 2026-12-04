@@ -368,7 +368,10 @@ async fn uploaded_bytes_come_back_on_download() {
 
     // Canvas keys the bytes by the attachment id
     // (`gems/attachment_fu/lib/attachment_fu/backends/file_system_backend.rb:38-58`).
-    assert_eq!(row.0.as_deref(), Some(canvas_key(file, &filename).as_str()));
+    assert_eq!(
+        row.storage_key.as_deref(),
+        Some(canvas_key(file, &filename).as_str())
+    );
     // The digest is the MD5 of the bytes, like Canvas' `attachments.md5`.
     assert_eq!(
         row.md5.as_deref(),
