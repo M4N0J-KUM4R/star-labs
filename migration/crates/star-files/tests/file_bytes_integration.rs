@@ -130,6 +130,18 @@ fn canvas_key(attachment_id: i64, filename: &str) -> String {
     format!("{}/{filename}", chunks.join("/"))
 }
 
+/// The row of an uploaded file.
+#[derive(Debug, sqlx::FromRow)]
+struct FileRow {
+    storage_key: Option<String>,
+    md5: Option<String>,
+    size: i64,
+    content_type: String,
+    file_state: String,
+    filename: Option<String>,
+    display_name: Option<String>,
+}
+
 /// The answer of the upload preflight.
 #[derive(Debug, Clone)]
 struct Preflight {
@@ -330,15 +342,7 @@ async fn uploaded_bytes_come_back_on_download() {
     .await;
 
     // The row records where the bytes are and what they are.
-    let row: (
-        Option<String>,
-        Option<String>,
-        i64,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-    ) = sqlx::query_as(
+    let row: FileRow = sqlx::query_as(
         "SELECT storage_key, md5, size, content_type, file_state, filename, display_name \
          FROM files WHERE id = $1",
     )
@@ -350,13 +354,16 @@ async fn uploaded_bytes_come_back_on_download() {
     // Canvas renames the file when the bytes land, so that the bytes of an
     // overwrite never land on the bytes of the file they replace
     // (`gems/attachment_fu/lib/attachment_fu.rb:363-367`).
-    let filename = row.5.clone().expect("the file keeps a name");
+    let filename = row.filename.clone().expect("the file keeps a name");
     assert!(
         filename.ends_with("__report.txt"),
         "the uploaded name carries the upload prefix: {filename}"
     );
     // The display name stays the name the client asked for.
-    let display_name = row.6.clone().expect("the file keeps a display name");
+    let display_name = row
+        .display_name
+        .clone()
+        .expect("the file keeps a display name");
     assert_eq!(display_name, "report.txt");
 
     // Canvas keys the bytes by the attachment id
@@ -364,12 +371,12 @@ async fn uploaded_bytes_come_back_on_download() {
     assert_eq!(row.0.as_deref(), Some(canvas_key(file, &filename).as_str()));
     // The digest is the MD5 of the bytes, like Canvas' `attachments.md5`.
     assert_eq!(
-        row.1.as_deref(),
+        row.md5.as_deref(),
         Some(star_storage::md5_hex(contents).as_str())
     );
-    assert_eq!(row.2, contents.len() as i64);
-    assert_eq!(row.3, "text/plain");
-    assert_eq!(row.4, "available");
+    assert_eq!(row.size, contents.len() as i64);
+    assert_eq!(row.content_type, "text/plain");
+    assert_eq!(row.file_state, "available");
 
     // The download serves the bytes with the headers Canvas sends.
     let resp = server
