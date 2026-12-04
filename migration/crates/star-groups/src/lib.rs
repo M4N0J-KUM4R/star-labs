@@ -2892,7 +2892,9 @@ async fn list_account_group_categories(
     let sql = format!(
         r#"
         SELECT {GROUP_CATEGORY_COLUMNS} FROM group_categories
-        WHERE account_id = $1 AND workflow_state != 'deleted'
+        WHERE context_type = 'Account'
+          AND context_id = $1
+          AND workflow_state != 'deleted'
           AND ($2::BOOLEAN IS NULL OR non_collaborative = $2)
         ORDER BY id
         "#
@@ -2942,8 +2944,9 @@ async fn create_account_group_category(
 
     let sql = format!(
         r#"
-        INSERT INTO group_categories (account_id, name, non_collaborative)
-        VALUES ($1, $2, $3)
+        INSERT INTO group_categories
+            (account_id, name, non_collaborative, context_type, context_id)
+        VALUES ($1, $2, $3, 'Account', $1)
         RETURNING {GROUP_CATEGORY_COLUMNS}
         "#
     );
@@ -3224,10 +3227,10 @@ async fn list_account_groups(
         r#"
         SELECT {GROUP_COLUMNS}
         FROM groups
-        WHERE workflow_state != 'deleted'
-          AND (course_id IS NULL OR EXISTS (
-              SELECT 1 FROM courses c WHERE c.id = groups.course_id AND c.account_id = $1
-          ))
+        WHERE context_type = 'Account'
+          AND context_id = $1
+          AND workflow_state != 'deleted'
+          AND non_collaborative = false
           AND ($2::TEXT IS NULL OR name ILIKE '%' || $2 || '%')
         ORDER BY name ASC
         "#
@@ -3744,6 +3747,12 @@ async fn export_category_users(
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
         header::HeaderValue::from_static("text/csv"),
+    );
+    // Rails' `send_data` answers a CSV with `Content-Transfer-Encoding:
+    // binary` (the recorded response carries it).
+    resp.headers_mut().insert(
+        header::CONTENT_TRANSFER_ENCODING,
+        header::HeaderValue::from_static("binary"),
     );
     let filename = format!("{}.csv", category.name);
     let disposition = format!(

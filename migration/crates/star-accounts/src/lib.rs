@@ -1327,7 +1327,10 @@ type ReadOnlyAccountRow = (i64, String, Option<i64>, String, Option<String>, Str
 
 /// Canvas `account_json(read_only: true)` — the attribute fields plus the
 /// default time zone.
-async fn read_only_account_json(pool: &PgPool, account_id: i64) -> Result<Option<Value>, ApiError> {
+async fn read_only_account_json(
+    pool: &PgPool,
+    account_id: i64,
+) -> Result<Option<ReadOnlyAccountJson>, ApiError> {
     let row: Option<ReadOnlyAccountRow> = sqlx::query_as(
         "SELECT id, name, parent_account_id, workflow_state, uuid, default_time_zone \
          FROM accounts WHERE id = $1",
@@ -1341,15 +1344,31 @@ async fn read_only_account_json(pool: &PgPool, account_id: i64) -> Result<Option
     };
     let root_account_id = root_account_of(pool, id).await?;
 
-    Ok(Some(json!({
-        "id": id,
-        "name": name,
-        "parent_account_id": parent_account_id,
-        "root_account_id": root_account_id,
-        "workflow_state": workflow_state,
-        "uuid": uuid,
-        "default_time_zone": default_time_zone,
-    })))
+    Ok(Some(ReadOnlyAccountJson {
+        id,
+        name,
+        parent_account_id,
+        root_account_id,
+        workflow_state,
+        uuid,
+        default_time_zone,
+    }))
+}
+
+/// Canvas `account_json` in read-only mode (`lib/api/v1/account.rb:39-45`):
+/// the attributes and the time zone, and nothing else.
+///
+/// The fields are a struct and not a `serde_json::Value`: a `Value`'s map
+/// sorts its keys, and Canvas' answer is compared as it is written.
+#[derive(Debug, Clone, Serialize)]
+struct ReadOnlyAccountJson {
+    id: i64,
+    name: String,
+    parent_account_id: Option<i64>,
+    root_account_id: Option<i64>,
+    workflow_state: String,
+    uuid: Option<String>,
+    default_time_zone: String,
 }
 
 /// The columns of an account row of the account JSON.
@@ -1363,14 +1382,15 @@ type AccountJsonRow = (
     Option<i64>,
     Option<i64>,
     Option<i64>,
+    Option<i64>,
 );
 
 /// Canvas `account_json` — the full field set.
-async fn account_json(pool: &PgPool, account_id: i64) -> Result<Option<Value>, ApiError> {
+async fn account_json(pool: &PgPool, account_id: i64) -> Result<Option<AccountJson>, ApiError> {
     let row: Option<AccountJsonRow> = sqlx::query_as(
         "SELECT id, name, parent_account_id, workflow_state, uuid, default_time_zone, \
                 default_storage_quota_mb, default_user_storage_quota_mb, \
-                default_group_storage_quota_mb \
+                default_group_storage_quota_mb, course_template_id \
          FROM accounts WHERE id = $1",
     )
     .bind(account_id)
@@ -1387,29 +1407,75 @@ async fn account_json(pool: &PgPool, account_id: i64) -> Result<Option<Value>, A
         default_storage_quota_mb,
         default_user_storage_quota_mb,
         default_group_storage_quota_mb,
+        course_template_id,
     )) = row
     else {
         return Ok(None);
     };
     let root_account_id = root_account_of(pool, id).await?;
 
-    Ok(Some(json!({
-        "id": id,
-        "name": name,
-        "parent_account_id": parent_account_id,
-        "root_account_id": root_account_id,
-        "workflow_state": workflow_state,
-        "uuid": uuid,
-        "default_time_zone": default_time_zone,
-        "default_storage_quota_mb": default_storage_quota_mb,
-        "default_user_storage_quota_mb": default_user_storage_quota_mb,
-        "default_group_storage_quota_mb": default_group_storage_quota_mb,
+    Ok(Some(AccountJson {
+        id,
+        name,
+        parent_account_id,
+        root_account_id,
+        workflow_state,
+        uuid,
+        default_storage_quota_mb,
+        default_user_storage_quota_mb,
+        default_group_storage_quota_mb,
+        default_time_zone,
         // Canvas adds these three only when the caller's root account grants
-        // :read_sis/:manage_sis (canvas-src/lib/api/v1/account.rb:55-57); with
-        // no rights the keys are absent, not null. Star has no SIS-rights model
-        // yet, so we answer the no-rights shape instead of inventing nulls.
-        "course_template_id": Value::Null,
-    })))
+        // :read_sis/:manage_sis (canvas-src/lib/api/v1/account.rb:51-53);
+        // with no rights the keys are absent, not null. Star has no
+        // SIS-rights model yet, so we answer the no-rights shape instead of
+        // inventing nulls.
+        sis_account_id: None,
+        sis_import_id: None,
+        integration_id: None,
+        course_template_id,
+    }))
+}
+
+/// Canvas `account_json` — the full field set
+/// (`lib/api/v1/account.rb:38-56`).
+///
+/// The fields are a struct and not a `serde_json::Value`: a `Value`'s map
+/// sorts its keys, and Canvas' answer is compared as it is written.
+#[derive(Debug, Clone, Serialize)]
+struct AccountJson {
+    id: i64,
+    name: String,
+    parent_account_id: Option<i64>,
+    root_account_id: Option<i64>,
+    workflow_state: String,
+    uuid: Option<String>,
+    default_storage_quota_mb: Option<i64>,
+    default_user_storage_quota_mb: Option<i64>,
+    default_group_storage_quota_mb: Option<i64>,
+    default_time_zone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sis_account_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sis_import_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    integration_id: Option<i64>,
+    course_template_id: Option<i64>,
+}
+
+/// Canvas' Terms of Service answer
+/// (`app/controllers/accounts_controller.rb:676-685`).
+///
+/// The fields are a struct and not a `serde_json::Value`: a `Value`'s map
+/// sorts its keys, and Canvas' answer is compared as it is written.
+#[derive(Debug, Clone, Serialize)]
+struct TermsOfServiceJson {
+    id: i64,
+    terms_type: String,
+    passive: bool,
+    account_id: i64,
+    content: Option<String>,
+    self_registration_type: String,
 }
 
 /// Canvas `check_permission_for_tab`: the account admin right.
@@ -1500,9 +1566,9 @@ async fn list_course_accounts(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<Vec<(String, String)>>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Vec<ReadOnlyAccountJson>>, ApiError> {
     let Some(user) = optional_user(&headers, &state).await else {
-        return Ok(Json(Value::Array(Vec::new())));
+        return Ok(Json(Vec::new()));
     };
 
     let (per_page, offset) = page_params(&params);
@@ -1525,7 +1591,7 @@ async fn list_course_accounts(
             list.push(value);
         }
     }
-    Ok(Json(Value::Array(list)))
+    Ok(Json(list))
 }
 
 /// GET /horizon_accounts — Canvas `AccountsController#horizon_accounts`.
@@ -1619,7 +1685,7 @@ async fn list_horizon_accounts(
         }
     }
 
-    Ok(Json(Value::Array(list)))
+    Ok(Json(list))
 }
 
 /// DELETE /accounts/{id}/users — Canvas `AccountsController#remove_users`.
@@ -2289,7 +2355,7 @@ async fn list_accounts(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(pag): Query<Pagination>,
-) -> Result<Json<Vec<Value>>, ApiError> {
+) -> Result<Json<Vec<AccountJson>>, ApiError> {
     let (_page, per_page, offset) = pag.resolve();
 
     let ids: Vec<(i64,)> = sqlx::query_as(
@@ -2329,7 +2395,7 @@ async fn get_account(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<AccountJson>, ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -3329,14 +3395,14 @@ async fn get_account_terms_of_service(
         None => "invitation".to_string(),
     };
 
-    Ok(Json(serde_json::json!({
-        "id": tos_id,
-        "terms_type": terms_type,
-        "passive": passive,
-        "account_id": root_id,
-        "content": content,
-        "self_registration_type": self_registration_type,
-    })))
+    Ok(Json(TermsOfServiceJson {
+        id: tos_id,
+        terms_type,
+        passive,
+        account_id: root_id,
+        content,
+        self_registration_type,
+    }))
 }
 
 /// GET /accounts/{id}/help_links — Canvas `Accounts#help_links`.
