@@ -213,6 +213,11 @@ struct EnrollmentRow {
 /// `courseCode`, `syllabusBody`, `state`, `startAt`, `endAt`, `createdAt`,
 /// `updatedAt`, `enrollmentsConnection`, `assignmentsConnection`,
 /// `usersConnection`, `account`, `permissions`.
+///
+/// The derives are what let `Course` be a member of the
+/// `AssignmentOverrideSet` union (`schema.graphql`: `union
+/// AssignmentOverrideSet = AdhocStudents | Course | Group | Noop | Section`).
+#[derive(Debug, Clone)]
 pub struct Course {
     pub(crate) id: i64,
     pub(crate) name: String,
