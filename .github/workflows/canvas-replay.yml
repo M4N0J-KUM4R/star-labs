@@ -49,7 +49,69 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  replay-build:
+    name: Build shared replay candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: migration -> target
+          shared-key: replay-release-deps
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build once and identify the binary
+        working-directory: migration
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --bin star-http
+          cd target/release
+          sha256sum star-http > replay.sha256
+          printf '%s\n' "$GITHUB_SHA" > replay.commit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-bin-${{ github.run_id }}-${{ github.sha }}
+          path: |
+            migration/target/release/star-http
+            migration/target/release/replay.sha256
+            migration/target/release/replay.commit
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+
+  replay-cli:
+    name: Prepare pinned replay CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Restore pinned host CLI
+        id: cli
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/replay-cli/bin/rust-anything
+          key: replay-cli-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu24-5.0.1
+      - if: steps.cli.outputs.cache-hit != 'true'
+        run: cargo install rust-anything --version '=5.0.1' --locked --root "$RUNNER_TEMP/replay-cli"
+      - run: '"$RUNNER_TEMP/replay-cli/bin/rust-anything" --version | grep -E "(^| )5[.]0[.]1$"'
+      - if: github.ref == 'refs/heads/main' && steps.cli.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/replay-cli/bin/rust-anything
+          key: ${{ steps.cli.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-cli-${{ github.run_id }}-${{ github.sha }}
+          path: ${{ runner.temp }}/replay-cli/bin/rust-anything
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+
   replay:
+    needs: [replay-build, replay-cli]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -70,6 +132,11 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
+      - name: Require successful producers
+        working-directory: .
+        env:
+          PRODUCERS: ${{ join(needs.*.result, ',') }}
+        run: '[[ "$PRODUCERS" =~ ^success(,success)*$ ]]'
       - uses: actions/checkout@v4
 
       - name: Test the replay gate
@@ -142,13 +209,26 @@ jobs:
             --cases rust/app-cases/http \
             --baseline /tmp/committed-replay-report.md
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-cli-${{ github.run_id }}-${{ github.sha }}
+          path: ${{ runner.temp }}/replay-cli
+      - name: Enable pinned replay CLI
+        run: |
+          chmod 755 "$RUNNER_TEMP/replay-cli/rust-anything"
+          echo "$RUNNER_TEMP/replay-cli" >> "$GITHUB_PATH"
 
-      - name: Install rust-anything
-        run: cargo install rust-anything --version 5.0.1 --locked
-
-      - name: Build the migration binary
-        run: cargo build --locked --release --bin star-http
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-bin-${{ github.run_id }}-${{ github.sha }}
+          path: migration/target/release
+      - name: Verify and use the exact shared candidate
+        working-directory: migration/target/release
+        run: |
+          set -euo pipefail
+          test "$(cat replay.commit)" = "$GITHUB_SHA"
+          sha256sum -c replay.sha256
+          chmod 755 star-http
 
       - name: Prepare the replay database
         env:
@@ -412,6 +492,8 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
   edge-freshness:
+    needs: replay-build
+    if: ${{ !cancelled() }}
     name: Edge freshness guard
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -452,6 +534,11 @@ jobs:
       # anything that does not look disposable.
       STAR_EDGE_FRESHNESS_DISPOSABLE: "1"
     steps:
+      - name: Require successful producers
+        working-directory: .
+        env:
+          PRODUCERS: ${{ join(needs.*.result, ',') }}
+        run: '[[ "$PRODUCERS" =~ ^success(,success)*$ ]]'
       - uses: actions/checkout@v4
 
       - name: Gate the freshness check's own logic
@@ -460,10 +547,17 @@ jobs:
         # means. No network, no nginx, no binary, no database.
         run: python3 -m unittest discover -s tools/parity -p 'test_star_edge_freshness_check.py'
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Build the migration binary
-        run: cargo build --locked --release --bin star-http
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-bin-${{ github.run_id }}-${{ github.sha }}
+          path: migration/target/release
+      - name: Verify and use the exact shared candidate
+        working-directory: migration/target/release
+        run: |
+          set -euo pipefail
+          test "$(cat replay.commit)" = "$GITHUB_SHA"
+          sha256sum -c replay.sha256
+          chmod 755 star-http
 
       - name: Install the check's database driver
         # The seed and the check talk to PostgreSQL through psycopg,
