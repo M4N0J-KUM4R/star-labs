@@ -102,6 +102,9 @@ PERIODIC_CRON = re.compile(
     r"Delayed::Periodic\.cron\s+\"(?P<name>[^\"]+)\"\s*,\s*\"(?P<cron>[^\"]+)\""
 )
 
+# A continuation line of a statement: an option name and its value.
+OPTION_LINE = re.compile(r"^\s+[a-z_]+:\s")
+
 # `class Foo` / `module Foo` at the left margin.
 CLASS_DECL = re.compile(r"^(?P<kind>class|module)\s+(?P<name>[A-Z][\w:]*)")
 
@@ -174,6 +177,21 @@ def class_at(lines: list[str], index: int) -> str:
     return name
 
 
+def statement_options(lines: list[str], index: int, first: str) -> str:
+    """The options of a statement that may continue on the lines below.
+
+    Canvas writes the options of `handle_asynchronously` under the call, one
+    per line, indented. The continuation lines are the ones that start with
+    an option name.
+    """
+    parts = [first]
+    for line in lines[index + 1 :]:
+        if not OPTION_LINE.match(line):
+            break
+        parts.append(line.strip())
+    return " ".join(parts)
+
+
 def options_of(text: str) -> dict:
     options: dict = {}
     priority = OPTION_PRIORITY.search(text)
@@ -217,7 +235,10 @@ def extract(canvas: pathlib.Path) -> tuple[list[JobFact], list[ScheduledFact]]:
                     if fact is None:
                         fact = JobFact(tag=tag, kind="handle_asynchronously", defined_at=where)
                         jobs[tag] = fact
-                    fact.options.update(options_of(match.group("options") or ""))
+                    # The options often sit on the lines below the call:
+                    #   handle_asynchronously :run_report,
+                    #                     priority: Delayed::LOW_PRIORITY,
+                    fact.options.update(options_of(statement_options(lines, index, match.group("options") or "")))
 
             match = WORK_NEW.search(line)
             if match:

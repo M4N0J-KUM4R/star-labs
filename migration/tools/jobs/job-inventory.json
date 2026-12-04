@@ -111,7 +111,11 @@
         "app/models/account_report.rb:131"
       ],
       "kind": "handle_asynchronously",
-      "options": {},
+      "options": {
+        "on_permanent_failure": ":mark_as_errored",
+        "priority": "Delayed::LOW_PRIORITY",
+        "strand": "proc { |ar| [\"account_reports\", ar.account.root_account.global_id] }"
+      },
       "port": {
         "enqueued_by": [
           "migration/crates/star-jobs/src/account_report.rs"
