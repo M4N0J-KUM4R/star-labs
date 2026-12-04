@@ -1062,8 +1062,17 @@ impl BatchG2Mutations {
                     submission_id: input.submission_id.clone(),
                     submission_attempt: input.submission_attempt,
                     body: input.body,
-                    url: input.url,
-                    active_submission_type: input.active_submission_type,
+                    url: input
+                        .url
+                        .map(|text| crate::graphql_enums_inputs::URL { text }),
+                    active_submission_type: input
+                        .active_submission_type
+                        .as_deref()
+                        .and_then(crate::student_assignment::draftable_submission_type_from_str),
+                    context_external_tool_id: None,
+                    media_object_id: None,
+                    lti_launch_url: None,
+                    resource_link_lookup_uuid: None,
                 },
             ),
             errors: Vec::new(),
@@ -1825,6 +1834,14 @@ async fn fetch_posting_assignment_object(
         due_at: row.due_at,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        allowed_attempts: None,
+        allowed_extensions: None,
+        assignment_group_id: None,
+        grading_type: None,
+        group_category_id: None,
+        lock_at: None,
+        unlock_at: None,
+        submission_types: None,
     }))
 }
 

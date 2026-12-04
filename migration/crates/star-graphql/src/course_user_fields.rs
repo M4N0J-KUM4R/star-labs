@@ -217,6 +217,9 @@ impl From<UserJoinRow> for User {
     fn from(row: UserJoinRow) -> Self {
         User {
             id: row.id,
+            // The clone comes first: `short_name` needs the name, and the
+            // name is moved into `name` below.
+            short_name: Some(row.name.clone()),
             name: row.name,
             email: row.email,
             sis_user_id: None,

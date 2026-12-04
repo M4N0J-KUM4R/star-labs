@@ -372,6 +372,35 @@ impl GroupSet {
         Ok(rows.into_iter().map(group_from_row).collect())
     }
 
+    /// Canvas `GroupSet.currentGroup` (group_set_type.rb:99-104) — the group
+    /// of this set the caller belongs to.
+    async fn current_group(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<Group>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let row: Option<GroupRow> = sqlx::query_as(
+            r#"
+            SELECT g.id, g.course_id, g.group_category_id, g.name, g.workflow_state,
+                   g.created_at, g.updated_at
+            FROM groups g
+            JOIN group_memberships m ON m.group_id = g.id
+            WHERE g.group_category_id = $1
+              AND g.workflow_state != 'deleted'
+              AND m.user_id = $2
+              AND m.workflow_state = 'accepted'
+            ORDER BY g.id
+            LIMIT 1
+            "#,
+        )
+        .bind(self.id)
+        .bind(gctx.auth_user.id)
+        .fetch_optional(&gctx.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(group_from_row))
+    }
+
     async fn created_at(&self) -> DateTime<Utc> {
         self.created_at
     }

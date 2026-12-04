@@ -1324,6 +1324,12 @@ pub struct Rubric {
     pub(crate) points_possible: f64,
     pub(crate) workflow_state: String,
     pub(crate) criteria: Vec<RubricCriterion>,
+    /// Canvas `rubrics.free_form_criterion_comments` (migration 0231).
+    pub(crate) free_form_criterion_comments: bool,
+    /// Canvas `rubrics.hide_score_total` — whether the rubric's total is
+    /// hidden. Canvas reads it off the rubric
+    /// (`app/graphql/types/rubric_type.rb:47-49`).
+    pub(crate) hide_score_total: bool,
     /// star-lms extension (not in Canvas' `Rubric`).
     pub(crate) created_at: DateTime<Utc>,
     /// star-lms extension (not in Canvas' `Rubric`).
@@ -1376,6 +1382,20 @@ impl Rubric {
         self.criteria.clone()
     }
 
+    /// Canvas `Rubric.freeFormCriterionComments`
+    /// (`app/graphql/types/rubric_type.rb:41-44`) — whether the rubric's
+    /// criteria take free-form comments.
+    async fn free_form_criterion_comments(&self) -> bool {
+        self.free_form_criterion_comments
+    }
+
+    /// Canvas `Rubric.hideScoreTotal`
+    /// (`app/graphql/types/rubric_type.rb:47-49`) — whether the rubric's
+    /// total is hidden.
+    async fn hide_score_total(&self) -> bool {
+        self.hide_score_total
+    }
+
     /// Canvas `Rubric.criteriaCount`.
     async fn criteria_count(&self) -> i32 {
         self.criteria.len() as i32
@@ -1401,11 +1421,6 @@ impl Rubric {
         Ok(gctx.is_admin())
     }
 
-    /// Canvas `Rubric.freeFormCriterionComments`.
-    async fn free_form_criterion_comments(&self) -> bool {
-        false
-    }
-
     /// Canvas `Rubric.hasRubricAssociations`.
     async fn has_rubric_associations(
         &self,
@@ -1422,17 +1437,6 @@ impl Rubric {
     /// Canvas `Rubric.hidePoints`.
     async fn hide_points(&self) -> Option<bool> {
         None
-    }
-
-    /// Canvas `Rubric.hideScoreTotal`.
-    async fn hide_score_total(&self, ctx: &Context<'_>) -> Result<bool, async_graphql::Error> {
-        let gctx = ctx.data::<crate::GraphQLContext>()?;
-        Ok(
-            crate::root_data::fetch_rubric_association(&gctx.pool, self.id, self.course_id)
-                .await?
-                .map(|association| association.hide_score_total)
-                .unwrap_or(false),
-        )
     }
 
     /// Canvas `Rubric.unassessed`.

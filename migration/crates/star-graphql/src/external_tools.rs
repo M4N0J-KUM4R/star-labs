@@ -28,7 +28,11 @@ use async_graphql::{ComplexObject, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-use crate::{db_err, decode_cursor, encode_cursor, PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
+use crate::{
+    db_err, decode_cursor, encode_cursor,
+    entities_modules_discussions_submissions::ExternalToolSettings, graphql_enums_inputs::URL,
+    PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
+};
 
 // ---------------------------------------------------------------------------
 // Database row
@@ -94,6 +98,25 @@ pub struct ExternalTool {
 impl ExternalTool {
     async fn id(&self) -> ID {
         ID(self.id.to_string())
+    }
+
+    /// Canvas `ExternalTool._id` — the legacy canvas id
+    /// (`app/graphql/types/external_tool_type.rb`).
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+
+    /// Canvas `ExternalTool.settings: ExternalToolSettings` — the tool's
+    /// settings (`app/graphql/types/external_tool_type.rb:52`).
+    async fn settings(&self) -> Option<ExternalToolSettings> {
+        Some(ExternalToolSettings {
+            icon_url: self.icon_url.clone().map(|text| URL { text }),
+            selection_width: None,
+            selection_height: None,
+            open_in_new_tab: None,
+            privacy_level: None,
+        })
     }
 
     async fn name(&self) -> &str {
@@ -165,6 +188,39 @@ impl ExternalTool {
     async fn updated_at(&self) -> DateTime<Utc> {
         self.updated_at
     }
+}
+
+/// One external tool by its id — the nested `SubmissionDraft.externalTool`
+/// lookup (0225 submission_drafts.context_external_tool_id).
+pub(crate) async fn fetch_external_tool(
+    pool: &PgPool,
+    id: i64,
+) -> Result<Option<ExternalTool>, async_graphql::Error> {
+    let row: Option<ExternalToolRow> = sqlx::query_as(
+        r#"
+        SELECT id, name, description, url, domain, icon_url, workflow_state,
+               tool_configuration, created_at, updated_at
+        FROM external_tools
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(row.map(|row| ExternalTool {
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        url: row.url,
+        domain: row.domain,
+        icon_url: row.icon_url,
+        workflow_state: row.workflow_state,
+        tool_configuration: row.tool_configuration,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }))
 }
 
 /// Relay connection edge: `edges { cursor node }`.
