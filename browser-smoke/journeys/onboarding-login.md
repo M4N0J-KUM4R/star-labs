@@ -99,7 +99,7 @@ the labels, the heading and the submit's accessible name are Canvas'.
 | **4. Reload** | **PROVED** | After the credential post, a reload of `/dashboard` is still the dashboard, and the role it shows comes from the `users` row, not from the token (`star-ui/src/session.rs:106-111`). Spec steps 2 and 3. |
 | **5. Accessibility / keyboard** | **PROVED** | Canvas' own field ids and names (`pseudonym_session_unique_id`, `pseudonym_session_password`), the labels resolving by accessible name, the visually hidden `Log In` heading, the handle field taking focus on load, `Tab` walking email → password → Log In, and `Enter` submitting the form to a completed login. Spec step 1. |
 | **6. Localization** | **NOT PROVABLE** | The port has no locale machinery: `?session_locale=fr` and `Accept-Language: fr` leave the page byte-identical, `window.ENV` carries none of Canvas' locale keys (application_controller.rb:416-431), and no date, number or string is localized. The journey measures the gap rather than skipping it. Spec step 7. |
-| **7. Error states** | **DEVIATION** | The failure *paths* are the port's own and none of them leaks an account (a wrong password and an unknown email answer identically, as Canvas does); the **status and the body** differ from Canvas on every failure (401/403/403 against Canvas' 400, and three different sentences). Spec step 5. |
+| **7. Error states** | **DEVIATION** | The failure *paths* are the port's own and none of them leaks an account (a wrong password and an unknown email answer identically, as Canvas does); the **status and the body** differ from Canvas on every failure (401 / 422+403 / 403 against Canvas' 400, and four different sentences). Spec step 5. |
 
 ## The gaps, with the exact change each one needs
 
@@ -122,16 +122,19 @@ the labels, the heading and the submit's accessible name are Canvas'.
 3. **The failure status and body are not Canvas'.** Canvas answers **400** and
    re-renders the login page for every failure
    (app/controllers/login/canvas_controller.rb:184-211). The port answers 401
-   (`star-ui/src/handlers/login.rs:201`), 403 for a missing CSRF token (:136) and
-   403 for the lockout (:162), with its own wording. Canvas' wording is
-   *"Please verify your username or password and try again."*,
-   *"Invalid Authenticity Token"* and *"Too many failed login attempts. Please
-   try again later or contact your system administrator."*
+   (`star-ui/src/handlers/login.rs:201`), **422** when the `_csrf` field is
+   missing (the form decoder refuses the body before the handler runs —
+   `LoginForm._csrf` is a required field, `star-ui/src/handlers/login.rs:83`)
+   and 403 when the token mismatches (:136), and 403 for the lockout (:162) —
+   all with its own wording. Canvas' wording is *"Please verify your username
+   or password and try again."*, *"Invalid Authenticity Token"* and *"Too many
+   failed login attempts. Please try again later or contact your system
+   administrator."*
 4. **Canvas warns as the lock approaches** ("After %{attempts} more attempt(s),
    your account will be locked.", app/controllers/login/canvas_controller.rb:125-133)
    and the port never does; the port also holds the lock for 30 minutes
    (`star-auth/src/lib.rs:47`) where Canvas' counter expires after 5
-   (lib/canvas/security/login_registry.rb:149).
+   (lib/canvas/security/login_registry.rb:144).
 5. **There is no locale.** Canvas resolves the locale per request
    (application_controller.rb:62, :1155-1159 → lib/locale_selection.rb:21-61) and
    localizes the page, the dates and the numbers with it. The port has no

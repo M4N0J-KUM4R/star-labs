@@ -724,24 +724,41 @@ test.describe('journey: onboarding — the login page, the credential post, the 
     expect(unknown.status()).toBe(401);
     expect(await unknown.text()).toContain('Invalid email or password.');
 
-    // (c) THE MISSING CSRF TOKEN.
+    // (c) THE CSRF PAIR.
     //
     // Canvas re-renders the login page with "Invalid Authenticity Token" and
     // a 400 (app/controllers/login/canvas_controller.rb:57-63 -> :184-211).
-    // The port answers 403 with a bare body
-    // (star-ui/src/handlers/login.rs:134-141).
+    //
+    // The port has TWO answers, and neither is Canvas':
+    //
+    //   c1. the `_csrf` FIELD MISSING — `LoginForm._csrf` is a required field
+    //       (star-ui/src/handlers/login.rs:83), so the form decoder refuses the
+    //       body before the handler runs: 422, with axum's rejection body.
+    //   c2. the `_csrf` TOKEN MISMATCHED — the handler's own answer: 403 with
+    //       the bare body "<h1>403 Forbidden</h1><p>Invalid or missing CSRF
+    //       token.</p>" (star-ui/src/handlers/login.rs:134-141).
     const noCsrf = await page.request.post('/login/canvas', {
       form: { email: TEACHER_EMAIL, password: PASSWORD, next: '/dashboard' },
     });
-    expect(noCsrf.status(), 'the port answers 403 without the CSRF pair').toBe(403);
-    expect(await noCsrf.text()).toContain('Invalid or missing CSRF token.');
+    expect(noCsrf.status(), 'the port answers 422 when the CSRF field is missing').toBe(422);
+
+    const badCsrf = await page.request.post('/login/canvas', {
+      form: {
+        email: TEACHER_EMAIL,
+        password: PASSWORD,
+        _csrf: 'not-the-token',
+        next: '/dashboard',
+      },
+    });
+    expect(badCsrf.status(), 'the port answers 403 when the CSRF token mismatches').toBe(403);
+    expect(await badCsrf.text()).toContain('Invalid or missing CSRF token.');
 
     // (d) THE LOCKED ACCOUNT.
     //
     // Canvas refuses the attempt AFTER `maximum_login_attempts` (default 10,
     // lib/canvas/security/password_policy.rb:28) failures:
     // `allow_login_attempt?` returns `total < max_attempts`
-    // (lib/canvas/security/login_registry.rb:115), so attempts 1..10 are
+    // (lib/canvas/security/login_registry.rb:114), so attempts 1..10 are
     // answered with the ordinary refusal and the ELEVENTH is the refusal
     // "Too many failed login attempts. Please try again later or contact
     // your system administrator." with a 400
@@ -750,7 +767,7 @@ test.describe('journey: onboarding — the login page, the credential post, the 
     // The port counts the same ten (star-auth/src/lib.rs:108-112) and refuses
     // the eleventh too (star-ui/src/handlers/login.rs:148-163) — but with a
     // 403, different wording, and a 30-minute lock where Canvas' counter
-    // expires after 5 minutes (login_registry.rb:149).
+    // expires after 5 minutes (login_registry.rb:144).
     for (let attempt = 1; attempt <= 10; attempt += 1) {
       const failed = await page.request.post('/login/canvas', {
         form: { email: LOCKOUT_EMAIL, password: 'not-the-password', _csrf: csrf, next: '/dashboard' },
@@ -778,14 +795,15 @@ test.describe('journey: onboarding — the login page, the credential post, the 
         'as Canvas does). The STATUS and the BODY differ from Canvas on ' +
         'every failure: Canvas answers 400 and re-renders the login page ' +
         '(app/controllers/login/canvas_controller.rb:184-211), the port answers ' +
-        '401 for bad credentials (star-ui/src/handlers/login.rs:201), 403 for ' +
-        'a missing CSRF token (…:136) and 403 for the lockout (…:162); ' +
+        '401 for bad credentials (star-ui/src/handlers/login.rs:201), 422 when ' +
+        'the _csrf field is missing and 403 when it mismatches (…:136), and ' +
+        '403 for the lockout (…:162); ' +
         'Canvas\'s wording is "Please verify your username or password and ' +
         'try again.", "Invalid Authenticity Token" and "Too many failed ' +
         'login attempts. Please try again later or contact your system ' +
         'administrator." The port warns nothing as the limit approaches, and ' +
         'holds the lock for 30 minutes where Canvas\' counter expires after ' +
-        '5 (login_registry.rb:149).',
+        '5 (login_registry.rb:144).',
     );
   });
 
@@ -827,6 +845,31 @@ test.describe('journey: onboarding — the login page, the credential post, the 
     // same rule Canvas applies
     // (lib/authentication_methods.rb:209-220 — "Invalidating session: Session
     // created before user logged out.").
+    //
+    // Both sides of that comparison are whole seconds — the port derives the
+    // token's issue time from `exp` (star-ui/src/session.rs:120) and compares
+    // it with `last_logged_out.timestamp()` (:121) — so the stamp has to fall
+    // in a LATER second than the token for the rule to bite. Wait for that
+    // rather than hope for it.
+    const issuedAt = decodeJwt(token).exp - 7 * 24 * 60 * 60;
+    await expect
+      .poll(
+        async () =>
+          Number(
+            sql(
+              `SELECT floor(extract(epoch from last_logged_out))::bigint ` +
+                `FROM users WHERE id = ${TEACHER_ID}`,
+            ),
+          ),
+        {
+          message:
+            'the logout stamp must land in a later second than the token, or ' +
+            "the port's own comparison cannot bite",
+          timeout: 10_000,
+        },
+      )
+      .toBeGreaterThan(issuedAt);
+
     await page.context().addCookies([
       { name: 'star_session', value: token, url: PILOT_BASE_URL, httpOnly: true, sameSite: 'Lax' },
     ]);
