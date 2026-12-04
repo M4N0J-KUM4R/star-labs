@@ -463,11 +463,8 @@ fn session_id(request: &RequestFacts) -> String {
 /// did not, so the port ties it to the session the same way.
 fn session_cookies(session_id: &str, established_session: bool) -> Vec<String> {
     use base64::Engine as _;
-    use rand::RngCore;
 
-    let mut csrf_bytes = [0u8; 31];
-    rand::thread_rng().fill_bytes(&mut csrf_bytes);
-    let csrf = url_escape(&base64::engine::general_purpose::STANDARD.encode(csrf_bytes));
+    let csrf = url_escape(&base64::engine::general_purpose::STANDARD.encode(masked_token()));
 
     let mut cookies = vec![format!(
         "_csrf_token={csrf}; path=/{}",
@@ -484,6 +481,37 @@ fn session_cookies(session_id: &str, established_session: bool) -> Vec<String> {
         ));
     }
     cookies
+}
+
+/// Canvas' masked authenticity token.
+///
+/// Canvas does not send the raw CSRF token: it sends the token xored with a
+/// fresh one-time pad, so the bytes on the wire differ on every response
+/// while the token stays verifiable
+/// (`gems/canvas_breach_mitigation/lib/canvas_breach_mitigation/masking_secrets.rb:54-59`
+/// — `masked_token`: a 32-byte pad, the token xored with it, the two
+/// concatenated and base64 encoded).
+///
+/// The length matters as much as the algorithm: the masked token is 64
+/// bytes, so it is 88 base64 characters ending in `==`, and the URL escaped
+/// cookie ends in `%3D%3D`. A shorter token would never have that shape.
+fn masked_token() -> Vec<u8> {
+    use rand::RngCore;
+
+    let mut pad = [0u8; 32];
+    let mut token = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut pad);
+    rand::thread_rng().fill_bytes(&mut token);
+
+    let mut masked = Vec::with_capacity(64);
+    masked.extend_from_slice(&pad);
+    masked.extend(
+        token
+            .iter()
+            .zip(pad.iter())
+            .map(|(token_byte, pad_byte)| token_byte ^ pad_byte),
+    );
+    masked
 }
 
 /// Percent-encode the characters Rails escapes in a cookie value.
