@@ -1349,8 +1349,8 @@ async fn create_file(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    upload: upload::UploadRequest,
     headers: HeaderMap,
+    upload: upload::UploadRequest,
 ) -> Result<Json<handshake::PreflightResponse>, ApiError> {
     // Canvas checks the permission on the attachment it is about to create
     // (`authorized_action(@attachment, @current_user, :create)`,
@@ -2831,7 +2831,7 @@ async fn reset_verifier(
     Path(file_id): Path<i64>,
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let row: (i64, i64) =
+    let row: (i64,) =
         sqlx::query_as("SELECT course_id FROM files WHERE id = $1 AND workflow_state <> 'deleted'")
             .bind(file_id)
             .fetch_optional(&state.db)
@@ -4894,8 +4894,8 @@ async fn create_folder_file(
     State(state): State<AppState>,
     Path(folder_id): Path<i64>,
     auth: AuthUser,
-    upload: upload::UploadRequest,
     headers: HeaderMap,
+    upload: upload::UploadRequest,
 ) -> Result<Json<handshake::PreflightResponse>, ApiError> {
     let folder = fetch_folder(&state.db, folder_id)
         .await?

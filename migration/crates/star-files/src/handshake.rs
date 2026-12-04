@@ -24,7 +24,7 @@
 //! bytes in one request — is **not** what Canvas does, and the port does not
 //! accept it either.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -513,8 +513,8 @@ fn strip_upload_prefix(filename: &str) -> &str {
 /// attachment.
 pub async fn upload_bytes(
     State(state): State<AppState>,
-    upload: UploadRequest,
     headers: HeaderMap,
+    upload: UploadRequest,
 ) -> Result<Response, ApiError> {
     let policy_encoded = upload.field("Policy").map(str::trim).unwrap_or_default();
     let signature = upload.field("Signature").map(str::trim).unwrap_or_default();
@@ -639,9 +639,9 @@ fn bad_request(headers: &HeaderMap) -> Response {
 /// `file_state` "deleted" (`app/controllers/files_controller.rb:1229-1230`) —
 /// and then resolves duplicates and answers the attachment JSON.
 pub async fn create_success(
-    State(state): State<AppState>,
-    Path(file_id): Path<i64>,
-    Query(query): Query<crate::CreateSuccessQuery>,
+    state: AppState,
+    file_id: i64,
+    query: crate::CreateSuccessQuery,
     headers: HeaderMap,
     auth: crate::AuthUser,
 ) -> Result<Response, ApiError> {
@@ -649,7 +649,7 @@ pub async fn create_success(
     // (`Attachment.where(id: params[:id], uuid: params[:uuid])`,
     // `app/controllers/files_controller.rb:1229`) — the uuid is the secret
     // the upload handshake hands out.
-    let row: AttachmentRow = sqlx::query_as(&format!(
+    let row: Option<AttachmentRow> = sqlx::query_as(&format!(
         "{ATTACHMENT_SELECT} WHERE f.id = $1 AND f.uuid = $2"
     ))
     .bind(file_id)
