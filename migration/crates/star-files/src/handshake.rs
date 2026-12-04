@@ -477,7 +477,7 @@ async fn context_quota_used(state: &AppState, context: UploadContext) -> Result<
 pub fn uploaded_filename(filename: &str) -> String {
     let stripped = strip_upload_prefix(filename);
     let now = Utc::now();
-    let suffix = (now.timestamp_subsec_nanos() % 1000) as u32;
+    let suffix = now.timestamp_subsec_nanos() % 1000;
     format!("{}_{}__{}", now.timestamp(), suffix, stripped)
 }
 
