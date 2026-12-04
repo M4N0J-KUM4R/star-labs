@@ -9,7 +9,9 @@
 //! sets come from Canvas's `enum` declarations in the corresponding
 //! `app/graphql/types/**` file.
 
-use async_graphql::{InputObject, SimpleObject};
+use async_graphql::{
+    InputObject, InputValueError, InputValueResult, Scalar, ScalarType, SimpleObject, Value,
+};
 
 // ---------------------------------------------------------------------------
 // Scalars & trivial helpers
@@ -23,13 +25,34 @@ pub struct DateTime {
     pub iso: chrono::DateTime<chrono::Utc>,
 }
 
-/// Canvas `URL` scalar — a string carrying a URL (Canvas
-/// `Types::UrlType`), materialized as a wrapper object (same
-/// deviation class as DateTime).
+/// Canvas `Url` scalar (`Types::UrlType`) — a string carrying a URL.
+///
+/// Canvas exposes `Url` as a **scalar**, so the frontend selects a url
+/// without a selection of subfields. The port used to expose a wrapper
+/// object (`{ text }`), which made every document that selects a url fail
+/// validation — and Canvas' own student-assignment document does select
+/// them. `ExternalTool.url` was already a plain string, so the port was
+/// answering the same field two ways.
+#[derive(Debug, Clone)]
 #[allow(clippy::upper_case_acronyms)]
-#[derive(Debug, Clone, SimpleObject)]
 pub struct URL {
     pub text: String,
+}
+
+#[Scalar]
+impl ScalarType for URL {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        match value {
+            Value::String(text) => Ok(URL { text }),
+            other => Err(InputValueError::<Self>::custom(format!(
+                "a Url is a string, got {other:?}"
+            ))),
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        Value::String(self.text.clone())
+    }
 }
 
 /// Canvas `StringMap` scalar — a map of string keys to string values,
