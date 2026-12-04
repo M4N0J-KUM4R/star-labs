@@ -1653,34 +1653,73 @@ async fn delete_user(
 
 /// GET /users/{userId}/settings (and /users/self/settings) — the Canvas
 /// boolean preference hash. Readable by the user themselves or an admin.
+/// Canvas' user settings body.
+///
+/// The field order is Canvas': `BOOLEAN_PREFS`
+/// (`app/controllers/users_controller.rb:1775-1786`) in the order it lists
+/// them, then the mobile settings it adds when they are asked for
+/// (`app/controllers/users_controller.rb:1839-1844`). A struct keeps that
+/// order; a `serde_json::Value` map does not, because it sorts its keys.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CanvasUserSettings {
+    pub manual_mark_as_read: bool,
+    pub collapse_global_nav: bool,
+    pub collapse_course_nav: bool,
+    pub hide_dashcard_color_overlays: bool,
+    pub release_notes_badge_disabled: bool,
+    pub comment_library_suggestions_enabled: bool,
+    pub elementary_dashboard_disabled: bool,
+    pub default_to_block_editor: bool,
+    pub widget_dashboard_user_preference: bool,
+    pub widget_dashboard_dark_mode: bool,
+    /// Canvas fills these from DynamicSettings (nil in a stock install) and
+    /// from the account's usage-metrics setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pendo_mobile_teacher_api_key: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pendo_mobile_parent_api_key: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pendo_mobile_student_api_key: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_metrics: Option<bool>,
+}
+
+impl From<&UserSettings> for CanvasUserSettings {
+    fn from(settings: &UserSettings) -> Self {
+        Self {
+            manual_mark_as_read: settings.manual_mark_as_read,
+            collapse_global_nav: settings.collapse_global_nav,
+            collapse_course_nav: settings.collapse_course_nav,
+            hide_dashcard_color_overlays: settings.hide_dashcard_color_overlays,
+            release_notes_badge_disabled: settings.release_notes_badge_disabled,
+            comment_library_suggestions_enabled: settings.comment_library_suggestions_enabled,
+            elementary_dashboard_disabled: settings.elementary_dashboard_disabled,
+            default_to_block_editor: settings.default_to_block_editor,
+            widget_dashboard_user_preference: settings.widget_dashboard_user_preference,
+            widget_dashboard_dark_mode: settings.widget_dashboard_dark_mode,
+            pendo_mobile_teacher_api_key: None,
+            pendo_mobile_parent_api_key: None,
+            pendo_mobile_student_api_key: None,
+            usage_metrics: None,
+        }
+    }
+}
+
 async fn get_user_settings(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(raw_user_id): Path<String>,
     Query(params): Query<SettingsQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CanvasUserSettings>, ApiError> {
     let user_id = authorize_user_read(&state, &auth, &raw_user_id).await?;
     let settings = load_user_settings(&state.db, user_id).await?;
 
-    let mut body = serde_json::to_value(&settings).map_err(|e| ApiError::Db(e.to_string()))?;
+    let mut body = CanvasUserSettings::from(&settings);
     if params.wants_mobile_settings() {
-        // Canvas fills these from DynamicSettings (nil in a stock install)
-        // and the account's usage-metrics setting.
-        if let Some(object) = body.as_object_mut() {
-            object.insert(
-                "pendo_mobile_teacher_api_key".into(),
-                serde_json::Value::Null,
-            );
-            object.insert(
-                "pendo_mobile_parent_api_key".into(),
-                serde_json::Value::Null,
-            );
-            object.insert(
-                "pendo_mobile_student_api_key".into(),
-                serde_json::Value::Null,
-            );
-            object.insert("usage_metrics".into(), serde_json::Value::Bool(false));
-        }
+        body.pendo_mobile_teacher_api_key = Some(serde_json::Value::Null);
+        body.pendo_mobile_parent_api_key = Some(serde_json::Value::Null);
+        body.pendo_mobile_student_api_key = Some(serde_json::Value::Null);
+        body.usage_metrics = Some(false);
     }
 
     Ok(Json(body))
@@ -3061,7 +3100,8 @@ async fn pandata_events_token(
 /// (`crates/star-auth/src/access_token.rs:128-143`).
 async fn caller_used_access_token(state: &AppState, token: &str) -> Result<bool, ApiError> {
     let hash = star_auth::hashed_token(token, &state.jwt_secret);
-    let row: Option<(i64,)> =
+    // `SELECT 1` is an `int4` in PostgreSQL, so it decodes into an `i32`.
+    let row: Option<(i32,)> =
         sqlx::query_as("SELECT 1 FROM access_tokens WHERE crypted_token = $1 LIMIT 1")
             .bind(hash)
             .fetch_optional(&state.db)
