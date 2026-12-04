@@ -662,10 +662,21 @@ async fn list_courses(
     // page so it does not disclose other users' enrollments.
     let course_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     if !course_ids.is_empty() {
+        // Canvas renders the enrollment's role from the ROLE RECORD, not
+        // from the enrollment's type (`lib/api/v1/course_json.rb:177-178`:
+        // `role: enrollment.role.name`, `role_id: enrollment.role.id`).
+        // The two coincide for a teacher and for a student, and they do NOT
+        // for a student view: Canvas gives a `StudentViewEnrollment` the
+        // StudentEnrollment role (`app/models/enrollment.rb:167`), so a
+        // student view is reported as a `StudentEnrollment` and never as the
+        // `StudentViewEnrollment` its own type column carries.
         let enrollments = sqlx::query_as::<_, CourseListEnrollment>(
             "SELECT e.course_id, e.type AS enrollment_type, e.role AS port_role, e.role_id, \
                     e.workflow_state AS enrollment_state, \
-                    COALESCE(r.name, e.type, CASE e.role \
+                    COALESCE(r.name, \
+                      CASE WHEN e.type = 'StudentViewEnrollment' THEN 'StudentEnrollment' \
+                           ELSE e.type END, \
+                      CASE e.role \
                       WHEN 'teacher' THEN 'TeacherEnrollment' WHEN 'ta' THEN 'TaEnrollment' \
                       WHEN 'designer' THEN 'DesignerEnrollment' WHEN 'observer' THEN 'ObserverEnrollment' \
                       ELSE 'StudentEnrollment' END) AS role_name, e.limit_privileges_to_course_section \

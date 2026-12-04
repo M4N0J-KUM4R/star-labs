@@ -78,7 +78,17 @@ jobs:
           # the course, user 8 the read-only observer) and the shared replay
           # credential. The check seeds the three callers' OWN credentials on
           # top of it, under the pilot key and two ordinary ones.
-          python3 tools/parity/seed_replay_db.py
+          #
+          # The `root-account-sis` profile is the one the recording was made
+          # against: Canvas' boot seed created account 6 as its OWN root
+          # account, so the teacher holds `:manage_sis` there and the course
+          # listing carries the SIS fields. Under the default profile account
+          # 6 hangs under account 5 and the port — quite correctly — withholds
+          # them, so the port's copy would differ from the recording for a
+          # reason that has nothing to do with the port. The profile only
+          # rewrites the account hierarchy and refuses to run outside this
+          # workflow's own disposable replay database.
+          STAR_REPLAY_SEED_DISPOSABLE=1 python3 tools/parity/seed_replay_db.py --profile root-account-sis
 
       - name: Prove who may be answered from the port's copy
         # The deployment, stood up: the SHIPPED nginx edge in front of the

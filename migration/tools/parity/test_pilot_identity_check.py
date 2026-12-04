@@ -13,6 +13,7 @@ Nothing here opens a socket, starts a process or touches a database.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import sys
 import unittest
@@ -367,6 +368,103 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(
             set(payload["proofs"][0]), {"name", "verdict", "detail"}
         )
+
+
+class ThePortsOwnCopyTests(unittest.TestCase):
+    """The comparison between the port's copy and the recorded Canvas case.
+
+    Nothing here opens a socket: the answer the port would give is handed
+    to the proof, the way the check hands it the answer it read.
+    """
+
+    RECORDED = [{"id": 1, "name": "Parity Course", "uuid": "[..]"}]
+
+    def proof_with(self, status: int, body: object) -> check.Proof:
+        original = check.cases.fetch
+        check.cases.fetch = lambda *args, **kwargs: (status, body)
+        try:
+            return check.prove_the_ports_copy_matches_canvas(
+                "the-ports-copy-matches-canvas-for-the-pilot",
+                "http://127.0.0.1:1",
+                "a-token",
+                self.RECORDED,
+            )
+        finally:
+            check.cases.fetch = original
+
+    def test_a_copy_that_matches_the_recording_passes(self):
+        proof = self.proof_with(200, [{"id": 1, "name": "Parity Course", "uuid": "x"}])
+        self.assertEqual(proof.verdict, check.PASS)
+
+    def test_a_copy_that_drifted_from_canvas_fails(self):
+        proof = self.proof_with(200, [{"id": 1, "name": "Another Course", "uuid": "x"}])
+        self.assertEqual(proof.verdict, check.FAIL)
+        self.assertIn(".name", proof.detail)
+
+    def test_the_failure_names_the_path_and_never_the_value(self):
+        proof = self.proof_with(200, [{"id": 1, "name": "Another Course", "uuid": "x"}])
+        self.assertNotIn("Another Course", proof.detail)
+
+    def test_a_copy_that_is_missing_a_field_fails(self):
+        proof = self.proof_with(200, [{"id": 1}])
+        self.assertEqual(proof.verdict, check.FAIL)
+        self.assertIn("missing fields", proof.detail)
+
+    def test_a_copy_that_is_not_json_fails(self):
+        proof = self.proof_with(200, None)
+        self.assertEqual(proof.verdict, check.FAIL)
+
+    def test_a_refused_copy_fails(self):
+        proof = self.proof_with(401, [{"id": 1}])
+        self.assertEqual(proof.verdict, check.FAIL)
+        self.assertIn("401", proof.detail)
+
+
+class TheHistoricalPostureTests(unittest.TestCase):
+    """The posture the port's own copy is read in."""
+
+    def environment(self, historical: bool, pilot_key_id: int | None = None) -> dict:
+        return check.port_environment(
+            database_url="postgres://canvas:canvas@localhost:5432/canvas_replay",
+            jwt_secret="a-secret",
+            port=8099,
+            origin="http://127.0.0.1:3000",
+            pilot_key_id=pilot_key_id,
+            historical=historical,
+        )
+
+    def test_the_historical_posture_leaves_the_edge_out(self):
+        env = self.environment(historical=True)
+        for name in check.EDGE_ENVIRONMENT + (check.pilot_key_env(),):
+            self.assertNotIn(name, env)
+
+    def test_the_historical_posture_still_reads_its_database(self):
+        env = self.environment(historical=True)
+        self.assertEqual(env["DATABASE_URL"], "postgres://canvas:canvas@localhost:5432/canvas_replay")
+        self.assertEqual(env["STAR_JWT_SECRET"], "a-secret")
+        self.assertEqual(env["STAR_PORT"], "8099")
+
+    def test_a_gate_left_in_the_environment_is_removed_too(self):
+        # The gate is named by one variable: an operator's shell that still
+        # carries it must not put a gate into a port that is meant to have
+        # none.
+        os.environ[check.pilot_key_env()] = "7"
+        try:
+            env = self.environment(historical=True)
+            self.assertNotIn(check.pilot_key_env(), env)
+        finally:
+            os.environ.pop(check.pilot_key_env(), None)
+
+    def test_the_pilot_posture_carries_the_edge(self):
+        env = self.environment(historical=False, pilot_key_id=7)
+        self.assertEqual(env["STAR_EDGE_MODE"], "rails-default")
+        self.assertEqual(env["STAR_EDGE_RUST_ROUTES"], check.PILOT_PAIR)
+        self.assertEqual(env["STAR_CANVAS_ORIGIN"], "http://127.0.0.1:3000")
+        self.assertEqual(env[check.pilot_key_env()], "7")
+
+    def test_a_deployment_with_no_key_names_no_gate(self):
+        env = self.environment(historical=False, pilot_key_id=None)
+        self.assertNotIn(check.pilot_key_env(), env)
 
 
 if __name__ == "__main__":

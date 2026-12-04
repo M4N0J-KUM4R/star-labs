@@ -32,6 +32,17 @@ posture — and proves, run by run:
 | `a-stale-generation-sends-the-pilot-actor-to-rails` | the upstream consulted exactly once, identity `pilot`, freshness `stale` |
 | `a-revoked-pilot-key-is-refused` | the pilot credential is refused at once: the upstream consulted once, identity `delegated` |
 | `a-deployment-without-the-gate-says-open` | with no gate configured the port answers as it did before and SAYS so: identity `open` |
+| `the-ports-copy-matches-canvas-for-the-pilot` | the port's OWN copy answers exactly what Canvas answered for the pilot |
+| `the-ports-copy-matches-canvas-for-the-student` | the same, for the student |
+| `the-ports-copy-matches-canvas-for-the-observer` | the same, for the observer |
+
+The last three compare the port's own copy with the recorded Canvas cases.
+The gate hides the copy from an ordinary caller — that is what it is FOR —
+so the copy is read from a port in the posture it had before the gate
+existed: it answers what it owns, for every caller, from its own database.
+Without this comparison the recording only ever proved what Rails answers:
+the delegated answers are compared with the stand-in, which replays the
+recording, so a copy that had drifted from Canvas would never be noticed.
 
 The three callers hold three DIFFERENT credentials: the pilot's is issued
 under the dedicated pilot key, the student's and the observer's are
@@ -433,6 +444,56 @@ def pilot_key_env() -> str:
     return "STAR_EDGE_PILOT_DEVELOPER_KEY_ID"
 
 
+# Everything the edge contributes to the binary's environment. In the
+# historical posture none of it is left: the port decides nothing and
+# answers what it owns.
+EDGE_ENVIRONMENT = (
+    "STAR_EDGE_MODE",
+    "STAR_EDGE_RUST_ROUTES",
+    "STAR_CANVAS_ORIGIN",
+    "STAR_EDGE_FRESHNESS_SCOPE",
+    "STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS",
+)
+
+
+def port_environment(
+    database_url: str,
+    jwt_secret: str,
+    port: int,
+    origin: str,
+    pilot_key_id: int | None,
+    historical: bool = False,
+) -> dict[str, str]:
+    """The environment the binary is started with.
+
+    The pilot posture names the edge, the one enabled pair, the Rails
+    origin and the freshness rule, and — when the operator named a pilot
+    developer key — the key the gate asks about.
+
+    The historical posture leaves all of it out: the port answers what it
+    owns, for every caller, from its own database. That is the only way to
+    read the copy the gate hides from an ordinary caller.
+    """
+    env = dict(os.environ)
+    env["DATABASE_URL"] = database_url
+    env["STAR_JWT_SECRET"] = jwt_secret
+    env["STAR_PORT"] = str(port)
+    if historical:
+        for name in EDGE_ENVIRONMENT + (pilot_key_env(),):
+            env.pop(name, None)
+        return env
+    env["STAR_EDGE_MODE"] = "rails-default"
+    env["STAR_EDGE_RUST_ROUTES"] = PILOT_PAIR
+    env["STAR_CANVAS_ORIGIN"] = origin
+    env["STAR_EDGE_FRESHNESS_SCOPE"] = SCOPE
+    env["STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS"] = str(BOUND_SECONDS)
+    if pilot_key_id is None:
+        env.pop(pilot_key_env(), None)
+    else:
+        env[pilot_key_env()] = str(pilot_key_id)
+    return env
+
+
 @dataclasses.dataclass
 class Port:
     """The real binary, in the pilot posture, with the identity gate.
@@ -441,6 +502,12 @@ class Port:
     names the developer key the pilot credential is issued under, and
     `None` starts the port with NO gate at all — the deployment that
     forgot to name one.
+
+    `historical` starts the port in the posture it had before the edge
+    existed: no `STAR_EDGE_MODE`, no origin, no freshness rule, no gate.
+    The port then answers what it owns from its own copy, for every
+    caller. That is the only way to read the copy the gate hides from an
+    ordinary caller, and the copy is what has to be compared with Canvas.
     """
 
     binary: str
@@ -448,23 +515,19 @@ class Port:
     jwt_secret: str
     origin: str
     pilot_key_id: int | None
+    historical: bool = False
 
     def __post_init__(self) -> None:
         self.port = front.free_port()
         self.url = f"http://127.0.0.1:{self.port}"
-        env = dict(os.environ)
-        env["DATABASE_URL"] = self.database_url
-        env["STAR_JWT_SECRET"] = self.jwt_secret
-        env["STAR_PORT"] = str(self.port)
-        env["STAR_EDGE_MODE"] = "rails-default"
-        env["STAR_EDGE_RUST_ROUTES"] = PILOT_PAIR
-        env["STAR_CANVAS_ORIGIN"] = self.origin
-        env["STAR_EDGE_FRESHNESS_SCOPE"] = SCOPE
-        env["STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS"] = str(BOUND_SECONDS)
-        if self.pilot_key_id is None:
-            env.pop(pilot_key_env(), None)
-        else:
-            env[pilot_key_env()] = str(self.pilot_key_id)
+        env = port_environment(
+            database_url=self.database_url,
+            jwt_secret=self.jwt_secret,
+            port=self.port,
+            origin=self.origin,
+            pilot_key_id=self.pilot_key_id,
+            historical=self.historical,
+        )
         self.process = subprocess.Popen(
             [self.binary],
             env=env,
@@ -964,6 +1027,37 @@ def prove_deployment_without_the_gate_says_open(edge_url: str, token: str) -> Pr
     )
 
 
+def prove_the_ports_copy_matches_canvas(
+    name: str, port_url: str, token: str, expected_body: Any
+) -> Proof:
+    """The port's own copy, compared with the Canvas answer for this identity.
+
+    The recorded case is what a live Canvas answered for this identity, so
+    the port's copy has to answer the same thing. Without this comparison
+    the recording proves only what RAILS answers: the delegated answers are
+    compared with the stand-in, and the stand-in REPLAYS the recording, so
+    a copy that had drifted from Canvas would pass every other proof in
+    this file and would be served to the pilot actor all the same.
+
+    The differences are paths and kinds — no value is reported, so a diff
+    cannot carry a course name or a uuid into a log.
+    """
+    status, body = cases.fetch(port_url, token, PILOT_PATH)
+    if status != 200:
+        return Proof(name, FAIL, f"the port answered {status}, not 200")
+    if body is None:
+        return Proof(name, FAIL, "the port's answer is not JSON")
+    differences = tuple(cases.differences(expected_body, cases.normalise(body)))
+    if differences:
+        return Proof(name, FAIL, "; ".join(differences))
+    return Proof(
+        name,
+        PASS,
+        "the port's own copy answers exactly what Canvas answered for this "
+        "identity: the same courses, the same fields and the same enrollment",
+    )
+
+
 # ---------------------------------------------------------------------------
 # The run
 # ---------------------------------------------------------------------------
@@ -1040,6 +1134,7 @@ def main(argv: list[str] | None = None) -> int:
     ledger: Ledger | None = None
     server = None
     port: Port | None = None
+    copy_port: Port | None = None
     edge: front.Edge | None = None
     try:
         ledger = Ledger(args.database_url)
@@ -1128,6 +1223,35 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
 
+        # The port's own copy, for every identity the recording holds. The
+        # gate hides that copy from an ordinary caller — which is what it is
+        # for — so it is read from a port in the posture it had before the
+        # gate existed: the port answers what it owns, for every caller,
+        # from its own database.
+        copy_port = Port(
+            binary=args.binary,
+            database_url=args.database_url,
+            jwt_secret=args.jwt_secret,
+            origin=origin,
+            pilot_key_id=None,
+            historical=True,
+        )
+        for identity, bearer in (
+            ("pilot", args.pilot_token),
+            ("student", args.student_token),
+            ("observer", args.observer_token),
+        ):
+            proofs.append(
+                prove_the_ports_copy_matches_canvas(
+                    f"the-ports-copy-matches-canvas-for-the-{identity}",
+                    copy_port.url,
+                    bearer,
+                    recording.get(identity),
+                )
+            )
+        copy_port.stop()
+        copy_port = None
+
         # A stale generation sends the pilot actor to Rails too, and the
         # verdict still names the CALLER.
         if ledger.expire(SCOPE, BOUND_SECONDS + 60):
@@ -1193,6 +1317,9 @@ def main(argv: list[str] | None = None) -> int:
         if edge is not None:
             with contextlib.suppress(Exception):
                 edge.stop()
+        if copy_port is not None:
+            with contextlib.suppress(Exception):
+                copy_port.stop()
         if port is not None:
             with contextlib.suppress(Exception):
                 port.stop()
