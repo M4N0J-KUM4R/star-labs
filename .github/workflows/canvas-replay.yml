@@ -76,9 +76,10 @@ jobs:
         run: python3 -m unittest discover -s tools/parity -p test_compare_replay.py
 
       - name: Test the replay score's split
-        # The corpus is the original 460 plus the recordings #321 added, and
-        # one number over 471 hides a regression in the original 460. The
-        # tool that computes the two scores has to be able to fail.
+        # The corpus is the original 460 plus the recordings #321 added and
+        # the per-actor cases #332 added, and one number over 476 hides a
+        # regression in the original 460. The tool that computes the two
+        # scores has to be able to fail.
         run: python3 -m unittest discover -s tools/parity -p test_report_split.py
 
       - name: Test the cookie comparison
@@ -516,7 +517,8 @@ jobs:
 
       - name: Report the split of the replay score
         # The corpus is the original 460 recorded cases plus the 11 that
-        # #321 added, and a single number over 471 hides a regression in the
+        # #321 added and the 5 per-actor cases that #332 added, and a
+        # single number over 476 hides a regression in the
         # original 460: a case that stops matching lowers the total, a case
         # that starts matching raises it, and the two cancel. The two
         # scores are reported separately, and neither is a sum of the
