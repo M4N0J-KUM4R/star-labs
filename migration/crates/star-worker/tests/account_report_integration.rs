@@ -270,7 +270,7 @@ async fn report_notifications(pool: &PgPool, user_id: i64) -> Vec<(String, Strin
 }
 
 /// The bytes of the report's file.
-async fn report_bytes(pool: &PgPool, attachment_id: i64, filename: &str) -> Vec<u8> {
+async fn report_bytes(attachment_id: i64, filename: &str) -> Vec<u8> {
     let store = star_storage::global_store().expect("the byte store");
     let key = store.attachment_key(attachment_id, filename);
     store.get(&key).await.expect("the report bytes")
@@ -375,7 +375,7 @@ async fn a_request_queues_a_job_and_the_worker_produces_the_report() {
     assert!(storage_key.is_some(), "the file points at the bytes");
     assert!(size > 0);
 
-    let bytes = report_bytes(&pool, id, &filename).await;
+    let bytes = report_bytes(id, &filename).await;
     let csv = String::from_utf8_lossy(&bytes);
     let mut lines = csv.lines();
     assert_eq!(
