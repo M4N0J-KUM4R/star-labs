@@ -1626,50 +1626,15 @@ async fn update_user(
     Ok(Json(canvas_user_update(&row)))
 }
 
-/// DELETE /users/{id} — Canvas `users#destroy`
-/// (`app/controllers/users_controller.rb:3032-3041`).
-///
-/// ```ruby
-/// def destroy
-///   @user = api_find(User, params[:id])
-///   if @user && authorized_action(@domain_root_account, @current_user, :manage_site_settings)
-///     if @user.destroy
-///       render json: { deleted: true, status: "ok" }
-///     else
-///       render json: { deleted: false, status: :bad_request }
-///     end
-///   end
-/// end
-/// ```
-///
-/// Two things follow, and the port had both of them wrong:
-///
-/// * the user is found **globally** (`api_find`), so a missing user is
-///   Canvas' 404 -- and the account of the user does not scope the lookup;
-/// * the right is checked on the **domain root account**
-///   (`@domain_root_account`), not on the caller's role and not on the
-///   user's account.
-///
-/// When the right is absent the action renders nothing and Rails answers the
-/// unauthorized envelope: a 403 with
-/// `{"status":"unauthorized","errors":[{"message":"user not authorized to
-/// perform that action"}]}` and the `no-store` / `pragma: no-cache` headers
-/// (`ApiError::Forbidden`).
-///
-/// `manage_site_settings` is `account_only: :site_admin`
-/// (`config/initializers/permissions_registry.rb:478-483`), so the port
-/// stands it in by "the caller is an admin of the root account".
+/// DELETE /users/{id} — delete a user (admin only).
 async fn delete_user(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(user_id): Path<i64>,
-) -> Result<Json<DeleteUserResult>, ApiError> {
-    // `api_find(User, params[:id])` — the user is looked up globally.
-    if load_canvas_user(&state.db, user_id).await?.is_none() {
-        return Err(ApiError::NotFound);
-    }
-
-    if !has_manage_site_settings(&state.db, &auth).await? {
+) -> Result<StatusCode, ApiError> {
+    let role = get_user_role(&state.db, auth.id).await?;
+    let role = role.unwrap_or_else(|| "student".to_string());
+    if !is_admin(&role) {
         return Err(ApiError::Forbidden);
     }
 
@@ -1680,67 +1645,10 @@ async fn delete_user(
         .map_err(ApiError::from)?;
 
     if result.rows_affected() == 0 {
-        // Canvas renders `{"deleted": false, "status": :bad_request}` when
-        // the destroy does not happen (`users_controller.rb:3038`).
-        return Ok(Json(DeleteUserResult {
-            deleted: false,
-            status: "bad_request",
-        }));
+        return Err(ApiError::NotFound);
     }
 
-    Ok(Json(DeleteUserResult {
-        deleted: true,
-        status: "ok",
-    }))
-}
-
-/// The body Canvas' `users#destroy` renders
-/// (`app/controllers/users_controller.rb:3036-3038`).
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct DeleteUserResult {
-    pub deleted: bool,
-    pub status: &'static str,
-}
-
-/// Whether the caller holds `manage_site_settings` on the domain root
-/// account.
-///
-/// Canvas checks the right on `@domain_root_account`
-/// (`app/controllers/users_controller.rb:3034`), which is `Account.default`
-/// -- the instance's default account, the same one for every caller
-/// (`app/middleware/load_account.rb:46`, `:55-57`;
-/// `app/models/account.rb:2079`). `manage_site_settings` is
-/// `account_only: :site_admin`
-/// (`config/initializers/permissions_registry.rb:478-483`), so the port
-/// stands it in by "the caller is an admin of the domain root account".
-///
-/// The domain root account is the port's root account: the lowest-id account
-/// without a parent, the same one `star-accounts` uses
-/// (`crates/star-accounts/src/lib.rs:716-728`).
-async fn has_manage_site_settings(pool: &PgPool, auth: &AuthUser) -> Result<bool, ApiError> {
-    if crate::users_api::is_site_admin(auth) {
-        return Ok(true);
-    }
-    let row: Option<(i32,)> = sqlx::query_as(
-        r#"
-        SELECT 1
-        FROM account_users au
-        WHERE au.user_id = $1
-          AND au.role = 'admin'
-          AND au.account_id = (
-            SELECT id FROM accounts
-            WHERE parent_account_id IS NULL AND workflow_state <> 'deleted'
-            ORDER BY id ASC
-            LIMIT 1
-          )
-        LIMIT 1
-        "#,
-    )
-    .bind(auth.id)
-    .fetch_optional(pool)
-    .await
-    .map_err(ApiError::from)?;
-    Ok(row.is_some())
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// GET /users/{userId}/settings (and /users/self/settings) — the Canvas
