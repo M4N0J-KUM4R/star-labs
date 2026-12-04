@@ -320,6 +320,71 @@ async fn cleanup(pool: &PgPool, prefix: &str, files: &[(i64, &str)]) {
     }
 }
 
+/// The bytes outlive the process that wrote them.
+///
+/// A restarted port opens the same store over the same directory and finds
+/// the bytes the upload put there — the row records where they are and what
+/// they are, and the store holds them outside the process's memory. Canvas
+/// keeps them outside the process as well: in the configured store, under the
+/// key the attachment id derives
+/// (`gems/attachment_fu/lib/attachment_fu/backends/file_system_backend.rb:38-58`).
+#[tokio::test]
+async fn the_bytes_outlive_the_process_that_wrote_them() {
+    use star_storage::ObjectStore as _;
+
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "RestartTeacher", "teacher").await;
+    let course = seed_course(&pool, &prefix, "RestartCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+
+    let contents = b"the bytes that survive a restart";
+    let (file, _uuid) = upload(
+        &server,
+        course,
+        teacher,
+        "durable.txt",
+        "text/plain",
+        contents,
+    )
+    .await;
+
+    let row: FileRow = sqlx::query_as(
+        "SELECT storage_key, md5, size, content_type, file_state, filename, display_name \
+         FROM files WHERE id = $1",
+    )
+    .bind(file)
+    .fetch_one(&pool)
+    .await
+    .expect("read the file row");
+    let key = row
+        .storage_key
+        .clone()
+        .expect("the file records where its bytes are");
+    let filename = row.filename.clone().unwrap_or_default();
+
+    // A NEW store over the same directory is what a restarted process gets.
+    let store = star_storage::LocalFileStore::new(storage_dir());
+    let bytes = store
+        .get(&key)
+        .await
+        .expect("a restarted store finds the bytes the upload left");
+    assert_eq!(bytes.as_slice(), contents.as_slice());
+    // And the digest is the one the row recorded, the way Canvas' `attachments.md5`.
+    assert_eq!(
+        star_storage::md5_hex(&bytes),
+        star_storage::md5_hex(contents)
+    );
+    assert_eq!(
+        row.md5.as_deref(),
+        Some(star_storage::md5_hex(contents).as_str())
+    );
+
+    cleanup(&pool, &prefix, &[(file, filename.as_str())]).await;
+}
+
 #[tokio::test]
 async fn uploaded_bytes_come_back_on_download() {
     let Some((server, pool, prefix)) = setup().await else {
