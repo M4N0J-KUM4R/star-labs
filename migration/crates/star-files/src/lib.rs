@@ -3055,7 +3055,9 @@ async fn get_group_files_quota(
     // and the quota of a group context is the group's `storage_quota`, with
     // the default of 50 MB when it carries none
     // (`Attachment.get_quota`, `app/models/attachment.rb:776-798`).
-    let storage_quota: Option<i64> =
+    // The column is nullable, so it is read as an option of an option: a
+    // group without a quota has the default one.
+    let storage_quota: Option<Option<i64>> =
         sqlx::query_scalar("SELECT storage_quota::bigint FROM groups WHERE id = $1")
             .bind(group_id_val)
             .fetch_optional(&state.db)
@@ -3069,7 +3071,7 @@ async fn get_group_files_quota(
     .await?;
 
     Ok(Json(QuotaResponse {
-        quota: effective_quota(storage_quota),
+        quota: effective_quota(storage_quota.flatten()),
         quota_used: used,
     }))
 }
@@ -3131,15 +3133,19 @@ async fn get_user_files_quota(
     // belongs to (`User#quota`, `app/models/user.rb:3257-3265`), with the
     // default of 50 MB when there is no account
     // (`Attachment::CONTEXT_DEFAULT_QUOTA`, `app/models/attachment.rb:774`).
-    let account_quota: Option<i64> = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(a.default_user_storage_quota_mb), 0)::bigint * 1000000          FROM account_users au JOIN accounts a ON a.id = au.account_id          WHERE au.user_id = $1 AND au.workflow_state = 'active'",
+    let account_quota: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(a.default_user_storage_quota_mb), 0)::bigint * 1000000 \
+         FROM account_users au JOIN accounts a ON a.id = au.account_id \
+         WHERE au.user_id = $1 AND au.workflow_state = 'active'",
     )
     .bind(user_id)
-    .fetch_optional(&state.db)
+    .fetch_one(&state.db)
     .await?;
-    let quota = account_quota
-        .filter(|quota| *quota > 0)
-        .unwrap_or(DEFAULT_STORAGE_QUOTA);
+    let quota = if account_quota > 0 {
+        account_quota
+    } else {
+        DEFAULT_STORAGE_QUOTA
+    };
 
     Ok(Json(QuotaResponse {
         quota,

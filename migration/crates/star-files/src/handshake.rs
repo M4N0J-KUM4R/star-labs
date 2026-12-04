@@ -411,7 +411,11 @@ fn default_folder_name(context: UploadContext) -> String {
 /// The quota of a context — `Attachment.get_quota`
 /// (`app/models/attachment.rb:776-798`).
 async fn context_quota(state: &AppState, context: UploadContext) -> Result<i64, ApiError> {
-    let storage_quota: Option<i64> = match context {
+    // The quota of the context is its `storage_quota`; a context without one
+    // has the default (`Attachment.get_quota`,
+    // `app/models/attachment.rb:776-798`). The column is nullable, so it is
+    // read as an option of an option.
+    let storage_quota: Option<Option<i64>> = match context {
         UploadContext::Course(course_id) => {
             sqlx::query_scalar("SELECT storage_quota FROM courses WHERE id = $1")
                 .bind(course_id)
@@ -429,7 +433,7 @@ async fn context_quota(state: &AppState, context: UploadContext) -> Result<i64, 
                 .await?
         }
     };
-    Ok(crate::effective_quota(storage_quota))
+    Ok(crate::effective_quota(storage_quota.flatten()))
 }
 
 /// The used part of a context's quota.
