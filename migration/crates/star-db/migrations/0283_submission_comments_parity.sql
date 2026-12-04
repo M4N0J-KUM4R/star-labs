@@ -6,7 +6,8 @@
 --
 -- * the comment upload now keeps the bytes of the file it was given and
 --   records their MD5, the way Canvas' attachment does
---   (`app/models/attachment.rb:1097-1109`), and
+--   (`gems/attachment_fu/lib/attachment_fu.rb:377,394` — the local file store
+--   digests the bytes it stored), and
 -- * a comment delete now removes the row, the way Canvas' `destroy!` does
 --   (`app/models/submission_comment.rb` has no soft-delete; the model only
 --   hangs the read-state and audit hooks off `after_destroy`).
@@ -33,11 +34,14 @@
 --   all.
 --
 -- The comment attachment carries the bytes of the uploaded file. Canvas
--- keeps them on the `Attachment` row and records their digest
--- (`app/models/attachment.rb:1097-1109` — the MD5), so a file uploaded
--- through the port and the same file uploaded through Canvas carry the same
--- checksum. The port's comment upload stores the bytes in the same object
--- store every other upload uses (`star-storage`).
+-- keeps them on the `Attachment` row and records their digest — the MD5 of
+-- the bytes it stored
+-- (`gems/attachment_fu/lib/attachment_fu.rb:377,394`; the S3 path takes the
+-- etag, `app/models/attachment.rb:651`, and the InstFS path the sha512 the
+-- client sent, `app/controllers/files_controller.rb:1166`) — so a file
+-- uploaded through the port and the same file uploaded through Canvas carry
+-- the same checksum. The port's comment upload stores the bytes in the same
+-- object store every other upload uses (`star-storage`).
 
 ALTER TABLE submission_comments
     ADD COLUMN IF NOT EXISTS draft BOOLEAN NOT NULL DEFAULT false,

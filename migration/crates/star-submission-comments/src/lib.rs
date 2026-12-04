@@ -52,14 +52,15 @@
 //! `params[:filename]` out of whatever the client sent, so a multipart body
 //! carrying a `filename` **field** is a valid upload and a body without one
 //! is not: Canvas' preflight builds an attachment with no file name and
-//! raises on it (`app/models/attachment.rb:694` — `full_filename` is nil), and
+//! raises on it (`app/models/attachment.rb:475-480` — `assert_attachment`
+//! throws `:abort` when the attachment has no file name), and
 //! the generic handler answers the 500 the port reproduces
 //! (`app/controllers/application_controller.rb:2321`).
 //!
 //! Canvas stores the bytes in a second, presigned step; the port has no
 //! presigned upload, so it keeps the bytes of the request it was given and
 //! records their MD5 on the attachment, the way Canvas records it
-//! (`app/models/attachment.rb:1097-1109`).
+//! (`gems/attachment_fu/lib/attachment_fu.rb:377,394`).
 
 use axum::{
     body::Bytes,
@@ -119,7 +120,9 @@ pub struct CommentAttachment {
     pub size: i64,
     /// The MD5 of the stored bytes.
     ///
-    /// Canvas records it on the attachment (`app/models/attachment.rb:1097-1109`),
+    /// Canvas records it on the attachment
+    /// (`gems/attachment_fu/lib/attachment_fu.rb:377,394` — the local file
+    /// store digests the bytes it stored),
     /// so a file uploaded through the port and the same file uploaded through
     /// Canvas carry the same digest.
     pub md5: Option<String>,
@@ -786,13 +789,17 @@ fn percent_decode(raw: &str) -> String {
 /// descriptor's URL afterwards. The port has no presigned upload, so it
 /// keeps the bytes the request carried and records their MD5 on the
 /// attachment, the way Canvas records it
-/// (`app/models/attachment.rb:1097-1109`).
+/// (`gems/attachment_fu/lib/attachment_fu.rb:377,394` — the local file store
+/// digests the bytes it stored; the S3 path takes the etag
+/// (`app/models/attachment.rb:651`) and the InstFS path the sha512 the
+/// client sent (`app/controllers/files_controller.rb:1166`)).
 ///
 /// `filename` is the field Canvas reads (`params[:filename]`,
 /// `lib/api/v1/attachment.rb:244-248`). A request without one is not a
 /// valid upload: Canvas' preflight builds an attachment with no file name
-/// and raises on it (`app/models/attachment.rb:694` — `full_filename` is
-/// nil), and the generic handler answers the 500 the port reproduces.
+/// and raises on it (`app/models/attachment.rb:475-480` — `assert_attachment`
+/// throws `:abort` when the attachment has no file name), and the generic
+/// handler answers the 500 the port reproduces.
 async fn upload_comment_file_for(
     state: &AppState,
     submission_id: i64,
@@ -809,7 +816,8 @@ async fn upload_comment_file_for(
     let filename = upload_filename(&upload);
 
     let Some(filename) = filename else {
-        // Canvas' preflight raises here (app/models/attachment.rb:694) and
+        // Canvas' preflight raises here (app/models/attachment.rb:475-480 —
+        // `assert_attachment` throws `:abort`) and
         // the generic handler answers 500
         // (app/controllers/application_controller.rb:2321).
         return Err(ApiError::canvas_internal_error_with_report(

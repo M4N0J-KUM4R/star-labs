@@ -438,7 +438,7 @@ fn session_id(request: &RequestFacts) -> String {
 /// * `log_session_id` — the id Canvas logs requests under
 ///   (`gems/request_context/lib/request_context/session.rb`).
 /// * `_normandy_session` — the session cookie itself
-///   (`config/initializers/session_store.rb:40`).
+///   (`config/initializers/session_store.rb:36`).
 ///
 /// The last two are the **session** cookies. Canvas writes them only when
 /// the request established a session: `log_session_id` is written when the
