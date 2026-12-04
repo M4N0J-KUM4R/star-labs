@@ -22,7 +22,20 @@ name: Data recovery (disposable Canvas)
 #      where the import is KILLED in the middle and RESUMED;
 #   6. replays the import twice and asserts that nothing changed;
 #   7. runs tools/parity/recovery_check.py, which asserts the outcome
-#      instead of printing it.
+#      instead of printing it;
+#   8. RECONCILES THE SCHEMA PER WORKFLOW (DATA-01): the source is measured
+#      from the Canvas database that is running in this job and the target
+#      from the port's database, and every difference is classified as an
+#      equivalence with evidence, a field the port still owes, or an
+#      approved exception;
+#   9. BUILDS THE DATA LEDGER PER TENANT AND PER FAMILY (DATA-02): the
+#      source counts are read from the running Canvas and the target counts
+#      from the port's database, and every source row is accounted for --
+#      imported, transformed, quarantined, excluded, or missing -- with the
+#      unexplained count printed, not hidden;
+#  10. MEASURES THE DELTA (DATA-03): what changed between the two real
+#      extractions, how fresh the change is, and what a restore throws away
+#      against what a replay brings back.
 #
 # What it proves:
 #
@@ -37,7 +50,14 @@ name: Data recovery (disposable Canvas)
 #     stored;
 #   * the resume is exact: the interrupted port is the port a run that was
 #     never interrupted produces;
-#   * a second replay changes nothing.
+#   * a second replay changes nothing;
+#   * the schema difference is accounted for, per workflow, with no
+#     difference left unclassified;
+#   * every source row is in a bucket, and the rows that are in none of the
+#     named buckets are named as such;
+#   * a restore is a rollback of DATA and not of TIME: the writes that came
+#     after the snapshot are gone until they are replayed, and the replay
+#     reaches the end state the uninterrupted run reached.
 #
 # It is NOT a deployment and NOT parity evidence:
 #   * no production network calls, no live Canvas, no production config
@@ -56,12 +76,14 @@ on:
     branches: [main]
     paths:
       - 'migration/tools/importer/**'
+      - 'migration/tools/schema/**'
       - 'migration/tools/parity/recovery_check.py'
       - 'migration/tools/parity/test_recovery_check.py'
       - '.github/workflows/data-recovery.yml'
   pull_request:
     paths:
       - 'migration/tools/importer/**'
+      - 'migration/tools/schema/**'
       - 'migration/tools/parity/recovery_check.py'
       - 'migration/tools/parity/test_recovery_check.py'
       - '.github/workflows/data-recovery.yml'
@@ -477,6 +499,74 @@ jobs:
               "${id_args[@]}"
           cp "$RUNNER_TEMP/recovery-report.json" artifacts/recovery-report.json
 
+      - name: Run the lane's own tests
+        # No database, no network: every claim the lane's tools make is
+        # exercised with a case that holds and with a case that must be
+        # found. A check that cannot fail fails here, before anything is
+        # connected to.
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/schema -p 'test_reconcile_workflows.py'
+          python3 -m unittest discover -s tools/importer -p 'test_data_ledgers.py'
+
+      - name: Reconcile the schema per workflow against the RUNNING Canvas
+        # DATA-01. The source is measured from the Canvas database that is
+        # running right now -- not from the generated reference, which is an
+        # interpretation of Canvas' migrations -- and the target is measured
+        # from the port's database. Every difference is classified.
+        run: |
+          set -euo pipefail
+          database_b="$(cat "$RUNNER_TEMP/port-b/port-database")"
+          password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$RUNNER_TEMP/canvas-pg.env")"
+          source_url="postgres://${PG_USER}:${password}@127.0.0.1:${CANVAS_PG_PORT}/${PG_DATABASE}"
+          target_url="postgres://canvas:canvas@localhost:5432/${database_b}"
+          python3 tools/schema/canvas_live_schema.py \
+            --source-url "$source_url" --out "$RUNNER_TEMP/canvas-live-schema.json"
+          python3 tools/schema/canvas_live_schema.py \
+            --source-url "$target_url" --out "$RUNNER_TEMP/port-live-schema.json"
+          python3 tools/schema/reconcile_workflows.py \
+            --source-schema "$RUNNER_TEMP/canvas-live-schema.json" \
+            --target-schema "$RUNNER_TEMP/port-live-schema.json" \
+            --out-json "$RUNNER_TEMP/workflow-reconciliation.json" \
+            --out-md "$RUNNER_TEMP/workflow-reconciliation.md"
+          cp "$RUNNER_TEMP/workflow-reconciliation.json" artifacts/workflow-reconciliation.json
+          cp "$RUNNER_TEMP/workflow-reconciliation.md" artifacts/workflow-reconciliation.md
+          cp "$RUNNER_TEMP/canvas-live-schema.json" artifacts/canvas-live-schema.json
+
+      - name: "The data ledger: per tenant, per family"
+        # DATA-02. The source counts are read from the running Canvas and
+        # the target counts from the port's database; every source row lands
+        # in a bucket: imported, transformed, quarantined, excluded, or
+        # missing. The unexplained count is printed, not hidden.
+        run: |
+          set -euo pipefail
+          database_b="$(cat "$RUNNER_TEMP/port-b/port-database")"
+          password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$RUNNER_TEMP/canvas-pg.env")"
+          source_url="postgres://${PG_USER}:${password}@127.0.0.1:${CANVAS_PG_PORT}/${PG_DATABASE}"
+          target_url="postgres://canvas:canvas@localhost:5432/${database_b}"
+          python3 tools/importer/family_ledger.py \
+            --source-url "$source_url" --port-url "$target_url" \
+            --import-report "$RUNNER_TEMP/import-2-b.json" \
+            --out-json "$RUNNER_TEMP/family-ledger.json" \
+            --out-md "$RUNNER_TEMP/family-ledger.md"
+          cp "$RUNNER_TEMP/family-ledger.json" artifacts/family-ledger.json
+          cp "$RUNNER_TEMP/family-ledger.md" artifacts/family-ledger.md
+
+      - name: The delta, and what a restore really does
+        # DATA-03. The delta between the two real extractions, its lag, and
+        # what a restore throws away and what a replay brings back.
+        run: |
+          set -euo pipefail
+          password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$RUNNER_TEMP/canvas-pg.env")"
+          source_url="postgres://${PG_USER}:${password}@127.0.0.1:${CANVAS_PG_PORT}/${PG_DATABASE}"
+          python3 tools/importer/delta_ledger.py \
+            --before "$RUNNER_TEMP/extract-1" --after "$RUNNER_TEMP/extract-2" \
+            --source-url "$source_url" \
+            --out-json "$RUNNER_TEMP/delta-ledger.json" \
+            --out-md "$RUNNER_TEMP/delta-ledger.md"
+          cp "$RUNNER_TEMP/delta-ledger.json" artifacts/delta-ledger.json
+          cp "$RUNNER_TEMP/delta-ledger.md" artifacts/delta-ledger.md
+
       - name: Publish the evidence summary
         if: always()
         run: |
@@ -519,6 +609,50 @@ jobs:
               print("| --- | --- |")
               for table, count in sorted(report.get("import_happened", {}).get("rows", {}).items()):
                   print(f"| {table} | {count} |")
+          recon = read("workflow-reconciliation.json")
+          if recon:
+              print()
+              print("### Schema reconciliation per workflow (DATA-01)")
+              print()
+              print("| class | count |")
+              print("| --- | --- |")
+              for cls, count in sorted(recon.get("counts", {}).items()):
+                  print(f"| {cls} | {count} |")
+              print()
+              print(f"differences classified by the catch-all rather than by a "
+                    f"named rule: {recon.get('catch_all', 0)}")
+              for key, wf in sorted(recon.get("workflows", {}).items()):
+                  counts = wf.get("counts", {})
+                  print(f"- {wf.get('title', key)}: " + ", ".join(
+                      f"{cls}={counts.get(cls, 0)}" for cls in sorted(counts)))
+          ledger = read("family-ledger.json")
+          if ledger:
+              print()
+              print("### The data ledger (DATA-02)")
+              print()
+              totals = ledger.get("totals", {})
+              print("| bucket | rows |")
+              print("| --- | --- |")
+              for bucket in ("source", "imported", "transformed", "quarantined",
+                             "excluded", "out_of_scope", "missing", "unmatched"):
+                  print(f"| {bucket} | {totals.get(bucket, 0)} |")
+              print()
+              print(f"**unexplained: {ledger.get('unexplained', 0)}**")
+          delta = read("delta-ledger.json")
+          if delta:
+              print()
+              print("### The delta (DATA-03)")
+              print()
+              totals = delta.get("totals", {})
+              print(f"added: {totals.get('added', 0)}, changed: "
+                    f"{totals.get('changed', 0)}, removed: "
+                    f"{totals.get('removed', 0)}")
+              restore = delta.get("restore", {})
+              print()
+              print(f"writes the restore threw away: "
+                    f"{restore.get('lost_writes', 0)}; the replay reached the "
+                    f"uninterrupted end state: "
+                    f"{'yes' if restore.get('end_state_matches') else 'NO'}")
           PY
           } >> "$GITHUB_STEP_SUMMARY"
 
