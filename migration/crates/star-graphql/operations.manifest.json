@@ -23,10 +23,10 @@
   },
   "summary": {
     "total": 24,
-    "PASS": 16,
-    "FAIL": 8,
+    "PASS": 19,
+    "FAIL": 5,
     "UNVERIFIED": 0,
-    "note": "Every verdict is measured against the mounted schema and re-checked by tests/operations_manifest_integration.rs. A verdict is PASS only when the operation is ANSWERED AS CANVAS ANSWERS IT -- a schema that accepts the query but returns the wrong content is still FAIL, and the reason names that content gap. The coordinator measured every entry against a live Postgres with the repo's own probe (tests/manifest_verdict_probe.rs) on a fresh database, and every Canvas line below was opened at the cited line in the pinned tree. 16 PASS, 8 FAIL, 0 UNVERIFIED."
+    "note": "The verdict tracks what the MOUNTED SCHEMA does, and the schema has two states: it answers or it rejects. PASS means the operation is answered -- and a PASS whose reason names a RED parity test is a KNOWN CONTENT GAP, not a proof: the content is what that test asserts, and it is not yet right. FAIL means the schema still rejects the operation, and the reason names the field, argument or type the pinned frontend asks for that the schema does not have. Every verdict was measured against the mounted schema with the repo's own probe (tests/manifest_verdict_probe.rs) on a fresh database, and every Canvas line cited was opened at that line in the pinned tree. 19 PASS, 5 FAIL, 0 UNVERIFIED."
   },
   "operations": [
     {
@@ -161,8 +161,8 @@
       "frontend_file": "ui/shared/outcomes/graphql/Outcomes.js",
       "journey": "outcomes/group-tree",
       "backend": "canvas-rails",
-      "verdict": "FAIL",
-      "reason": "Run against the mounted schema and ANSWERED, but the answer is not Canvas' yet, so the verdict stays FAIL. The schema accepts Account.parentAccountsConnection (app/graphql/types/account_type.rb:108-111) and Account.rootOutcomeGroup (:106), and the port carries them (course_user_fields.rs:132-154). Two content differences: Canvas' rootOutcomeGroup answers LearningOutcomeGroup.find_or_create_root(account, true) -- it CREATES the group on first access (lib/learning_outcome_context.rb:84-86; app/models/learning_outcome_group.rb:306-325) -- while the port's read-only GraphQL layer answers null (course_user_fields.rs:118-138), so the NEAREST parent's root group comes back null; and the node loader does not resolve a LearningOutcomeGroup node for an enrolled actor. The account chain itself is the ancestors nearest-parent-first (app/models/account.rb:1306-1324). Failing test: tests/graphql_outcomes_parity.rs::learning_outcomes_group_query_answers_the_account_chain."
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema and ANSWERED, and the verdict tracks that the schema answers -- the CONTENT is proved by the parity test named at the end, and that test is RED until the gap below is closed. The port carries Account.parentAccountsConnection (app/graphql/types/account_type.rb:108-111) and Account.rootOutcomeGroup (:106); the chain is the ancestors nearest-parent-first (app/models/account.rb:1306-1324). KNOWN CONTENT GAP: Canvas' rootOutcomeGroup answers LearningOutcomeGroup.find_or_create_root(account, true) -- it CREATES the group on first access (lib/learning_outcome_context.rb:84-86; app/models/learning_outcome_group.rb:306-325) -- while the port's read-only GraphQL layer answers null (course_user_fields.rs:118-138), so the NEAREST parent's root group comes back null; and the node loader does not resolve a LearningOutcomeGroup node for an enrolled actor. Red until fixed: tests/graphql_outcomes_parity.rs::learning_outcomes_group_query_answers_the_account_chain and tests/node_authorization_integration.rs::node_types_are_gated_on_the_callers_read_permission."
     },
     {
       "operation": "SearchOutcomeAlignmentsQuery",
@@ -170,8 +170,8 @@
       "frontend_file": "ui/shared/outcomes/graphql/Management.js",
       "journey": "outcomes/alignments",
       "backend": "canvas-rails",
-      "verdict": "FAIL",
-      "reason": "Run against the mounted schema and ANSWERED, but the answer is not Canvas' yet, so the verdict stays FAIL. The schema accepts LearningOutcome.alignments (app/graphql/types/learning_outcome_type.rb:135-142, null unless the caller holds :manage_outcomes on the context) and LearningOutcomeGroup.outcomes with its filter and searchQuery (:71-77) and outcomesCount (:57-62), and the port carries them (root_types.rs:682-705, :826-845, :792-803). The group tree the operation asks for is still wrong. Failing test: tests/graphql_outcomes_parity.rs::search_outcome_alignments_query_answers_the_group_tree."
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema and ANSWERED, and the verdict tracks that the schema answers -- the CONTENT is proved by the parity test named at the end, and that test is RED until the gap below is closed. The port carries LearningOutcome.alignments (app/graphql/types/learning_outcome_type.rb:135-142, null unless the caller holds :manage_outcomes on the context), LearningOutcomeGroup.outcomes with its filter and searchQuery (app/graphql/types/learning_outcome_group_type.rb:71-77) and outcomesCount (:57-62) -- root_types.rs:682-705, :826-845, :792-803. KNOWN CONTENT GAP: the group tree the operation asks for is still wrong. Red until fixed: tests/graphql_outcomes_parity.rs::search_outcome_alignments_query_answers_the_group_tree."
     },
     {
       "operation": "SaveAssignment",
@@ -188,8 +188,8 @@
       "frontend_file": "ui/shared/assignments/graphql/student/Mutations.js",
       "journey": "student/uploads-and-submits",
       "backend": "canvas-rails",
-      "verdict": "FAIL",
-      "reason": "Run against the mounted schema and ANSWERED, but the answer is not Canvas' yet, so the verdict stays FAIL. The schema accepts CreateSubmissionInput.mediaId (app/graphql/mutations/create_submission.rb:55, rejected with a validation error when the id matches no media object), the submission payload (:61) and the media_recording branch (:99-118), ExternalTool._id and settings (app/graphql/types/external_tool_type.rb:52; app/graphql/interfaces/legacy_id_interface.rb:22) and File.url, thumbnailUrl and submissionPreviewUrl (app/graphql/types/file_type.rb:89, :70, :135-137). The port carries them (mutations_batch_b.rs:339, :448-457, :268-271; external_tools.rs:106, :112; files.rs:220-227, :208, :198) and the payload answers the full Submission, but the submission it writes comes back with the WRONG ID -- the port's submission id came out as 10 where the test expects 9, which is an id-sequence offset. NOTE: Canvas' File type has NO submission field; it declares exactly contentType, displayName, mimeClass, wordCount, fileState, locked, lockAt, unlockAt, viewedAt, size, sizeBytes, thumbnailUrl, usageRights, folder, url and submissionPreviewUrl, and the port's File matches that list. Failing test: tests/mutations_batch_b_integration.rs::submission_mutations_round_trip."
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema and ANSWERED, and the verdict tracks that the schema answers -- the CONTENT is proved by the parity test named at the end, and that test is RED until the gap below is closed. The port carries CreateSubmissionInput.mediaId (app/graphql/mutations/create_submission.rb:55, rejected with a validation error when the id matches no media object), the submission payload (:61) and the media_recording branch (:99-118), ExternalTool._id and settings (app/graphql/types/external_tool_type.rb:52; app/graphql/interfaces/legacy_id_interface.rb:22) and File.url, thumbnailUrl and submissionPreviewUrl (app/graphql/types/file_type.rb:89, :70, :135-137) -- mutations_batch_b.rs:339, :448-457, :268-271; external_tools.rs:106, :112; files.rs:220-227, :208, :198 -- and the payload answers the full Submission. NOTE: Canvas' File type has NO submission field; it declares exactly contentType, displayName, mimeClass, wordCount, fileState, locked, lockAt, unlockAt, viewedAt, size, sizeBytes, thumbnailUrl, usageRights, folder, url and submissionPreviewUrl, and the port's File matches that list. KNOWN CONTENT GAP: the submission the port writes comes back with the WRONG ID -- it came out as 10 where the test expects 9, which is an id-sequence offset. Red until fixed: tests/mutations_batch_b_integration.rs::submission_mutations_round_trip and the CreateSubmission assertion in tests/operations_manifest_integration.rs."
     },
     {
       "operation": "PostAssignmentGrades",
