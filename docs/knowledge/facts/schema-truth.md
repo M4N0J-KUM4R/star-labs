@@ -90,10 +90,15 @@ unread_count
 
 ## `courses`
 
-Rust columns: 57  ·  missing vs Canvas: **24**
+Rust columns: 57  ·  missing vs Canvas: **56**
 
 ```
 assessed
+assignment_id
+assignment_name
+attempt
+body
+cached_due_date
 can_unlink
 completion
 context_id
@@ -102,21 +107,48 @@ context_short_name
 context_type
 course_color
 course_id
+current_grade
+current_graded_at
+current_grader
+custom_grade_status_id
+entered_grade
+entered_score
+excused
+extra_attempts
 friendly_name
+grade
+grade_matches_current_submission
+graded_at
+grader
+grader_id
+grading_period_id
 html_url
 ignore
 ignore_permanently
+late
+late_policy_status
 message
+missing
 needs_grading_count
+points_deducted
+posted_at
+preview_url
 quiz_lti
+redo_request
+score
+seconds_late
 sis_course_id
 sis_import_id
+sticker
 storage_quota_mb
+submission_type
+submitted_at
 success
 tag
 type
 url
 user_id
+user_name
 ```
 
 ## `enrollments`
@@ -177,10 +209,14 @@ user_id
 
 ## `submissions`
 
-Rust columns: 37  ·  missing vs Canvas: **9**
+Rust columns: 37  ·  missing vs Canvas: **13**
 
 ```
+author_id
+author_name
+comment
 custom_grade_status_id
+edited_at
 entered_grade
 entered_score
 grading_period_id
@@ -211,7 +247,7 @@ needs_grading_count
 type
 ```
 
-**Total missing columns across these tables: 114.**
+**Total missing columns across these tables: 150.**
 
 To close one: add an idempotent migration in
 `migration/crates/star-db/migrations/` (never edit an existing one),
