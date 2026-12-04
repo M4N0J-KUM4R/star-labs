@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0279",
- "next_available": "0280",
+ "max_merged": "0285",
+ "next_available": "0286",
  "reservations": {
   "0001": {
    "issue": null,
@@ -979,6 +979,16 @@
   "0279": {
    "issue": null,
    "note": "submission_files carries the bytes of a submission upload (storage_key, md5, file_state), the way Canvas' attachments do",
+   "status": "merged"
+  },
+  "0284": {
+   "issue": null,
+   "note": "the queue's strand and singleton rules: Canvas' own delayed-job triggers, on the port's two queue tables",
+   "status": "merged"
+  },
+  "0285": {
+   "issue": null,
+   "note": "attachments.storage_key: where an attachment's bytes live, the way Canvas' file store keys them",
    "status": "merged"
   }
  }

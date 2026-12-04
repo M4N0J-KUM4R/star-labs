@@ -43,6 +43,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from effects import JOB_EFFECTS, SCHEDULED_EFFECTS
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 
 # The commit the inventory was extracted from. The pinned Canvas tree.
@@ -127,12 +129,16 @@ class JobFact:
     enqueue_sites: list = field(default_factory=list)
 
     def as_dict(self) -> dict:
+        effect, source = JOB_EFFECTS.get(self.tag, (None, None))
         return {
             "tag": self.tag,
             "kind": self.kind,
             "defined_at": self.defined_at,
             "options": self.options,
             "enqueue_sites": sorted(set(self.enqueue_sites)),
+            "effect": effect,
+            "effect_source": source,
+            "effect_status": "described" if effect else "not_described",
         }
 
 
@@ -146,11 +152,15 @@ class ScheduledFact:
     method: str
 
     def as_dict(self) -> dict:
+        effect, source = SCHEDULED_EFFECTS.get(self.name, (None, None))
         return {
             "name": self.name,
             "cron": self.cron,
             "method": self.method,
             "defined_at": self.defined_at,
+            "effect": effect,
+            "effect_source": source,
+            "effect_status": "described" if effect else "not_described",
         }
 
 
@@ -162,6 +172,41 @@ def ruby_files(canvas: pathlib.Path) -> Iterable[pathlib.Path]:
         for path in sorted(root.rglob("*")):
             if path.suffix in RUBY_SUFFIXES and path.is_file():
                 yield path
+
+
+def strip_comment(line: str) -> str:
+    """The line without its Ruby comment.
+
+    Canvas documents the job shapes in comments ("Rather than
+    `obj.delay.long_method`, use `progress.process_job(...)`"), and a comment
+    is not a job. The scanner tracks the quotes so a `#` inside a string is
+    left alone, and `#{` interpolation is not a comment either.
+    """
+    out: list[str] = []
+    quote: str | None = None
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote is not None:
+            out.append(char)
+            if char == "\\" and index + 1 < len(line):
+                out.append(line[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+            out.append(char)
+        elif char == "#":
+            if index + 1 < len(line) and line[index + 1] == "{":
+                out.append(char)
+            else:
+                break
+        else:
+            out.append(char)
+        index += 1
+    return "".join(out)
 
 
 def class_at(lines: list[str], index: int) -> str:
@@ -221,9 +266,12 @@ def extract(canvas: pathlib.Path) -> tuple[list[JobFact], list[ScheduledFact]]:
         except OSError:
             continue
 
-        for index, line in enumerate(lines):
+        for index, raw_line in enumerate(lines):
             number = index + 1
             where = f"{relative}:{number}"
+            line = strip_comment(raw_line)
+            if not line.strip():
+                continue
 
             match = HANDLE_ASYNCHRONOUS.search(line)
             if match:
@@ -287,6 +335,17 @@ def extract(canvas: pathlib.Path) -> tuple[list[JobFact], list[ScheduledFact]]:
                 method = match.group("method")
                 owner = class_at(lines, index)
                 if owner and method:
+                    if method in ("send", "__send__"):
+                        # `delay(...).__send__(method)` — the method is a
+                        # runtime argument, so the tag is only known when the
+                        # job runs.
+                        tag = f"{owner}#<dynamic>"
+                        fact = jobs.get(tag)
+                        if fact is None:
+                            fact = JobFact(tag=tag, kind="dynamic_dispatch", defined_at=where)
+                            jobs[tag] = fact
+                        fact.enqueue_sites.append(where)
+                        continue
                     tag = f"{owner}#{method}"
                     fact = jobs.get(tag)
                     if fact is None:
@@ -439,28 +498,36 @@ def render_markdown(inventory: dict) -> str:
         "The `check` mode compares the port side of this file with the Rust",
         "sources and fails when the two disagree.",
         "",
-        "| job | kind | defined at | enqueued from | port |",
-        "|---|---|---|---|---|",
+        "Every entry names the **externally visible effect** the job produces",
+        "and the pinned source line that produces it. A queued row in",
+        "`delayed_jobs` is not an effect: it is the record that the work is",
+        "pending.",
+        "",
+        "| job | kind | defined at | enqueued from | effect | effect source | port |",
+        "|---|---|---|---|---|---|---|",
     ]
     for entry in inventory["jobs"]:
         enqueued = "<br>".join(entry["enqueue_sites"]) or "—"
         lines.append(
-            "| `{tag}` | {kind} | `{where}` | {enqueued} | **{status}** |".format(
+            "| `{tag}` | {kind} | `{where}` | {enqueued} | {effect} | `{source}` | **{status}** |".format(
                 tag=entry["tag"],
                 kind=entry["kind"],
                 where=entry["defined_at"],
                 enqueued=enqueued,
+                effect=entry["effect"] or "—",
+                source=entry["effect_source"] or "—",
                 status=entry["port"]["status"],
             )
         )
     lines.append("")
     lines.append("## The periodic schedule")
     lines.append("")
-    lines.append("| entry | cron | defined at |")
-    lines.append("|---|---|---|")
+    lines.append("| entry | cron | defined at | effect | effect source |")
+    lines.append("|---|---|---|---|---|")
     for entry in inventory["scheduled"]:
         lines.append(
-            f"| `{entry['name']}` | `{entry['cron']}` | `{entry['defined_at']}` |"
+            f"| `{entry['name']}` | `{entry['cron']}` | `{entry['defined_at']}` | "
+            f"{entry['effect'] or '—'} | `{entry['effect_source'] or '—'}` |"
         )
     lines.append("")
     lines.append("## Tags the port has that the pinned Canvas does not name")
@@ -507,6 +574,16 @@ def check() -> int:
         problems.append(
             f"{tag}: the inventory lists a port-only tag the handler registry does not have"
         )
+
+    # Every entry names the effect it produces. An entry without one is a
+    # discovery that was not finished, and the inventory must not pretend it
+    # was.
+    for entry in committed["jobs"]:
+        if not entry.get("effect"):
+            problems.append(f"{entry['tag']}: the inventory does not name the effect of the job")
+    for entry in committed["scheduled"]:
+        if not entry.get("effect"):
+            problems.append(f"{entry['name']}: the inventory does not name the effect of the entry")
 
     if problems:
         print("::error::the job inventory does not match the port's job surface")

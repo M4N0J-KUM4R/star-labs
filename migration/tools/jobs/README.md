@@ -13,9 +13,26 @@ adds. The inventory is the one list that holds all of them.
 ## The files
 
 - `job_inventory.py` — the extractor and the checker.
+- `effects.py` — the curated effect of every job: what the work *produces*
+  that a user or a client can observe, and the pinned source line that
+  produces it.
 - `job-inventory.json` — the machine facts: the jobs, their options, their
-  enqueue sites, the periodic schedule and the port's status per job.
+  enqueue sites, their effect, the periodic schedule and the port's status per
+  job.
 - `job-inventory.md` — the same list as a table.
+
+## The effect
+
+A queued row in `delayed_jobs` is **not** an effect: it is the record that the
+work is pending. The effect is what the work leaves behind — a file written, a
+grade persisted, a notification sent, a row deleted.
+
+Every entry in the inventory names that effect and the pinned source line that
+produces it, and `check` fails when an entry has none: a discovery that was
+not finished must not look like a finished one.
+
+Jobs whose method is only known at run time (`delay(...).__send__(method)`)
+carry the tag `Class#<dynamic>` and say so in their effect.
 
 ## Re-running the extraction
 
@@ -27,7 +44,10 @@ cd canvas-lms && git checkout 1c9f0bb8013ed69c4f2efe11fd483025469b7e6c
 python3 migration/tools/jobs/job_inventory.py extract --canvas ../canvas-lms
 ```
 
-The extraction is deterministic: the same tree produces the same file.
+The extraction is deterministic: the same tree produces the same file. Ruby
+comments are stripped before the tree is matched — Canvas documents the job
+shapes in comments ("Rather than `obj.delay.long_method`, use
+`progress.process_job(...)`"), and a comment is not a job.
 
 ## Checking the port side
 
