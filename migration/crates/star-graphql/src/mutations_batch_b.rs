@@ -253,23 +253,32 @@ pub struct SuccessPayload {
     pub success: bool,
 }
 
+/// Canvas `SubmissionPayload` — `{ submission, errors }`.
+///
+/// `submission` is Canvas' `Types::SubmissionType`
+/// (`app/graphql/mutations/create_submission.rb:60`), so the payload answers
+/// the FULL submission — the type the pinned frontend fragment spreads
+/// (`fragment StudentAssignmentSubmission on Submission { ...SubmissionInterface
+/// ... }`, `ui/shared/assignments/graphql/student/Mutations.js:57-60`) — and
+/// `errors` is Canvas' `Types::ValidationError`
+/// (`app/graphql/mutations/create_submission.rb:61`), the type the pinned
+/// frontend fragment spreads (`fragment StudentAssignmentError on
+/// ValidationError`, `:62-65`).
 #[derive(Debug, Clone, SimpleObject)]
 pub struct SubmissionPayload {
-    pub submission: Option<BatchBSubmission>,
-    pub errors: Vec<BatchBError>,
+    pub submission: Option<crate::submission::Submission>,
+    pub errors: Vec<crate::mutations::ValidationError>,
 }
 
-#[derive(Debug, Clone, SimpleObject)]
-pub struct BatchBSubmission {
-    pub id: ID,
-    pub assignment_id: ID,
-    pub user_id: ID,
-    pub body: Option<String>,
-    pub score: Option<f64>,
-    pub grade: Option<String>,
-    pub submitted_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+/// Canvas' `Types::ValidationError` for the submission mutations.
+fn submission_validation_errors(
+    attribute: Option<&str>,
+    message: &str,
+) -> Vec<crate::mutations::ValidationError> {
+    vec![crate::mutations::ValidationError {
+        attribute: attribute.map(str::to_string),
+        message: message.to_string(),
+    }]
 }
 
 /// Canvas `Types::OnlineSubmissionType`
@@ -1091,7 +1100,7 @@ async fn create_submission(
     if let Some((attribute, message)) = validation {
         return Ok(SubmissionPayload {
             submission: None,
-            errors: validation_errors(Some(attribute), &message),
+            errors: submission_validation_errors(Some(attribute), &message),
         });
     }
 
@@ -1119,18 +1128,11 @@ async fn create_submission(
     let Some(row) = row else {
         return Err(async_graphql::Error::new("submission create failed"));
     };
+    // Canvas answers the submission itself (`Types::SubmissionType`), so the
+    // payload carries the full submission object, not a subset.
+    let submission = crate::submission::fetch_submission(&gctx.pool, row.id).await?;
     Ok(SubmissionPayload {
-        submission: Some(BatchBSubmission {
-            id: ID(row.id.to_string()),
-            assignment_id: ID(row.assignment_id.to_string()),
-            user_id: ID(row.user_id.to_string()),
-            body: row.body,
-            score: row.score,
-            grade: row.score.map(|s| format!("{}", s as i64)),
-            submitted_at: row.submitted_at,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }),
+        submission,
         errors: Vec::new(),
     })
 }
@@ -1166,7 +1168,7 @@ async fn update_submission_grade(
     if input.score.is_none() && input.grade.is_none() {
         return Ok(SubmissionPayload {
             submission: None,
-            errors: validation_errors(Some("grade"), "grade or score is required"),
+            errors: submission_validation_errors(Some("grade"), "grade or score is required"),
         });
     }
     let row: Option<SubmissionInsertRow> = sqlx::query_as(
@@ -1185,18 +1187,9 @@ async fn update_submission_grade(
     let Some(row) = row else {
         return Err(async_graphql::Error::new("submission not found"));
     };
+    let submission = crate::submission::fetch_submission(&gctx.pool, row.id).await?;
     Ok(SubmissionPayload {
-        submission: Some(BatchBSubmission {
-            id: ID(row.id.to_string()),
-            assignment_id: ID(row.assignment_id.to_string()),
-            user_id: ID(row.user_id.to_string()),
-            body: row.body,
-            score: row.score,
-            grade: row.score.map(|s| format!("{}", s as i64)),
-            submitted_at: row.submitted_at,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        }),
+        submission,
         errors: Vec::new(),
     })
 }

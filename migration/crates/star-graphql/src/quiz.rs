@@ -337,6 +337,11 @@ impl QuizQuestion {
     ///
     /// The port's `QuizItem` IS a `quiz_questions` row, so the legacy id is
     /// the row's id (the port's documented id deviation for every `_id`).
+    ///
+    /// The name is spelled out: the default camelCase rename of `_id` is
+    /// `id`, which the `SimpleObject` part already carries, and the field
+    /// would be dropped as a duplicate.
+    #[graphql(name = "_id")]
     async fn _id(&self) -> ID {
         self.id.clone()
     }

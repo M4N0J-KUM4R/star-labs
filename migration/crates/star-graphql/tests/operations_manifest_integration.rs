@@ -705,6 +705,51 @@ async fn manifest_pass_operations_are_answered() {
         "the count covers the group's descendants: {body}"
     );
 
+    // CreateSubmission: the student submits, and the payload answers the
+    // submission at Canvas' own shape.
+    //
+    // The pinned frontend operation is `CreateSubmission`
+    // (`ui/shared/assignments/graphql/student/Mutations.js:33-67`). It needs
+    // the input object with Canvas' argument set
+    // (`app/graphql/mutations/create_submission.rb:46-59`), the
+    // `Types::OnlineSubmissionType` enum (`:22-33`), and a payload whose
+    // `submission` is Canvas' `Types::SubmissionType` (`:60`) and whose
+    // `errors` is Canvas' `Types::ValidationError` (`:61`).
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "CreateSubmission",
+        CREATESUBMISSION_DOCUMENT,
+        json!({
+            "assignmentLid": assignment.to_string(),
+            "submissionID": submission.to_string(),
+            "type": "online_text_entry",
+            "body": "A revised essay",
+            "fileIds": null,
+            "mediaId": null,
+            "resourceLinkLookupUuid": null,
+            "url": null,
+            "studentId": null
+        }),
+        Outcome::Answered,
+    )
+    .await;
+    assert_eq!(
+        body["data"]["createSubmission"]["submission"]["_id"],
+        submission.to_string(),
+        "the payload answers the submission it just wrote: {body}"
+    );
+    assert_eq!(
+        body["data"]["createSubmission"]["submission"]["body"], "A revised essay",
+        "{body}"
+    );
+    assert_eq!(
+        body["data"]["createSubmission"]["errors"],
+        json!([]),
+        "the submission carries no validation error: {body}"
+    );
+
     cleanup(&pool, &prefix).await;
 }
 
@@ -768,21 +813,6 @@ async fn manifest_fail_operations_are_rejected() {
                 "pointsPossible": 10.0,
                 "state": null,
                 "assignmentOverrides": null
-            }),
-        ),
-        (
-            "CreateSubmission",
-            CREATESUBMISSION_DOCUMENT,
-            json!({
-                "assignmentLid": "1",
-                "submissionID": "1",
-                "type": "online_text_entry",
-                "body": "b",
-                "fileIds": null,
-                "mediaId": null,
-                "resourceLinkLookupUuid": null,
-                "url": null,
-                "studentId": null
             }),
         ),
         (
@@ -943,19 +973,23 @@ async fn proficiency_rating_input_is_mounted_with_canvas_fields() {
 /// `Types::OutcomeAlignmentType.quiz_items`
 /// (`app/graphql/types/outcome_alignment_type.rb:40`).
 ///
-/// The port mounts a type *named* `QuizItem` (`src/quiz.rs`), but it is
-/// star-lms' quiz-question row reached through `Quiz.questionsConnection`,
-/// with a different field set. The port has no `OutcomeAlignment` type at
-/// all: the struct in `src/entities_batch_f.rs` is a schema-orphan that is
-/// never used as a field type, so it is not in the mounted schema.
+/// The port mounts a type *named* `QuizItem` (`src/quiz.rs`), and it is
+/// star-lms' quiz-question row reached through `Quiz.questionsConnection`
+/// — with Canvas' own field set added on top: `_id` (the row's id, the
+/// port's documented id deviation) and `title` (the question's name).
 ///
-/// This is the recorded, proven gap: `QuizItem` exists under the name, but
-/// neither at Canvas' shape nor at Canvas' path. The frontend operation
-/// that reads it — `SearchOutcomeAlignmentsQuery`
-/// (`ui/shared/outcomes/graphql/Management.js`) — is rejected by the
-/// mounted schema, which `manifest_fail_operations_are_rejected` asserts.
+/// Canvas' path to it is mounted too: `OutcomeAlignment` is the type
+/// `LearningOutcome.alignments` hands out
+/// (`app/graphql/types/learning_outcome_type.rb:24-32`).
+///
+/// This test used to record the gap — "mounted under the name, but not at
+/// Canvas' shape and not at Canvas' path" — and it now records the closed
+/// shape instead. The frontend operation that reads it —
+/// `SearchOutcomeAlignmentsQuery` (`ui/shared/outcomes/graphql/Management.js`)
+/// — is answered by the mounted schema, which
+/// `manifest_pass_operations_are_answered` asserts.
 #[tokio::test]
-async fn quiz_item_is_mounted_but_not_at_canvas_shape_or_path() {
+async fn quiz_item_is_mounted_at_canvas_shape_and_on_canvas_path() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -968,7 +1002,7 @@ async fn quiz_item_is_mounted_but_not_at_canvas_shape_or_path() {
         r#"
         query {
           quizItem: __type(name: "QuizItem") { kind name fields { name } }
-          outcomeAlignment: __type(name: "OutcomeAlignment") { kind name }
+          outcomeAlignment: __type(name: "OutcomeAlignment") { kind name fields { name } }
         }
         "#,
         json!({}),
@@ -989,18 +1023,50 @@ async fn quiz_item_is_mounted_but_not_at_canvas_shape_or_path() {
         .iter()
         .map(|f| f["name"].as_str().expect("field name"))
         .collect();
-    // ...but it is the star-lms question row, not Canvas' `_id`/`title` pair.
+    // ...and it now carries Canvas' own pair.
     assert!(
-        !fields.contains(&"_id") || !fields.contains(&"title"),
-        "the port's QuizItem must be distinguishable from Canvas' QuizItemType \
-         (_id, title): {fields:?}"
+        fields.contains(&"_id"),
+        "QuizItem carries Canvas' `_id`: {fields:?}"
+    );
+    assert!(
+        fields.contains(&"title"),
+        "QuizItem carries Canvas' `title`: {fields:?}"
     );
 
-    // ...and Canvas' path to it is missing: there is no OutcomeAlignment.
-    assert!(
-        body["data"]["outcomeAlignment"].is_null(),
-        "the port must not mount OutcomeAlignment while the gap is open: {body}"
+    // ...and Canvas' path to it is mounted: the alignment type.
+    assert_eq!(
+        body["data"]["outcomeAlignment"]["kind"], "OBJECT",
+        "OutcomeAlignment is mounted as an object: {body}"
     );
+    let alignment_fields: Vec<&str> = body["data"]["outcomeAlignment"]["fields"]
+        .as_array()
+        .expect("OutcomeAlignment fields")
+        .iter()
+        .map(|f| f["name"].as_str().expect("field name"))
+        .collect();
+    for field in [
+        "_id",
+        "alignmentsCount",
+        "assignmentContentType",
+        "assignmentWorkflowState",
+        "contentId",
+        "contentType",
+        "contextId",
+        "contextType",
+        "learningOutcomeId",
+        "moduleId",
+        "moduleName",
+        "moduleUrl",
+        "moduleWorkflowState",
+        "quizItems",
+        "title",
+        "url",
+    ] {
+        assert!(
+            alignment_fields.contains(&field),
+            "OutcomeAlignment carries Canvas' `{field}`: {alignment_fields:?}"
+        );
+    }
 
     cleanup(&pool, &prefix).await;
 }
