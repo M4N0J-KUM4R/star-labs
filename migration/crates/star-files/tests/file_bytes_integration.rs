@@ -285,6 +285,21 @@ async fn upload(
     (file, uuid)
 }
 
+/// The whole handshake for a file that replaces one of the same name.
+///
+/// Canvas' default for the preflight is `overwrite`
+/// (`infer_on_duplicate`, `lib/api/v1/attachment.rb:294-295`).
+async fn upload_over(
+    server: &TestServer,
+    course: i64,
+    teacher: i64,
+    filename: &str,
+    bytes: &[u8],
+) -> i64 {
+    let (file, _uuid) = upload(server, course, teacher, filename, "text/plain", bytes).await;
+    file
+}
+
 async fn cleanup(pool: &PgPool, prefix: &str, files: &[(i64, &str)]) {
     let _ = sqlx::query(
         "DELETE FROM files WHERE course_id IN (SELECT id FROM courses WHERE course_code LIKE $1)",
@@ -668,6 +683,103 @@ async fn a_replaced_file_keeps_its_history() {
         .expect("read the files");
     for name in &names {
         cleanup(&pool, &prefix, &[(first, name), (second, name)]).await;
+    }
+    cleanup(&pool, &prefix, &[]).await;
+}
+
+/// The replacement chain survives the process that wrote it.
+///
+/// Canvas keeps the history of an overwritten file: the replaced file is
+/// marked deleted and points at its replacement, and the files that pointed
+/// at the replaced file are re-pointed at the new one — at most fifty of
+/// them (`app/models/attachment.rb:879-902`). The chain lives in the row,
+/// so a restarted port reads it back from the database, the same place it
+/// reads the bytes from.
+#[tokio::test]
+async fn the_replacement_chain_survives_the_process_that_wrote_it() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "ChainTeacher", "teacher").await;
+    let course = seed_course(&pool, &prefix, "ChainCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+
+    // The first version of the file.
+    let (first, _uuid) = upload(
+        &server,
+        course,
+        teacher,
+        "chain.txt",
+        "text/plain",
+        b"first version",
+    )
+    .await;
+
+    // The second version replaces it: the replaced file is marked deleted and
+    // points at its replacement.
+    let second = upload_over(&server, course, teacher, "chain.txt", b"second version").await;
+    let (replaced_by, state): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT replacement_attachment_id, workflow_state FROM files WHERE id = $1")
+            .bind(first)
+            .fetch_one(&pool)
+            .await
+            .expect("read the replaced file");
+    assert_eq!(
+        replaced_by,
+        Some(second),
+        "the replaced file points at its replacement"
+    );
+    assert_eq!(state.as_deref(), Some("deleted"));
+
+    // The third version replaces the second. The file that pointed at the
+    // second now points at the third, so the chain stays connected to the
+    // newest file.
+    let third = upload_over(&server, course, teacher, "chain.txt", b"third version").await;
+    assert_ne!(third, second);
+
+    // A NEW connection, the way a restarted process opens its own: the chain
+    // is in the database, not in this process's memory.
+    let db_url = std::env::var("DATABASE_URL").expect("the database url");
+    let fresh = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&db_url)
+        .await
+        .expect("a fresh connection");
+    let (first_points_at, second_points_at): (Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT \
+            (SELECT replacement_attachment_id FROM files WHERE id = $1), \
+            (SELECT replacement_attachment_id FROM files WHERE id = $2)",
+    )
+    .bind(first)
+    .bind(second)
+    .fetch_one(&fresh)
+    .await
+    .expect("read the chain back");
+    assert_eq!(
+        second_points_at,
+        Some(third),
+        "the replaced file points at the file that replaced it"
+    );
+    assert_eq!(
+        first_points_at,
+        Some(third),
+        "the file that pointed at the replaced file is re-pointed at the newest one \
+         (`app/models/attachment.rb:891-897`)"
+    );
+
+    let names: Vec<String> = sqlx::query_scalar("SELECT filename FROM files WHERE id = ANY($1)")
+        .bind(vec![first, second, third])
+        .fetch_all(&pool)
+        .await
+        .expect("read the files");
+    for name in &names {
+        cleanup(
+            &pool,
+            &prefix,
+            &[(first, name), (second, name), (third, name)],
+        )
+        .await;
     }
     cleanup(&pool, &prefix, &[]).await;
 }
