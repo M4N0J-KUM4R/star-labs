@@ -472,11 +472,16 @@ async fn contract_temporary_status_self_returns_three_flags() {
 
     let _admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let user = seed_user(&pool, &prefix, "User", "student").await;
-    let (course, _account) = seed_course_with_feature(&pool, &prefix, "TempSelf").await;
+    let (course, account) = seed_course_with_feature(&pool, &prefix, "TempSelf").await;
     seed_enrollment(&pool, user, course, "student", None).await;
 
+    // Canvas reads the `temporary_enrollments` flag on the account of the
+    // request (`?account_id=`), so the account the feature was turned on for
+    // is named here.
     let resp = server
-        .get(&format!("/users/{user}/temporary_enrollment_status"))
+        .get(&format!(
+            "/users/{user}/temporary_enrollment_status?account_id={account}"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(user, "student"))
         .await;
 
@@ -515,12 +520,14 @@ async fn contract_temporary_status_teacher_cannot_read_other_user() {
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let other = seed_user(&pool, &prefix, "Other", "student").await;
-    let (course, _account) = seed_course_with_feature(&pool, &prefix, "TempCross").await;
+    let (course, account) = seed_course_with_feature(&pool, &prefix, "TempCross").await;
     seed_enrollment(&pool, teacher, course, "teacher", None).await;
     seed_enrollment(&pool, other, course, "student", None).await;
 
     let resp = server
-        .get(&format!("/users/{other}/temporary_enrollment_status"))
+        .get(&format!(
+            "/users/{other}/temporary_enrollment_status?account_id={account}"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
 
@@ -625,12 +632,12 @@ async fn contract_bulk_temporary_status_missing_user_ids_is_400_empty_body() {
     };
 
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
-    let _course = seed_course_with_feature(&pool, &prefix, "BulkMissing")
-        .await
-        .0;
+    let (_course, account) = seed_course_with_feature(&pool, &prefix, "BulkMissing").await;
 
     let resp = server
-        .get("/temporary_enrollment_status")
+        .get(&format!(
+            "/temporary_enrollment_status?account_id={account}"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
 
@@ -657,11 +664,13 @@ async fn contract_bulk_temporary_status_user_ids_as_string_keys() {
 
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let user = seed_user(&pool, &prefix, "User", "student").await;
-    let (course, _account) = seed_course_with_feature(&pool, &prefix, "BulkKeys").await;
+    let (course, account) = seed_course_with_feature(&pool, &prefix, "BulkKeys").await;
     seed_enrollment(&pool, user, course, "student", None).await;
 
     let resp = server
-        .get(&format!("/temporary_enrollment_status?user_ids[]={user}"))
+        .get(&format!(
+            "/temporary_enrollment_status?user_ids[]={user}&account_id={account}"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
 
@@ -699,7 +708,7 @@ async fn contract_bulk_temporary_status_limit_caps_at_100() {
     };
 
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
-    let (course, _account) = seed_course_with_feature(&pool, &prefix, "BulkLimit").await;
+    let (course, account) = seed_course_with_feature(&pool, &prefix, "BulkLimit").await;
     let _ = course;
 
     // Seed 110 users (over the 100 cap).
@@ -710,7 +719,9 @@ async fn contract_bulk_temporary_status_limit_caps_at_100() {
     // so instead we verify the limit param is accepted without error by passing
     // a large limit value and confirming the response is still 200.
     let resp = server
-        .get("/temporary_enrollment_status?user_ids[]=1&user_ids[]=2&limit=500")
+        .get(&format!(
+            "/temporary_enrollment_status?user_ids[]=1&user_ids[]=2&limit=500&account_id={account}"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
 
@@ -801,8 +812,13 @@ async fn contract_temporary_status_feature_disabled_returns_empty_or_not_found()
     // Canvas returns nil/empty when feature is disabled. Accept either 200 with
     // an empty-ish body or 404. What must NOT happen is returning the full
     // three-flag status as if the feature is on.
+    //
+    // Canvas renders nothing at all when the feature is off
+    // (`app/controllers/enrollments_api_controller.rb:1094-1120`), which is an
+    // empty 204 — the body is empty, not an object.
     let status = resp.status_code();
-    let body: Value = resp.json();
+    let raw = resp.text();
+    let body: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     let has_valid_status = body.get("is_provider").is_some()
         && body.get("is_recipient").is_some()
         && body.get("can_provide").is_some();

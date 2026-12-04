@@ -262,9 +262,32 @@ async fn temporary_enrollment_status_flags_and_bulk_shape() {
     seed_enrollment(&pool, provider, course, "teacher", None).await;
     seed_enrollment(&pool, recipient, course, "student", Some(provider)).await;
 
+    // The `temporary_enrollments` feature is off unless an account turns it on
+    // (`lib/feature_flags.rb:26-37`; the flag ships `state: hidden`), so the
+    // account that owns the course is the one that turns it on, and the
+    // requests name that account.
+    let account: i64 = sqlx::query_scalar("SELECT account_id FROM courses WHERE id = $1")
+        .bind(course)
+        .fetch_one(&pool)
+        .await
+        .expect("read the course's account");
+    sqlx::query(
+        r#"
+        INSERT INTO feature_flags (context_type, context_id, feature, display_name, state)
+        VALUES ('Account', $1, 'temporary_enrollments', 'Temporary Enrollments', 'enabled')
+        ON CONFLICT (context_type, context_id, feature) DO UPDATE SET state = 'enabled'
+        "#,
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .expect("enable temporary_enrollments feature");
+
     // Self-service: the provider reads their own status.
     let resp = server
-        .get(&format!("/users/{provider}/temporary_enrollment_status"))
+        .get(&format!(
+            "/users/{provider}/temporary_enrollment_status?account_id={account}"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(provider, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
@@ -275,7 +298,9 @@ async fn temporary_enrollment_status_flags_and_bulk_shape() {
 
     // A non-admin cannot read somebody else's status.
     let resp = server
-        .get(&format!("/users/{recipient}/temporary_enrollment_status"))
+        .get(&format!(
+            "/users/{recipient}/temporary_enrollment_status?account_id={account}"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(provider, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
@@ -283,7 +308,7 @@ async fn temporary_enrollment_status_flags_and_bulk_shape() {
     // Admin bulk call returns the Canvas object keyed by user id.
     let resp = server
         .get(&format!(
-            "/temporary_enrollment_status?user_ids={provider},{recipient}"
+            "/temporary_enrollment_status?user_ids={provider},{recipient}&account_id={account}"
         ))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
@@ -304,12 +329,23 @@ async fn temporary_enrollment_status_flags_and_bulk_shape() {
 
     // Missing user_ids is Canvas's 400 with an empty body object.
     let resp = server
-        .get("/temporary_enrollment_status")
+        .get(&format!(
+            "/temporary_enrollment_status?account_id={account}"
+        ))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
     assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
     let body: Value = resp.json();
     assert_eq!(body, json!({}));
+
+    // The flag this run turned on must not leak into the next one.
+    let _ = sqlx::query(
+        "DELETE FROM feature_flags WHERE context_type = 'Account' AND context_id = $1 \
+           AND feature = 'temporary_enrollments'",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await;
 
     cleanup(&pool, &prefix).await;
 }

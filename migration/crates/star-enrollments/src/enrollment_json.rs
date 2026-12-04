@@ -51,6 +51,13 @@ pub struct EnrollmentJsonOptions {
     pub include_sis: bool,
     /// The caller's grade rights on the enrollment's course.
     pub grade_rights: GradeRights,
+    /// Canvas renders the SIS ids of the nested user for callers who may read
+    /// SIS data of the *context* the payload was rendered in
+    /// (`lib/api/v1/user.rb:71-78`). The enrollment context and the user
+    /// context are not the same: the enrollment route renders the user of an
+    /// enrollment inside the course context, the user route renders it inside
+    /// the user context, where the SIS ids are not readable.
+    pub include_user_sis: bool,
 }
 
 /// One enrollment row, with the columns the Canvas payload is built from.
@@ -72,7 +79,11 @@ pub struct EnrollmentApiRow {
     pub workflow_state: String,
     #[sqlx(rename = "type")]
     pub enrollment_type: Option<String>,
+    /// The port's own role column: `student`, `teacher`, ...
     pub role: String,
+    /// The Canvas role name of the enrollment (`StudentEnrollment`, ...),
+    /// which is what the payload renders.
+    pub role_name: String,
     pub role_id: Option<i64>,
     pub last_activity_at: Option<DateTime<Utc>>,
     pub last_attended_at: Option<DateTime<Utc>>,
@@ -125,15 +136,33 @@ const TYPE_EXPR: &str = "COALESCE(e.type, CASE e.role \
     WHEN 'designer' THEN 'DesignerEnrollment' \
     END)";
 
+/// The Canvas role name of an enrollment.
+///
+/// Canvas renders `enrollment.role.name` (`lib/api/v1/user.rb:304`), and the
+/// role of an enrollment follows its type: a `StudentViewEnrollment` row
+/// carries the `StudentEnrollment` role. The port's `enrollments.role`
+/// column holds the low-case role name, so the type decides and the column
+/// is the fallback.
+const ROLE_NAME_EXPR: &str = "CASE \
+    WHEN {type_expr} IN ('StudentEnrollment', 'StudentViewEnrollment') THEN 'StudentEnrollment' \
+    WHEN {type_expr} = 'TeacherEnrollment' THEN 'TeacherEnrollment' \
+    WHEN {type_expr} = 'TaEnrollment' THEN 'TaEnrollment' \
+    WHEN {type_expr} = 'DesignerEnrollment' THEN 'DesignerEnrollment' \
+    WHEN {type_expr} = 'ObserverEnrollment' THEN 'ObserverEnrollment' \
+    WHEN e.role = 'teacher' THEN 'TeacherEnrollment' \
+    WHEN e.role = 'ta' THEN 'TaEnrollment' \
+    WHEN e.role = 'designer' THEN 'DesignerEnrollment' \
+    WHEN e.role = 'observer' THEN 'ObserverEnrollment' \
+    ELSE 'StudentEnrollment' END";
+
+/// The role id of an enrollment.
+///
+/// The row's own `role_id` wins: the Canvas rows the replay seed owns carry
+/// the role id of the account they were recorded in. A row without one falls
+/// back to the port's built-in role of the same name.
 const ROLE_ID_EXPR: &str = "COALESCE(e.role_id, ( \
     SELECT r.id FROM roles r \
-    WHERE r.name = CASE e.role \
-        WHEN 'student' THEN 'StudentEnrollment' \
-        WHEN 'teacher' THEN 'TeacherEnrollment' \
-        WHEN 'ta' THEN 'TaEnrollment' \
-        WHEN 'observer' THEN 'ObserverEnrollment' \
-        WHEN 'designer' THEN 'DesignerEnrollment' \
-    END \
+    WHERE r.name = {role_name_expr} \
     ORDER BY r.id LIMIT 1 \
 ))";
 
@@ -160,6 +189,7 @@ pub const ENROLLMENT_COLUMNS: &str = "\
     e.workflow_state, \
     {type_expr} AS type, \
     e.role, \
+    {role_name_expr} AS role_name, \
     {role_id_expr} AS role_id, \
     e.last_activity_at, \
     e.last_attended_at, \
@@ -198,12 +228,15 @@ LEFT JOIN LATERAL ( \
     LIMIT 1 \
 ) sc ON TRUE";
 
-/// The select list of the enrollment rows, with the type and the role id
-/// expressions filled in.
+/// The select list of the enrollment rows, with the type, the role name and
+/// the role id expressions filled in.
 pub fn enrollment_columns() -> String {
+    let role_name = ROLE_NAME_EXPR.replace("{type_expr}", TYPE_EXPR);
+    let role_id = ROLE_ID_EXPR.replace("{role_name_expr}", &role_name);
     ENROLLMENT_COLUMNS
         .replace("{type_expr}", TYPE_EXPR)
-        .replace("{role_id_expr}", ROLE_ID_EXPR)
+        .replace("{role_name_expr}", &role_name)
+        .replace("{role_id_expr}", &role_id)
 }
 
 /// Canvas orders the enrollments of a course by type, then by the sortable
@@ -217,7 +250,12 @@ pub fn enrollment_order() -> String {
 
 impl EnrollmentApiRow {
     /// The Canvas enrollment payload.
-    pub fn to_json(&self, options: &EnrollmentJsonOptions) -> Value {
+    ///
+    /// `base_url` is the absolute base of the request (`scheme://host`), the
+    /// way Canvas' `_url` route helpers build the enrollment URL
+    /// (`course_user_url`, `lib/api/v1/user.rb:336`). Without it the payload
+    /// keeps the relative path the database column holds.
+    pub fn to_json(&self, options: &EnrollmentJsonOptions, base_url: Option<&str>) -> Value {
         let mut map = Map::new();
 
         map.insert("id".into(), json!(self.id));
@@ -242,7 +280,7 @@ impl EnrollmentApiRow {
                 .unwrap_or_else(|| canvas_type(&self.role).to_string())),
         );
         map.insert("enrollment_state".into(), json!(self.enrollment_state));
-        map.insert("role".into(), json!(self.role));
+        map.insert("role".into(), json!(self.role_name));
         map.insert("role_id".into(), json!(self.role_id));
 
         if options.include_activity {
@@ -260,12 +298,20 @@ impl EnrollmentApiRow {
             );
         }
 
-        // Canvas renders the grades of a student enrollment only.
-        if self.role == "student" {
-            map.insert("grades".into(), self.grades_json(options.grade_rights));
+        // Canvas renders the grades of a student enrollment only
+        // (`lib/api/v1/user.rb:314`).
+        if self.role_name == "StudentEnrollment" {
+            map.insert(
+                "grades".into(),
+                self.grades_json(options.grade_rights, base_url),
+            );
         }
 
         if options.include_sis {
+            // Canvas renders the SIS import id of the enrollment next to the
+            // SIS ids of its course (`lib/api/v1/user.rb:311-313`). The port
+            // has no enrollment import id, so it stays null.
+            map.insert("sis_import_id".into(), Value::Null);
             map.insert("sis_account_id".into(), json!(self.sis_account_id));
             map.insert("sis_course_id".into(), json!(self.sis_course_id));
             map.insert(
@@ -280,10 +326,16 @@ impl EnrollmentApiRow {
             map.insert("sis_user_id".into(), json!(self.sis_user_id));
         }
 
-        map.insert("html_url".into(), json!(self.html_url));
+        map.insert(
+            "html_url".into(),
+            json!(match base_url {
+                Some(base) => format!("{base}{}", self.html_url),
+                None => self.html_url.clone(),
+            }),
+        );
 
         if options.include_user {
-            if let Some(user) = self.user_json() {
+            if let Some(user) = self.user_json(options) {
                 map.insert("user".into(), user);
             }
         }
@@ -297,15 +349,16 @@ impl EnrollmentApiRow {
     /// come from the rollup row, the letter grades from the grading scheme
     /// of the course. The port has no grading scheme computation here, so the
     /// letter grades stay null.
-    fn grades_json(&self, rights: GradeRights) -> Value {
+    fn grades_json(&self, rights: GradeRights, base_url: Option<&str>) -> Value {
         let mut grades = Map::new();
 
+        let path = format!("/courses/{}/grades/{}", self.course_id, self.user_id);
         grades.insert(
             "html_url".into(),
-            json!(format!(
-                "/courses/{}/grades/{}",
-                self.course_id, self.user_id
-            )),
+            json!(match base_url {
+                Some(base) => format!("{base}{path}"),
+                None => path,
+            }),
         );
 
         match rights {
@@ -343,21 +396,30 @@ impl EnrollmentApiRow {
     /// and `short_name` methods, and adds the SIS fields of the user's
     /// pseudonym when the caller may read them. The port has no pseudonym
     /// rows yet, so the SIS fields stay null.
-    fn user_json(&self) -> Option<Value> {
+    fn user_json(&self, options: &EnrollmentJsonOptions) -> Option<Value> {
         let id = self.user_row_id?;
         let created_at = self.user_created_at?;
 
-        Some(json!({
-            "id": id,
-            "name": self.user_name,
-            "created_at": timestamp(created_at),
-            "sortable_name": self.user_sortable_name,
-            // Canvas falls back to the name when the user has no short name.
-            "short_name": self.user_name,
-            "sis_user_id": Value::Null,
-            "integration_id": Value::Null,
-            "login_id": Value::Null,
-        }))
+        let mut user = Map::new();
+        user.insert("id".into(), json!(id));
+        user.insert("name".into(), json!(self.user_name));
+        user.insert("created_at".into(), timestamp(created_at));
+        user.insert("sortable_name".into(), json!(self.user_sortable_name));
+        // Canvas falls back to the name when the user has no short name.
+        user.insert("short_name".into(), json!(self.user_name));
+
+        // The SIS ids of the user are readable only in the context the
+        // payload was rendered in (`lib/api/v1/user.rb:71-78`).
+        if options.include_user_sis {
+            user.insert("sis_user_id".into(), Value::Null);
+            user.insert("integration_id".into(), Value::Null);
+        }
+
+        // Canvas renders the login id of the user when the caller may view the
+        // logins of the context (`lib/api/v1/user.rb:84`).
+        user.insert("login_id".into(), json!(self.user_email));
+
+        Some(Value::Object(user))
     }
 }
 
@@ -368,10 +430,20 @@ impl EnrollmentApiRow {
 /// `enrollment_state`), and the name and email of the user. The crate's tests
 /// pin them, so they stay until the port's own routes are renamed after the
 /// Canvas ones.
-pub fn port_enrollment_json(row: &EnrollmentApiRow, options: &EnrollmentJsonOptions) -> Value {
-    let mut value = row.to_json(options);
+///
+/// The role keeps the port's own spelling too (`student`, `teacher`), for the
+/// same reason: the Canvas routes answer with the Canvas role name
+/// (`StudentEnrollment`), the port's own routes answer with the name the
+/// port's role column holds.
+pub fn port_enrollment_json(
+    row: &EnrollmentApiRow,
+    options: &EnrollmentJsonOptions,
+    base_url: Option<&str>,
+) -> Value {
+    let mut value = row.to_json(options, base_url);
 
     if let Some(map) = value.as_object_mut() {
+        map.insert("role".into(), json!(row.role));
         map.insert("workflow_state".into(), json!(row.workflow_state));
         map.insert("name".into(), json!(row.user_name));
         map.insert("email".into(), json!(row.user_email));
