@@ -1082,7 +1082,7 @@ impl crate::Enrollment {
         let Some(section_id) = row.course_section_id else {
             return Ok(None);
         };
-        crate::terms_sections::fetch_section(&gctx.pool, section_id).await
+        crate::terms_sections::fetch_section_unchecked(&gctx.pool, section_id).await
     }
 }
 
