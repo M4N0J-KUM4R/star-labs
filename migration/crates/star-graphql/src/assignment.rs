@@ -182,7 +182,7 @@ impl Assignment {
         apply_overrides: Option<bool>,
     ) -> Result<Option<DateTime<Utc>>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
-        self.overridden_date(gctx, apply_overrides.unwrap_or(true), OverrideDate::DueAt)
+        self.overridden_date(gctx, apply_overrides.unwrap_or(true), OverrideDate::Due)
             .await
     }
 
@@ -271,7 +271,7 @@ impl Assignment {
         apply_overrides: Option<bool>,
     ) -> Result<Option<DateTime<Utc>>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
-        self.overridden_date(gctx, apply_overrides.unwrap_or(true), OverrideDate::LockAt)
+        self.overridden_date(gctx, apply_overrides.unwrap_or(true), OverrideDate::Lock)
             .await
     }
 
@@ -421,12 +421,8 @@ impl Assignment {
         apply_overrides: Option<bool>,
     ) -> Result<Option<DateTime<Utc>>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
-        self.overridden_date(
-            gctx,
-            apply_overrides.unwrap_or(true),
-            OverrideDate::UnlockAt,
-        )
-        .await
+        self.overridden_date(gctx, apply_overrides.unwrap_or(true), OverrideDate::Unlock)
+            .await
     }
 
     /// Paginated submissions for this assignment (LIMIT first+1, ORDER BY
@@ -459,9 +455,9 @@ impl Assignment {
 /// Which of the three override-aware dates a caller asked for.
 #[derive(Debug, Clone, Copy)]
 enum OverrideDate {
-    DueAt,
-    LockAt,
-    UnlockAt,
+    Due,
+    Lock,
+    Unlock,
 }
 
 impl Assignment {
@@ -490,9 +486,9 @@ impl Assignment {
         which: OverrideDate,
     ) -> Result<Option<DateTime<Utc>>, async_graphql::Error> {
         let own = match which {
-            OverrideDate::DueAt => self.due_at,
-            OverrideDate::LockAt => self.lock_at,
-            OverrideDate::UnlockAt => self.unlock_at,
+            OverrideDate::Due => self.due_at,
+            OverrideDate::Lock => self.lock_at,
+            OverrideDate::Unlock => self.unlock_at,
         };
         if !apply_overrides && caller_may_manage_assignment_dates(gctx, self.course_id).await? {
             return Ok(own);
@@ -503,9 +499,9 @@ impl Assignment {
             return Ok(own);
         };
         let overridden = match which {
-            OverrideDate::DueAt => override_row.due_at,
-            OverrideDate::LockAt => override_row.lock_at,
-            OverrideDate::UnlockAt => override_row.unlock_at,
+            OverrideDate::Due => override_row.due_at,
+            OverrideDate::Lock => override_row.lock_at,
+            OverrideDate::Unlock => override_row.unlock_at,
         };
         Ok(overridden.or(own))
     }
