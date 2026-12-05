@@ -1,0 +1,138 @@
+name: Pilot identity
+
+# The edge's rule says which REQUEST SHAPE may reach the port: the method,
+# the path and the query string. It says nothing about WHO is asking, so on
+# a shared endpoint an ordinary caller with a valid Canvas token reaches
+# the Rust tier exactly as the pilot actor does.
+#
+# This lane proves the identity gate that closes that: only the caller
+# whose credential is issued under the dedicated pilot developer key may
+# be answered from the port's copy, and every other caller — an ordinary
+# student, an observer, a caller with no bearer at all — is handed to
+# Rails with its OWN credential.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: migration
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: canvas
+          POSTGRES_PASSWORD: canvas
+          POSTGRES_DB: canvas_replay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U canvas -d canvas_replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Gate the identity check's own logic
+        run: python3 -m unittest discover -s tools/parity -p 'test_pilot_identity_check.py'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the migration binary
+        run: cargo build --locked --release --bin star-http
+
+      - name: Prepare the replay database
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_PORT: "8099"
+        run: |
+          # The schema comes from the binary itself: it runs star_db::MIGRATOR
+          # on start. Start it once so the migrations are applied, wait for it
+          # to answer, and stop it again.
+          ./target/release/star-http &
+          server_pid=$!
+          for _ in $(seq 1 180); do
+            if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          kill "$server_pid" || true
+          wait "$server_pid" 2>/dev/null || true
+          python3 -m pip install --quiet "psycopg[binary]"
+          # The fixture the port reads its callers from: the users and their
+          # enrollments (user 1 the teacher, user 3 the student enrolled in
+          # the course, user 8 the read-only observer) and the shared replay
+          # credential. The check seeds the three callers' OWN credentials on
+          # top of it, under the pilot key and two ordinary ones.
+          #
+          # The `root-account-sis` profile is the one the recording was made
+          # against: Canvas' boot seed created account 6 as its OWN root
+          # account, so the teacher holds `:manage_sis` there and the course
+          # listing carries the SIS fields. Under the default profile account
+          # 6 hangs under account 5 and the port — quite correctly — withholds
+          # them, so the port's copy would differ from the recording for a
+          # reason that has nothing to do with the port. The profile only
+          # rewrites the account hierarchy and refuses to run outside this
+          # workflow's own disposable replay database.
+          STAR_REPLAY_SEED_DISPOSABLE=1 python3 tools/parity/seed_replay_db.py --profile root-account-sis
+
+      - name: Prove who may be answered from the port's copy
+        # The deployment, stood up: the SHIPPED nginx edge in front of the
+        # REAL binary in the pilot posture, with the identity gate
+        # configured, and a stand-in Rails that records what it was called
+        # with.
+        #
+        # It proves, run by run: the pilot actor is answered by the port
+        # and the upstream is consulted 0 times; an ordinary student and an
+        # ordinary observer are delegated to Rails, the upstream is
+        # consulted exactly once each, and the upstream receives the
+        # CALLER'S OWN bearer; a caller with no bearer is delegated too; a
+        # stale generation sends the pilot actor to Rails while the verdict
+        # still names the caller; a deployment with no gate configured says
+        # so ('open'); and a revoked pilot key is refused at once.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          # Three DIFFERENT credentials: the pilot's is issued under the
+          # dedicated pilot developer key, the other two are ordinary
+          # Canvas credentials under ordinary keys.
+          PILOT_TOKEN: ci-pilot-identity-pilot-token-not-a-real-token
+          STUDENT_TOKEN: ci-pilot-identity-student-token-not-a-real-token
+          OBSERVER_TOKEN: ci-pilot-identity-observer-token-not-a-real-token
+          # The check writes the generation row and seeds the port's
+          # credential rows, so it refuses to run against anything that
+          # does not look disposable.
+          STAR_EDGE_FRESHNESS_DISPOSABLE: "1"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx-light
+          python3 tools/parity/pilot_identity_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET" \
+            --pilot-token "$PILOT_TOKEN" \
+            --student-token "$STUDENT_TOKEN" \
+            --observer-token "$OBSERVER_TOKEN" \
+            --verdict-file pilot-identity-verdict.json
+
+      - name: Archive the identity verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-identity-verdict
+          path: migration/pilot-identity-verdict.json
+          if-no-files-found: warn

@@ -177,10 +177,25 @@ async fn course_enrollments(
         .into_iter()
         .filter_map(
             |(role_id, enrollment_type, role, workflow_state, base_role_type)| {
+                // Canvas resolves an enrollment's permission from its ROLE,
+                // and a student view carries the StudentEnrollment role
+                // (`app/models/enrollment.rb:167`:
+                // `role = Role.get_built_in_role("StudentEnrollment", ...)`
+                // when the enrollment type is `StudentViewEnrollment`). So a
+                // student view is a STUDENT for every permission decision —
+                // it is not the `ObserverEnrollment` role, which is a
+                // different Canvas enrollment type altogether.
+                let canvas_role_name = enrollment_type.as_deref().map(|enrollment_type| {
+                    if enrollment_type == "StudentViewEnrollment" {
+                        "StudentEnrollment"
+                    } else {
+                        enrollment_type
+                    }
+                });
                 let kind = base_role_type
                     .as_deref()
                     .and_then(RoleKind::from_name)
-                    .or_else(|| enrollment_type.as_deref().and_then(RoleKind::from_name))
+                    .or_else(|| canvas_role_name.and_then(RoleKind::from_name))
                     .or_else(|| RoleKind::from_port_name(&role))?;
                 let role_id = role_id.unwrap_or_else(|| kind.builtin_role_id());
                 Some(Grant {

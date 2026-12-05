@@ -46,7 +46,7 @@ names. Do not explore the repo.
 | POST | `/api/v1/users/:id/clear_cache` | yes | - | - |
 | POST | `/api/v1/users/:id/split` | yes | - | - |
 | POST | `/api/v1/users/:user_id/files` | yes | - | - |
-| POST | `/api/v1/users/self/pandata_events_token` | yes | `403` | **FAIL** |
+| POST | `/api/v1/users/self/pandata_events_token` | yes | `403` | pass |
 | PUT | `/api/v1/users/:id` | yes | - | - |
 | PUT | `/api/v1/users/:id/colors/:asset_string` | yes | - | - |
 | PUT | `/api/v1/users/:id/dashboard_positions` | yes | - | - |

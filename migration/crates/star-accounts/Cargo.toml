@@ -18,6 +18,7 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
+star-canvas-response = { path = "../star-canvas-response" }
 star-db = { path = "../star-db" }
 tokio = { workspace = true }
 axum-test = { workspace = true }

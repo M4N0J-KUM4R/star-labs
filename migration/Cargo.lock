@@ -2741,6 +2741,7 @@ dependencies = [
  "star-auth",
  "star-common",
  "star-db",
+ "star-jobs",
  "tokio",
 ]
 
@@ -2757,6 +2758,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "star-auth",
+ "star-canvas-response",
  "star-common",
  "star-db",
  "star-features",
@@ -3522,10 +3524,14 @@ dependencies = [
 name = "star-storage"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "hmac",
  "md-5",
  "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
  "sha2",
  "thiserror 2.0.21",
 ]
@@ -3542,8 +3548,12 @@ dependencies = [
  "serde_json",
  "sqlx",
  "star-auth",
+ "star-canvas-response",
  "star-common",
  "star-db",
+ "star-files",
+ "star-permissions",
+ "star-storage",
  "tokio",
 ]
 
@@ -3598,6 +3608,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "star-auth",
+ "star-canvas-response",
  "star-common",
  "star-db",
  "tokio",
@@ -3613,12 +3624,14 @@ dependencies = [
  "chrono",
  "serde_json",
  "sqlx",
+ "star-account-reports",
  "star-auth",
  "star-common",
  "star-content",
  "star-db",
  "star-files",
  "star-jobs",
+ "star-notifications",
  "star-storage",
  "tokio",
  "tracing",

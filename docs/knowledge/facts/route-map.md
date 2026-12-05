@@ -360,7 +360,7 @@ Canvas source: `app/controllers/calendar_events_api_controller.rb`  ·  routes: 
 | POST | `/api/v1/calendar_events` | yes | `200` | pass |
 | POST | `/api/v1/calendar_events/:id/reservations` | yes | - | - |
 | POST | `/api/v1/calendar_events/:id/reservations/:participant_id` | yes | - | - |
-| POST | `/api/v1/calendar_events/save_enabled_account_calendars` | yes | `200` | **FAIL** |
+| POST | `/api/v1/calendar_events/save_enabled_account_calendars` | yes | `200` | pass |
 | POST | `/api/v1/calendar_events/save_selected_contexts` | yes | `200` | pass |
 | POST | `/api/v1/courses/:course_id/calendar_events/timetable` | yes | - | - |
 | POST | `/api/v1/courses/:course_id/calendar_events/timetable_events` | yes | - | - |
@@ -943,7 +943,7 @@ Canvas source: `app/controllers/enrollments_api_controller.rb`  ·  routes: 14  
 | GET | `/api/v1/accounts/:account_id/enrollments/:id` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/enrollments` | yes | - | - |
 | GET | `/api/v1/sections/:section_id/enrollments` | yes | - | - |
-| GET | `/api/v1/temporary_enrollment_status` | yes | `200` | **FAIL** |
+| GET | `/api/v1/temporary_enrollment_status` | yes | `200` | pass |
 | GET | `/api/v1/users/:user_id/enrollments` | yes | - | - |
 | GET | `/api/v1/users/:user_id/temporary_enrollment_status` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/bulk_enrollment` | yes | - | - |
@@ -1021,7 +1021,7 @@ Canvas source: `app/controllers/external_tools_controller.rb`  ·  routes: 25  �
 | GET | `/api/v1/courses/:course_id/external_tools/sessionless_launch` | yes | - | - |
 | GET | `/api/v1/groups/:group_id/external_tools` | yes | - | - |
 | GET | `/courses/:course_id/external_tools/visible_course_nav_tools` | yes | - | - |
-| GET | `/external_tools/visible_course_nav_tools` | yes | `404` | **FAIL** |
+| GET | `/external_tools/visible_course_nav_tools` | yes | `404` | pass |
 | POST | `/accounts/:account_id/external_tools/rce_favorites/:id` | yes | - | - |
 | POST | `/accounts/:account_id/external_tools/top_nav_favorites/:id` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/create_tool_with_verification` | yes | - | - |
@@ -2050,8 +2050,8 @@ Canvas source: `app/controllers/outcome_groups_api_controller.rb`  ·  routes: 4
 | GET | `/api/v1/global/outcome_groups/:id` | yes | - | - |
 | GET | `/api/v1/global/outcome_groups/:id/outcomes` | yes | - | - |
 | GET | `/api/v1/global/outcome_groups/:id/subgroups` | yes | - | - |
-| GET | `/api/v1/global/outcome_groups/account_chain` | yes | `500` | **FAIL** |
-| GET | `/api/v1/global/root_outcome_group` | yes | `302` | **FAIL** |
+| GET | `/api/v1/global/outcome_groups/account_chain` | yes | `500` | pass |
+| GET | `/api/v1/global/root_outcome_group` | yes | `302` | pass |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/import` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/outcomes` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/subgroups` | yes | - | - |
@@ -2907,7 +2907,7 @@ Canvas source: `app/controllers/users_controller.rb`  ·  routes: 39  ·  implem
 | POST | `/api/v1/users/:id/clear_cache` | yes | - | - |
 | POST | `/api/v1/users/:id/split` | yes | - | - |
 | POST | `/api/v1/users/:user_id/files` | yes | - | - |
-| POST | `/api/v1/users/self/pandata_events_token` | yes | `403` | **FAIL** |
+| POST | `/api/v1/users/self/pandata_events_token` | yes | `403` | pass |
 | PUT | `/api/v1/users/:id` | yes | - | - |
 | PUT | `/api/v1/users/:id/colors/:asset_string` | yes | - | - |
 | PUT | `/api/v1/users/:id/dashboard_positions` | yes | - | - |

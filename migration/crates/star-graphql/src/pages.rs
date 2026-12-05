@@ -34,7 +34,12 @@ use async_graphql::{ComplexObject, Enum, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-use crate::{db_err, decode_cursor, encode_cursor, PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
+use crate::{
+    assignment::{caller_can_view_as_user, caller_can_view_unpublished_items},
+    db_err, decode_cursor, encode_cursor,
+    graphql_enums_inputs::{wildcard_pattern, PageFilter},
+    PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
+};
 
 // ---------------------------------------------------------------------------
 // Database rows
@@ -306,11 +311,27 @@ pub(crate) async fn fetch_progress(
 
 /// Fetch one page of a course's wiki pages: `LIMIT first+1` ordered by id
 /// ascending. The extra row drives `hasNextPage`.
+///
+/// Canvas `Course.pagesConnection`
+/// (`app/graphql/interfaces/pages_connection_interface.rb:52-58`): the
+/// filter is Canvas' `PageFilter` and the scope is `pages_scope` (`:34-51`).
+///
+/// The filter rules the port reproduces:
+/// - `userId` scopes the list to that user; a caller who may not view the
+///   course as that user gets Canvas' `GraphQL::ExecutionError`
+///   (`app/models/user.rb:2790-2809`);
+/// - `searchTerm` narrows the title with Canvas' wildcard
+///   (`WikiPage.wildcard`, `config/initializers/active_record.rb:377-397`);
+/// - a caller who cannot view unpublished items sees only the published
+///   pages (`WikiPages::ScopedToUser`,
+///   `app/models/wiki_pages/scoped_to_user.rb:8-20`).
 pub(crate) async fn fetch_page_page(
     pool: &PgPool,
     course_id: i64,
     first: Option<i32>,
     after: Option<&str>,
+    filter: Option<&PageFilter>,
+    caller_id: i64,
 ) -> Result<PageConnection, async_graphql::Error> {
     let page_size = first.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE) as usize;
     let after_id = match after {
@@ -320,6 +341,41 @@ pub(crate) async fn fetch_page_page(
         }
     };
 
+    // Canvas' `scoped_user` is the current user unless the filter names one
+    // (`app/graphql/interfaces/pages_connection_interface.rb:36`).
+    let scoped_user_id = match filter.and_then(|f| f.user_id.as_ref()) {
+        None => Some(caller_id),
+        // Canvas uses `User.find_by` here, so an unknown id answers with
+        // nothing rather than an error (`:39`).
+        Some(raw) => raw.parse::<i64>().ok(),
+    };
+
+    // Canvas answers with an empty list when the filter names a user who
+    // does not exist (`:39`).
+    let Some(scoped_user_id) = scoped_user_id else {
+        return Ok(PageConnection {
+            edges: Vec::new(),
+            page_info: PageInfo::new(false, after.is_some(), None, None),
+        });
+    };
+
+    // Canvas refuses the request when the caller may not view the course as
+    // the scoped user (`:42-46`).
+    if !caller_can_view_as_user(pool, course_id, caller_id, scoped_user_id).await? {
+        return Err(async_graphql::Error::new(
+            "You do not have permission to view this course.",
+        ));
+    }
+
+    // `WikiPages::ScopedToUser` keeps only the published pages for a caller
+    // who cannot view unpublished items (`app/models/wiki_pages/scoped_to_user.rb:10`).
+    let sees_unpublished = caller_can_view_unpublished_items(pool, course_id, caller_id).await?;
+
+    let search_pattern = filter
+        .and_then(|f| f.search_term.as_ref())
+        .filter(|term| !term.trim().is_empty())
+        .map(|term| wildcard_pattern(term));
+
     let mut rows: Vec<PageRow> = sqlx::query_as(
         r#"
         SELECT id, title, body, url, workflow_state, front_page,
@@ -327,12 +383,20 @@ pub(crate) async fn fetch_page_page(
         FROM pages
         WHERE course_id = $1
           AND ($2::bigint IS NULL OR id > $2)
+          AND ($3::text IS NULL OR title ILIKE $3)
+          AND ($4::text IS NULL OR workflow_state = $4)
         ORDER BY id
-        LIMIT $3
+        LIMIT $5
         "#,
     )
     .bind(course_id)
     .bind(after_id)
+    .bind(search_pattern)
+    .bind(if sees_unpublished {
+        None
+    } else {
+        Some("published")
+    })
     .bind((page_size + 1) as i64)
     .fetch_all(pool)
     .await

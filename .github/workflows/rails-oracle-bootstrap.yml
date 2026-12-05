@@ -223,6 +223,23 @@ jobs:
           docker cp canvas-oracle:/tmp/oracle/steps.log artifacts/steps.log
           docker cp canvas-oracle:/tmp/oracle/seed-summary.json artifacts/seed-summary.json
 
+      - name: Check the recorded pilot cases against this Canvas
+        run: |
+          set -euo pipefail
+          # The pilot's identities are compared with what CANVAS answers for
+          # them. The recording is committed, so it has to keep describing
+          # Canvas: this probes each identity inside the container -- where
+          # the bearers are -- and compares the answers here.
+          #
+          # A recording that no longer describes Canvas is a recording that
+          # proves nothing, and the pilot must not be widened on one.
+          docker exec canvas-oracle /bin/bash /oracle/probe_pilot_identities.sh
+          mkdir -p artifacts
+          docker cp canvas-oracle:/tmp/oracle/pilot_cases.json artifacts/pilot_cases.json
+          python3 migration/tools/parity/pilot_identity_cases.py check \
+            --answers artifacts/pilot_cases.json \
+            --cases migration/tools/parity/pilot_identity_cases.json
+
       - name: Assert the bootstrap expectations
         run: |
           set -euo pipefail
@@ -264,6 +281,19 @@ jobs:
               sys.exit(1)
           print("bootstrap expectations met")
           PY
+
+      - name: Audit the replay seed against the oracle
+        # The replay seed is what the port is measured against, so it has to
+        # be the oracle's own rows. The audit asks the oracle for the raw
+        # value behind every row the seed carries and compares it field by
+        # field: a value that differs for a declared reason (the port's own
+        # vocabulary, a row the oracle has moved on from) is reported, and a
+        # value that differs for no reason - one the seed invented - fails.
+        run: |
+          set -euo pipefail
+          cd migration
+          ORACLE_PSQL_COMMAND="docker exec postgres psql -U ${PG_USER} -d ${PG_DATABASE} -At -c {sql}" \
+            python3 tools/parity/audit_seed.py
 
       - name: Publish the evidence summary
         if: always()
@@ -316,6 +346,10 @@ jobs:
   # ---------------------------------------------------------------------------
   oracle-equivalence:
     name: Compare the candidate and the live oracle against the recorded case
+    # The comparison needs a case to compare. A dispatch without one is not a
+    # failure: it is a run with nothing to do, and it must not make the pull
+    # request look red.
+    if: inputs.case != ''
     runs-on: ubuntu-latest
     timeout-minutes: 120
     services:

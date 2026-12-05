@@ -190,11 +190,9 @@ pub(crate) async fn fetch_group_assignments(
 ) -> Result<crate::assignment::AssignmentConnection, async_graphql::Error> {
     let size = page_size(first);
     let after_id = after_id(after)?;
-    let rows: Vec<crate::assignment::AssignmentRow> = sqlx::query_as(
+    let rows: Vec<crate::assignment::AssignmentRow> = sqlx::query_as(&format!(
         r#"
-        SELECT id, course_id, title AS name, description,
-               points_possible::float8 AS points_possible, due_at,
-               created_at, updated_at
+        SELECT {columns}
         FROM assignments
         WHERE course_id = $1 AND assignment_group_id = $2
           AND workflow_state <> 'deleted'
@@ -202,7 +200,8 @@ pub(crate) async fn fetch_group_assignments(
         ORDER BY id
         LIMIT $4
         "#,
-    )
+        columns = crate::assignment::ASSIGNMENT_COLUMNS
+    ))
     .bind(course_id)
     .bind(group_id)
     .bind(after_id)
@@ -446,6 +445,9 @@ pub(crate) async fn fetch_institutional_tag_users(
             cursor: crate::encode_cursor(row.id),
             node: crate::User {
                 id: row.id,
+                // The clone comes first: `short_name` needs the name, and
+                // the name is moved into `name` below.
+                short_name: Some(row.name.clone()),
                 name: row.name,
                 email: row.email,
                 sis_user_id: None,
@@ -676,6 +678,12 @@ pub(crate) struct LearningOutcomeGroupRow {
 }
 
 /// Canvas `Query.learningOutcomeGroup`.
+///
+/// The group is read out of `outcome_groups` (migration 0044) — the
+/// Canvas-shaped table with `context_type` / `context_id` /
+/// `parent_outcome_group_id` and the table the Canvas→port import writes
+/// (`migration/tools/parity/replay-seed.json` seeds `outcome_groups`, not
+/// the 0022 `learning_outcome_groups`).
 pub(crate) async fn fetch_learning_outcome_group(
     pool: &PgPool,
     id: i64,
@@ -684,7 +692,7 @@ pub(crate) async fn fetch_learning_outcome_group(
         r#"
         SELECT id, title, description, context_id, context_type, vendor_guid,
                workflow_state, created_at, updated_at
-        FROM learning_outcome_groups
+        FROM outcome_groups
         WHERE id = $1
         "#,
     )
@@ -694,22 +702,6 @@ pub(crate) async fn fetch_learning_outcome_group(
     .map_err(db_err)?;
 
     Ok(row.map(learning_outcome_group_from_row))
-}
-
-/// Canvas `LearningOutcomeGroup.outcomesCount`.
-pub(crate) async fn count_group_outcomes(
-    pool: &PgPool,
-    group_id: i64,
-) -> Result<i32, async_graphql::Error> {
-    let row: Option<(i32,)> = sqlx::query_as(
-        r#"SELECT COUNT(*)::int FROM learning_outcome_links
-           WHERE outcome_group_id = $1 AND workflow_state <> 'deleted'"#,
-    )
-    .bind(group_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
-    Ok(row.map(|r| r.0).unwrap_or(0))
 }
 
 /// Canvas `Rubric.rubricAssociationForContext` — the rubric's association
@@ -742,6 +734,49 @@ pub(crate) async fn fetch_rubric_association(
     )
     .bind(rubric_id)
     .bind(course_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(row.map(|row| crate::root_types::RubricAssociation {
+        id: row.id,
+        association_id: row.association_id.to_string(),
+        association_type: row.association_type,
+        use_for_grading: row.use_for_grading,
+        hide_score_total: row.hide_score_total,
+        hide_points: row.hide_points,
+        hide_outcome_results: row.hide_outcome_results,
+    }))
+}
+
+/// Canvas `Assignment.rubricAssociation` — the association between an
+/// assignment and the rubric it uses (0071 rubric_associations).
+pub(crate) async fn fetch_assignment_rubric_association(
+    pool: &PgPool,
+    assignment_id: i64,
+) -> Result<Option<crate::root_types::RubricAssociation>, async_graphql::Error> {
+    #[derive(Debug, Clone, sqlx::FromRow)]
+    struct RubricAssociationRow {
+        id: i64,
+        association_id: i64,
+        association_type: String,
+        use_for_grading: bool,
+        hide_score_total: bool,
+        hide_points: bool,
+        hide_outcome_results: bool,
+    }
+
+    let row: Option<RubricAssociationRow> = sqlx::query_as(
+        r#"
+        SELECT id, association_id, association_type, use_for_grading,
+               hide_score_total, hide_points, hide_outcome_results
+        FROM rubric_associations
+        WHERE association_type = 'Assignment' AND association_id = $1
+        ORDER BY id
+        LIMIT 1
+        "#,
+    )
+    .bind(assignment_id)
     .fetch_optional(pool)
     .await
     .map_err(db_err)?;
@@ -832,69 +867,6 @@ pub(crate) async fn fetch_grades_connection(
     let end_cursor = edges.last().map(|edge| edge.cursor.clone());
 
     Ok(crate::root_types::GradesConnection {
-        edges,
-        nodes: Some(nodes.into_iter().map(Some).collect()),
-        page_info: PageInfo::new(false, false, start_cursor, end_cursor),
-    })
-}
-
-/// Canvas `LearningOutcomeGroup.outcomes` — the group's outcomes as a
-/// `ContentTagConnection` (the link row is the `ContentTag`).
-pub(crate) async fn fetch_content_tag_connection(
-    pool: &PgPool,
-    group_id: i64,
-) -> Result<crate::root_types::ContentTagConnection, async_graphql::Error> {
-    #[derive(Debug, Clone, sqlx::FromRow)]
-    struct ContentTagRow {
-        link_id: i64,
-        #[sqlx(flatten)]
-        outcome: LearningOutcomeRow,
-    }
-
-    let rows: Vec<ContentTagRow> = sqlx::query_as(
-        r#"
-        SELECT l.id AS link_id, o.id, o.title, o.description, o.display_name,
-               o.context_id, o.context_type, o.calculation_int, o.calculation_method,
-               o.mastery_points, o.points_possible, o.assessed, o.vendor_guid,
-               o.workflow_state, o.created_at, o.updated_at
-        FROM learning_outcome_links l
-        JOIN learning_outcomes o ON o.id = l.outcome_id
-        WHERE l.outcome_group_id = $1
-          AND l.workflow_state <> 'deleted'
-          AND o.workflow_state <> 'deleted'
-        ORDER BY o.id
-        "#,
-    )
-    .bind(group_id)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    let mut edges = Vec::with_capacity(rows.len());
-    let mut nodes = Vec::with_capacity(rows.len());
-    for row in rows {
-        let link_id = row.link_id;
-        let outcome = learning_outcome_from_row(row.outcome);
-        nodes.push(crate::root_types::ContentTagContent::LearningOutcome(
-            outcome.clone(),
-        ));
-        edges.push(crate::root_types::ContentTag {
-            id: async_graphql::ID(link_id.to_string()),
-            legacy_id: async_graphql::ID(link_id.to_string()),
-            cursor: crate::encode_cursor(link_id),
-            node: Some(crate::root_types::ContentTagContent::LearningOutcome(
-                outcome,
-            )),
-            group: None,
-            can_unlink: None,
-            created_at: None,
-            updated_at: None,
-        });
-    }
-    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
-    let end_cursor = edges.last().map(|edge| edge.cursor.clone());
-
-    Ok(crate::root_types::ContentTagConnection {
         edges,
         nodes: Some(nodes.into_iter().map(Some).collect()),
         page_info: PageInfo::new(false, false, start_cursor, end_cursor),
@@ -1074,10 +1046,31 @@ pub(crate) async fn fetch_proficiency_ratings(
 /// Canvas' `OutcomeProficiency` owns its rating scale through
 /// `outcome_proficiency_ratings` (migration 0225), so the connection reads
 /// that table by `outcome_proficiency_id`.
+/// One page of the proficiency ratings of one proficiency scale.
+///
+/// Canvas answers `outcome_proficiency.outcome_proficiency_ratings`
+/// (`app/graphql/types/outcome_proficiency_type.rb:29-34`), and that
+/// association is ordered `points: :desc, id: :asc`
+/// (`app/models/outcome_proficiency.rb:29-31`). The connection type is
+/// `ProficiencyRatingType.connection_type`, so the relay connection's own
+/// `first` / `after` arguments paginate it.
 pub(crate) async fn fetch_proficiency_rating_connection(
     pool: &PgPool,
     outcome_proficiency_id: i64,
+    first: Option<i32>,
+    after: Option<&str>,
 ) -> Result<ProficiencyRatingConnection, async_graphql::Error> {
+    let page_size = first
+        .unwrap_or(crate::DEFAULT_PAGE_SIZE)
+        .clamp(1, crate::MAX_PAGE_SIZE) as usize;
+    let after_id = match after {
+        None => None,
+        Some(cursor) => Some(
+            crate::decode_cursor(cursor)
+                .ok_or_else(|| async_graphql::Error::new("invalid cursor"))?,
+        ),
+    };
+
     let rows: Vec<OutcomeProficiencyRatingRow> = sqlx::query_as(
         r#"
         SELECT id, description, points, mastery, color
@@ -1092,16 +1085,31 @@ pub(crate) async fn fetch_proficiency_rating_connection(
     .await
     .map_err(db_err)?;
 
-    let edges: Vec<ProficiencyRatingEdge> = rows
-        .into_iter()
+    // The cursor is the id of the last rating of the previous page; the
+    // ratings are ordered by points, so the page resumes at the row after
+    // the cursor's row in that order.
+    let start = match after_id {
+        None => 0,
+        Some(id) => rows
+            .iter()
+            .position(|row| row.id == id)
+            .map(|index| index + 1)
+            .unwrap_or(0),
+    };
+    let window: Vec<&OutcomeProficiencyRatingRow> =
+        rows.iter().skip(start).take(page_size).collect();
+    let has_next_page = rows.len() > start + window.len();
+
+    let edges: Vec<ProficiencyRatingEdge> = window
+        .iter()
         .map(|row| ProficiencyRatingEdge {
             cursor: crate::encode_cursor(row.id),
             node: ProficiencyRating {
                 id: row.id,
-                description: row.description,
+                description: row.description.clone(),
                 points: row.points,
                 mastery: row.mastery,
-                color: row.color,
+                color: row.color.clone(),
             },
         })
         .collect();
@@ -1110,7 +1118,7 @@ pub(crate) async fn fetch_proficiency_rating_connection(
 
     Ok(ProficiencyRatingConnection {
         edges,
-        page_info: PageInfo::new(false, false, start_cursor, end_cursor),
+        page_info: PageInfo::new(has_next_page, after_id.is_some(), start_cursor, end_cursor),
     })
 }
 
@@ -1127,6 +1135,7 @@ struct RubricRow {
     workflow_state: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    free_form_criterion_comments: bool,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -1155,7 +1164,8 @@ pub(crate) async fn fetch_rubric(
     let row: Option<RubricRow> = sqlx::query_as(
         r#"
         SELECT id, course_id, title, points_possible::float8 AS points_possible,
-               workflow_state, created_at, updated_at
+               workflow_state, created_at, updated_at,
+               COALESCE(free_form_criterion_comments, false) AS free_form_criterion_comments
         FROM rubrics
         WHERE id = $1
         "#,
@@ -1168,6 +1178,23 @@ pub(crate) async fn fetch_rubric(
     let Some(row) = row else {
         return Ok(None);
     };
+
+    // Canvas reads `hideScoreTotal` off the RUBRIC
+    // (`app/graphql/types/rubric_type.rb:47-49`: `!!object.hide_score_total`),
+    // not off the rubric's association. Canvas copies the association's value
+    // into the rubric when it is saved (`app/models/rubric.rb:340`), so the
+    // rubric's own column is the one the API answers with.
+    let hide_score_total: Option<(bool,)> = sqlx::query_as(
+        r#"
+        SELECT COALESCE(hide_score_total, false)
+        FROM rubrics
+        WHERE id = $1
+        "#,
+    )
+    .bind(row.id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
 
     let criterion_rows: Vec<RubricCriterionRow> = sqlx::query_as(
         r#"
@@ -1227,6 +1254,8 @@ pub(crate) async fn fetch_rubric(
         points_possible: row.points_possible,
         workflow_state: row.workflow_state,
         criteria,
+        free_form_criterion_comments: row.free_form_criterion_comments,
+        hide_score_total: hide_score_total.map(|r| r.0).unwrap_or(false),
         created_at: row.created_at,
         updated_at: row.updated_at,
     }))
@@ -1297,19 +1326,19 @@ pub(crate) async fn fetch_assignment_by_id(
     let wants_peer =
         include_types.contains(&crate::root_types::AssignmentTypeEnum::PeerReviewSubAssignment);
 
-    let row: Option<crate::assignment::AssignmentRow> = sqlx::query_as(
+    let sql = format!(
         r#"
-        SELECT id, course_id, title AS name, description,
-               points_possible::float8 AS points_possible, due_at,
-               created_at, updated_at
+        SELECT {columns}
         FROM assignments
         WHERE id = $1
         "#,
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
+        columns = crate::assignment::ASSIGNMENT_COLUMNS
+    );
+    let row: Option<crate::assignment::AssignmentRow> = sqlx::query_as(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
 
     let Some(row) = row else {
         return Ok(None);

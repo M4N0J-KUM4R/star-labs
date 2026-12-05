@@ -1,16 +1,57 @@
 # Cases whose answer depends on what the rest of the session did.
 #
 # The corpus's cases share one database, so a case that renders a whole
-# table sees the rows the other cases created or deleted, and its answer
-# moves with the order they ran in. Those cases are reported by the gate
-# but do not fail it; the fix is to give the corpus isolated fixtures
-# (the way the crate tests use a unique prefix per run).
+# table — the CSV exports, a group's files — sees the rows the other
+# cases created or deleted, and its answer moves with the order they ran
+# in. A case that resolves a row by id alone has the same problem: the
+# row it finds is one the other cases create or delete. Those cases
+# cannot be compared exactly, so they are listed here and excluded from
+# the gate; they are still reported.
+#
+# The list is measured, not guessed: `tools/parity/replay_order_proof.py`
+# walks the corpus in several orders and reports the cases whose verdict
+# moved. A case that no longer moves does not belong here, and a case
+# that moves and is not named here fails the proof.
+#
+# The two cases that used to be named here — the rubrics CSV export and
+# the user split — are not order-dependent. Their only difference from
+# the recording was the CSRF cookie, whose value is random per response,
+# so their verdict was a coin flip; the cookie is a volatile field now
+# (`tools/parity/cookie_tool.py`) and their verdict is fixed.
 
-# POST /api/v1/courses/1/rubrics/download_rubrics renders a CSV of every
-# rubric in the course, and the corpus creates rubrics in other cases.
-rubrics-api-post-courses-rubrics-download-rubrics
+# GET /api/v1/groups/1/files lists the files in the group, and the corpus
+# creates files in that group in other cases.
+files-get-groups-files
 
-# POST /api/v1/users/3/split merges a user, and the recorded answer depends
-# on the user's rows — which the other cases in the session create and
-# delete. It flips between runs on the same binary and the same corpus.
-users-post-users-split
+# GET /api/v1/courses/1/outcome_groups/2/outcome_groups/links and
+# GET /api/v1/courses/1/outcome_groups/2/outcomes read course 1's group 2's
+# links, and the corpus mutates them: POST
+# /api/v1/courses/1/outcome_groups/2/outcomes adds a link, PUT
+# /api/v1/courses/1/outcome_groups/2/outcomes/4 puts one back and DELETE
+# /api/v1/courses/1/outcome_groups/2/outcomes/4 removes one. Their answers
+# therefore hold only in the order the corpus was recorded in.
+#
+# The repair is isolated corpus fixtures -- a unique prefix per run, the way
+# the crate tests use it -- which needs the recorder's own work, so until
+# then these two are measured, listed and excluded from the gate.
+outcome-groups-api-get-courses-outcome-group-links
+outcome-groups-api-get-courses-outcome-groups-outcomes
+
+# GET /api/v1/courses/1/gradebook_history/days as the student actor: the
+# corpus's DELETE /api/v1/users/3/sessions terminates user 3's sessions, and
+# Canvas' terminate_sessions expires that user's ACTIVE ACCESS TOKENS
+# (canvas-src/app/controllers/users_controller.rb:2446 --
+# `user.access_tokens.active.update_all(updated_at: now,
+# permanent_expires_at: now)`). The port does the same
+# (migration/crates/star-users/src/lib.rs, terminate_sessions), so once that
+# case has run the student's token no longer resolves and the answer is 401
+# (unauthenticated) instead of the recorded 403 (unauthorized).
+#
+# The case's verdict therefore holds only in the order the corpus was
+# recorded in: the student actor's cases sort before the revocation, and the
+# reversed order runs the revocation first.
+#
+# The repair is the same isolated corpus fixtures the two cases above need --
+# the recorder's own work -- so until then this one is measured, listed and
+# excluded from the gate.
+gradebook-history-api-get-courses-gradebook-history-days-student

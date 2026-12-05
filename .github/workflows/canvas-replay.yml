@@ -75,8 +75,33 @@ jobs:
       - name: Test the replay gate
         run: python3 -m unittest discover -s tools/parity -p test_compare_replay.py
 
+      - name: Test the replay score's split
+        # The corpus is the original 460 plus the recordings #321 added and
+        # the per-actor cases #332 added, and one number over 476 hides a
+        # regression in the original 460. The tool that computes the two
+        # scores has to be able to fail.
+        run: python3 -m unittest discover -s tools/parity -p test_report_split.py
+
+      - name: Test the cookie comparison
+        # The `set-cookie` header is compared by what it means: the cookie
+        # set, the names, the multiplicity and the stable attributes are a
+        # contract, and only the value of a rotating cookie may differ.
+        # The controls here prove the comparison can fail: a missing
+        # cookie, an extra cookie, a changed path, a toggled Secure or
+        # HttpOnly flag, a changed SameSite and a changed multiplicity all
+        # have to be reported, and a rotating token's new value has to pass.
+        run: python3 -m unittest discover -s tools/parity -p test_cookie_tool.py
+
       - name: Check replay fixture role references
         run: python3 -m unittest discover -s tools/parity -p test_replay_seed_roles.py
+
+      - name: Test the per-actor corpus
+        # A corpus that can only express one actor is not a parity corpus:
+        # a case that must be refused would be answered by somebody else and
+        # would pass for the wrong reason. These tests cover the actor
+        # vocabulary, the per-actor injector, the seeded rows, and the
+        # import that grows the corpus without destroying it.
+        run: python3 -m unittest discover -s tools/parity -p test_actor_aliases.py
 
       - name: Test the historical-data reconciliation checks
         # The MIG-16 data rehearsal needs a reconciliation path that can
@@ -289,6 +314,84 @@ jobs:
           path: migration/pilot-posture-verdict.json
           if-no-files-found: warn
 
+      - name: Prove the pilot posture behind the shipped edge, started by systemd
+        # The deployment is a systemd unit, so the proof starts it the way
+        # the deployment starts it. The check renders the SHIPPED unit
+        # (infra/star-lms-pilot.service) with this run's paths — the
+        # release binary, the port, the stand-in Rails, the runner's own
+        # user, and an EnvironmentFile in the run's own prefix — installs
+        # it, starts it with systemctl, and reads the route value out of
+        # the RUNNING PROCESS's own environment (/proc/<pid>/environ).
+        #
+        # That is the point: a Python re-parse of the unit file is what
+        # read the unquoted `STAR_EDGE_RUST_ROUTES=GET /api/v1/courses`
+        # as one value, while systemd splits an unquoted assignment at
+        # the whitespace and hands the service `GET`. Only the running
+        # process can say which one happened.
+        #
+        # The nine proofs run against the systemd-started service: a fresh
+        # generation is served by Rust with the upstream consulted 0
+        # times, a stale one is served by Rails with the upstream consulted
+        # exactly once, and the shipped rollback answers while the service
+        # is stopped.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          # The bearer the check acts as. It is seeded into the port's own
+          # access_tokens table, hashed the way the port hashes it.
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          # The check writes the generation row and seeds the port's
+          # credential rows, so it refuses to run against anything that
+          # does not look disposable.
+          STAR_EDGE_FRESHNESS_DISPOSABLE: "1"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx-light
+          python3 tools/parity/pilot_posture_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET" \
+            --token "$STAR_REPLAY_TOKEN" \
+            --systemd \
+            --verdict-file pilot-posture-systemd-verdict.json
+
+      - name: Archive the systemd posture verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-posture-systemd-verdict
+          path: migration/pilot-posture-systemd-verdict.json
+          if-no-files-found: warn
+
+      - name: "Prove the negative control: systemd splits an unquoted value"
+        # The defect the owner found, proved against real systemd. The
+        # shipped unit with the route value left UNQUOTED is split by
+        # systemd at the whitespace: the service receives `GET` and never
+        # the path, and the port would answer nothing it was asked to
+        # answer. The control starts that unit and reads the running
+        # process's own environment, so the check's assertion is known to
+        # be able to fail — a test that cannot fail proves nothing.
+        #
+        # It needs no edge, no bearer and no database writes.
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+        run: |
+          python3 tools/parity/pilot_posture_check.py \
+            --binary target/release/star-http \
+            --database-url "$DATABASE_URL" \
+            --jwt-secret "$STAR_JWT_SECRET" \
+            --negative-control \
+            --verdict-file pilot-posture-control-verdict.json
+
+      - name: Archive the negative control verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilot-posture-control-verdict
+          path: migration/pilot-posture-control-verdict.json
+          if-no-files-found: warn
+
       - name: Inject the replay token and wildcard the volatile meta fields
         env:
           STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
@@ -366,6 +469,68 @@ jobs:
           # wrong controller (`n`) or the wrong context (`t`, `i`) for a
           # number of routes, and that is a parity gap to close rather than
           # a gate to trip on. The replay's failing set is the gate.
+          exit 0
+
+      - name: Check the recorded cookies
+        # The `set-cookie` header is compared by meaning here, not by the
+        # replay's string differ: the cookie set, the names, the
+        # multiplicity and the stable attributes (path, domain, the expiry
+        # semantics, Secure, HttpOnly, SameSite) are the contract, and
+        # only the value of a rotating cookie -- Rails' masked CSRF token
+        # and the session id -- may differ.
+        #
+        # The check needs the recorded cookie, which the replay's
+        # preparation moved into the side files, and the live port's
+        # cookies, so it runs before the token is restored.
+        #
+        # It reports, it does not gate: the recording holds no cookie
+        # contract for most of the corpus (the recorder wildcarded the
+        # whole header), and the contract it does hold is not
+        # self-consistent -- Canvas derives the CSRF cookie's HttpOnly flag
+        # from `HostUrl.is_file_host?` (a deployment setting) and writes
+        # the session cookies only when the request carried a session, so
+        # the recorded cases disagree with each other. A gate that tripped
+        # on that would fail the build on a recording artifact rather than
+        # on a port defect. The differences it reports are the evidence
+        # for the port's own cookie gap.
+        if: always() && steps.replay.outputs.exit_code != ''
+        env:
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          STAR_CANVAS_DOMAIN: 54.252.48.186
+          STAR_PORT: "8100"
+        run: |
+          set +e
+          ./target/release/star-http &
+          server_pid=$!
+          for _ in $(seq 1 120); do
+            if curl -sf "http://localhost:$STAR_PORT/health" > /dev/null; then break; fi
+            sleep 1
+          done
+          python3 tools/parity/cookie_tool.py check rust/app-cases/http \
+            --url http://127.0.0.1:8100
+          status=$?
+          kill "$server_pid" || true
+          wait "$server_pid" 2>/dev/null || true
+          echo "cookie differences: $status" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Report the split of the replay score
+        # The corpus is the original 460 recorded cases plus the 11 that
+        # #321 added and the 5 per-actor cases that #332 added, and a
+        # single number over 476 hides a regression in the
+        # original 460: a case that stops matching lowers the total, a case
+        # that starts matching raises it, and the two cancel. The two
+        # scores are reported separately, and neither is a sum of the
+        # other branches' gains.
+        if: always() && steps.replay.outputs.exit_code != ''
+        run: |
+          set +e
+          python3 tools/parity/report_split.py \
+            --report rust/app-cases/replay-report.md \
+            --cases rust/app-cases/http | tee -a "$GITHUB_STEP_SUMMARY"
+          status=${PIPESTATUS[0]}
+          echo "replay score split: $status" >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
       - name: Restore the placeholder token and the recorded meta

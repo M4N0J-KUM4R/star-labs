@@ -18,11 +18,11 @@ Canvas something.
 | API routes mounted | 1292 | 918 | **3** |
 | Permissions declared | 160 | 160 | **0** |
 | Models with a table | 351 | 32 | **319** |
-| Columns missing (models with a table) | — | — | **439** |
-| GraphQL types | 621 | 250 | **429** |
+| Columns missing (models with a table) | — | — | **438** |
+| GraphQL types | 621 | 252 | **427** |
 | GraphQL query fields | 28 | 32 | **0** |
 | GraphQL mutations | 100 | 103 | **0** |
-| Behavioural cases passing | 460 recorded | 184 pass / 276 fail | **276** |
+| Behavioural cases passing | 476 recorded | 276 pass / 200 fail | **200** |
 
 ## Routes Canvas mounts that the port does not
 
@@ -33,7 +33,7 @@ Canvas's long tail is LTI, AI surfaces, master templates, reporting and admin.
 |---|---:|
 | `folders` | 3 |
 
-### Routes the port registers that Canvas does not mount (188)
+### Routes the port registers that Canvas does not mount (189)
 
 - `/`  (star-graphql, star-ui)
 - `/account_notifications/{}`  (star-accounts)
@@ -79,7 +79,7 @@ the port invented. Each needs a decision: keep as an alias, or delete.
 
 ## Columns the port's tables still owe
 
-31 models, 439 columns total.
+31 models, 438 columns total.
 
 ### `Announcement` — 47 missing
 
@@ -600,14 +600,6 @@ private_hash
 tags
 ```
 
-### `Delayed::Backend::ActiveRecord::Job` — 3 missing
-
-```
-expires_at
-source
-strand_order_override
-```
-
 ### `LiveAssessments::Submission` — 3 missing
 
 ```
@@ -632,9 +624,17 @@ quiz_version
 user_id
 ```
 
+### `Quizzes::QuizRegradeRun` — 3 missing
+
+```
+finished_at
+quiz_regrade_id
+started_at
+```
+
 ## GraphQL
 
-- **types**: 192/621 (30.9%) — 429 missing
+- **types**: 194/621 (31.2%) — 427 missing
 - **queries**: 28/28 (100.0%) — 0 missing
 - **mutations**: 100/100 (100.0%) — 0 missing
 

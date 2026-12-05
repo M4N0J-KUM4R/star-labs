@@ -519,7 +519,7 @@ async fn submission_mutations_round_trip() {
         &auth(student, "student"),
         "mutation ($input: CreateSubmissionInput!) { createSubmission(input: $input) \
          { submission { id assignmentId userId body score submittedAt } errors { message } } }",
-        json!({ "input": { "assignmentId": assignment.to_string(), "body": "My essay" } }),
+        json!({ "input": { "assignmentId": assignment.to_string(), "body": "My essay", "submissionType": "online_text_entry" } }),
     )
     .await;
     let sub = &body["data"]["createSubmission"]["submission"];
@@ -534,7 +534,7 @@ async fn submission_mutations_round_trip() {
         &auth(student, "student"),
         "mutation ($input: CreateSubmissionInput!) { createSubmission(input: $input) \
          { submission { id body } errors { message } } }",
-        json!({ "input": { "assignmentId": assignment.to_string(), "body": "Revised essay" } }),
+        json!({ "input": { "assignmentId": assignment.to_string(), "body": "Revised essay", "submissionType": "online_text_entry" } }),
     )
     .await;
     assert_eq!(
@@ -552,7 +552,7 @@ async fn submission_mutations_round_trip() {
         &auth(outsider, "student"),
         "mutation ($input: CreateSubmissionInput!) { createSubmission(input: $input) \
          { submission { id } } }",
-        json!({ "input": { "assignmentId": assignment.to_string(), "body": "x" } }),
+        json!({ "input": { "assignmentId": assignment.to_string(), "body": "x", "submissionType": "online_text_entry" } }),
     )
     .await;
     assert!(body["data"]["createSubmission"].is_null(), "{body}");
@@ -630,7 +630,8 @@ async fn submission_mutations_round_trip() {
         json!({ "input": {
             "assignmentId": assignment.to_string(),
             "userId": student.to_string(),
-            "body": "On-behalf submission"
+            "body": "On-behalf submission",
+            "submissionType": "online_text_entry"
         } }),
     )
     .await;

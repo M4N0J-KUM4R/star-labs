@@ -1,0 +1,3314 @@
+{
+  "canvas_pin": "1c9f0bb8013ed69c4f2efe11fd483025469b7e6c",
+  "jobs": [
+    {
+      "defined_at": "app/models/abstract_assignment.rb:3101",
+      "effect": "the submission comments of the assignment's attached files are written",
+      "effect_source": "canvas-src/app/models/abstract_assignment.rb:3080-3110",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/abstract_assignment.rb:3101"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AbstractAssignment#generate_comments_from_files"
+    },
+    {
+      "defined_at": "app/graphql/mutations/hide_assignment_grades.rb:62",
+      "effect": "the assignment's submissions are hidden (the grades are hidden from the students)",
+      "effect_source": "canvas-src/app/models/abstract_assignment.rb:4417-4440",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/graphql/mutations/hide_assignment_grades.rb:62",
+        "app/graphql/mutations/hide_assignment_grades_for_sections.rb:59"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AbstractAssignment#hide_submissions"
+    },
+    {
+      "defined_at": "app/models/scheduled_post.rb:152",
+      "effect": "the scheduled comment is posted (the comment is written into the submission)",
+      "effect_source": "canvas-src/app/models/abstract_assignment.rb:4343-4358",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/scheduled_post.rb:152"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AbstractAssignment#post_scheduled_comments"
+    },
+    {
+      "defined_at": "app/models/scheduled_post.rb:133",
+      "effect": "the scheduled submission is posted (the submission's workflow state is set to submitted)",
+      "effect_source": "canvas-src/app/models/abstract_assignment.rb:4360-4366",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/scheduled_post.rb:133"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AbstractAssignment#post_scheduled_submissions"
+    },
+    {
+      "defined_at": "app/graphql/mutations/post_assignment_grades.rb:73",
+      "effect": "the assignment's submissions are posted (the grades are released to the students)",
+      "effect_source": "canvas-src/app/models/abstract_assignment.rb:4367-4390",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/graphql/mutations/post_assignment_grades.rb:73",
+        "app/graphql/mutations/post_assignment_grades_for_sections.rb:64"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AbstractAssignment#post_submissions"
+    },
+    {
+      "defined_at": "app/models/abstract_assignment.rb:2020",
+      "effect": "the assignment's and the submission's updated_at are touched, so the caches that hold them are invalidated",
+      "effect_source": "canvas-src/app/models/abstract_assignment.rb:2015-2025",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/abstract_assignment.rb:2020"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AbstractAssignment#touch_assignment_and_submittable"
+    },
+    {
+      "defined_at": "app/services/accessibility/course_scan_service.rb:43",
+      "effect": "the course's accessibility issues (the scan's rows) are written",
+      "effect_source": "canvas-src/app/services/accessibility/course_scan_service.rb:35-60",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/accessibility/course_scan_service.rb:43"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Accessibility::CourseScanService#scan"
+    },
+    {
+      "defined_at": "app/services/accessibility/user_course_scan_service.rb:46",
+      "effect": "the user's course accessibility scan rows are written",
+      "effect_source": "canvas-src/app/services/accessibility/user_course_scan_service.rb:38-60",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/accessibility/user_course_scan_service.rb:46"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Accessibility::UserCourseScanService#perform_scan"
+    },
+    {
+      "defined_at": "app/models/account.rb:813",
+      "effect": "the account's downstream caches are cleared",
+      "effect_source": "canvas-src/app/models/account.rb:810-815",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/account.rb:813"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account#clear_downstream_caches"
+    },
+    {
+      "defined_at": "app/models/account.rb:2766",
+      "effect": "the account's cached pages are dropped from the K5 cache",
+      "effect_source": "canvas-src/app/models/account.rb:2760-2770",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/account.rb:2766"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "max_attempts": 1,
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account#clear_k5_cache"
+    },
+    {
+      "defined_at": "app/controllers/accounts_controller.rb:1202",
+      "effect": "the Horizon tenants are deleted",
+      "effect_source": "canvas-src/app/controllers/accounts_controller.rb:1195-1210",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/accounts_controller.rb:1202"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account#delete_horizon_tenants"
+    },
+    {
+      "defined_at": "app/controllers/accounts_controller.rb:1200",
+      "effect": "the Horizon tenants are provisioned",
+      "effect_source": "canvas-src/app/controllers/accounts_controller.rb:1195-1210",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/accounts_controller.rb:1200"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account#provision_horizon_tenants"
+    },
+    {
+      "defined_at": "app/models/sis_batch.rb:196",
+      "effect": "the account associations of the imported SIS rows are written",
+      "effect_source": "canvas-src/app/models/sis_batch.rb:190-205",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/sis_batch.rb:196"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account#update_account_associations"
+    },
+    {
+      "defined_at": "app/models/account.rb:2759",
+      "effect": "the dashboard rows of the account's users are refreshed",
+      "effect_source": "canvas-src/app/models/account.rb:2750-2760",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/account.rb:2759"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "max_attempts": 1,
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account#update_user_dashboards"
+    },
+    {
+      "defined_at": "app/models/account.rb:1028",
+      "effect": "the caches the account inherits from its parent account are invalidated",
+      "effect_source": "canvas-src/app/models/account.rb:1028-1040",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/account.rb:1028"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account.invalidate_inherited_caches"
+    },
+    {
+      "defined_at": "app/controllers/accounts_controller.rb:1897",
+      "effect": "the users are removed from the account (the enrollments are ended and the users are unsubscribed)",
+      "effect_source": "canvas-src/app/models/account/bulk_update.rb:56-90",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/accounts_controller.rb:1897"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account::BulkUpdate#remove_users"
+    },
+    {
+      "defined_at": "app/controllers/accounts_controller.rb:1935",
+      "effect": "the users' account settings are updated in bulk (the group memberships and the notification settings are written)",
+      "effect_source": "canvas-src/app/models/account/bulk_update.rb:28-55",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/accounts_controller.rb:1935"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Account::BulkUpdate#update_users"
+    },
+    {
+      "defined_at": "app/models/account_report.rb:190",
+      "effect": "the report's rows are deleted",
+      "effect_source": "canvas-src/app/models/account_report.rb:187-192",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/account_report.rb:190"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": "delete_account_report_rows(ctx).await",
+        "status": "implemented"
+      },
+      "tag": "AccountReport#delete_account_report_rows"
+    },
+    {
+      "defined_at": "app/models/account_report.rb:131",
+      "effect": "the report's CSV file and the attachment that holds it, the report's terminal state ",
+      "effect_source": "(complete / error) and the user's notification (Report Generated or Report Generation Failed)",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/account_report.rb:131"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "on_permanent_failure": ":mark_as_errored",
+        "priority": "Delayed::LOW_PRIORITY",
+        "strand": "proc { |ar| [\"account_reports\", ar.account.root_account.global_id] }"
+      },
+      "port": {
+        "enqueued_by": [
+          "migration/crates/star-jobs/src/account_report.rs"
+        ],
+        "handler": "crate::account_report::run_report(ctx).await",
+        "status": "implemented"
+      },
+      "tag": "AccountReport#run_report"
+    },
+    {
+      "defined_at": "gems/plugins/account_reports/lib/account_reports/report_helper.rb:389",
+      "effect": "the parallel report's rows are written into account_report_rows and the report's file is assembled",
+      "effect_source": "canvas-src/gems/plugins/account_reports/lib/account_reports/report_helper.rb:369-395",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "gems/plugins/account_reports/lib/account_reports/report_helper.rb:389"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AccountReports::ReportHelper#run_account_report_runner"
+    },
+    {
+      "defined_at": "app/models/announcement.rb:213",
+      "effect": "the observers of the announcement get their alert",
+      "effect_source": "canvas-src/app/models/announcement.rb:205-225",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/announcement.rb:213"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "max_attempts": 1,
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Announcement#create_observer_alerts"
+    },
+    {
+      "defined_at": "app/models/asset_user_access_log.rb:237",
+      "effect": "the old asset access log rows are deleted",
+      "effect_source": "canvas-src/app/models/asset_user_access_log.rb:230-245",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/asset_user_access_log.rb:237"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AssetUserAccessLog.compact"
+    },
+    {
+      "defined_at": "app/controllers/assignments_api_controller.rb:1772",
+      "effect": "the assignment's submissions are updated in bulk (the assignments are published or unpublished and the due dates are changed)",
+      "effect_source": "canvas-src/app/models/assignment/bulk_update.rb:30-80",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/assignments_api_controller.rb:1772"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Assignment::BulkUpdate#run"
+    },
+    {
+      "defined_at": "app/models/scheduled_smart_alert.rb:28",
+      "effect": "the due date reminder is sent to the students (the alert rows are written)",
+      "effect_source": "canvas-src/lib/assignment_util.rb:79-110",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/scheduled_smart_alert.rb:28"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AssignmentUtil.process_due_date_reminder"
+    },
+    {
+      "defined_at": "app/models/attachment.rb:288",
+      "effect": "the attachment's detected encoding is stored on the attachment",
+      "effect_source": "canvas-src/app/models/attachment.rb:280-300",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/attachment.rb:288"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Attachment#infer_encoding"
+    },
+    {
+      "defined_at": "lib/user_merge.rb:220",
+      "effect": "the merged user's attachments are moved to the surviving user",
+      "effect_source": "canvas-src/lib/user_merge.rb:212-228",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/user_merge.rb:220"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Attachment.migrate_attachments"
+    },
+    {
+      "defined_at": "app/services/auto_grade_orchestration_service.rb:41",
+      "effect": "the assignment is graded (the grades are written onto the submissions)",
+      "effect_source": "canvas-src/app/services/auto_grade_orchestration_service.rb:58-90",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/auto_grade_orchestration_service.rb:41"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "AutoGradeOrchestrationService#run_auto_grader"
+    },
+    {
+      "defined_at": "lib/basic_lti/basic_outcomes.rb:271",
+      "effect": "the LTI attachment is fetched and the submission's file is saved",
+      "effect_source": "canvas-src/lib/basic_lti/basic_outcomes.rb:260-280",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/basic_lti/basic_outcomes.rb:271",
+        "lib/basic_lti/basic_outcomes.rb:402"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "BasicLTI::BasicOutcomes::LtiResponse#fetch_attachment_and_save_submission"
+    },
+    {
+      "defined_at": "app/models/bounce_notification_processor.rb:44",
+      "effect": "the bounced notifications are processed and the channel's bounce count is raised",
+      "effect_source": "canvas-src/app/models/bounce_notification_processor.rb:35-55",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/bounce_notification_processor.rb:44"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "BounceNotificationProcessor#process"
+    },
+    {
+      "defined_at": "app/controllers/brand_configs_controller.rb:255",
+      "effect": "the brand config is saved and synced to the S3 bucket",
+      "effect_source": "canvas-src/app/controllers/brand_configs_controller.rb:245-265",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/brand_configs_controller.rb:255"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "BrandConfig#save_and_sync_to_s3!"
+    },
+    {
+      "defined_at": "lib/brand_config_regenerator.rb:35",
+      "effect": "the brand config is regenerated and synced to the accounts that inherit it",
+      "effect_source": "canvas-src/lib/brand_config_regenerator.rb:43-70",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/brand_config_regenerator.rb:35"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "BrandConfigRegenerator#process_sync"
+    },
+    {
+      "defined_at": "lib/cc/importer/cc_worker.rb:98",
+      "effect": "the Common Cartridge is imported (the course's items are written)",
+      "effect_source": "canvas-src/lib/cc/importer/cc_worker.rb:21-45",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/cc/importer/cc_worker.rb:98"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CC::Importer::CCWorker"
+    },
+    {
+      "defined_at": "lib/canvas/migration/worker/course_copy_worker.rb:127",
+      "effect": "the course is copied into the new course (the copied items are written)",
+      "effect_source": "canvas-src/lib/canvas/migration/worker/course_copy_worker.rb:21-45",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/canvas/migration/worker/course_copy_worker.rb:127"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Canvas::Migration::Worker::CourseCopyWorker"
+    },
+    {
+      "defined_at": "gems/plugins/qti_exporter/lib/canvas/migration/worker/qti_worker.rb:79",
+      "effect": "the QTI package is converted (the migration's items are written)",
+      "effect_source": "canvas-src/gems/plugins/qti_exporter/lib/canvas/migration/worker/qti_worker.rb:23-50",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "gems/plugins/qti_exporter/lib/canvas/migration/worker/qti_worker.rb:79"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Canvas::Migration::Worker::QtiWorker"
+    },
+    {
+      "defined_at": "lib/canvas/migration/worker/zip_file_worker.rb:76",
+      "effect": "the migration's zip package is unpacked (the migration's items are written)",
+      "effect_source": "canvas-src/lib/canvas/migration/worker/zip_file_worker.rb:21-45",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/canvas/migration/worker/zip_file_worker.rb:76"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Canvas::Migration::Worker::ZipFileWorker"
+    },
+    {
+      "defined_at": "lib/canvas_operations/base_operation.rb:98",
+      "effect": "the canvas operation runs (the rows it writes are written)",
+      "effect_source": "canvas-src/lib/canvas_operations/base_operation.rb:98-120",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/canvas_operations/base_operation.rb:98"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CanvasOperations::BaseOperation#run"
+    },
+    {
+      "defined_at": "app/models/communication_channel/bulk_actions.rb:120",
+      "effect": "the bounce counts of the communication channels are reset",
+      "effect_source": "canvas-src/app/models/communication_channel/bulk_actions.rb:110-130",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/communication_channel/bulk_actions.rb:120"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CommunicationChannel::BulkActions::ResetBounceCounts#reset_bounce_counts!"
+    },
+    {
+      "defined_at": "app/models/submission.rb:2386",
+      "effect": "the conditional release overrides are applied (the submissions are released)",
+      "effect_source": "canvas-src/app/models/conditional_release/override_handler.rb:25-60",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/submission.rb:2386"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ConditionalRelease::OverrideHandler#handle_grade_change"
+    },
+    {
+      "defined_at": "app/models/content_export.rb:172",
+      "effect": "the export file is written and attached to the export row",
+      "effect_source": "canvas-src/app/models/content_export.rb:160-180",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/content_export.rb:172"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "max_attempts": 1,
+        "on_permanent_failure": ":fail_with_error!",
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [
+          "migration/crates/star-jobs/src/course_export.rs"
+        ],
+        "handler": "crate::course_export::export_content(ctx).await",
+        "status": "implemented"
+      },
+      "tag": "ContentExport#export"
+    },
+    {
+      "defined_at": "app/models/content_migration.rb:439",
+      "effect": "the content migration's worker runs (the migration's items are copied); the worker class is the plugin's setting, so the tag is only known when the job runs",
+      "effect_source": "canvas-src/app/models/content_migration.rb:430-445",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/content_migration.rb:439"
+      ],
+      "kind": "dynamic_dispatch",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ContentMigration#<dynamic>"
+    },
+    {
+      "defined_at": "app/models/content_migration.rb:431",
+      "effect": "the course is copied: the new course and its content are created",
+      "effect_source": "canvas-src/app/models/content_migration.rb:420-440",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/content_migration.rb:431"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [
+          "migration/crates/star-content/src/content_migrations.rs",
+          "migration/crates/star-worker/src/course_copy.rs"
+        ],
+        "handler": "crate::course_copy::import_content(ctx).await",
+        "status": "implemented"
+      },
+      "tag": "ContentMigration#import_content"
+    },
+    {
+      "defined_at": "app/models/content_migration.rb:480",
+      "effect": "the migration's items are queued for copying",
+      "effect_source": "canvas-src/app/models/content_migration.rb:470-490",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/content_migration.rb:480"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ContentMigration#queue_migration"
+    },
+    {
+      "defined_at": "app/controllers/eportfolios_controller.rb:240",
+      "effect": "the attachment's file is processed and its file record written",
+      "effect_source": "canvas-src/lib/content_zipper.rb:38-60",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/eportfolios_controller.rb:240",
+        "lib/api/v1/submission.rb:560"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ContentZipper.process_attachment"
+    },
+    {
+      "defined_at": "app/models/context_external_tool.rb:1540",
+      "effect": "the tool's unified tool id is written",
+      "effect_source": "canvas-src/app/models/context_external_tool.rb:1535-1545",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/context_external_tool.rb:1540"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ContextExternalTool#update_unified_tool_id"
+    },
+    {
+      "defined_at": "app/models/conversation_batch.rb:133",
+      "effect": "the batch's messages are delivered: the conversations' messages are written",
+      "effect_source": "canvas-src/app/models/conversation_batch.rb:120-140",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/conversation_batch.rb:133"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ConversationBatch#deliver"
+    },
+    {
+      "defined_at": "app/helpers/conversations_helper.rb:107",
+      "effect": "the new message is written into the conversation",
+      "effect_source": "canvas-src/app/helpers/conversations_helper.rb:95-115",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/helpers/conversations_helper.rb:107",
+        "app/helpers/conversations_helper.rb:123",
+        "app/helpers/conversations_helper.rb:134"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ConversationParticipant#process_new_message"
+    },
+    {
+      "defined_at": "app/models/conversation_participant.rb:616",
+      "effect": "the conversation participants' settings are updated in bulk (the message preferences are written)",
+      "effect_source": "canvas-src/app/models/conversation_participant.rb:594-620",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/conversation_participant.rb:616"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ConversationParticipant.do_batch_update"
+    },
+    {
+      "defined_at": "app/controllers/context_modules_api_controller.rb:308",
+      "effect": "the course's context modules are updated in bulk (the module items are created, updated or deleted)",
+      "effect_source": "canvas-src/app/models/course.rb:4880-4960",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/context_modules_api_controller.rb:308"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#batch_update_context_modules"
+    },
+    {
+      "defined_at": "app/models/course.rb:2764",
+      "effect": "the course's enrollment paces are assigned in bulk (the pace items are written)",
+      "effect_source": "canvas-src/app/models/course.rb:2771-2800",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/course.rb:2764"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#bulk_assign_enrollment_paces"
+    },
+    {
+      "defined_at": "app/models/course.rb:4593",
+      "effect": "the course's todo list cache is cleared",
+      "effect_source": "canvas-src/app/models/course.rb:4597-4600",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/course.rb:4593"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#clear_todo_list_cache"
+    },
+    {
+      "defined_at": "app/models/course.rb:2619",
+      "effect": "the course's pending grade publishing statuses are expired",
+      "effect_source": "canvas-src/app/models/course.rb:2610-2625",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/course.rb:2619"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#expire_pending_grade_publishing_statuses"
+    },
+    {
+      "defined_at": "app/models/course.rb:2798",
+      "effect": "the course's CSV is generated (the course's rows are written into the file)",
+      "effect_source": "canvas-src/app/models/course.rb:2809-2860",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/course.rb:2798"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#generate_csv"
+    },
+    {
+      "defined_at": "app/models/course.rb:1719",
+      "effect": "the Horizon content is ingested into the course",
+      "effect_source": "canvas-src/app/models/course.rb:1710-1725",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/course.rb:1719"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#ingest_horizon_content"
+    },
+    {
+      "defined_at": "app/models/abstract_assignment.rb:1705",
+      "effect": "the course's content participation counts are refreshed (the counts are written)",
+      "effect_source": "canvas-src/app/models/course.rb:4611-4640",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/abstract_assignment.rb:1705"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#refresh_content_participation_counts"
+    },
+    {
+      "defined_at": "app/controllers/courses_controller.rb:1040",
+      "effect": "the homeroom course's enrollments are synchronised (the enrollments are written)",
+      "effect_source": "canvas-src/app/models/course.rb:4265-4300",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/courses_controller.rb:1040",
+        "app/controllers/courses_controller.rb:3655"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#sync_homeroom_enrollments"
+    },
+    {
+      "defined_at": "app/models/course.rb:579",
+      "effect": "the course's account associations (its sub-accounts) are written",
+      "effect_source": "canvas-src/app/models/course.rb:570-590",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/course.rb:579"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course#update_account_associations"
+    },
+    {
+      "defined_at": "app/models/course.rb:4526",
+      "effect": "the course's enrollments are updated in bulk (the enrollments and the section settings are written)",
+      "effect_source": "canvas-src/app/models/course.rb:4501-4533",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/course.rb:4526"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Course.do_batch_update"
+    },
+    {
+      "defined_at": "lib/course_link_validator.rb:37",
+      "effect": "the course links are validated and the validation results are written",
+      "effect_source": "canvas-src/lib/course_link_validator.rb:25-50",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/course_link_validator.rb:37"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CourseLinkValidator#process"
+    },
+    {
+      "defined_at": "app/models/course_pace.rb:145",
+      "effect": "the course pace is published (the pace's items and the publish progress are written)",
+      "effect_source": "canvas-src/app/models/course_pace.rb:145-170",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/course_pace.rb:145"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CoursePace#publish"
+    },
+    {
+      "defined_at": "app/controllers/course_reports_controller.rb:133",
+      "effect": "the course report's CSV file is written and the report's terminal state is set (complete or error)",
+      "effect_source": "canvas-src/app/models/course_report.rb:64-110",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/course_reports_controller.rb:133"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [
+          "migration/crates/star-account-reports/src/course_reports_api.rs"
+        ],
+        "handler": null,
+        "status": "queued_only"
+      },
+      "tag": "CourseReport#run_report"
+    },
+    {
+      "defined_at": "app/controllers/horizon_controller.rb:56",
+      "effect": "the course is converted to a Horizon course (the Horizon records are written)",
+      "effect_source": "canvas-src/app/services/courses/horizon_service.rb:52-90",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/horizon_controller.rb:56"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Courses::HorizonService#convert_course_to_horizon"
+    },
+    {
+      "defined_at": "app/controllers/calendar_events_api_controller.rb:1504",
+      "effect": "the calendar events are created or updated",
+      "effect_source": "canvas-src/app/controllers/calendar_events_api_controller.rb:1495-1515",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/calendar_events_api_controller.rb:1504",
+        "app/controllers/calendar_events_api_controller.rb:1578"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Courses::TimetableEventBuilder#create_or_update_events"
+    },
+    {
+      "defined_at": "app/controllers/courses_controller.rb:2024",
+      "effect": "the course's invitations are sent again (the invitation emails are sent)",
+      "effect_source": "canvas-src/app/models/course.rb:4534-4560",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/courses_controller.rb:2024"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CoursesController#re_send_invitations!"
+    },
+    {
+      "defined_at": "app/models/custom_gradebook_column_datum.rb:39",
+      "effect": "the values of the custom gradebook columns are written",
+      "effect_source": "canvas-src/app/models/custom_gradebook_column_datum.rb:30-50",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/custom_gradebook_column_datum.rb:39"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "CustomGradebookColumnDatum#process_bulk_update_custom_columns"
+    },
+    {
+      "defined_at": "lib/data_fixup/import_instfs_attachments.rb:121",
+      "effect": "the one-off data fixup runs (the attachments of the imported instances are copied)",
+      "effect_source": "canvas-src/lib/data_fixup/import_instfs_attachments.rb:110-130",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/data_fixup/import_instfs_attachments.rb:121"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DataFixup::ImportInstfsAttachments#run"
+    },
+    {
+      "defined_at": "app/controllers/application_controller.rb:126",
+      "effect": "the batched jobs run one after the other (each job of the batch leaves its own effect behind)",
+      "effect_source": "canvas-src/app/controllers/application_controller.rb:126-135",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/application_controller.rb:126",
+        "app/models/custom_gradebook_column_datum.rb:45",
+        "app/models/group_category.rb:514",
+        "app/models/submission.rb:3420",
+        "lib/gradebook/apply_score_to_ungraded_submissions.rb:40",
+        "lib/summary_message_consolidator.rb:52"
+      ],
+      "kind": "batch",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Delayed::Batch.serial"
+    },
+    {
+      "defined_at": "lib/summary_message_consolidator.rb:57",
+      "effect": "the delayed messages are consolidated into one digest message per conversation",
+      "effect_source": "canvas-src/lib/summary_message_consolidator.rb:45-70",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/summary_message_consolidator.rb:57"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DelayedMessage.summarize"
+    },
+    {
+      "defined_at": "app/models/developer_key.rb:550",
+      "effect": "the external tools are managed across the shards (the tool records are written on every shard)",
+      "effect_source": "canvas-src/app/models/developer_key.rb:550-580",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/developer_key.rb:550"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DeveloperKey#manage_external_tools_multi_shard"
+    },
+    {
+      "defined_at": "app/models/developer_key.rb:553",
+      "effect": "the developer's external tools on the shard are managed (created or removed)",
+      "effect_source": "canvas-src/app/models/developer_key.rb:545-560",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/developer_key.rb:553",
+        "app/models/developer_key.rb:559"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DeveloperKey#manage_external_tools_on_shard"
+    },
+    {
+      "defined_at": "app/services/differentiation_tag/jobs/workers/tag_override_converter_worker.rb:23",
+      "effect": "the differentiation tag overrides are converted",
+      "effect_source": "canvas-src/app/services/differentiation_tag/jobs/workers/tag_override_converter_worker.rb:15-35",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/differentiation_tag/jobs/workers/tag_override_converter_worker.rb:23"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DifferentiationTag::Jobs::Workers::TagOverrideConverterWorker#perform"
+    },
+    {
+      "defined_at": "app/models/discussion_entry.rb:663",
+      "effect": "the report notification is broadcast to the discussion's participants",
+      "effect_source": "canvas-src/app/models/discussion_entry.rb:655-675",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/discussion_entry.rb:663"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DiscussionEntry#broadcast_report_notification"
+    },
+    {
+      "defined_at": "app/models/discussion_topic.rb:362",
+      "effect": "the discussion topic's availability is updated from its date",
+      "effect_source": "canvas-src/app/models/discussion_topic.rb:355-370",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/discussion_topic.rb:362"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DiscussionTopic#update_based_on_date"
+    },
+    {
+      "defined_at": "app/models/discussion_topic/materialized_view.rb:147",
+      "effect": "the discussion topic's materialized view rows are refreshed",
+      "effect_source": "canvas-src/app/models/discussion_topic/materialized_view.rb:155-175",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/discussion_topic/materialized_view.rb:147"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "DiscussionTopic::MaterializedView#update_materialized_view"
+    },
+    {
+      "defined_at": "app/models/enrollment.rb:289",
+      "effect": "the enrollment's invitation email is sent again",
+      "effect_source": "canvas-src/app/models/enrollment.rb:280-300",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/enrollment.rb:289"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Enrollment#re_send_confirmation_if_invited!"
+    },
+    {
+      "defined_at": "lib/sis/enrollment_importer.rb:79",
+      "effect": "the enrollments are added to the favorites (the favorite rows are written)",
+      "effect_source": "canvas-src/app/models/enrollment.rb:783-800",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/sis/enrollment_importer.rb:79"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Enrollment.batch_add_to_favorites"
+    },
+    {
+      "defined_at": "app/models/split_users.rb:541",
+      "effect": "the due dates and the course scores of the affected enrollments are recomputed",
+      "effect_source": "canvas-src/app/models/enrollment.rb:1143-1180",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/split_users.rb:541",
+        "app/models/split_users.rb:542",
+        "lib/user_merge.rb:218"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Enrollment.recompute_due_dates_and_scores"
+    },
+    {
+      "defined_at": "app/models/sis_batch.rb:933",
+      "effect": "the enrollments' state callbacks are run (the enrollment state rows are written)",
+      "effect_source": "canvas-src/app/models/enrollment/batch_state_updater.rb:255-290",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/sis_batch.rb:933"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Enrollment::BatchStateUpdater.run_call_backs_for"
+    },
+    {
+      "defined_at": "app/controllers/enrollments_api_controller.rb:927",
+      "effect": "the enrollments are created, updated or ended in bulk (the enrollment rows are written)",
+      "effect_source": "canvas-src/app/models/enrollment/bulk_update.rb:33-90",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/enrollments_api_controller.rb:927"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Enrollment::BulkUpdate#bulk_enrollment"
+    },
+    {
+      "defined_at": "app/models/epub_export.rb:183",
+      "effect": "the epub file is converted",
+      "effect_source": "canvas-src/app/models/epub_export.rb:175-190",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/epub_export.rb:183"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "EpubExport#convert_to_epub"
+    },
+    {
+      "defined_at": "app/models/epub_export.rb:125",
+      "effect": "the epub export's file is written and attached",
+      "effect_source": "canvas-src/app/models/epub_export.rb:115-135",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/epub_export.rb:125"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "on_permanent_failure": ":mark_as_failed",
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "EpubExport#export"
+    },
+    {
+      "defined_at": "app/models/epub_export.rb:143",
+      "effect": "the epub is generated",
+      "effect_source": "canvas-src/app/models/epub_export.rb:135-155",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/epub_export.rb:143"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "on_permanent_failure": ":mark_as_failed",
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "EpubExport#generate"
+    },
+    {
+      "defined_at": "app/models/epub_export.rb:136",
+      "effect": "the epub export is marked exported",
+      "effect_source": "canvas-src/app/models/epub_export.rb:130-142",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/epub_export.rb:136"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "EpubExport#mark_exported"
+    },
+    {
+      "defined_at": "app/controllers/errors_controller.rb:175",
+      "effect": "the error report is sent to the external error service",
+      "effect_source": "canvas-src/app/controllers/errors_controller.rb:165-185",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/errors_controller.rb:175"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ErrorReport#send_to_external"
+    },
+    {
+      "defined_at": "app/models/folder.rb:669",
+      "effect": "the folder's active users cache is dropped",
+      "effect_source": "canvas-src/app/models/folder.rb:660-675",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/folder.rb:669"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Folder#clear_active_users_cache"
+    },
+    {
+      "defined_at": "app/models/folder.rb:668",
+      "effect": "the folder's permissions cache is dropped",
+      "effect_source": "canvas-src/app/models/folder.rb:660-675",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/folder.rb:668"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Folder#clear_permissions_cache"
+    },
+    {
+      "defined_at": "lib/gradebook/apply_score_to_ungraded_submissions.rb:35",
+      "effect": "the score is applied to the ungraded submissions (the grades are written)",
+      "effect_source": "canvas-src/lib/gradebook/apply_score_to_ungraded_submissions.rb:25-45",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/gradebook/apply_score_to_ungraded_submissions.rb:35"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Gradebook::ApplyScoreToUngradedSubmissions#process_apply_score"
+    },
+    {
+      "defined_at": "lib/gradebook/final_grade_overrides.rb:52",
+      "effect": "the final grade overrides are applied (the grades are written)",
+      "effect_source": "canvas-src/lib/gradebook/final_grade_overrides.rb:40-65",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/gradebook/final_grade_overrides.rb:52"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Gradebook::FinalGradeOverrides#process_bulk_update"
+    },
+    {
+      "defined_at": "app/models/gradebook_upload.rb:36",
+      "effect": "the gradebook upload's columns are created",
+      "effect_source": "canvas-src/app/models/gradebook_upload.rb:25-45",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/gradebook_upload.rb:36"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "GradebookImporter#create_from"
+    },
+    {
+      "defined_at": "app/models/grading_period_group.rb:94",
+      "effect": "the course scores are recomputed for the grading period",
+      "effect_source": "canvas-src/app/models/grading_period_group.rb:85-105",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/grading_period_group.rb:94"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "GradingPeriodGroup#recompute_course_scores"
+    },
+    {
+      "defined_at": "app/models/group_and_membership_importer.rb:39",
+      "effect": "the groups and their members are imported (the group rows are written)",
+      "effect_source": "canvas-src/app/models/group_and_membership_importer.rb:45-80",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/group_and_membership_importer.rb:39"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "GroupAndMembershipImporter#import_groups_from_attachment"
+    },
+    {
+      "defined_at": "app/models/group_category.rb:541",
+      "effect": "the unassigned members are assigned to the groups",
+      "effect_source": "canvas-src/app/models/group_category.rb:530-550",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/group_category.rb:541"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "GroupCategory#assign_unassigned_members"
+    },
+    {
+      "defined_at": "lib/has_content_tags.rb:23",
+      "effect": "the content tags of the record are written",
+      "effect_source": "canvas-src/lib/has_content_tags.rb:15-35",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/has_content_tags.rb:23"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "HasContentTags#update_associated_content_tags"
+    },
+    {
+      "defined_at": "gems/incoming_mail_processor/lib/incoming_mail_processor/incoming_message_processor.rb:176",
+      "effect": "the incoming mail is processed (the message is handled and its errors are reported)",
+      "effect_source": "canvas-src/gems/incoming_mail_processor/lib/incoming_mail_processor/incoming_message_processor.rb:176-200",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "gems/incoming_mail_processor/lib/incoming_mail_processor/incoming_message_processor.rb:176",
+        "gems/incoming_mail_processor/lib/incoming_mail_processor/incoming_message_processor.rb:181"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "IncomingMailProcessor::IncomingMessageProcessor#process"
+    },
+    {
+      "defined_at": "app/controllers/jobs_v2_controller.rb:344",
+      "effect": "the stuck jobs are unstuck (the job rows are released to run again)",
+      "effect_source": "canvas-src/app/controllers/jobs_v2_controller.rb:718-760",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/jobs_v2_controller.rb:344"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "JobsV2Controller#run_unstucker!"
+    },
+    {
+      "defined_at": "app/controllers/lti/asset_processor_tii_migrations_api_controller.rb:107",
+      "effect": "the LTI tool migration runs (the migrated tool's records are written)",
+      "effect_source": "canvas-src/lib/lti/asset_processor_tii_migration_worker.rb:40-80",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/lti/asset_processor_tii_migrations_api_controller.rb:107"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Lti::AssetProcessorTiiMigrationWorker#perform"
+    },
+    {
+      "defined_at": "lib/lti/content_item_util.rb:40",
+      "effect": "the LTI callback is sent to the tool's callback URL; the method is a runtime argument, so the ",
+      "effect_source": "tag is only known when the job runs",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/lti/content_item_util.rb:40"
+      ],
+      "kind": "dynamic_dispatch",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Lti::ContentItemUtil#<dynamic>"
+    },
+    {
+      "defined_at": "app/models/lti/logout_service.rb:100",
+      "effect": "the LTI logout is performed (the tool's logout session is ended)",
+      "effect_source": "canvas-src/app/models/lti/logout_service.rb:60-105",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/lti/logout_service.rb:100"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Lti::LogoutService::Runner"
+    },
+    {
+      "defined_at": "app/services/lti/platform_notification_service.rb:128",
+      "effect": "the LTI platform notification is posted to the tool's URL",
+      "effect_source": "canvas-src/app/services/lti/platform_notification_service.rb:120-140",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/lti/platform_notification_service.rb:128"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Lti::PlatformNotificationService#post"
+    },
+    {
+      "defined_at": "app/models/master_courses/master_migration.rb:132",
+      "effect": "the master migration's exports are performed (the exported content is written)",
+      "effect_source": "canvas-src/app/models/master_courses/master_migration.rb:125-140",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/master_courses/master_migration.rb:132"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MasterCourses::MasterMigration#perform_exports"
+    },
+    {
+      "defined_at": "app/models/attachment.rb:469",
+      "effect": "the media (Studio / Kaltura) file records of the attachment are created",
+      "effect_source": "canvas-src/app/models/attachment.rb:460-480",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/attachment.rb:469"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#add_media_files"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:207",
+      "effect": "the media object is created when the external media exists",
+      "effect_source": "canvas-src/app/models/media_object.rb:200-215",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/media_object.rb:207"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#create_if_id_exists"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:342",
+      "effect": "the captions are requested from the media service",
+      "effect_source": "canvas-src/app/models/media_object.rb:335-350",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/media_object.rb:342",
+        "app/models/media_object.rb:353"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#request_captions"
+    },
+    {
+      "defined_at": "app/controllers/media_objects_controller.rb:397",
+      "effect": "the media object's details are retrieved and stored",
+      "effect_source": "canvas-src/app/controllers/media_objects_controller.rb:390-405",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/media_objects_controller.rb:397"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#retrieve_details"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:230",
+      "effect": "the media's details and its codecs are retrieved and stored",
+      "effect_source": "canvas-src/app/models/media_object.rb:225-240",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/media_object.rb:230"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#retrieve_details_ensure_codecs"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:74",
+      "effect": "the media's title is updated on the media service",
+      "effect_source": "canvas-src/app/models/media_object.rb:65-85",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/media_object.rb:74"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#update_title_on_kaltura"
+    },
+    {
+      "defined_at": "app/models/media_object.rb:364",
+      "effect": "the media's viewed-at is updated and its details are retrieved",
+      "effect_source": "canvas-src/app/models/media_object.rb:355-375",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/media_object.rb:364"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject#updated_viewed_at_and_retrieve_details"
+    },
+    {
+      "defined_at": "app/models/kaltura_media_file_handler.rb:85",
+      "effect": "the media object's files are refreshed from Kaltura (the file records are written)",
+      "effect_source": "canvas-src/app/models/media_object.rb:179-200",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/kaltura_media_file_handler.rb:85",
+        "app/models/media_object.rb:127",
+        "app/models/media_object.rb:188"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaObject.refresh_media_files"
+    },
+    {
+      "defined_at": "app/models/media_track.rb:94",
+      "effect": "the automatic subtitles are synced onto the media track",
+      "effect_source": "canvas-src/app/models/media_track.rb:85-100",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/media_track.rb:94"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MediaTrack#sync_asr_subtitles"
+    },
+    {
+      "defined_at": "lib/message_dispatcher.rb:53",
+      "effect": "the batch of messages is delivered to their recipients (each message's delivered state is written)",
+      "effect_source": "canvas-src/lib/message_dispatcher.rb:44-60",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/message_dispatcher.rb:53"
+      ],
+      "kind": "performable_method",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MessageDispatcher#deliver_batch"
+    },
+    {
+      "defined_at": "lib/message_dispatcher.rb:39",
+      "effect": "the message is delivered to its recipients (the message's delivered state is written)",
+      "effect_source": "canvas-src/lib/message_dispatcher.rb:26-60",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/message_dispatcher.rb:39"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MessageDispatcher::DeliverWorker"
+    },
+    {
+      "defined_at": "lib/microsoft_sync/state_machine_job.rb:254",
+      "effect": "the Microsoft sync state machine runs (the sync records are written)",
+      "effect_source": "canvas-src/lib/microsoft_sync/state_machine_job.rb:254-290",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/microsoft_sync/state_machine_job.rb:254",
+        "lib/microsoft_sync/state_machine_job.rb:335"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "MicrosoftSync::StateMachineJob#run"
+    },
+    {
+      "defined_at": "app/graphql/mutations/import_outcomes.rb:361",
+      "effect": "the outcomes are imported (the learning outcome rows are written)",
+      "effect_source": "canvas-src/app/graphql/mutations/import_outcomes.rb:120-160",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/graphql/mutations/import_outcomes.rb:361"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Mutations::ImportOutcomes#execute"
+    },
+    {
+      "defined_at": "app/models/group.rb:543",
+      "effect": "the notification is sent (the message is written and delivered)",
+      "effect_source": "canvas-src/app/models/notifier.rb:21-60",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/group.rb:543"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Notifier#send_notification"
+    },
+    {
+      "defined_at": "app/controllers/outcome_groups_api_controller.rb:728",
+      "effect": "the outcome group is added (the outcome group rows are written)",
+      "effect_source": "canvas-src/app/controllers/outcome_groups_api_controller.rb:743-780",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/outcome_groups_api_controller.rb:728"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "OutcomeGroupsApiController#add_outcome_group_async"
+    },
+    {
+      "defined_at": "app/models/outcome_import.rb:92",
+      "effect": "the outcomes are imported (the outcome rows are written)",
+      "effect_source": "canvas-src/app/models/outcome_import.rb:85-100",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/outcome_import.rb:92"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "OutcomeImport#run"
+    },
+    {
+      "defined_at": "app/services/outcomes/account_outcome_rollup_orchestrator.rb:62",
+      "effect": "the account's outcome rollup is calculated (the rollup rows are written)",
+      "effect_source": "canvas-src/app/services/outcomes/account_outcome_rollup_orchestrator.rb:76-110",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/outcomes/account_outcome_rollup_orchestrator.rb:62"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Outcomes::AccountOutcomeRollupOrchestrator#perform_rollup_calculation"
+    },
+    {
+      "defined_at": "config/initializers/periodic_jobs.rb:68",
+      "effect": "every periodic entry of the schedule is enqueued through this one dispatch; the method is a ",
+      "effect_source": "runtime argument, so the tag is only known when the job runs",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "config/initializers/periodic_jobs.rb:68"
+      ],
+      "kind": "dynamic_dispatch",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "PeriodicJobs#<dynamic>"
+    },
+    {
+      "defined_at": "lib/plannable.rb:132",
+      "effect": "the planner overrides of the record are written",
+      "effect_source": "canvas-src/lib/plannable.rb:125-140",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/plannable.rb:132"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Plannable#update_associated_planner_overrides"
+    },
+    {
+      "defined_at": "app/models/progress.rb:130",
+      "effect": "the tracked work runs and the progress row moves from queued to running to completed; the target's class is a runtime argument, so the tag is only known when the job runs",
+      "effect_source": "canvas-src/app/models/progress.rb:126-140",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/progress.rb:130"
+      ],
+      "kind": "dynamic_dispatch",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Progress#<dynamic>"
+    },
+    {
+      "defined_at": "app/models/quizzes/quiz.rb:1457",
+      "effect": "the quiz is regraded (the submission scores are written)",
+      "effect_source": "canvas-src/app/models/quizzes/quiz_regrader/regrader.rb:31-60",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/quizzes/quiz.rb:1457"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Quizzes::QuizRegrader::Regrader.regrade!"
+    },
+    {
+      "defined_at": "app/models/quizzes/quiz_statistics.rb:96",
+      "effect": "the quiz statistics CSV is produced",
+      "effect_source": "canvas-src/app/models/quizzes/quiz_statistics.rb:85-105",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/quizzes/quiz_statistics.rb:96"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Quizzes::QuizStatistics#__process_csv_job"
+    },
+    {
+      "defined_at": "app/controllers/rubrics_controller.rb:283",
+      "effect": "the rubric's criteria are generated (the rubric rows are written)",
+      "effect_source": "canvas-src/app/models/rubric.rb:546-560",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/rubrics_controller.rb:283"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Rubric#process_generate_criteria_via_llm"
+    },
+    {
+      "defined_at": "app/controllers/rubrics_controller.rb:355",
+      "effect": "the rubric's criteria are regenerated (the rubric rows are written)",
+      "effect_source": "canvas-src/app/models/rubric.rb:556-570",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/rubrics_controller.rb:355"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Rubric#process_regenerate_criteria_via_llm"
+    },
+    {
+      "defined_at": "app/models/rubric_import.rb:71",
+      "effect": "the rubrics are imported (the rubric rows are written)",
+      "effect_source": "canvas-src/app/models/rubric_import.rb:60-80",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/rubric_import.rb:71"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "RubricImport#run"
+    },
+    {
+      "defined_at": "lib/sis/csv/import_refactored.rb:374",
+      "effect": "the SIS rows are imported: the users, courses, sections and enrollments are written",
+      "effect_source": "canvas-src/lib/sis/csv/import_refactored.rb:360-390",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/sis/csv/import_refactored.rb:374"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SIS::CSV::ImportRefactored#run_parallel_importer"
+    },
+    {
+      "defined_at": "app/models/scheduled_post.rb:59",
+      "effect": "the scheduled posts that are due are published (the post is written to the recipients)",
+      "effect_source": "canvas-src/app/models/scheduled_post.rb:50-70",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/scheduled_post.rb:59"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ScheduledPost#process_scheduled_posts"
+    },
+    {
+      "defined_at": "app/models/scheduled_publication.rb:47",
+      "effect": "the scheduled publication that is due is published",
+      "effect_source": "canvas-src/app/models/scheduled_publication.rb:40-55",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/scheduled_publication.rb:47"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ScheduledPublication#publish_if_scheduled"
+    },
+    {
+      "defined_at": "lib/services/submit_homework_service.rb:131",
+      "effect": "the attachment's file is cloned into the submitted submission (the attachment's file record is written)",
+      "effect_source": "canvas-src/lib/services/submit_homework_service.rb:50-86",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/services/submit_homework_service.rb:131"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Services::SubmitHomeworkService::CopyWorker"
+    },
+    {
+      "defined_at": "lib/services/submit_homework_service.rb:216",
+      "effect": "the submission's confirmation email is sent",
+      "effect_source": "canvas-src/lib/services/submit_homework_service.rb:26-36",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/services/submit_homework_service.rb:216"
+      ],
+      "kind": "worker",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Services::SubmitHomeworkService::EmailWorker"
+    },
+    {
+      "defined_at": "app/models/sis_batch.rb:182",
+      "effect": "the SIS batch runs (the imported rows are written); the work object is a `Delayed::PerformableMethod`, so the tag is only known when the job runs",
+      "effect_source": "canvas-src/app/models/sis_batch.rb:176-190",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/sis_batch.rb:182"
+      ],
+      "kind": "dynamic_dispatch",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SisBatch#<dynamic>"
+    },
+    {
+      "defined_at": "app/models/sis_batch.rb:953",
+      "effect": "the SIS import's enrollment states are restored (the enrollment state rows are written)",
+      "effect_source": "canvas-src/app/models/sis_batch.rb:953-985",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/sis_batch.rb:953"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SisBatch#restore_states_for_batch"
+    },
+    {
+      "defined_at": "app/models/sis_batch.rb:181",
+      "effect": "the SIS batches of the account are imported: the users, courses, sections and enrollments are ",
+      "effect_source": "written, the batch's state becomes imported, and the errors report is written as a downloadable file",
+      "effect_status": "described",
+      "enqueue_sites": [],
+      "kind": "class_method",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SisBatch.process_all_for_account"
+    },
+    {
+      "defined_at": "lib/smart_search.rb:186",
+      "effect": "the course's documents are indexed for search (the search rows are written)",
+      "effect_source": "canvas-src/lib/smart_search.rb:175-195",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/smart_search.rb:186"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SmartSearch#index_course"
+    },
+    {
+      "defined_at": "lib/smart_searchable.rb:86",
+      "effect": "the record's search embeddings are generated and stored",
+      "effect_source": "canvas-src/lib/smart_searchable.rb:75-95",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/smart_searchable.rb:86"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "SmartSearchable#generate_embeddings"
+    },
+    {
+      "defined_at": "app/models/submission.rb:1535",
+      "effect": "the submission is sent to the plagiarism service it uses (Turnitin or Vericite); the method is ",
+      "effect_source": "a runtime argument, so the tag is only known when the job runs",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/submission.rb:1535"
+      ],
+      "kind": "dynamic_dispatch",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#<dynamic>"
+    },
+    {
+      "defined_at": "app/models/submission.rb:915",
+      "effect": "the submission's Turnitin status is checked and stored",
+      "effect_source": "canvas-src/app/models/submission.rb:900-925",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/submission.rb:915",
+        "app/models/submission.rb:964"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#check_turnitin_status"
+    },
+    {
+      "defined_at": "app/models/submission.rb:1306",
+      "effect": "the submission's Vericite status is checked and stored",
+      "effect_source": "canvas-src/app/models/submission.rb:1295-1315",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/submission.rb:1306",
+        "app/models/submission.rb:1380"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#check_vericite_status"
+    },
+    {
+      "defined_at": "app/controllers/assignments_controller.rb:368",
+      "effect": "the module items' completion requirements are updated for the students",
+      "effect_source": "canvas-src/app/controllers/assignments_controller.rb:360-375",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/assignments_controller.rb:368"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#context_module_action"
+    },
+    {
+      "defined_at": "app/models/submission.rb:2032",
+      "effect": "the submission's web snapshot is fetched and stored",
+      "effect_source": "canvas-src/app/models/submission.rb:2025-2040",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/submission.rb:2032"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#get_web_snapshot"
+    },
+    {
+      "defined_at": "app/models/submission.rb:3387",
+      "effect": "the bulk grade update is applied: the submissions' grades are written",
+      "effect_source": "canvas-src/app/models/submission.rb:3380-3400",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/submission.rb:3387"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#process_bulk_update"
+    },
+    {
+      "defined_at": "app/models/submission.rb:942",
+      "effect": "the submission is sent to Turnitin",
+      "effect_source": "canvas-src/app/models/submission.rb:935-950",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/submission.rb:942",
+        "app/models/submission.rb:970"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#submit_to_turnitin"
+    },
+    {
+      "defined_at": "app/models/submission.rb:1390",
+      "effect": "the submission is sent to Vericite",
+      "effect_source": "canvas-src/app/models/submission.rb:1380-1400",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/submission.rb:1390"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Submission#submit_to_vericite"
+    },
+    {
+      "defined_at": "config/initializers/switchman.rb:202",
+      "effect": "the work runs in the shard's region; the class and the method are runtime arguments, so the tag is only known when the job runs",
+      "effect_source": "canvas-src/config/initializers/switchman.rb:185-205",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "config/initializers/switchman.rb:202",
+        "config/initializers/switchman.rb:208",
+        "config/initializers/switchman.rb:216",
+        "config/initializers/switchman.rb:222"
+      ],
+      "kind": "dynamic_dispatch",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Switchman::DatabaseServer#<dynamic>"
+    },
+    {
+      "defined_at": "app/models/lti/tool_configuration.rb:177",
+      "effect": "the LTI tool's unified tool id is written",
+      "effect_source": "canvas-src/app/models/lti/tool_configuration.rb:170-185",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/lti/tool_configuration.rb:177"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "ToolConfiguration#update_unified_tool_id"
+    },
+    {
+      "defined_at": "lib/turnitin/outcome_response_processor.rb:73",
+      "effect": "the Turnitin originality data is written onto the submission",
+      "effect_source": "canvas-src/lib/turnitin/outcome_response_processor.rb:65-90",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "lib/turnitin/outcome_response_processor.rb:112",
+        "lib/turnitin/outcome_response_processor.rb:73"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "Turnitin::OutcomeResponseProcessor#update_originality_data"
+    },
+    {
+      "defined_at": "app/models/user.rb:720",
+      "effect": "the user's root account ids are written",
+      "effect_source": "canvas-src/app/models/user.rb:710-730",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/user.rb:720"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "User#update_root_account_ids"
+    },
+    {
+      "defined_at": "app/services/video_caption_service.rb:79",
+      "effect": "the caption job's status is checked and the captions are stored when they are ready",
+      "effect_source": "canvas-src/app/services/video_caption_service.rb:70-90",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/video_caption_service.rb:79"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "VideoCaptionService#check_if_captions_are_ready"
+    },
+    {
+      "defined_at": "app/services/video_caption_service.rb:37",
+      "effect": "the caption request is polled for the next attempt",
+      "effect_source": "canvas-src/app/services/video_caption_service.rb:30-50",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/video_caption_service.rb:37"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "VideoCaptionService#poll_if_we_can_request_captions_yet"
+    },
+    {
+      "defined_at": "app/services/video_caption_service.rb:67",
+      "effect": "the caption generation is requested from the media service",
+      "effect_source": "canvas-src/app/services/video_caption_service.rb:60-80",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/video_caption_service.rb:67"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "VideoCaptionService#request_to_start_caption_generation"
+    },
+    {
+      "defined_at": "app/controllers/conferences_controller.rb:366",
+      "effect": "the users are invited to the conference (the invitations are sent)",
+      "effect_source": "canvas-src/app/controllers/conferences_controller.rb:355-375",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/controllers/conferences_controller.rb:366",
+        "app/controllers/conferences_controller.rb:391"
+      ],
+      "kind": "delay",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "WebConference#invite_users_from_context"
+    },
+    {
+      "defined_at": "app/models/web_zip_export.rb:62",
+      "effect": "the offline web zip is converted",
+      "effect_source": "canvas-src/app/models/web_zip_export.rb:55-70",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/web_zip_export.rb:62"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "WebZipExport#convert_to_offline_web_zip"
+    },
+    {
+      "defined_at": "app/models/web_zip_export.rb:42",
+      "effect": "the offline web zip is generated",
+      "effect_source": "canvas-src/app/models/web_zip_export.rb:35-50",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/models/web_zip_export.rb:42"
+      ],
+      "kind": "handle_asynchronously",
+      "options": {
+        "priority": "Delayed::LOW_PRIORITY"
+      },
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "WebZipExport#generate"
+    },
+    {
+      "defined_at": "app/services/youtube_migration_service.rb:233",
+      "effect": "the YouTube video is converted and the new media is written",
+      "effect_source": "canvas-src/app/services/youtube_migration_service.rb:225-245",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/youtube_migration_service.rb:233"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "YoutubeMigrationService#perform_conversion"
+    },
+    {
+      "defined_at": "app/services/youtube_migration_service.rb:260",
+      "effect": "the selected YouTube videos are converted and the new media is written",
+      "effect_source": "canvas-src/app/services/youtube_migration_service.rb:250-270",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/youtube_migration_service.rb:260"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "YoutubeMigrationService#perform_selected_conversions"
+    },
+    {
+      "defined_at": "app/services/youtube_migration_service.rb:78",
+      "effect": "the course's YouTube videos are scanned (the scan rows are written)",
+      "effect_source": "canvas-src/app/services/youtube_migration_service.rb:70-90",
+      "effect_status": "described",
+      "enqueue_sites": [
+        "app/services/youtube_migration_service.rb:78"
+      ],
+      "kind": "progress_process_job",
+      "options": {},
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "absent"
+      },
+      "tag": "YoutubeMigrationService#scan"
+    }
+  ],
+  "port_handlers": {
+    "implemented": {
+      "AccountReport#delete_account_report_rows": "delete_account_report_rows(ctx).await",
+      "AccountReport#run_report": "crate::account_report::run_report(ctx).await",
+      "ContentExport#export": "crate::course_export::export_content(ctx).await",
+      "ContentMigration#import_content": "crate::course_copy::import_content(ctx).await",
+      "OutcomeImport::run": "outcome_import_run(ctx).await"
+    },
+    "not_implemented": [
+      "AccountNotification#create_alert",
+      "AccountReport#generate",
+      "BounceNotificationProcessor#process",
+      "ContentExport#export_content",
+      "ContentMigration#import_content",
+      "Delayed::Job",
+      "PeriodicJobs",
+      "SisBatch#process_all_for_account"
+    ]
+  },
+  "port_only_tags": [
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "AccountNotification#create_alert"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "AccountReport#generate"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "ContentExport#export_content"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "Delayed::Job"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": "outcome_import_run(ctx).await",
+        "status": "implemented"
+      },
+      "tag": "OutcomeImport::run"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "PeriodicJobs"
+    },
+    {
+      "port": {
+        "enqueued_by": [],
+        "handler": null,
+        "status": "not_implemented"
+      },
+      "tag": "SisBatch#process_all_for_account"
+    }
+  ],
+  "scheduled": [
+    {
+      "cron": "35 11 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:110",
+      "effect": "the expired session persistence tokens are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:110-112",
+      "effect_status": "described",
+      "method": "SessionPersistenceToken.delete_all",
+      "name": "SessionPersistenceToken.delete_all"
+    },
+    {
+      "cron": "*/30 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:114",
+      "effect": "the external feeds are fetched and their entries are written",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:114-116",
+      "effect_status": "described",
+      "method": "ExternalFeedAggregator.process",
+      "name": "ExternalFeedAggregator.process"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:118",
+      "effect": "the delayed messages are consolidated into one digest message per conversation",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:118-120",
+      "effect_status": "described",
+      "method": "SummaryMessageConsolidator.process",
+      "name": "SummaryMessageConsolidator.process"
+    },
+    {
+      "cron": "0 11 * * 0",
+      "defined_at": "config/initializers/periodic_jobs.rb:122",
+      "effect": "the report counts (the report's rows) are written",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:122-124",
+      "effect_status": "described",
+      "method": "Reporting::CountsReport.process",
+      "name": "Reporting::CountsReport.process"
+    },
+    {
+      "cron": "0 10 * * 0",
+      "defined_at": "config/initializers/periodic_jobs.rb:126",
+      "effect": "the account associations of every account are refreshed",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:126-128",
+      "effect_status": "described",
+      "method": "Account.update_all_update_account_associations",
+      "name": "Account.update_all_update_account_associations"
+    },
+    {
+      "cron": "45 */6 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:130",
+      "effect": "the old stream items are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:130-132",
+      "effect_status": "described",
+      "method": "StreamItem.destroy_stream_items",
+      "name": "StreamItem.destroy_stream_items"
+    },
+    {
+      "cron": "*/1 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:134",
+      "effect": "the incoming mail is processed: the messages are written into the conversations",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:134-141",
+      "effect_status": "described",
+      "method": "IncomingMailProcessor::IncomingMessageProcessor#process",
+      "name": "IncomingMailProcessor::IncomingMessageProcessor#process"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:143",
+      "effect": "the incoming mail instrumentation is collected",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:143-145",
+      "effect_status": "described",
+      "method": "IncomingMailProcessor::Instrumentation#process",
+      "name": "IncomingMailProcessor::Instrumentation#process"
+    },
+    {
+      "cron": "2-59/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:147",
+      "effect": "the old error reports are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:147-152",
+      "effect_status": "described",
+      "method": "ErrorReport.destroy_error_reports",
+      "name": "ErrorReport.destroy_error_reports"
+    },
+    {
+      "cron": "0 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:154",
+      "effect": "the old failed job rows are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:154-160",
+      "effect_status": "described",
+      "method": "Delayed::Job::Failed.cleanup_old_jobs",
+      "name": "Delayed::Job::Failed.cleanup_old_jobs"
+    },
+    {
+      "cron": "30 5 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:162",
+      "effect": "the queued alerts are sent to their recipients",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:162-164",
+      "effect_status": "described",
+      "method": "Alerts::DelayedAlertSender.process",
+      "name": "Alerts::DelayedAlertSender.process"
+    },
+    {
+      "cron": "*/10 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:166",
+      "effect": "the attachment notifications (the upload statuses) are sent to their recipients",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:166-169",
+      "effect_status": "described",
+      "method": "Attachment.do_notifications",
+      "name": "Attachment.do_notifications"
+    },
+    {
+      "cron": "0 6 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:171",
+      "effect": "the expiring access tokens get their expiry reminder",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:171-173",
+      "effect_status": "described",
+      "method": "AccessToken.send_expiration_reminders",
+      "name": "AccessToken.send_expiration_reminders"
+    },
+    {
+      "cron": "37 1 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:175",
+      "effect": "the content export and content migration attachments that are past their window are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:175-177",
+      "effect_status": "described",
+      "method": "Attachments::GarbageCollector::ContentExportAndMigrationContextType.delete_content",
+      "name": "Attachments::GarbageCollector::ContentExportAndMigrationContextType.delete_content"
+    },
+    {
+      "cron": "37 3 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:179",
+      "effect": "the content export attachments that are past their window are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:179-181",
+      "effect_status": "described",
+      "method": "Attachments::GarbageCollector::ContentExportContextType.delete_content",
+      "name": "Attachments::GarbageCollector::ContentExportContextType.delete_content"
+    },
+    {
+      "cron": "45 23 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:184",
+      "effect": "the old ignored records are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:184-186",
+      "effect_status": "described",
+      "method": "Ignore.cleanup",
+      "name": "Ignore.cleanup"
+    },
+    {
+      "cron": "0 1 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:188",
+      "effect": "the delayed messages that hold personal data are scrubbed",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:188-190",
+      "effect_status": "described",
+      "method": "DelayedMessageScrubber.scrub_all",
+      "name": "DelayedMessageScrubber.scrub_all"
+    },
+    {
+      "cron": "0 2 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:192",
+      "effect": "the conversation batches that hold personal data are scrubbed",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:192-194",
+      "effect_status": "described",
+      "method": "ConversationBatchScrubber.scrub_all",
+      "name": "ConversationBatchScrubber.scrub_all"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:196",
+      "effect": "the bounced notifications are processed and the channels' bounce counts are raised",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:196-202",
+      "effect_status": "described",
+      "method": "BounceNotificationProcessor.process",
+      "name": "BounceNotificationProcessor.process"
+    },
+    {
+      "cron": "*/30 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:204",
+      "effect": "the YouTube scans that got stuck are released",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:204-206",
+      "effect_status": "described",
+      "method": "YoutubeMigrationService.process_stuck_scans",
+      "name": "YoutubeMigrationService.process_stuck_scans"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:208",
+      "effect": "the failed notifications are processed (the delivery failures are recorded)",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:208-210",
+      "effect_status": "described",
+      "method": "NotificationFailureProcessor.process",
+      "name": "NotificationFailureProcessor.process"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:220",
+      "effect": "the audit records are partitioned into their partitions",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:220-222",
+      "effect_status": "described",
+      "method": "Auditors::ActiveRecord::Partitioner.process",
+      "name": "Auditors::ActiveRecord::Partitioner.process"
+    },
+    {
+      "cron": "0 0 * * 6",
+      "defined_at": "config/initializers/periodic_jobs.rb:224",
+      "effect": "the audit partitions that are past their window are dropped",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:224-230",
+      "effect_status": "described",
+      "method": "Auditors::ActiveRecord::Partitioner.prune",
+      "name": "Auditors::ActiveRecord::Partitioner.prune"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:232",
+      "effect": "the quiz submission events are partitioned into their partitions",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:232-234",
+      "effect_status": "described",
+      "method": "Quizzes::QuizSubmissionEventPartitioner.process",
+      "name": "Quizzes::QuizSubmissionEventPartitioner.process"
+    },
+    {
+      "cron": "0 0 * * 6",
+      "defined_at": "config/initializers/periodic_jobs.rb:236",
+      "effect": "the quiz submission event partitions that are past their window are dropped",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:236-242",
+      "effect_status": "described",
+      "method": "Quizzes::QuizSubmissionEventPartitioner.prune",
+      "name": "Quizzes::QuizSubmissionEventPartitioner.prune"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:244",
+      "effect": "the messages are partitioned into their partitions",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:244-246",
+      "effect_status": "described",
+      "method": "Messages::Partitioner.process",
+      "name": "Messages::Partitioner.process"
+    },
+    {
+      "cron": "0 0 * * 6",
+      "defined_at": "config/initializers/periodic_jobs.rb:248",
+      "effect": "the message partitions that are past their window are dropped",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:248-254",
+      "effect_status": "described",
+      "method": "Messages::Partitioner.prune",
+      "name": "Messages::Partitioner.prune"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:256",
+      "effect": "the simply versioned records are partitioned into their partitions",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:256-258",
+      "effect_status": "described",
+      "method": "SimplyVersioned::Partitioner.process",
+      "name": "SimplyVersioned::Partitioner.process"
+    },
+    {
+      "cron": "15 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:261",
+      "effect": "the SAML providers' metadata is refreshed",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:261-266",
+      "effect_status": "described",
+      "method": "AuthenticationProvider::SAML::MetadataRefresher.refresh_providers",
+      "name": "AuthenticationProvider::SAML::MetadataRefresher.refresh_providers"
+    },
+    {
+      "cron": "45 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:268",
+      "effect": "the SAML federations' metadata is refreshed",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:268-275",
+      "effect_status": "described",
+      "method": "AuthenticationProvider::SAML::#{federation.class_name}.refresh_providers",
+      "name": "AuthenticationProvider::SAML::#{federation.class_name}.refresh_providers"
+    },
+    {
+      "cron": "15 1 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:277",
+      "effect": "the OpenID Connect providers' discovery documents are refreshed",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:277-279",
+      "effect_status": "described",
+      "method": "AuthenticationProvider::OpenIDConnect::DiscoveryRefresher.refresh_providers",
+      "name": "AuthenticationProvider::OpenIDConnect::DiscoveryRefresher.refresh_providers"
+    },
+    {
+      "cron": "25 1,13 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:281",
+      "effect": "the OpenID Connect providers' signing keys are refreshed",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:281-283",
+      "effect_status": "described",
+      "method": "AuthenticationProvider::OpenIDConnect::JwksRefresher.refresh_providers",
+      "name": "AuthenticationProvider::OpenIDConnect::JwksRefresher.refresh_providers"
+    },
+    {
+      "cron": "30 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:285",
+      "effect": "the LDAP provider's TLS certificate is checked and renewed when it is due",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:285-287",
+      "effect_status": "described",
+      "method": "AuthenticationProvider::LDAP.ensure_tls_cert_validity",
+      "name": "AuthenticationProvider::LDAP.ensure_tls_cert_validity"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:289",
+      "effect": "the old SIS batch errors are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:289-291",
+      "effect_status": "described",
+      "method": "SisBatchError.cleanup_old_errors",
+      "name": "SisBatchError.cleanup_old_errors"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:293",
+      "effect": "the old account report rows and runners are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:293-295",
+      "effect_status": "described",
+      "method": "AccountReport.delete_old_rows_and_runners",
+      "name": "AccountReport.delete_old_rows_and_runners"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:297",
+      "effect": "the expired SIS rollback data is deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:297-299",
+      "effect_status": "described",
+      "method": "SisBatchRollBackData.cleanup_expired_data",
+      "name": "SisBatchRollBackData.cleanup_expired_data"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:301",
+      "effect": "the expired enrollment states are recalculated (the enrollments' workflow states are written)",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:301-303",
+      "effect_status": "described",
+      "method": "EnrollmentState.recalculate_expired_states",
+      "name": "EnrollmentState.recalculate_expired_states"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:305",
+      "effect": "the missing-policy deductions are applied to the submissions",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:305-307",
+      "effect_status": "described",
+      "method": "MissingPolicyApplicator.apply_missing_deductions",
+      "name": "MissingPolicyApplicator.apply_missing_deductions"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:309",
+      "effect": "the concluded courses keep their grading standard inheritance",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:309-311",
+      "effect_status": "described",
+      "method": "ConcludedGradingStandardSetter.preserve_grading_standard_inheritance",
+      "name": "ConcludedGradingStandardSetter.preserve_grading_standard_inheritance"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:313",
+      "effect": "the duplicating assignments are cleaned up",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:313-315",
+      "effect_status": "described",
+      "method": "Assignment.clean_up_duplicating_assignments",
+      "name": "Assignment.clean_up_duplicating_assignments"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:317",
+      "effect": "the cloning alignments of the assignments are cleaned up",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:317-319",
+      "effect_status": "described",
+      "method": "Assignment.clean_up_cloning_alignments",
+      "name": "Assignment.clean_up_cloning_alignments"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:321",
+      "effect": "the assignments that are stuck importing are cleaned up",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:321-323",
+      "effect_status": "described",
+      "method": "Assignment.clean_up_importing_assignments",
+      "name": "Assignment.clean_up_importing_assignments"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:325",
+      "effect": "the assignments that are stuck migrating are cleaned up",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:325-327",
+      "effect_status": "described",
+      "method": "Assignment.clean_up_migrating_assignments",
+      "name": "Assignment.clean_up_migrating_assignments"
+    },
+    {
+      "cron": "0 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:329",
+      "effect": "the old observer alerts are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:329-331",
+      "effect_status": "described",
+      "method": "ObserverAlert.clean_up_old_alerts",
+      "name": "ObserverAlert.clean_up_old_alerts"
+    },
+    {
+      "cron": "*/15 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:333",
+      "effect": "the alerts for the missing assignments are created for the observers",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:333-335",
+      "effect_status": "described",
+      "method": "ObserverAlert.create_assignment_missing_alerts",
+      "name": "ObserverAlert.create_assignment_missing_alerts"
+    },
+    {
+      "cron": "0 0 1 * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:337",
+      "effect": "the LTI signing keys are rotated",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:337-339",
+      "effect_status": "described",
+      "method": "Lti::KeyStorage.rotate_keys",
+      "name": "Lti::KeyStorage.rotate_keys"
+    },
+    {
+      "cron": "0 0 1 * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:341",
+      "effect": "the OAuth signing keys are rotated",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:341-343",
+      "effect_status": "described",
+      "method": "Canvas::OAuth::KeyStorage.rotate_keys",
+      "name": "Canvas::OAuth::KeyStorage.rotate_keys"
+    },
+    {
+      "cron": "0 0 1 * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:345",
+      "effect": "the services JWT signing keys are rotated",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:345-347",
+      "effect_status": "described",
+      "method": "CanvasSecurity::ServicesJwt::KeyStorage.rotate_keys",
+      "name": "CanvasSecurity::ServicesJwt::KeyStorage.rotate_keys"
+    },
+    {
+      "cron": "0 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:349",
+      "effect": "the old purging records are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:349-351",
+      "effect_status": "described",
+      "method": "Purgatory.expire_old_purgatories",
+      "name": "Purgatory.expire_old_purgatories"
+    },
+    {
+      "cron": "0 8 * * 0",
+      "defined_at": "config/initializers/periodic_jobs.rb:353",
+      "effect": "the obsolete feature flags are removed",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:353-355",
+      "effect_status": "described",
+      "method": "Feature.remove_obsolete_flags",
+      "name": "Feature.remove_obsolete_flags"
+    },
+    {
+      "cron": "0 3 * * 6",
+      "defined_at": "config/initializers/periodic_jobs.rb:357",
+      "effect": "the brand configs are reconciled with the account's branding",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:357-359",
+      "effect_status": "described",
+      "method": "BrandConfigReconciler.process",
+      "name": "BrandConfigReconciler.process"
+    },
+    {
+      "cron": "*/5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:361",
+      "effect": "the assignments whose grading period closed stop posting to SIS",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:361-363",
+      "effect_status": "described",
+      "method": "Assignment.disable_post_to_sis_if_grading_period_closed",
+      "name": "Assignment.disable_post_to_sis_if_grading_period_closed"
+    },
+    {
+      "cron": "5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:365",
+      "effect": "the smart alerts that are due are queued",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:365-367",
+      "effect_status": "described",
+      "method": "ScheduledSmartAlert.queue_current_jobs",
+      "name": "ScheduledSmartAlert.queue_current_jobs"
+    },
+    {
+      "cron": "5 0 * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:369",
+      "effect": "the courses are synced with their homeroom account",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:369-373",
+      "effect_status": "described",
+      "method": "Course.sync_with_homeroom",
+      "name": "Course.sync_with_homeroom"
+    },
+    {
+      "cron": "42 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:375",
+      "effect": "the old asset access log rows are deleted",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:375-380",
+      "effect_status": "described",
+      "method": "AssetUserAccessLog.compact",
+      "name": "AssetUserAccessLog.compact"
+    },
+    {
+      "cron": "5 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:382",
+      "effect": "the Consul event is validated",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:382-390",
+      "effect_status": "described",
+      "method": "HaStore.validate_consul_event",
+      "name": "HaStore.validate_consul_event"
+    },
+    {
+      "cron": "*/1 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:392",
+      "effect": "the live events heartbeat is written",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:392-399",
+      "effect_status": "described",
+      "method": "Canvas::LiveEvents#heartbeat",
+      "name": "Canvas::LiveEvents#heartbeat"
+    },
+    {
+      "cron": "*/30 * * * *",
+      "defined_at": "config/initializers/periodic_jobs.rb:401",
+      "effect": "the scheduled posts that are due are published (the post is written to the recipients)",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:401-403",
+      "effect_status": "described",
+      "method": "ScheduledPost#process_scheduled_posts",
+      "name": "ScheduledPost#process_scheduled_posts"
+    }
+  ]
+}

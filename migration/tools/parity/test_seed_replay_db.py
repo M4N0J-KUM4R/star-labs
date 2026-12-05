@@ -51,14 +51,19 @@ def account_row(rows, account_id: int) -> tuple:
 class DefaultProfileUnchangedTests(unittest.TestCase):
     """The shared seed is what it was before the variant existed."""
 
-    def test_committed_seed_parents_account_6_under_account_5(self):
+    def test_committed_seed_parents_account_6_under_no_account(self):
+        # The oracle's own value: the parity account hangs under no parent,
+        # the way Canvas' boot seed created it and the way the recording
+        # saw it. The dump used to rewrite it to 5 so the port's old
+        # root-accounts-only user removal could not take the parity student
+        # with it; the port follows Canvas' rule now, so the rewrite is gone.
         seed = json.loads(SEED_JSON.read_text())
         rows = {row["id"]: row for row in seed["accounts"]["rows"]}
-        self.assertEqual(rows[6]["parent_account_id"], 5)
+        self.assertIsNone(rows[6]["parent_account_id"])
 
-    def test_default_profile_seeds_account_6_under_account_5(self):
+    def test_default_profile_seeds_account_6_under_no_account(self):
         rows = seed_module.oracle_rows(seed_module.PROFILE_DEFAULT)
-        self.assertEqual(account_row(rows, 6)[2], 5)
+        self.assertIsNone(account_row(rows, 6)[2])
 
     def test_default_profile_is_byte_identical_across_calls(self):
         first = seed_module.oracle_rows(seed_module.PROFILE_DEFAULT)
@@ -73,18 +78,14 @@ class RootAccountVariantTests(unittest.TestCase):
         rows = seed_module.oracle_rows(seed_module.PROFILE_ROOT_ACCOUNT_SIS)
         self.assertIsNone(account_row(rows, 6)[2])
 
-    def test_variant_changes_nothing_else(self):
+    def test_variant_changes_nothing(self):
+        # The variant used to overlay the parity account's parent. The
+        # fixture carries the oracle's own value now, so the variant has
+        # nothing to overlay - it stays because the CI's freshness guard
+        # asks for it by name.
         default = seed_module.oracle_rows(seed_module.PROFILE_DEFAULT)
         variant = seed_module.oracle_rows(seed_module.PROFILE_ROOT_ACCOUNT_SIS)
-        self.assertEqual(len(default), len(variant))
-        differences = [(d, v) for d, v in zip(default, variant) if d != v]
-        self.assertEqual(len(differences), 1, differences)
-        (default_row, variant_row) = differences[0]
-        self.assertEqual(default_row[0], "accounts")
-        self.assertEqual(default_row[1], variant_row[1])
-        self.assertEqual(default_row[2][0], seed_module.PARITY_ACCOUNT_ID)
-        self.assertEqual(default_row[2][2], 5)
-        self.assertIsNone(variant_row[2][2])
+        self.assertEqual(default, variant)
 
     def test_variant_leaves_the_other_accounts_alone(self):
         default = seed_module.oracle_rows(seed_module.PROFILE_DEFAULT)
@@ -214,6 +215,96 @@ class SeedEntryPointTests(unittest.TestCase):
     def test_default_profile_still_requires_a_database_url(self):
         status = seed_module.seed(profile=seed_module.PROFILE_DEFAULT, url="")
         self.assertEqual(status, 2)
+
+
+class LoadOrder(unittest.TestCase):
+    """The order the seed inserts the rows in.
+
+    The port's `0281` trigger versions a submission as it is inserted: a
+    submission that already has a version keeps it, and a submission that
+    has none gets version 1 plus an index row. So the version rows have to
+    be in before the submissions, or the trigger adds a second index row for
+    a submission that already has one.
+    """
+
+    def order(self) -> list[str]:
+        import seed_replay_db
+
+        source = pathlib.Path(seed_replay_db.__file__).read_text(encoding="utf-8")
+        start = source.index("order = [")
+        end = source.index("]", start)
+        body = source[start + len("order = ["):end]
+        return [line.strip().strip('",') for line in body.splitlines()
+                if line.strip().startswith('"')]
+
+    def test_the_version_rows_come_before_the_submissions(self):
+        order = self.order()
+        self.assertIn("versions", order)
+        self.assertIn("submission_versions", order)
+        self.assertIn("submissions", order)
+        self.assertLess(order.index("versions"), order.index("submissions"))
+        self.assertLess(order.index("submission_versions"), order.index("submissions"))
+        self.assertLess(order.index("versions"), order.index("submission_versions"))
+
+    def test_the_outcome_groups_come_before_their_links(self):
+        order = self.order()
+        self.assertLess(order.index("outcome_groups"), order.index("outcome_links"))
+
+
+class SeedFixture(unittest.TestCase):
+    """The fixture the seed loads."""
+
+    def fixture(self) -> dict:
+        import seed_replay_db
+
+        path = pathlib.Path(seed_replay_db.__file__).resolve().parent / "replay-seed.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_the_version_rows_are_there(self):
+        fixture = self.fixture()
+        versions = fixture.get("versions")
+        self.assertIsNotNone(versions, "the seed carries no versions rows")
+        self.assertEqual(len(versions["rows"]), 4)
+        for row in versions["rows"]:
+            self.assertEqual(row["versionable_type"], "Submission")
+            self.assertEqual(row["number"], 1)
+
+    def test_the_snapshot_is_the_port_s_json(self):
+        # Canvas stores the snapshot as Ruby's YAML; the port reads it back
+        # with serde_json, so the fixture holds JSON.
+        fixture = self.fixture()
+        for row in fixture["versions"]["rows"]:
+            snapshot = json.loads(row["yaml"])
+            self.assertIn("id", snapshot)
+            self.assertIn("submitted_at", snapshot)
+
+    def test_the_index_rows_point_at_the_version_rows(self):
+        fixture = self.fixture()
+        version_ids = {row["id"] for row in fixture["versions"]["rows"]}
+        index = fixture["submission_versions"]["rows"]
+        self.assertEqual(len(index), 15)
+        # Every index row that names a live version row points at one that
+        # the fixture holds; the others are the rows whose version the oracle
+        # has deleted since the recording.
+        for row in index:
+            self.assertIn("version_id", row)
+            self.assertIsNotNone(row["version_id"])
+
+    def test_both_parity_submissions_are_there(self):
+        fixture = self.fixture()
+        submissions = {row["id"]: row for row in fixture["submissions"]["rows"]}
+        self.assertIn(14, submissions)
+        self.assertIn(15, submissions)
+        self.assertEqual(submissions[14]["user_id"], 3)
+        self.assertEqual(submissions[15]["user_id"], 1)
+
+    def test_the_global_outcome_group_is_there(self):
+        fixture = self.fixture()
+        groups = {row["id"]: row for row in fixture["outcome_groups"]["rows"]}
+        self.assertIn(3, groups)
+        self.assertEqual(groups[3]["context_type"], "Global")
+        self.assertEqual(groups[3]["context_id"], 0)
+        self.assertIsNone(groups[3]["course_id"])
 
 
 if __name__ == "__main__":

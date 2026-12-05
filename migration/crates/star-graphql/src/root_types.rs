@@ -659,6 +659,50 @@ impl LearningOutcome {
         let gctx = ctx.data::<crate::GraphQLContext>()?;
         crate::root_data::fetch_proficiency_ratings(&gctx.pool, self.id).await
     }
+
+    /// Canvas `LearningOutcome.alignments`
+    /// (`app/graphql/types/learning_outcome_type.rb:135-142`) — Canvas
+    /// declares both arguments required (`:136-137`).
+    ///
+    /// Canvas answers the alignments of the outcome inside the given
+    /// context, and answers NULL when the caller does not hold the
+    /// `:manage_outcomes` right on that context:
+    ///
+    /// ```ruby
+    /// def alignments(context_id: nil, context_type: nil)
+    ///   return unless context_id && context_type
+    ///   context = context_type.constantize.find_by_id(context_id)
+    ///   return unless context&.grants_right?(current_user, session, :manage_outcomes)
+    ///   context.alignments.select { |a| a.learning_outcome_id == object.id }
+    /// end
+    /// ```
+    ///
+    /// The port's stand-in for `:manage_outcomes` is the same one it uses
+    /// for `canEdit`: the global-admin flag.
+    async fn alignments(
+        &self,
+        ctx: &Context<'_>,
+        context_id: ID,
+        context_type: String,
+    ) -> Result<Option<Vec<crate::outcomes_media::OutcomeAlignment>>, async_graphql::Error> {
+        let gctx = ctx.data::<crate::GraphQLContext>()?;
+        if !gctx.is_admin() {
+            return Ok(None);
+        }
+        let context_id = context_id
+            .0
+            .parse::<i64>()
+            .map_err(|_| async_graphql::Error::new("invalid contextId"))?;
+        Ok(Some(
+            crate::outcomes_media::fetch_outcome_alignments(
+                &gctx.pool,
+                self.id,
+                Some(&context_type),
+                Some(context_id),
+            )
+            .await?,
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -738,20 +782,65 @@ impl LearningOutcomeGroup {
 
     /// Canvas `LearningOutcomeGroup.outcomesCount` — the number of outcomes
     /// linked to this group.
-    async fn outcomes_count(&self, ctx: &Context<'_>) -> Result<i32, async_graphql::Error> {
+    ///
+    /// Canvas declares the `search_query` argument
+    /// (`app/graphql/types/learning_outcome_group_type.rb:26-33`), so the
+    /// count answers the number of the group's outcomes that match the
+    /// search. Canvas's count does NOT apply the `WITH_ALIGNMENTS` /
+    /// `NO_ALIGNMENTS` filter, because `outcomes_count` only declares the
+    /// `search_query` argument.
+    async fn outcomes_count(
+        &self,
+        ctx: &Context<'_>,
+        search_query: Option<String>,
+    ) -> Result<i32, async_graphql::Error> {
         let gctx = ctx.data::<crate::GraphQLContext>()?;
-        crate::root_data::count_group_outcomes(&gctx.pool, self.id).await
+        crate::outcomes_media::count_group_outcomes_searched(
+            &gctx.pool,
+            self.id,
+            search_query.as_deref(),
+        )
+        .await
     }
 
     /// Canvas `LearningOutcomeGroup.outcomes` — the outcomes linked to this
     /// group, as a `ContentTagConnection` (Canvas' `union ContentTagContent
     /// = LearningOutcome`).
+    ///
+    /// Canvas declares the `filter` and `search_query` arguments
+    /// (`app/graphql/types/learning_outcome_group_type.rb:15-24`) and the
+    /// relay connection's own `first` / `after`:
+    ///
+    /// ```ruby
+    /// field :outcomes, Types::ContentTagConnection, null: false do
+    ///   argument :filter, String, required: false
+    ///   argument :search_query, String, required: false
+    /// end
+    /// ```
+    ///
+    /// The set is the group's own outcomes plus the outcomes of its
+    /// descendants, filtered by `WITH_ALIGNMENTS` / `NO_ALIGNMENTS` and by
+    /// `search_query`, and ordered by the group's title and then the
+    /// outcome's `short_description` — Canvas'
+    /// `LearningOutcomeGroupChildrenService`.
     async fn outcomes(
         &self,
         ctx: &Context<'_>,
+        filter: Option<String>,
+        search_query: Option<String>,
+        first: Option<i32>,
+        after: Option<String>,
     ) -> Result<ContentTagConnection, async_graphql::Error> {
         let gctx = ctx.data::<crate::GraphQLContext>()?;
-        crate::root_data::fetch_content_tag_connection(&gctx.pool, self.id).await
+        crate::outcomes_media::fetch_group_outcomes_page(
+            &gctx.pool,
+            self.id,
+            filter.as_deref(),
+            search_query.as_deref(),
+            first,
+            after.as_deref(),
+        )
+        .await
     }
 
     async fn created_at(&self) -> DateTime<Utc> {
@@ -1207,9 +1296,17 @@ impl OutcomeProficiency {
     async fn proficiency_ratings_connection(
         &self,
         ctx: &Context<'_>,
+        first: Option<i32>,
+        after: Option<String>,
     ) -> Result<ProficiencyRatingConnection, async_graphql::Error> {
         let gctx = ctx.data::<crate::GraphQLContext>()?;
-        crate::root_data::fetch_proficiency_rating_connection(&gctx.pool, self.id).await
+        crate::root_data::fetch_proficiency_rating_connection(
+            &gctx.pool,
+            self.id,
+            first,
+            after.as_deref(),
+        )
+        .await
     }
 }
 
@@ -1324,6 +1421,12 @@ pub struct Rubric {
     pub(crate) points_possible: f64,
     pub(crate) workflow_state: String,
     pub(crate) criteria: Vec<RubricCriterion>,
+    /// Canvas `rubrics.free_form_criterion_comments` (migration 0231).
+    pub(crate) free_form_criterion_comments: bool,
+    /// Canvas `rubrics.hide_score_total` — whether the rubric's total is
+    /// hidden. Canvas reads it off the rubric
+    /// (`app/graphql/types/rubric_type.rb:47-49`).
+    pub(crate) hide_score_total: bool,
     /// star-lms extension (not in Canvas' `Rubric`).
     pub(crate) created_at: DateTime<Utc>,
     /// star-lms extension (not in Canvas' `Rubric`).
@@ -1376,6 +1479,20 @@ impl Rubric {
         self.criteria.clone()
     }
 
+    /// Canvas `Rubric.freeFormCriterionComments`
+    /// (`app/graphql/types/rubric_type.rb:41-44`) — whether the rubric's
+    /// criteria take free-form comments.
+    async fn free_form_criterion_comments(&self) -> bool {
+        self.free_form_criterion_comments
+    }
+
+    /// Canvas `Rubric.hideScoreTotal`
+    /// (`app/graphql/types/rubric_type.rb:47-49`) — whether the rubric's
+    /// total is hidden.
+    async fn hide_score_total(&self) -> bool {
+        self.hide_score_total
+    }
+
     /// Canvas `Rubric.criteriaCount`.
     async fn criteria_count(&self) -> i32 {
         self.criteria.len() as i32
@@ -1401,11 +1518,6 @@ impl Rubric {
         Ok(gctx.is_admin())
     }
 
-    /// Canvas `Rubric.freeFormCriterionComments`.
-    async fn free_form_criterion_comments(&self) -> bool {
-        false
-    }
-
     /// Canvas `Rubric.hasRubricAssociations`.
     async fn has_rubric_associations(
         &self,
@@ -1422,17 +1534,6 @@ impl Rubric {
     /// Canvas `Rubric.hidePoints`.
     async fn hide_points(&self) -> Option<bool> {
         None
-    }
-
-    /// Canvas `Rubric.hideScoreTotal`.
-    async fn hide_score_total(&self, ctx: &Context<'_>) -> Result<bool, async_graphql::Error> {
-        let gctx = ctx.data::<crate::GraphQLContext>()?;
-        Ok(
-            crate::root_data::fetch_rubric_association(&gctx.pool, self.id, self.course_id)
-                .await?
-                .map(|association| association.hide_score_total)
-                .unwrap_or(false),
-        )
     }
 
     /// Canvas `Rubric.unassessed`.
