@@ -161,16 +161,29 @@ impl Assignment {
         self.points_possible
     }
 
-    async fn due_at(&self) -> Option<DateTime<Utc>> {
-        self.due_at
-    }
-
     async fn created_at(&self) -> DateTime<Utc> {
         self.created_at
     }
 
     async fn updated_at(&self) -> DateTime<Utc> {
         self.updated_at
+    }
+
+    /// Canvas `Assignment.dueAt`
+    /// (`app/graphql/types/assignment_type.rb:391`).
+    ///
+    /// Canvas declares it through the `self.overridden_field` macro
+    /// (`:369-389`), which adds the `applyOverrides` argument (default
+    /// true) and answers the OVERRIDDEN date unless the caller asks for the
+    /// raw one and may see it.
+    async fn due_at(
+        &self,
+        ctx: &Context<'_>,
+        apply_overrides: Option<bool>,
+    ) -> Result<Option<DateTime<Utc>>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        self.overridden_date(gctx, apply_overrides.unwrap_or(true), OverrideDate::Due)
+            .await
     }
 
     // -- the Canvas student-assignment fields ------------------------------
@@ -247,9 +260,19 @@ impl Assignment {
     }
 
     /// Canvas `Assignment.lockAt`
-    /// (`app/graphql/types/assignment_type.rb:392-393`).
-    async fn lock_at(&self) -> Option<DateTime<Utc>> {
-        self.lock_at
+    /// (`app/graphql/types/assignment_type.rb:392`).
+    ///
+    /// Declared through the same `self.overridden_field` macro
+    /// (`:369-389`) as `dueAt`, so it carries the `applyOverrides`
+    /// argument too.
+    async fn lock_at(
+        &self,
+        ctx: &Context<'_>,
+        apply_overrides: Option<bool>,
+    ) -> Result<Option<DateTime<Utc>>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        self.overridden_date(gctx, apply_overrides.unwrap_or(true), OverrideDate::Lock)
+            .await
     }
 
     /// Canvas `Assignment.lockInfo`
@@ -388,8 +411,18 @@ impl Assignment {
 
     /// Canvas `Assignment.unlockAt`
     /// (`app/graphql/types/assignment_type.rb:393`).
-    async fn unlock_at(&self) -> Option<DateTime<Utc>> {
-        self.unlock_at
+    ///
+    /// Declared through the same `self.overridden_field` macro
+    /// (`:369-389`) as `dueAt`, so it carries the `applyOverrides`
+    /// argument too.
+    async fn unlock_at(
+        &self,
+        ctx: &Context<'_>,
+        apply_overrides: Option<bool>,
+    ) -> Result<Option<DateTime<Utc>>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        self.overridden_date(gctx, apply_overrides.unwrap_or(true), OverrideDate::Unlock)
+            .await
     }
 
     /// Paginated submissions for this assignment (LIMIT first+1, ORDER BY
@@ -417,6 +450,138 @@ impl Assignment {
             .await?,
         ))
     }
+}
+
+/// Which of the three override-aware dates a caller asked for.
+#[derive(Debug, Clone, Copy)]
+enum OverrideDate {
+    Due,
+    Lock,
+    Unlock,
+}
+
+impl Assignment {
+    /// The date Canvas answers for `dueAt` / `lockAt` / `unlockAt`.
+    ///
+    /// Canvas declares all three through the `self.overridden_field` macro
+    /// (`app/graphql/types/assignment_type.rb:369-389`):
+    ///
+    /// ```text
+    /// if !apply_overrides && course.grants_any_right?(current_user, *RoleOverride::GRANULAR_MANAGE_ASSIGNMENT_PERMISSIONS)
+    ///   assignment.send(field_name)
+    /// else
+    ///   Loaders::OverrideAssignmentLoader.for(current_user).load(assignment).then(&field_name)
+    /// end
+    /// ```
+    ///
+    /// So the raw date comes back only when the caller asks for it
+    /// (`applyOverrides: false`) AND may manage assignments granularly;
+    /// otherwise the answer is the OVERRIDDEN date — the date of the first
+    /// override that applies to the caller, and the assignment's own date
+    /// when no override sets it.
+    async fn overridden_date(
+        &self,
+        gctx: &GraphQLContext,
+        apply_overrides: bool,
+        which: OverrideDate,
+    ) -> Result<Option<DateTime<Utc>>, async_graphql::Error> {
+        let own = match which {
+            OverrideDate::Due => self.due_at,
+            OverrideDate::Lock => self.lock_at,
+            OverrideDate::Unlock => self.unlock_at,
+        };
+        if !apply_overrides && caller_may_manage_assignment_dates(gctx, self.course_id).await? {
+            return Ok(own);
+        }
+        let Some(override_row) =
+            fetch_override_for_user(&gctx.pool, self.id, gctx.auth_user.id).await?
+        else {
+            return Ok(own);
+        };
+        let overridden = match which {
+            OverrideDate::Due => override_row.due_at,
+            OverrideDate::Lock => override_row.lock_at,
+            OverrideDate::Unlock => override_row.unlock_at,
+        };
+        Ok(overridden.or(own))
+    }
+}
+
+/// The dates one override sets — the override rows the port reads.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct OverrideDatesRow {
+    due_at: Option<DateTime<Utc>>,
+    lock_at: Option<DateTime<Utc>>,
+    unlock_at: Option<DateTime<Utc>>,
+}
+
+/// The first override of an assignment that applies to a user.
+///
+/// Canvas `AssignmentOverrideApplicator.overrides_for_assignment_and_user`
+/// (`app/models/assignment_override_applicator.rb`) answers the first
+/// override whose set covers the user: the ad-hoc student list, the course
+/// section, or the group.
+async fn fetch_override_for_user(
+    pool: &PgPool,
+    assignment_id: i64,
+    user_id: i64,
+) -> Result<Option<OverrideDatesRow>, async_graphql::Error> {
+    let row: Option<OverrideDatesRow> = sqlx::query_as(
+        r#"
+        SELECT due_at, lock_at, unlock_at
+        FROM assignment_overrides
+        WHERE assignment_id = $1
+          AND workflow_state <> 'deleted'
+          AND (
+            $2 = ANY(student_ids)
+            OR course_section_id IN (
+                SELECT course_section_id FROM enrollments
+                WHERE user_id = $2 AND course_section_id IS NOT NULL
+                  AND workflow_state <> 'deleted'
+            )
+            OR group_id IN (
+                SELECT group_id FROM group_memberships
+                WHERE user_id = $2 AND workflow_state = 'accepted'
+            )
+          )
+        ORDER BY id
+        LIMIT 1
+        "#,
+    )
+    .bind(assignment_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(row)
+}
+
+/// Whether the caller may see an assignment's RAW dates.
+///
+/// Canvas gates this on the granular manage-assignment permissions
+/// (`app/graphql/types/assignment_type.rb:383-385`,
+/// `RoleOverride::GRANULAR_MANAGE_ASSIGNMENT_PERMISSIONS`); the port
+/// collapses them onto the teacher/admin check the rest of the schema
+/// uses.
+async fn caller_may_manage_assignment_dates(
+    gctx: &GraphQLContext,
+    course_id: i64,
+) -> Result<bool, async_graphql::Error> {
+    if gctx.is_admin() {
+        return Ok(true);
+    }
+    let teaches: Option<(i32,)> = sqlx::query_as(
+        r#"SELECT 1 FROM enrollments
+           WHERE user_id = $1 AND course_id = $2 AND role = 'teacher'
+             AND workflow_state = 'active'
+           LIMIT 1"#,
+    )
+    .bind(gctx.auth_user.id)
+    .bind(course_id)
+    .fetch_optional(&gctx.pool)
+    .await
+    .map_err(db_err)?;
+    Ok(teaches.is_some())
 }
 
 /// Split a Canvas comma-separated column into its parts.
@@ -478,6 +643,119 @@ fn grading_type_from_str(value: Option<&str>) -> Option<GradingType> {
         "points" => Some(GradingType::Points),
         _ => None,
     }
+}
+
+/// Canvas `TextHelper.round_if_whole` (`lib/text_helper.rb:257-263`) — a
+/// float that is a whole number renders as the integer, anything else keeps
+/// its own value.
+pub(crate) fn round_if_whole(value: f64) -> f64 {
+    if value.is_finite() && value == value.trunc() {
+        value.trunc()
+    } else {
+        value
+    }
+}
+
+/// Canvas `AbstractAssignment#score_to_grade`
+/// (`app/models/abstract_assignment.rb:1793-1833`) — the grade TEXT a score
+/// turns into, and the text Canvas stores in `submissions.grade`.
+///
+/// Canvas recomputes the grade whenever the score changes
+/// (`app/models/submission.rb:1744-1753`):
+///
+/// ```text
+/// if score_changed? || grade_changed?
+///   self.grade = assignment.score_to_grade(score, grade)
+/// end
+/// self.grade = nil unless score
+/// ```
+///
+/// The rules, one per `grading_type`:
+///
+/// - `percent` — `"<percentage>%"`, the percentage rounded to two decimals
+///   (`score_to_grade_percent`, `app/models/abstract_assignment.rb:1774-1781`);
+/// - `pass_fail` — `"complete"` or `"incomplete"`;
+/// - `letter_grade` / `gpa_scale` — the grading standard's scheme
+///   (`GradingStandard#score_to_grade`,
+///   `app/models/grading_standard.rb:198-208`);
+/// - anything else (`points`, `not_graded`, and the unset default Canvas
+///   fills in with `"points"` at `app/models/abstract_assignment.rb:1771`) —
+///   the score itself.
+///
+/// `scheme` is the assignment's grading standard, as `(grade name, minimum
+/// score as a 0.0-1.0 fraction)` rows. Without one, a letter grade falls
+/// back to the percentage — a documented deviation, because Canvas would
+/// reach for the course's or the site's default standard.
+pub(crate) fn score_to_grade(
+    score: f64,
+    given_grade: Option<&str>,
+    grading_type: Option<&str>,
+    points_possible: f64,
+    scheme: Option<&[(String, f64)]>,
+) -> String {
+    match grading_type.unwrap_or("points") {
+        "percent" => {
+            let percent = if points_possible > 0.0 {
+                // Canvas: `(score / points_possible * 100.0).round(2)`.
+                ((score / points_possible) * 100.0 * 100.0).round() / 100.0
+            } else {
+                score
+            };
+            format!("{}%", round_if_whole(percent))
+        }
+        "pass_fail" => {
+            let passed = if points_possible > 0.0 {
+                score > 0.0
+            } else {
+                matches!(given_grade, Some("complete") | Some("pass"))
+            };
+            if passed {
+                "complete".to_string()
+            } else {
+                "incomplete".to_string()
+            }
+        }
+        "letter_grade" | "gpa_scale" => {
+            if points_possible > 0.0 {
+                let percentage = (score / points_possible) * 100.0;
+                match scheme {
+                    Some(entries) if !entries.is_empty() => scheme_grade(entries, percentage),
+                    _ => round_if_whole(percentage).to_string(),
+                }
+            } else {
+                given_grade.unwrap_or("").to_string()
+            }
+        }
+        _ => round_if_whole(score).to_string(),
+    }
+}
+
+/// Canvas `GradingStandard#score_to_grade`
+/// (`app/models/grading_standard.rb:198-208`) — the scheme's grade for a
+/// percentage: the highest grade whose lower bound the percentage reaches,
+/// and the lowest grade when it reaches none.
+///
+/// The scheme rows carry their lower bound as a 0.0-1.0 fraction (the
+/// port's `grading_scheme_entries.min_score`); Canvas compares against
+/// `lower_bound * 100`.
+fn scheme_grade(entries: &[(String, f64)], percentage: f64) -> String {
+    let mut ordered: Vec<&(String, f64)> = entries.iter().collect();
+    ordered.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut best: Option<&(String, f64)> = None;
+    let mut best_value = f64::NEG_INFINITY;
+    for entry in ordered {
+        // Canvas: `(score >= lower_bound * 100) ? lower_bound : -lower_bound`.
+        let value = if percentage >= entry.1 * 100.0 {
+            entry.1
+        } else {
+            -entry.1
+        };
+        if value > best_value {
+            best_value = value;
+            best = Some(entry);
+        }
+    }
+    best.map(|(name, _)| name.clone()).unwrap_or_default()
 }
 
 /// The course modules that carry an assignment.

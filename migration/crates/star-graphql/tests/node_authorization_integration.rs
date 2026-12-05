@@ -465,9 +465,13 @@ async fn seed_all(
         secret: format!("{prefix}-ProficiencySecret"),
     });
 
+    // The group lives in `outcome_groups` — the Canvas-shaped table the
+    // port's node authorization reads (`src/node_authz.rs`), the one the
+    // Canvas→port import writes. The 0022 `learning_outcome_groups` table
+    // is the pre-0044 shape and stays empty in a migrated deployment.
     let outcome_group: i64 = sqlx::query_scalar(
-        "INSERT INTO learning_outcome_groups (course_id, title, workflow_state) \
-         VALUES ($1,$2,'active') RETURNING id",
+        "INSERT INTO outcome_groups (course_id, context_type, context_id, title, workflow_state) \
+         VALUES ($1,'Course',$1,$2,'active') RETURNING id",
     )
     .bind(course)
     .bind(format!("{prefix}-OutcomeGroupSecret"))

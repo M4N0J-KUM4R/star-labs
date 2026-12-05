@@ -123,9 +123,14 @@ async fn outcomes_and_groups_nested_shape() {
     let course = seed_course(&pool, &prefix, "OutCourse").await;
     seed_enrollment(&pool, teacher, course, "teacher").await;
 
+    // The group and its links live in `outcome_groups` / `outcome_links` —
+    // the Canvas-shaped tables the port's outcomes resolvers read
+    // (`src/outcomes_media.rs`), the ones the Canvas→port import writes.
+    // The 0022 `learning_outcome_groups` / `learning_outcome_links` tables
+    // are the pre-0044 shape and stay empty in a migrated deployment.
     let group: i64 = sqlx::query_scalar(
-        "INSERT INTO learning_outcome_groups (course_id, title) \
-         VALUES ($1, 'Core Skills') RETURNING id",
+        "INSERT INTO outcome_groups (course_id, context_type, context_id, title) \
+         VALUES ($1, 'Course', $1, 'Core Skills') RETURNING id",
     )
     .bind(course)
     .fetch_one(&pool)
@@ -146,10 +151,12 @@ async fn outcomes_and_groups_nested_shape() {
     .expect("seed outcome 2");
     for oid in [o1, o2] {
         sqlx::query(
-            "INSERT INTO learning_outcome_links (outcome_id, outcome_group_id) VALUES ($1, $2)",
+            "INSERT INTO outcome_links (outcome_id, outcome_group_id, context_type, context_id) \
+             VALUES ($1, $2, 'Course', $3)",
         )
         .bind(oid)
         .bind(group)
+        .bind(course)
         .execute(&pool)
         .await
         .expect("seed link");
@@ -161,11 +168,12 @@ async fn outcomes_and_groups_nested_shape() {
             .await
             .expect("seed outcome 3");
     sqlx::query(
-        "INSERT INTO learning_outcome_links (outcome_id, outcome_group_id, workflow_state) \
-         VALUES ($1, $2, 'deleted')",
+        "INSERT INTO outcome_links (outcome_id, outcome_group_id, context_type, context_id, workflow_state) \
+         VALUES ($1, $2, 'Course', $3, 'deleted')",
     )
     .bind(o3)
     .bind(group)
+    .bind(course)
     .execute(&pool)
     .await
     .expect("seed deleted link");

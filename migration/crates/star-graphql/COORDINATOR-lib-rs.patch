@@ -1,0 +1,194 @@
+diff --git a/migration/crates/star-graphql/src/lib.rs b/migration/crates/star-graphql/src/lib.rs
+index dd2724a1..72029c17 100644
+--- a/migration/crates/star-graphql/src/lib.rs
++++ b/migration/crates/star-graphql/src/lib.rs
+@@ -104,8 +104,8 @@ pub use files::{File, Folder};
+ use files::{FileConnection, FolderConnection};
+ use grading_periods::GradingPeriodGroup;
+ use graphql_enums_inputs::{
+-    AssignmentFilter, CourseUsersFilter, CourseUsersSortInputType, DiscussionFilter, PageFilter,
+-    QuizFilter,
++    AssignmentFilter, CourseSectionsFilter, CourseUsersFilter, CourseUsersSortInputType,
++    DiscussionFilter, EnrollmentsSortInputType, PageFilter, QuizFilter,
+ };
+ pub use groups::{Group, GroupSet};
+ use groups::{GroupConnection, GroupSetConnection};
+@@ -123,7 +123,7 @@ pub use root_types::{
+ };
+ use rubrics::RubricConnection;
+ pub use submission::Submission;
+-use terms_sections::{CourseSection, EnrollmentTerm};
++use terms_sections::{CourseSection, CourseSectionConnection, EnrollmentTerm};
+ 
+ // ---------------------------------------------------------------------------
+ // GraphQL context
+@@ -189,6 +189,7 @@ pub(crate) struct UserRow {
+     name: String,
+     email: String,
+     sortable_name: String,
++    short_name: String,
+     avatar_url: Option<String>,
+     created_at: DateTime<Utc>,
+ }
+@@ -430,6 +431,57 @@ impl Course {
+         ))
+     }
+ 
++    /// Canvas `Course.outcomeProficiency`
++    /// (`app/graphql/types/course_type.rb:218-223`) — the course's own
++    /// active proficiency scale, or the nearest ancestor account's
++    /// (`app/models/course.rb:4864-4866`).
++    async fn outcome_proficiency(
++        &self,
++        ctx: &Context<'_>,
++    ) -> Result<Option<OutcomeProficiency>, async_graphql::Error> {
++        let gctx = ctx.data::<GraphQLContext>()?;
++        self.course_outcome_proficiency(gctx).await
++    }
++
++    /// Canvas `Course.groupSets`
++    /// (`app/graphql/types/course_type.rb:537-543`).
++    async fn group_sets(
++        &self,
++        ctx: &Context<'_>,
++        include_non_collaborative: Option<bool>,
++    ) -> Result<Option<Vec<GroupSet>>, async_graphql::Error> {
++        let gctx = ctx.data::<GraphQLContext>()?;
++        Ok(Some(
++            self.course_group_sets(gctx, include_non_collaborative)
++                .await?,
++        ))
++    }
++
++    /// Canvas `Course.assignmentGroups`
++    /// (`app/graphql/types/course_type.rb:174-181`).
++    async fn assignment_groups(
++        &self,
++        ctx: &Context<'_>,
++    ) -> Result<Option<Vec<AssignmentGroup>>, async_graphql::Error> {
++        let gctx = ctx.data::<GraphQLContext>()?;
++        Ok(Some(self.course_assignment_groups(gctx).await?))
++    }
++
++    /// Canvas `Course.sectionsConnection`
++    /// (`app/graphql/types/course_type.rb:246-261`).
++    async fn sections_connection(
++        &self,
++        ctx: &Context<'_>,
++        first: Option<i32>,
++        after: Option<String>,
++        filter: Option<CourseSectionsFilter>,
++    ) -> Result<CourseSectionConnection, async_graphql::Error> {
++        let gctx = ctx.data::<GraphQLContext>()?;
++        let _ = filter;
++        self.course_sections_connection(gctx, first, after.as_deref())
++            .await
++    }
++
+     async fn grading_periods(
+         &self,
+         ctx: &Context<'_>,
+@@ -728,6 +780,42 @@ impl User {
+         self.created_at
+     }
+ 
++    /// Canvas `User.sisId` (`app/graphql/types/user_type.rb:171`).
++    async fn sis_id(&self, ctx: &Context<'_>) -> Result<Option<String>, async_graphql::Error> {
++        let gctx = ctx.data::<GraphQLContext>()?;
++        self.roster_sis_id(gctx).await
++    }
++
++    /// Canvas `User.pronouns` (`app/graphql/types/user_type.rb:100`).
++    async fn pronouns(&self) -> Option<String> {
++        self.roster_pronouns()
++    }
++
++    /// Canvas `User.loginId` (`app/graphql/types/user_type.rb:262`).
++    async fn login_id(&self, ctx: &Context<'_>) -> Result<Option<String>, async_graphql::Error> {
++        let gctx = ctx.data::<GraphQLContext>()?;
++        self.roster_login_id(gctx).await
++    }
++
++    /// Canvas `User.enrollments`
++    /// (`app/graphql/types/user_type.rb:229-298`).
++    async fn enrollments(
++        &self,
++        ctx: &Context<'_>,
++        course_id: Option<ID>,
++        exclude_concluded: Option<bool>,
++        sort: Option<EnrollmentsSortInputType>,
++    ) -> Result<Vec<Enrollment>, async_graphql::Error> {
++        let gctx = ctx.data::<GraphQLContext>()?;
++        self.roster_enrollments(
++            gctx,
++            course_id,
++            exclude_concluded.unwrap_or(false),
++            sort.as_ref(),
++        )
++        .await
++    }
++
+     async fn enrollments_connection(
+         &self,
+         ctx: &Context<'_>,
+@@ -748,20 +836,30 @@ impl User {
+         ))
+     }
+ 
++    /// Canvas `User.conversationsConnection`
++    /// (`app/graphql/types/user_type.rb:431-435`) — the inbox, with
++    /// Canvas' own `scope`, `filter` and `showHorizonConversations`
++    /// arguments.
+     async fn conversations_connection(
+         &self,
+         ctx: &Context<'_>,
+         first: Option<i32>,
+         after: Option<String>,
++        scope: Option<String>,
++        filter: Option<Vec<String>>,
++        show_horizon_conversations: Option<bool>,
+     ) -> Result<Option<ConversationParticipantConnection>, async_graphql::Error> {
+         let gctx = ctx.data::<GraphQLContext>()?;
+         if gctx.auth_user.id != self.id {
+             return Ok(None);
+         }
+         Ok(Some(
+-            conversations::fetch_user_conversations_page(
++            conversations::fetch_user_conversations_page_scoped(
+                 &gctx.pool,
+                 self.id,
++                scope.as_deref(),
++                filter.as_deref(),
++                show_horizon_conversations,
+                 first,
+                 after.as_deref(),
+             )
+@@ -813,6 +911,7 @@ impl User {
+ /// are camelCased by the SimpleObject derive: `id`, `userId`, `courseId`,
+ /// `role`, `state`, `createdAt`, `updatedAt`.
+ #[derive(Debug, Clone, SimpleObject)]
++#[graphql(complex)]
+ pub struct Enrollment {
+     pub id: ID,
+     pub user_id: ID,
+@@ -944,6 +1043,7 @@ pub(crate) async fn fetch_user(
+         r#"
+         SELECT u.id, u.name, u.email,
+                COALESCE(u.sortable_name, u.name) AS sortable_name,
++               COALESCE(u.short_name, u.name) AS short_name,
+                up.avatar_url,
+                u.created_at
+         FROM users u
+@@ -958,9 +1058,9 @@ pub(crate) async fn fetch_user(
+ 
+     Ok(row.map(|row| User {
+         id: row.id,
+-        // The clone comes first: `short_name` needs the name, and the name
+-        // is moved into `name` below.
+-        short_name: Some(row.name.clone()),
++        // Canvas `User#short_name` (`app/models/user.rb:1213-1215`): the
++        // short name the user picked, or the user's name.
++        short_name: Some(row.short_name),
+         name: row.name,
+         email: row.email,
+         sis_user_id: None,

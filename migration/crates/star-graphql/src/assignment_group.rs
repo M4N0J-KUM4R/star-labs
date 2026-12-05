@@ -178,3 +178,67 @@ pub(crate) async fn fetch_assignment_group_page(
         page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
 }
+
+// ---------------------------------------------------------------------------
+// `Course.assignmentGroups`
+// ---------------------------------------------------------------------------
+
+/// A course's available assignment groups.
+///
+/// Canvas `Course.assignmentGroups`
+/// (`app/graphql/types/course_type.rb:174-181`) answers the course's
+/// assignment groups whose workflow state is `available`.
+pub(crate) async fn fetch_course_assignment_groups(
+    pool: &PgPool,
+    course_id: i64,
+) -> Result<Vec<crate::root_types::AssignmentGroup>, async_graphql::Error> {
+    let rows: Vec<AssignmentGroupRow> = sqlx::query_as(
+        r#"
+        SELECT g.id, g.course_id, g.name, g.position,
+               g.group_weight::float8 AS group_weight,
+               g.workflow_state,
+               r.drop_lowest, r.drop_highest, r.never_drop,
+               g.created_at, g.updated_at
+        FROM assignment_groups g
+        LEFT JOIN assignment_group_rules r ON r.assignment_group_id = g.id
+        WHERE g.course_id = $1
+          AND g.workflow_state = 'available'
+        ORDER BY g.position, g.id
+        "#,
+    )
+    .bind(course_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| crate::root_types::AssignmentGroup {
+            id: row.id,
+            course_id: row.course_id,
+            name: row.name,
+            position: row.position,
+            group_weight: row.group_weight,
+            workflow_state: row.workflow_state,
+            drop_lowest: row.drop_lowest,
+            drop_highest: row.drop_highest,
+            never_drop: row.never_drop,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+        .collect())
+}
+
+impl crate::Course {
+    /// Canvas `Course.assignmentGroups`
+    /// (`app/graphql/types/course_type.rb:174-181`).
+    /// Live once the coordinator's `#[Object] impl Course` carries the
+    /// `assignmentGroups` field.
+    #[allow(dead_code)]
+    pub(crate) async fn course_assignment_groups(
+        &self,
+        gctx: &crate::GraphQLContext,
+    ) -> Result<Vec<crate::root_types::AssignmentGroup>, async_graphql::Error> {
+        fetch_course_assignment_groups(&gctx.pool, self.id).await
+    }
+}

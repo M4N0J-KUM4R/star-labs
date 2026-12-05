@@ -359,11 +359,13 @@ pub struct EnrollmentFilterInput {
     pub roles: Option<Vec<EnrollmentType>>,
 }
 
-/// Canvas `CourseSectionsFilter`.
+/// Canvas `CourseSectionsFilter`
+/// (`app/graphql/types/course_type.rb:133-141`) — the only section filter
+/// Canvas declares is the assignment one: only the sections that carry the
+/// students assigned to that assignment.
 #[derive(Debug, Clone, InputObject)]
 pub struct CourseSectionsFilter {
-    pub include_inactive: Option<bool>,
-    pub search_term: Option<String>,
+    pub assignment_id: Option<ID>,
 }
 
 /// Canvas `InstitutionalTagUsersSortField`.

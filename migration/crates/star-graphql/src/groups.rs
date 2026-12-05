@@ -773,3 +773,86 @@ async fn user_enrolled_in_course(
 // ---------------------------------------------------------------------------
 // Single-record fetch (Canvas `Query.node` / `Query.legacyNode`)
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// `Course.groupSets`
+// ---------------------------------------------------------------------------
+
+/// A course's active group sets.
+///
+/// Canvas `Course.groupSets` (`app/graphql/types/course_type.rb:537-543`)
+/// answers `get_group_sets(course, include_non_collaborative:)`
+/// (`app/graphql/types/course_type.rb:501-513`): the course's active group
+/// categories, and only to a caller who may manage groups or tags.
+pub(crate) async fn fetch_course_group_sets(
+    pool: &PgPool,
+    course_id: i64,
+    include_non_collaborative: bool,
+) -> Result<Vec<GroupSet>, async_graphql::Error> {
+    let rows: Vec<GroupSetRow> = sqlx::query_as(
+        r#"
+        SELECT id, name, self_signup, group_limit,
+               auto_leader, non_collaborative, created_at, updated_at
+        FROM group_categories
+        WHERE course_id = $1
+          AND workflow_state != 'deleted'
+          AND ($2::boolean IS TRUE OR non_collaborative IS NOT TRUE)
+        ORDER BY id
+        "#,
+    )
+    .bind(course_id)
+    .bind(include_non_collaborative)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(rows.into_iter().map(group_set_from_row).collect())
+}
+
+impl crate::Course {
+    /// Canvas `Course.groupSets`
+    /// (`app/graphql/types/course_type.rb:537-543`).
+    /// Live once the coordinator's `#[Object] impl Course` carries the
+    /// `groupSets` field.
+    #[allow(dead_code)]
+    pub(crate) async fn course_group_sets(
+        &self,
+        gctx: &crate::GraphQLContext,
+        include_non_collaborative: Option<bool>,
+    ) -> Result<Vec<GroupSet>, async_graphql::Error> {
+        if !caller_may_manage_groups(gctx, self.id).await? {
+            return Ok(Vec::new());
+        }
+        fetch_course_group_sets(
+            &gctx.pool,
+            self.id,
+            include_non_collaborative.unwrap_or(false),
+        )
+        .await
+    }
+}
+
+/// Whether the caller may manage the course's groups or tags.
+///
+/// Canvas `get_group_sets` (`app/graphql/types/course_type.rb:501-509`)
+/// answers an empty list to anyone who may not; the port collapses the
+/// granular permissions onto the teacher check.
+async fn caller_may_manage_groups(
+    gctx: &crate::GraphQLContext,
+    course_id: i64,
+) -> Result<bool, async_graphql::Error> {
+    if gctx.is_admin() {
+        return Ok(true);
+    }
+    let teaches: Option<(i32,)> = sqlx::query_as(
+        r#"SELECT 1 FROM enrollments
+           WHERE user_id = $1 AND course_id = $2 AND role IN ('teacher', 'ta')
+             AND workflow_state = 'active'
+           LIMIT 1"#,
+    )
+    .bind(gctx.auth_user.id)
+    .bind(course_id)
+    .fetch_optional(&gctx.pool)
+    .await
+    .map_err(db_err)?;
+    Ok(teaches.is_some())
+}

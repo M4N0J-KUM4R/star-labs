@@ -24,9 +24,11 @@
 //! `AuthUser` extractor (HTTP 401), so every resolver here can assume an
 //! authenticated caller.
 
-use async_graphql::{Object, ID};
+use async_graphql::{ComplexObject, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+
+use crate::{decode_cursor, encode_cursor, PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
 
 // ---------------------------------------------------------------------------
 // Database rows (runtime sqlx::query_as + FromRow, like every other crate)
@@ -335,4 +337,123 @@ pub(crate) async fn fetch_section_unchecked(
         created_at: row.created_at,
         updated_at: row.updated_at,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// `Course.sectionsConnection`
+// ---------------------------------------------------------------------------
+
+/// Relay connection edge: `edges { cursor node }`.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct CourseSectionEdge {
+    pub cursor: String,
+    pub node: CourseSection,
+}
+
+/// Canvas `Course.sectionsConnection` — the relay connection of a course's
+/// sections (`app/graphql/types/course_type.rb:246-261`).
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
+pub struct CourseSectionConnection {
+    pub edges: Vec<CourseSectionEdge>,
+    pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl CourseSectionConnection {
+    /// Canvas `CourseSectionConnection.nodes` — the same list as `edges`.
+    async fn nodes(&self) -> Option<Vec<Option<CourseSection>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
+}
+
+/// One page of a course's sections.
+///
+/// Canvas answers `course.active_course_sections` ordered by the section
+/// name (`app/graphql/types/course_type.rb:255-261`); the port orders by id
+/// like every other connection in the schema (the documented cursor
+/// deviation).
+pub(crate) async fn fetch_course_sections_page(
+    pool: &PgPool,
+    course_id: i64,
+    first: Option<i32>,
+    after: Option<&str>,
+) -> Result<CourseSectionConnection, async_graphql::Error> {
+    let page_size = first.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE) as usize;
+    let after_id = match after {
+        None => None,
+        Some(cursor) => {
+            Some(decode_cursor(cursor).ok_or_else(|| async_graphql::Error::new("invalid cursor"))?)
+        }
+    };
+
+    let mut rows: Vec<SectionRow> = sqlx::query_as(
+        r#"
+        SELECT id, course_id, name, start_at, end_at, workflow_state,
+               created_at, updated_at
+        FROM course_sections
+        WHERE course_id = $1
+          AND workflow_state <> 'deleted'
+          AND ($2::bigint IS NULL OR id > $2)
+        ORDER BY id
+        LIMIT $3
+        "#,
+    )
+    .bind(course_id)
+    .bind(after_id)
+    .bind((page_size + 1) as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let has_next_page = rows.len() > page_size;
+    rows.truncate(page_size);
+
+    let edges: Vec<CourseSectionEdge> = rows
+        .into_iter()
+        .map(|row| {
+            let id = row.id;
+            CourseSectionEdge {
+                cursor: encode_cursor(id),
+                node: CourseSection {
+                    id: row.id,
+                    course_id: row.course_id,
+                    name: row.name,
+                    start_at: row.start_at,
+                    end_at: row.end_at,
+                    workflow_state: row.workflow_state,
+                    created_at: row.created_at,
+                    updated_at: row.updated_at,
+                },
+            }
+        })
+        .collect();
+
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
+    let end_cursor = edges.last().map(|edge| edge.cursor.clone());
+    Ok(CourseSectionConnection {
+        edges,
+        page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
+    })
+}
+
+impl crate::Course {
+    /// Canvas `Course.sectionsConnection`
+    /// (`app/graphql/types/course_type.rb:246-261`).
+    /// Live once the coordinator's `#[Object] impl Course` carries the
+    /// `sectionsConnection` field.
+    #[allow(dead_code)]
+    pub(crate) async fn course_sections_connection(
+        &self,
+        gctx: &crate::GraphQLContext,
+        first: Option<i32>,
+        after: Option<&str>,
+    ) -> Result<crate::terms_sections::CourseSectionConnection, async_graphql::Error> {
+        fetch_course_sections_page(&gctx.pool, self.id, first, after).await
+    }
 }

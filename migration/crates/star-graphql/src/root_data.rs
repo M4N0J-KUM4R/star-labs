@@ -398,6 +398,7 @@ pub(crate) async fn fetch_institutional_tag_users(
         name: String,
         email: String,
         sortable_name: String,
+        short_name: String,
         avatar_url: Option<String>,
         created_at: DateTime<Utc>,
     }
@@ -416,6 +417,7 @@ pub(crate) async fn fetch_institutional_tag_users(
         SELECT DISTINCT ON (u.id)
                u.id, u.name, u.email,
                COALESCE(u.sortable_name, u.name) AS sortable_name,
+               COALESCE(u.short_name, u.name) AS short_name,
                up.avatar_url,
                u.created_at
         FROM institutional_tag_associations a
@@ -445,9 +447,7 @@ pub(crate) async fn fetch_institutional_tag_users(
             cursor: crate::encode_cursor(row.id),
             node: crate::User {
                 id: row.id,
-                // The clone comes first: `short_name` needs the name, and
-                // the name is moved into `name` below.
-                short_name: Some(row.name.clone()),
+                short_name: Some(row.short_name),
                 name: row.name,
                 email: row.email,
                 sis_user_id: None,
