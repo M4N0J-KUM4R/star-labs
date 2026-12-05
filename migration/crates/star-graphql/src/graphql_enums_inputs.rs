@@ -110,38 +110,6 @@ pub enum AssignmentTargetSortField {
     Position,
 }
 
-/// Canvas `Types::EnrollmentsSortFieldType`
-/// (`app/graphql/types/enrollments_sort_input_type.rb:22-27`) — the fields
-/// a user roster may order its enrollments by. Canvas declares the values
-/// `role`, `section_name` and `last_activity_at`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
-#[graphql(rename_items = "snake_case")]
-pub enum EnrollmentsSortFieldType {
-    Role,
-    SectionName,
-    LastActivityAt,
-}
-
-/// Canvas `Types::EnrollmentsSortDirectionType`
-/// (`app/graphql/types/enrollments_sort_input_type.rb:30-34`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
-pub enum EnrollmentsSortDirectionType {
-    #[graphql(name = "asc")]
-    Asc,
-    #[graphql(name = "desc")]
-    Desc,
-}
-
-/// Canvas `Types::EnrollmentsSortInputType`
-/// (`app/graphql/types/enrollments_sort_input_type.rb:37-42`) — the sort
-/// field and direction for a user roster's enrollments. Canvas makes the
-/// field required and the direction optional.
-#[derive(Debug, Clone, InputObject)]
-pub struct EnrollmentsSortInputType {
-    pub direction: Option<EnrollmentsSortDirectionType>,
-    pub field: EnrollmentsSortFieldType,
-}
-
 /// Canvas `AssignmentTargetSortOrder` input.
 #[derive(Debug, Clone, InputObject)]
 pub struct AssignmentTargetSortOrder {
