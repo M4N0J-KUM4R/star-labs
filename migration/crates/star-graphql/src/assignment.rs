@@ -161,10 +161,6 @@ impl Assignment {
         self.points_possible
     }
 
-    async fn due_at(&self) -> Option<DateTime<Utc>> {
-        self.due_at
-    }
-
     async fn created_at(&self) -> DateTime<Utc> {
         self.created_at
     }

@@ -1273,3 +1273,23 @@ pub(crate) async fn fetch_outcome_alignments(
         })
         .collect())
 }
+
+// ---------------------------------------------------------------------------
+// `Course.outcomeProficiency`
+// ---------------------------------------------------------------------------
+
+impl crate::Course {
+    /// Canvas `Course.outcomeProficiency`
+    /// (`app/graphql/types/course_type.rb:218-223`) — the course's own
+    /// active proficiency scale, or the nearest ancestor account's
+    /// (`app/models/course.rb:4864-4866`).
+    /// Live once the coordinator's `#[Object] impl Course` carries the
+    /// `outcomeProficiency` field.
+    #[allow(dead_code)]
+    pub(crate) async fn course_outcome_proficiency(
+        &self,
+        gctx: &crate::GraphQLContext,
+    ) -> Result<Option<crate::root_types::OutcomeProficiency>, async_graphql::Error> {
+        fetch_course_outcome_proficiency(&gctx.pool, self.id).await
+    }
+}
