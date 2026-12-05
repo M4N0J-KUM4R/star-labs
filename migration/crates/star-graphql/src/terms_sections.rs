@@ -452,7 +452,7 @@ impl crate::Course {
         &self,
         gctx: &crate::GraphQLContext,
         first: Option<i32>,
-        after: Option<String>,
+        after: Option<&str>,
     ) -> Result<crate::terms_sections::CourseSectionConnection, async_graphql::Error> {
         fetch_course_sections_page(&gctx.pool, self.id, first, after.as_deref()).await
     }
