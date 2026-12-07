@@ -1624,7 +1624,7 @@ async fn course_a11y_checker_enabled(db: &PgPool, course_id: i64) -> Result<bool
             .bind(course_id)
             .fetch_optional(db)
             .await?;
-    let Some((Some(account_id))) = account else {
+    let Some((Some(account_id),)) = account else {
         return Ok(false);
     };
     if account_feature_enabled(db, account_id, "a11y_checker_ga1").await? {
