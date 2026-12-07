@@ -126,7 +126,17 @@ const RUN_SPECIFIC_KEYS: &[&str] = &[
     "dueAt",
     "lockAt",
     "unlockAt",
+    "htmlUrl",
 ];
+
+/// The keys whose value is a DEPLOYMENT difference, not a parity one.
+///
+/// `htmlUrl` is one: Canvas builds an absolute URL from the request's host
+/// and the port's GraphQL context carries no host, so the port answers null
+/// there. The corpus builder blanks the value either way — its
+/// `DEPLOYMENT_KEY_PATTERN` — and this normalisation is the SAME one, so
+/// the comparison stays between two texts.
+const DEPLOYMENT_KEYS: &[&str] = &["htmlUrl"];
 
 /// Replace the run-specific values in a body with the `[..]` wildcard.
 ///
@@ -143,7 +153,7 @@ fn normalize(body: &str) -> String {
             if let Some((key, next)) = read_key(bytes, i) {
                 if RUN_SPECIFIC_KEYS.contains(&key.as_str()) {
                     if let Some((value, after)) = read_value(bytes, next) {
-                        if value != "null" {
+                        if value != "null" || DEPLOYMENT_KEYS.contains(&key.as_str()) {
                             out.extend_from_slice(format!("\"{key}\":\"[..]\"").as_bytes());
                             i = after;
                             continue;

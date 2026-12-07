@@ -654,8 +654,17 @@ pub enum ExternalToolPlacementType {
 }
 
 /// Canvas `EnrollmentType` enum (Canvas Enrollment::Type).
+///
+/// Canvas declares the enum's members in SCREAMING SNAKE (`STUDENT_ENROLLMENT`)
+/// but its VALUE is the CamelCase name
+/// (`app/graphql/types/enrollment_type_type.rb`: `value "STUDENT_ENROLLMENT",
+/// value: "StudentEnrollment"`), and the VALUE is what a GraphQL answer
+/// carries. async-graphql writes the member's NAME, so the member names are
+/// the CamelCase ones — which is what the recorded corpus carries
+/// (`"type": "StudentEnrollment"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
 #[allow(clippy::enum_variant_names)]
+#[graphql(rename_items = "PascalCase")]
 pub enum EnrollmentType {
     StudentEnrollment,
     TeacherEnrollment,
