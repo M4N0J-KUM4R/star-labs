@@ -2952,7 +2952,9 @@ async fn list_recent_students(
         return Err(ApiError::Forbidden);
     }
 
-    let (page, per_page, offset) = Pagination {
+    // Canvas paginates the list and renders the page itself, so only the
+    // page size and the offset are needed here.
+    let (_page, per_page, offset) = Pagination {
         page: query.page,
         per_page: query.per_page,
     }
