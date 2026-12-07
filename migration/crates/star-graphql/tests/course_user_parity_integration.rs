@@ -10,8 +10,10 @@
 //!   nullable `syllabusBody`/`startAt`/`endAt`, string ids, `account`;
 //! - `Course.permissions` computed per role (teacher full, student
 //!   sendMessages-only, account admin becomeUser);
-//! - `Course.usersConnection` gated: teacher/admin see the roster,
-//!   enrolled student gets null (Canvas hides, not errors);
+//! - `Course.usersConnection` gated on Canvas' `read_roster`: the teacher,
+//!   the admin AND the enrolled student read the roster, an observer does
+//!   not, and a caller outside the course cannot resolve the course at all
+//!   (Canvas hides, not errors);
 //! - `user(id)` shape parity — `sortableName`, `avatarUrl`;
 //! - `User.enrollmentsConnection` visibility: self, admin, shared-course
 //!   teacher; unrelated caller null;
@@ -593,8 +595,30 @@ async fn users_connection_returns_canvas_field_names() {
     cleanup(&pool, &prefix).await;
 }
 
+/// The roster follows Canvas' `read_roster` gate.
+///
+/// Canvas gates `Course.usersConnection` on
+/// `course.grants_any_right?(current_user, session, :read_roster,
+/// :view_all_grades, :manage_grades)`
+/// (`app/graphql/types/course_type.rb:320-326`), and the permission
+/// registry names who holds `read_roster` by default
+/// (`config/initializers/permissions_registry.rb:1765-1770`):
+///
+///     true_for: StudentEnrollment TaEnrollment DesignerEnrollment
+///               TeacherEnrollment AccountAdmin
+///     available_to: ... ObserverEnrollment ...
+///
+/// So an enrolled STUDENT reads the roster — the roster IS the class list —
+/// and an OBSERVER does not: `ObserverEnrollment` is in `available_to` but
+/// NOT in `true_for`. A caller outside the course cannot even resolve the
+/// course.
+///
+/// The ALLOWED case is the student; the DENIED case is the observer. A port
+/// that gated the roster on "the caller teaches the course" would pass the
+/// observer case and fail the student one; a port that gated it on "the
+/// caller is enrolled at all" would fail the observer.
 #[tokio::test]
-async fn users_connection_hidden_from_unauthorized_callers() {
+async fn users_connection_follows_canvas_read_roster() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -602,26 +626,50 @@ async fn users_connection_hidden_from_unauthorized_callers() {
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let observer = seed_user(&pool, &prefix, "Observer", "observer").await;
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let outsider = seed_user(&pool, &prefix, "Outsider", "student").await;
     let course = seed_course(&pool, &prefix, "GatedUsersCourse").await;
     seed_enrollment(&pool, teacher, course, "teacher").await;
     seed_enrollment(&pool, student, course, "student").await;
+    seed_enrollment(&pool, observer, course, "observer").await;
 
     let query = "query ($id: ID!) { course(id: $id) { usersConnection(first: 10) \
                  { edges { node { id } } } } }";
     let variables = json!({ "id": course.to_string() });
 
-    // Enrolled student resolves the course but NOT the roster connection:
-    // Canvas hides the field (null), never an error.
+    // The ALLOWED case: the enrolled student holds `read_roster`, so the
+    // roster is answered.
     let body = gql_post(&server, &auth(student, "student"), query, variables.clone()).await;
+    assert!(
+        body.get("errors").is_none(),
+        "a permitted field access is not an error: {body}"
+    );
+    assert!(
+        !body["data"]["course"]["usersConnection"].is_null(),
+        "an enrolled student holds read_roster and reads the roster: {body}"
+    );
+
+    // The DENIED case: the observer resolves the course but holds no
+    // `read_roster`, so Canvas hides the field (null), never an error.
+    let body = gql_post(
+        &server,
+        &auth(observer, "observer"),
+        query,
+        variables.clone(),
+    )
+    .await;
     assert!(
         body.get("errors").is_none(),
         "unauthorized field access is null, not an error: {body}"
     );
     assert!(
+        !body["data"]["course"].is_null(),
+        "an observer is enrolled and resolves the course: {body}"
+    );
+    assert!(
         body["data"]["course"]["usersConnection"].is_null(),
-        "enrolled student must not see the roster connection: {body}"
+        "an observer holds no read_roster and must not see the roster: {body}"
     );
 
     // Teacher and admin see it.
