@@ -5,7 +5,10 @@ Scope, stated once: exactly ONE read qualifies for the pilot —
 actor**. Nothing else. The shipped allowlist (`infra/star-edge/enabled.map`)
 stays empty; this lane produces evidence and does not enable traffic.
 
-Candidate SHA: **`8e4661e4`** (tip of `coordinator/int-329`) — the regenerated
+Candidate SHA: **`d42643a4`** (tip of `coordinator/int-329`) — a merge of
+**this lane's own evidence** into the integration branch; over it, every file
+on the parity path is **byte-identical** to `8e4661e4`, which is the SHA the
+latest parity verdict was produced on. The candidate carries the regenerated
 replay baseline at **279/476** with **197** failing cases, the regenerated
 knowledge vault, lane 1's manifest-probe fix, lane 1's seed-staleness ruling
 and fix, the `serde_json` advisory fix, lane 3's earlier REST fix and the
