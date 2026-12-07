@@ -432,7 +432,7 @@ async fn the_multiple_gradeable_students_answer_is_empty_without_assignment_ids(
     // So a request WITHOUT `assignment_ids[]` answers `[]` — it does not mean
     // "every assignment of the course".
     let resp = server
-        .get(&format!("/courses/{course}/gradeable_students"))
+        .get(&format!("/courses/{course}/assignments/gradeable_students"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());

@@ -1372,7 +1372,10 @@ async fn write_submission_update(
         )
         .bind(assignment_id)
         .bind(user_id)
-        .bind(late_policy_status)
+        // `Some(None)` clears the status and `Some(Some(v))` stores it; the
+        // outer `None` never reaches here, so a status that was not in the
+        // request is not written at all.
+        .bind(late_policy_status.as_deref())
         .bind(grader_id)
         .execute(pool)
         .await?;
