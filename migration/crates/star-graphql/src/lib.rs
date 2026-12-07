@@ -1136,7 +1136,7 @@ impl Enrollment {
         let Some(associated_user_id) = self.associated_user_id else {
             return Ok(None);
         };
-        Ok(crate::fetch_user(&gctx.pool, associated_user_id).await?)
+        crate::fetch_user(&gctx.pool, associated_user_id).await
     }
 
     /// Canvas `Enrollment.section`
@@ -1151,7 +1151,7 @@ impl Enrollment {
         };
         // The enrollment is already visible, so the section needs no second
         // permission check.
-        Ok(terms_sections::fetch_section_unchecked(&gctx.pool, section_id).await?)
+        terms_sections::fetch_section_unchecked(&gctx.pool, section_id).await
     }
 }
 
