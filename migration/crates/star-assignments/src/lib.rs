@@ -103,9 +103,32 @@ pub struct GradeSubmission {
 /// the anonymous submission has been found — so a request with no body at
 /// all still answers 404 for an unknown anonymous id. The body is therefore
 /// read with [`ApiJson`], and a parameter that is absent stays absent.
+///
+/// Canvas reads the grade out of `submission[posted_grade]` (`:911`), and the
+/// port's own spelling of the same parameter is a bare `score`. Both are
+/// accepted, and Canvas' spelling wins when a body carries both.
 #[derive(Debug, Clone, Default, Deserialize)]
 struct AnonymousSubmissionUpdate {
+    /// Canvas' `submission[posted_grade]`.
+    submission: Option<AnonymousSubmissionGrade>,
+    /// The port's own spelling of the same parameter.
     score: Option<f64>,
+}
+
+/// The `submission` object of a `submissions_api#update` body.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct AnonymousSubmissionGrade {
+    posted_grade: Option<f64>,
+}
+
+impl AnonymousSubmissionUpdate {
+    /// The grade the request carries, if any.
+    fn grade(&self) -> Option<f64> {
+        self.submission
+            .as_ref()
+            .and_then(|inner| inner.posted_grade)
+            .or(self.score)
+    }
 }
 
 /// Metadata-only submission attachment (Canvas Attachment under Submission).
@@ -3146,7 +3169,7 @@ async fn update_anonymous_submission(
     // `canvas-src/app/controllers/submissions_api_controller.rb:945-953`); a
     // request without a grade creates the submission and changes nothing
     // else.
-    if let Some(score) = payload.score {
+    if let Some(score) = payload.grade() {
         sqlx::query(
             r#"
             UPDATE submissions
@@ -3400,7 +3423,7 @@ async fn section_update_anonymous_submission(
     // `canvas-src/app/controllers/submissions_api_controller.rb:945-953`); a
     // request without a grade creates the submission and changes nothing
     // else.
-    if let Some(score) = payload.score {
+    if let Some(score) = payload.grade() {
         sqlx::query(
             r#"
             UPDATE submissions
