@@ -427,6 +427,14 @@ pub struct SubmissionCommentFilterInput {
 pub struct SubmissionSearchFilterInput {
     pub text: Option<String>,
     pub states: Option<Vec<SubmissionState>>,
+    /// Canvas `SubmissionSearchFilterInput.userId`
+    /// (`app/graphql/types/submission_search_filter_input_type.rb:67-70`) —
+    /// "only return submissions for the given user".
+    pub user_id: Option<ID>,
+    /// Canvas `SubmissionSearchFilterInput.includeUnsubmitted`
+    /// (`app/graphql/types/submission_search_filter_input_type.rb:35`) —
+    /// "include unsubmitted submissions".
+    pub include_unsubmitted: Option<bool>,
 }
 
 /// Canvas `SubmissionSearchOrderField`.
@@ -624,6 +632,23 @@ pub enum GradeState {
     Deleted,
 }
 
+/// Canvas `ExternalToolPlacement` enum
+/// (`app/graphql/types/external_tool_placement_type.rb:22-30`).
+///
+/// Canvas names the enum `ExternalToolPlacement` — not
+/// `ExternalToolPlacementType` — and it carries exactly these four members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+pub enum ExternalToolPlacement {
+    #[graphql(name = "homework_submission")]
+    HomeworkSubmission,
+    #[graphql(name = "ActivityAssetProcessor")]
+    ActivityAssetProcessor,
+    #[graphql(name = "link_selection")]
+    LinkSelection,
+    #[graphql(name = "resource_selection")]
+    ResourceSelection,
+}
+
 /// Canvas `EnrollmentType` enum (Canvas Enrollment::Type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
 #[allow(clippy::enum_variant_names)]
@@ -634,6 +659,23 @@ pub enum EnrollmentType {
     DesignerEnrollment,
     ObserverEnrollment,
     StudentViewEnrollment,
+}
+
+/// Canvas' enrollment type for a stored type name.
+///
+/// Canvas' `Types::EnrollmentTypeType`
+/// (`app/graphql/types/enrollment_type.rb:36-42`) declares exactly these
+/// six members; a stored `enrollments.type` outside them is a student
+/// enrollment, the way Canvas' own loader treats an unknown type.
+pub(crate) fn enrollment_type_from_str(value: Option<&str>) -> EnrollmentType {
+    match value {
+        Some("TeacherEnrollment") => EnrollmentType::TeacherEnrollment,
+        Some("TaEnrollment") => EnrollmentType::TaEnrollment,
+        Some("DesignerEnrollment") => EnrollmentType::DesignerEnrollment,
+        Some("ObserverEnrollment") => EnrollmentType::ObserverEnrollment,
+        Some("StudentViewEnrollment") => EnrollmentType::StudentViewEnrollment,
+        _ => EnrollmentType::StudentEnrollment,
+    }
 }
 
 /// Canvas `EnrollmentWorkflowState` enum.

@@ -181,6 +181,21 @@ impl ExternalTool {
         ExternalToolPlacements { placements: out }
     }
 
+    /// Canvas `ExternalTool.labelFor`
+    /// (`app/graphql/types/external_tool_type.rb:56-61`).
+    ///
+    /// Canvas reads the tool's own label for a placement
+    /// (`object.label_for(placement.to_sym, I18n.locale)`); the port's
+    /// `context_external_tools` rows carry no placement labels, so it
+    /// answers null.
+    async fn label_for(
+        &self,
+        placement: crate::graphql_enums_inputs::ExternalToolPlacement,
+    ) -> Option<String> {
+        let _ = placement;
+        None
+    }
+
     async fn created_at(&self) -> DateTime<Utc> {
         self.created_at
     }
