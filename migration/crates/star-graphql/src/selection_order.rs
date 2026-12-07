@@ -49,11 +49,22 @@ fn pick_operation<'a>(
     match &document.operations {
         DocumentOperations::Single(operation) => Some(&operation.node),
         DocumentOperations::Multiple(operations) => {
-            let name = operation_name?;
-            operations
-                .iter()
-                .find(|(candidate, _)| candidate.as_str() == name)
-                .map(|(_, operation)| &operation.node)
+            match operation_name {
+                Some(name) => operations
+                    .iter()
+                    .find(|(candidate, _)| candidate.as_str() == name)
+                    .map(|(_, operation)| &operation.node),
+                // The document names ONE operation and the request names
+                // none: that operation is the one — the same rule
+                // async-graphql applies when it executes the request. A
+                // document with a NAMED operation parses into `Multiple`
+                // even when it holds only one, so this is the case the
+                // pinned frontend documents take.
+                None if operations.len() == 1 => {
+                    operations.values().next().map(|operation| &operation.node)
+                }
+                None => None,
+            }
         }
     }
 }
