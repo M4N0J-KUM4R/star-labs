@@ -485,6 +485,45 @@ async fn manifest_pass_operations_are_answered() {
         .await;
     }
 
+    // The two operations this lane closed: the course roster and the grade
+    // summary. The probe measured both ANSWERED against the mounted schema.
+    for (name, document, variables) in [
+        (
+            "GetAssignments",
+            GETASSIGNMENTS_DOCUMENT,
+            json!({
+                "courseID": course.to_string(),
+                "gradingPeriodID": null,
+                "studentId": student.to_string(),
+                "after": null
+            }),
+        ),
+        (
+            "getCoursePeopleQuery",
+            GETCOURSEPEOPLEQUERY_DOCUMENT,
+            json!({
+                "courseId": course.to_string(),
+                "searchTerm": null,
+                "enrollmentRoleIds": null,
+                "sortField": "name",
+                "sortDirection": null,
+                "enrollmentsSortField": "role",
+                "enrollmentsSortDirection": null
+            }),
+        ),
+    ] {
+        assert_verdict(
+            &server,
+            &manifest,
+            &token,
+            name,
+            document,
+            variables,
+            Outcome::Answered,
+        )
+        .await;
+    }
+
     // GetStudentAssignment: the assignment the student screen shows, and the
     // submission that belongs to the caller.
     //
@@ -846,11 +885,6 @@ async fn manifest_fail_operations_are_rejected() {
     let id = course.to_string();
     let cases: Vec<(&str, &str, Value)> = vec![
         (
-            "GetAssignments",
-            GETASSIGNMENTS_DOCUMENT,
-            json!({ "courseID": id, "gradingPeriodID": null, "studentId": id, "after": null }),
-        ),
-        (
             "GetCourseQuery",
             GETCOURSEQUERY_DOCUMENT,
             json!({ "courseId": id }),
@@ -868,19 +902,6 @@ async fn manifest_fail_operations_are_rejected() {
                 "searchTerm": null,
                 "myConversations": false,
                 "includeAllConversations": false
-            }),
-        ),
-        (
-            "getCoursePeopleQuery",
-            GETCOURSEPEOPLEQUERY_DOCUMENT,
-            json!({
-                "courseId": id,
-                "searchTerm": null,
-                "enrollmentRoleIds": null,
-                "sortField": "name",
-                "sortDirection": null,
-                "enrollmentsSortField": "userName",
-                "enrollmentsSortDirection": null
             }),
         ),
     ];
