@@ -466,6 +466,13 @@ jobs:
         run: python3 -m unittest discover -s tools/parity -p 'test_oracle_equivalence.py'
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: migration -> target
+          shared-key: release-glibc
+          save-if: false
 
       - name: Build the migration binary
         working-directory: migration
