@@ -48,8 +48,11 @@ tool is the source of truth:
 
 Snapshot taken 2026-12-07, against the disposable oracle
 `canvas-boot-postgres-1` / `canvas_production` (the pinned Canvas at
-`1c9f0bb8013ed69c4f2efe11fd483025469b7e6c`, seeded by
-`tools/rails_oracle/seed_from_replay_seed.rb`).
+`1c9f0bb8013ed69c4f2efe11fd483025469b7e6c`). This is the oracle the
+recording was captured against: the compose project in `canvas-boot/`, whose
+dataset was seeded by the capture session, NOT by
+`tools/rails_oracle/seed_from_replay_seed.rb` -- that script runs only
+inside the CI container, and its oracle is a different database.
 
 The tool's columns are `same` (the seed's row is the oracle's row, field for
 field), `mapped` (the difference is a type mapping the port's schema
