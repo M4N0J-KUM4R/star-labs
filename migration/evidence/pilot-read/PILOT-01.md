@@ -5,10 +5,11 @@ Scope, stated once: exactly ONE read qualifies for the pilot —
 actor**. Nothing else. The shipped allowlist (`infra/star-edge/enabled.map`)
 stays empty; this lane produces evidence and does not enable traffic.
 
-Candidate SHA: **`29c241d1`** (tip of `coordinator/int-329`) — the regenerated
+Candidate SHA: **`8293301f`** (tip of `coordinator/int-329`) — the regenerated
 replay baseline at **279/476** with **197** failing cases, the regenerated
 knowledge vault, lane 1's manifest-probe fix, lane 1's seed-staleness ruling
-and fix, lane 3's earlier REST fix and the ledger.
+and fix, the `serde_json` advisory fix, lane 3's earlier REST fix and the
+ledger.
 
 **What each verdict was produced on.** Stated per verdict, as the SHA the
 run actually built — not as an inheritance:
@@ -17,8 +18,8 @@ run actually built — not as an inheritance:
 | --- | --- | --- |
 | Backend attribution — posture, systemd posture, posture controls | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039621, 47783342916, 47783342720 |
 | Rails delegation — identity | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039827, 47783342720 |
-| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`** and **again on `29c241d1`** | 47760384299, 47765170176, re-runs 47780925798, 47784968147, 47789607130 |
-| Same-path benchmark | **`c1cd66f5`** — **five commits behind** the candidate, see §4 | 47772833004 |
+| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`, `9401e1ad` and `29c241d1`**, and re-run again on `8293301f` (run 47793942602) | 47760384299, 47765170176, re-runs 47780925798, 47784968147, 47789607130, 47793942602 |
+| Same-path benchmark | **`c1cd66f5`** — **seven commits behind** the candidate, see §4 | 47772833004 |
 
 **What changed in the parity path between `03df28a0` and `6d5ca0ae`, and why
 the live-parity verdict carries over.** The diff over the whole pilot read
@@ -57,6 +58,26 @@ included), `migration/crates/star-accounts/src/lib.rs`,
 `infra/star-edge/enabled.map`, the parity tool, its 21 controls, and this
 lane's workflow wiring. The parity verdict is re-run on `29c241d1` in §6.1
 and the artifact is **byte-for-byte identical** to the original.
+
+**And the candidate moved a second time, `29c241d1` → `8293301f`.** Two
+commits: `3ebc459c` "chore(replay): the shared baseline, regenerated on the
+tree that carries the seed fix" and `8293301f` "fix(deps): the pinned
+serde_json carries two advisories the audit gate reads as red". Over the
+whole pilot read path the diff is **two files**, and neither is on it:
+
+| File | What changed | Why the pilot read is untouched |
+| --- | --- | --- |
+| `migration/rust/app-cases/replay-report.md` | the shared baseline **regenerated** | it is the **report**, not an input to the comparison; and its facts are unchanged — see below |
+| `migration/Cargo.lock` | `serde_json` 1.0.154 → **1.0.157** | a **lockfile** bump; it changes no source, and the pilot's body is built by `course_json`, which is byte-identical |
+
+The regenerated baseline holds every number this file quotes: **`Passed:
+279/476`**, **197** failing cases, **`courses-get-courses`** among them at
+`body $[0].calendar (value)`, and **`accounts-get-accounts-courses`** still
+**not** among them. The corpus case (`.body` and `.toml`), the seed, the
+audit tool, all three crates, the comparator, its 21 controls, the rendered
+edge, the shipped allowlist and this lane's workflow wiring are all
+**byte-identical** again. The parity verdict is re-run on `8293301f` in
+§6.1 (run 47793942602).
 
 ---
 
@@ -473,20 +494,23 @@ and the `compare` job completed. **Run 47772833004**, artifact
 
 **The SHA this measurement was produced on — stated plainly, because it is
 not the newest one.** The run's own `headSha` is
-**`c1cd66f5be7e2f54cd2cbce17c12b17106d25baa`**, which is **five commits
-behind** the candidate `29c241d1`. Those five are `0a1d990c` and `6d5ca0ae`
+**`c1cd66f5be7e2f54cd2cbce17c12b17106d25baa`**, which is **seven commits
+behind** the candidate `8293301f`. Those seven are `0a1d990c` and `6d5ca0ae`
 (**both** the manifest-probe fix — the ledger commit is `c1cd66f5` itself,
-the base of the measurement, not a commit on top of it), then lane 1's
+the base of the measurement, not a commit on top of it), lane 1's
 seed-staleness ruling and fix (`4328cfa1`, `9401e1ad`) and the merge
-(`29c241d1`).
+(`29c241d1`), then the regenerated baseline (`3ebc459c`) and the
+`serde_json` advisory fix (`8293301f`).
 
 Over that whole range, the only files that changed are:
 
 ```
-migration/crates/star-graphql/tests/manifest_verdict_probe.rs          | 50 ++++++-
-migration/crates/star-graphql/tests/operations_manifest_integration.rs | 76 ++++++++--
+migration/Cargo.lock                                                   |   4 +-
+migration/crates/star-graphql/tests/manifest_verdict_probe.rs          |  50 ++++++-
+migration/crates/star-graphql/tests/operations_manifest_integration.rs |  76 ++++++++--
+migration/docs/parity-seed-audit.md                                    | 180 +++++++++++++++-
+migration/rust/app-cases/replay-report.md                              | 108 ++++++-------
 migration/tools/parity/audit_seed.py                                   | 160 +++++++++++++-
-migration/docs/parity-seed-audit.md                                    | 180 ++++++++++++++++
 ```
 
 Not one of them is on the benchmark path: the benchmark's own driver
@@ -495,11 +519,11 @@ Not one of them is on the benchmark path: the benchmark's own driver
 rendered edge are all untouched, and no **product** source changed at all —
 the two `star-graphql` files are `tests/` files, which the benchmark does
 not build, because it builds the `star-http` binary
-(`cargo build --locked --release --bin star-http`), and the other two are
-the seed lane's audit tool and a document. So the measurement still
-describes the candidate's behaviour; but the number on the artifact is
-`c1cd66f5`, and this file says so rather than implying it ran on the newest
-SHA.
+(`cargo build --locked --release --bin star-http`); the other four are a
+lockfile bump, the regenerated report, the seed lane's audit tool and a
+document. So the measurement still describes the candidate's behaviour; but
+the number on the artifact is `c1cd66f5`, and this file says so rather than
+implying it ran on the newest SHA.
 
 The artifact's own facts:
 
@@ -817,11 +841,11 @@ here so that a red "Rust migration validation" on this branch is read as what
 it is: a pre-existing race in another lane's integration test, not a
 regression in the evidence this lane produced.
 
-### 5.3 A red "Dependency audit" that is pre-existing on the candidate
+### 5.3 A red "Dependency audit" — pre-existing, and now fixed on the candidate
 
-The "Production build" workflow's **Dependency audit** job is red on this
+The "Production build" workflow's **Dependency audit** job was red on this
 branch (run 47786405849, job "Dependency audit", step "Audit locked
-dependencies"), and it is **red on the candidate too**:
+dependencies"), and it was **red on the candidate too**:
 
 | Run | SHA | Job | Result |
 | --- | --- | --- | --- |
@@ -829,9 +853,9 @@ dependencies"), and it is **red on the candidate too**:
 | 47787051529 | **`6d5ca0ae`** (the candidate) | Dependency audit | **failure** |
 | 47790643143 | **`29c241d1`** (the candidate, after it moved) | Dependency audit | **failure** |
 
-The same advisory fails on **every** revision measured, including the
-candidate's latest, so it is a repository-wide red and not a property of any
-one branch. On the candidate the **release build itself is green** — the
+The same advisory failed on **every** revision measured, including the
+candidate's, so it was a repository-wide red and not a property of any one
+branch. On the candidate the **release build itself is green** — the
 "Release build (glibc)" job of run 47787051529 is **success**, with the
 binary built, booted and its migrations proved on both `pg_trgm` layouts.
 The advisory blocks the audit gate, not the build.
@@ -872,6 +896,20 @@ for optional sqlx backend crates that are **never compiled here** and have
 both counts — it **is** compiled here, and it **has** a patch. Adding
 RUSTSEC-2026-0649 to that ignore list would be weakening a gate to make a
 build go green, and this lane does not do that.
+
+**UPDATE — the candidate has since fixed it.** `8293301f` "fix(deps): the
+pinned serde_json carries two advisories the audit gate reads as red" bumps
+the lock to `serde_json` **1.0.157**, which is the patched version. The
+repair this section said was the owner's call has been made, and made the
+way this section said it should be made — a **lockfile bump, not an ignore
+entry**. The `migration/.cargo/audit.toml` ignore list is **untouched**: the
+advisory is fixed, not silenced.
+
+Measured: the **Dependency audit** job on the candidate is now **success**
+— run **47794011536**, `headSha` `8293301f`, job "Dependency audit",
+conclusion **success**, where the same job was **failure** on `6d5ca0ae` and
+`29c241d1`. The gate is green again, and it is green because the dependency
+was patched.
 
 **One piece of context for the owner's decision, stated as context and not
 as a reason to ignore anything.** The advisory's title names
@@ -1044,7 +1082,17 @@ benefit are all proven on the current candidate `6d5ca0ae` and re-verified
 there. The shipped allowlist is still empty, no traffic is enabled, and no
 write has moved off Rails.
 
-**A separate, pre-existing red that is not in this lane's path.** The
-bootstrap job's oracle-side seed audit still fails on the candidate — see
-§5.1. The seed and the audit tool are byte-identical since `64dc9547`, so
-this is the seed lane's to own.
+**The two reds that were on the candidate when this lane started are now
+closed, by other lanes, and this lane says so plainly rather than claiming
+them.** The bootstrap job's oracle-side seed audit was failing on
+`6d5ca0ae`; **lane 1 closed it** (`4328cfa1`, `9401e1ad`, merged as
+`29c241d1`) and it is **success** on the candidate — see §5.1. The
+dependency audit was red on every revision because of the newly published
+`RUSTSEC-2026-0649`; **the candidate bumped the lock** to the patched
+`serde_json` 1.0.157 (`8293301f`) and **left the ignore list alone** — see
+§5.3. Neither was this lane's to fix, and this lane fixed neither; it
+measured both and reported both.
+
+**One red remains that is not on the candidate's path and not this lane's:**
+the shard-1 race in `migration/crates/star-courses/tests/` — another lane's
+test file, with its own unscoped cleanup; see §5.2.
