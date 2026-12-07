@@ -5,10 +5,10 @@ Scope, stated once: exactly ONE read qualifies for the pilot —
 actor**. Nothing else. The shipped allowlist (`infra/star-edge/enabled.map`)
 stays empty; this lane produces evidence and does not enable traffic.
 
-Candidate SHA: **`6d5ca0ae`** (tip of `coordinator/int-329`) — the regenerated
+Candidate SHA: **`29c241d1`** (tip of `coordinator/int-329`) — the regenerated
 replay baseline at **279/476** with **197** failing cases, the regenerated
-knowledge vault, lane 1's manifest-probe fix, lane 3's earlier REST fix and
-the ledger.
+knowledge vault, lane 1's manifest-probe fix, lane 1's seed-staleness ruling
+and fix, lane 3's earlier REST fix and the ledger.
 
 **What each verdict was produced on.** Stated per verdict, as the SHA the
 run actually built — not as an inheritance:
@@ -17,8 +17,8 @@ run actually built — not as an inheritance:
 | --- | --- | --- |
 | Backend attribution — posture, systemd posture, posture controls | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039621, 47783342916, 47783342720 |
 | Rails delegation — identity | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039827, 47783342720 |
-| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`** | 47760384299, 47765170176, re-run 47780925798 |
-| Same-path benchmark | **`c1cd66f5`** — **two commits behind** the candidate, see §4 | 47772833004 |
+| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`** and **again on `29c241d1`** | 47760384299, 47765170176, re-runs 47780925798, 47784968147, 47789607130 |
+| Same-path benchmark | **`c1cd66f5`** — **five commits behind** the candidate, see §4 | 47772833004 |
 
 **What changed in the parity path between `03df28a0` and `6d5ca0ae`, and why
 the live-parity verdict carries over.** The diff over the whole pilot read
@@ -32,11 +32,31 @@ path touches three crates, and **every hunk is in a route other than
 | `migration/crates/star-permissions/src/check.rs` | three **new** functions (`associated_accounts`, `can_via_user_accounts`, `can_read_user_scope`) | the shared `can()` that the pilot's SIS check calls is **byte-for-byte identical** (sha256 `5cba5413…`); the new functions are called only from the two routes above |
 
 The pilot case's own corpus (`courses-get-courses.body` / `.toml`), the
-replay seed, `audit_seed.py`, the rendered edge (`nginx.conf`) and the
-shipped allowlist (`enabled.map`) are all **byte-identical** across the two
-SHAs, and so are the parity tool (sha256 `27c1d963…`) and its 21 controls
-(sha256 `9fd2ac44…`). So the parity verdicts carry over — and they are
-**re-run on the current candidate** rather than assumed; see §6.1.
+replay seed, the rendered edge (`nginx.conf`) and the shipped allowlist
+(`enabled.map`) are all **byte-identical** across the two SHAs, and so are
+the parity tool (sha256 `27c1d963…`) and its 21 controls (sha256
+`9fd2ac44…`). So the parity verdicts carry over — and they are **re-run on
+the current candidate** rather than assumed; see §6.1.
+
+**And what changed when the candidate moved again, `6d5ca0ae` → `29c241d1`.**
+Three commits: lane 1's seed-staleness ruling and fix
+(`4328cfa1`, `9401e1ad`) and the merge (`29c241d1`). Over the **whole
+pilot read path** the diff is **two files**, and neither is on it:
+
+| File | What changed | Why the pilot read is untouched |
+| --- | --- | --- |
+| `migration/tools/parity/audit_seed.py` | the seed audit now classifies a difference as **stale** (keyed by table, row id, column) instead of failing on it | it is the **seed lane's** audit tool; the comparator is a different file |
+| `migration/docs/parity-seed-audit.md` | the ruling, written down | a document |
+
+Everything else is **byte-identical**, checked file by file:
+`migration/crates/star-courses/src/lib.rs` (the **whole file**, `course_json`
+included), `migration/crates/star-accounts/src/lib.rs`,
+`migration/crates/star-permissions/src/check.rs`, the corpus case
+(`.body` and `.toml`), `migration/tools/parity/replay-seed.json`,
+`migration/rust/app-cases/replay-report.md`, `infra/star-edge/nginx.conf`,
+`infra/star-edge/enabled.map`, the parity tool, its 21 controls, and this
+lane's workflow wiring. The parity verdict is re-run on `29c241d1` in §6.1
+and the artifact is **byte-for-byte identical** to the original.
 
 ---
 
@@ -51,7 +71,7 @@ SHAs, and so are the parity tool (sha256 `27c1d963…`) and its 21 controls
 | 1 | Strict live parity — VALUES (field by field) | **equivalent, 0 mismatches** | `byte-order-parity.json`, runs 47765170176 and **47780925798** | `03df28a0` + this lane's tooling (`1e6b555c`); **re-verified on `6d5ca0ae`** — the two artifacts are byte-for-byte identical (§6.1) |
 | 1 | Strict live parity — HEADERS | **all same** | `byte-order-parity.json`, runs 47765170176 and **47780925798** | as above |
 | 1 | Strict live parity — BYTES | **3 named classes** | `byte-order-parity.json`, runs 47765170176 and **47780925798** | as above |
-| 2 | Same-path performance on both backends | **complete, published** | `compare.json`, run 47772833004 | **`c1cd66f5`** — two commits behind the candidate |
+| 2 | Same-path performance on both backends | **complete, published** | `compare.json`, run 47772833004 | **`c1cd66f5`** — five commits behind the candidate |
 
 None of these verdicts is inherited from an earlier SHA without a reason. The
 reusable verdicts were produced by runs on `03df28a0` itself, and are
@@ -453,25 +473,31 @@ and the `compare` job completed. **Run 47772833004**, artifact
 
 **The SHA this measurement was produced on — stated plainly, because it is
 not the newest one.** The run's own `headSha` is
-**`c1cd66f5be7e2f54cd2cbce17c12b17106d25baa`**, which is **two commits
-behind** the candidate `6d5ca0ae`. Those two commits are `0a1d990c` and
-`6d5ca0ae`, and they are **both** the manifest-probe fix (the ledger commit
-is `c1cd66f5` itself — the base of the measurement, not a commit on top of
-it). Between them they touch exactly **two files**, both of them **Rust
-test files** in one crate:
+**`c1cd66f5be7e2f54cd2cbce17c12b17106d25baa`**, which is **five commits
+behind** the candidate `29c241d1`. Those five are `0a1d990c` and `6d5ca0ae`
+(**both** the manifest-probe fix — the ledger commit is `c1cd66f5` itself,
+the base of the measurement, not a commit on top of it), then lane 1's
+seed-staleness ruling and fix (`4328cfa1`, `9401e1ad`) and the merge
+(`29c241d1`).
+
+Over that whole range, the only files that changed are:
 
 ```
 migration/crates/star-graphql/tests/manifest_verdict_probe.rs          | 50 ++++++-
 migration/crates/star-graphql/tests/operations_manifest_integration.rs | 76 ++++++++--
+migration/tools/parity/audit_seed.py                                   | 160 +++++++++++++-
+migration/docs/parity-seed-audit.md                                    | 180 ++++++++++++++++
 ```
 
-Neither is on the benchmark path: the benchmark's own driver
+Not one of them is on the benchmark path: the benchmark's own driver
 (`migration/tools/parity/perf_bench.py`), its workflow
 (`.github/workflows/performance-evidence.yml`), the replay seed and the
 rendered edge are all untouched, and no **product** source changed at all —
-the two files are `tests/` files in `star-graphql`, which the benchmark does
-not build, because it builds the `star-http` binary. So the measurement
-still describes the candidate's behaviour; but the number on the artifact is
+the two `star-graphql` files are `tests/` files, which the benchmark does
+not build, because it builds the `star-http` binary
+(`cargo build --locked --release --bin star-http`), and the other two are
+the seed lane's audit tool and a document. So the measurement still
+describes the candidate's behaviour; but the number on the artifact is
 `c1cd66f5`, and this file says so rather than implying it ran on the newest
 SHA.
 
@@ -627,11 +653,13 @@ owner credentials and nothing on shared staging.
 | `oracle-equivalence.json` | 47760384299 | `03df28a0` | the LIVE values parity on the green SHA itself: Rust vs Rails vs the recording, all 200, 0 differences |
 | `byte-order-parity.json` | 47765170176 | `03df28a0` + this lane's tooling | the VALUES verdict, the HEADERS verdict and the BYTES verdict, reported separately, with the two key orders and the three named classes |
 | `byte-order-parity.json` | **47780925798** | **`6d5ca0ae`** | the same three verdicts, re-verified on the candidate (§6.1) |
+| `byte-order-parity.json` | **47784968147** | **`9401e1ad`** | the same three verdicts, re-verified on the candidate's new commits — **byte-for-byte identical** to the original |
+| `byte-order-parity.json` | **47789607130** | **`29c241d1`** | the same three verdicts, re-verified on the candidate's merge commit (§6.1) |
 | `compare.json` | 47772833004 | **`c1cd66f5`** | the same-path benchmark: both tiers 100% correct, `verdict: complete`, `comparison_published: true`, the deltas |
 | `parity.json` | 47772833004 | **`c1cd66f5`** | the live parity verdict that GATED the measurement |
 | `replay-report` | **47777039621** | **`6d5ca0ae`** | the regenerated replay baseline: **279/476**, **197** failing cases, `courses-get-courses` among them |
 
-### 5.1 A pre-existing failure that is NOT this lane's — and it is still red
+### 5.1 A pre-existing failure that was NOT this lane's — and is now FIXED on the candidate
 
 The `rails-oracle-bootstrap` workflow's **first** job ("Boot the pinned
 Canvas Rails and probe the courses API") fails at its **seed-audit** step:
@@ -673,8 +701,31 @@ So the green lint and the red oracle-side audit are **different checks by
 design**. The lint being green is **not** evidence that the oracle-side
 audit is green, and this file does not claim it is.
 
-It is reported here because it is red on the candidate SHA. It is the seed
+It is reported here because it was red on the candidate SHA. It is the seed
 lane's to own, not this lane's.
+
+**UPDATE — lane 1 has fixed it, and the candidate has moved.** The ruling
+and the fix are lane 1's: `4328cfa1` "fix(parity): the two accounts rows
+are STALE, and the ruling was never declared", `9401e1ad` "docs(parity):
+the local oracle was NOT seeded by the CI's seeding script", and the merge
+`29c241d1`. The audit now classifies a differing value as **stale** (keyed
+by table, row id, column) instead of failing on it.
+
+Measured on the candidate's own commits, the oracle-side audit step
+"Audit the replay seed against the oracle" is now **success**, and the whole
+run is **success**:
+
+| Run | SHA | "Audit the replay seed against the oracle" | Run conclusion |
+| --- | --- | --- | --- |
+| 47780925798 | `6d5ca0ae` | **failure** | failure |
+| 47784159414 | `4328cfa1` | **success** | **success** |
+| 47784968147 | `9401e1ad` | **success** | **success** |
+
+So the red this section reported is **no longer red on the candidate** — it
+was red at `6d5ca0ae` and lane 1's work closed it. The distinction drawn
+above still stands and is worth keeping: the green `seed-audit.yml` lint
+never was evidence about the oracle-side audit. What closed it was the
+oracle-side audit itself, re-run against a live oracle.
 
 ### 5.2 A red "Rust migration validation" on this branch that is NOT this lane's
 
@@ -776,6 +827,14 @@ dependencies"), and it is **red on the candidate too**:
 | --- | --- | --- | --- |
 | 47786405849 | `d50f68b5` (this branch) | Dependency audit | **failure** |
 | 47787051529 | **`6d5ca0ae`** (the candidate) | Dependency audit | **failure** |
+| 47790643143 | **`29c241d1`** (the candidate, after it moved) | Dependency audit | **failure** |
+
+The same advisory fails on **every** revision measured, including the
+candidate's latest, so it is a repository-wide red and not a property of any
+one branch. On the candidate the **release build itself is green** — the
+"Release build (glibc)" job of run 47787051529 is **success**, with the
+binary built, booted and its migrations proved on both `pg_trgm` layouts.
+The advisory blocks the audit gate, not the build.
 
 Same step, same advisory, on **both**:
 
@@ -794,8 +853,10 @@ The gate is `cargo audit --file Cargo.lock`
 database live, so a run that fetched the database before this advisory
 landed passes and a run that fetched it after does not. That is why the
 candidate's own earlier "Production build" run was green and a run on the
-**same candidate SHA** is now red. **This is a pre-existing red on
-`6d5ca0ae`, not this lane's change.**
+**same candidate SHA** is now red. **This is a pre-existing red on the
+candidate, not this lane's change** — and it is red on `6d5ca0ae`, on
+`29c241d1`, and on every revision measured, including branches this lane
+has never touched.
 
 **Why this lane does not repair it here.** The requirement is already
 `serde_json = "1"` (`migration/Cargo.toml:63`), so only the **lock** pins the
@@ -900,15 +961,21 @@ And the companion `oracle-equivalence.json` from the same job: Rust vs the
 recording **200 / 0 / `equivalent`**, Rails vs the recording **200 / 0 /
 `equivalent`**, **Rust vs Rails 200 / 0 / `equivalent`**.
 
-**The two `byte-order-parity.json` files — the one from `47765170176` on
-`03df28a0` + this lane's tooling, and the one from `47780925798` on
-`6d5ca0ae` — are BYTE-FOR-BYTE IDENTICAL.** Not "the same verdict": the same
-bytes. The two key orders, the first differing byte at offset 3, the
-same-key-set flag, the address artifact and the three class states all
-reproduce exactly on the candidate.
+**The `byte-order-parity.json` files from `47765170176` (on `03df28a0` +
+this lane's tooling), `47780925798` (on `6d5ca0ae`), `47784968147` (on
+`9401e1ad`) and `47789607130` (on `29c241d1`) are BYTE-FOR-BYTE IDENTICAL.**
+Not "the same verdict": the same bytes, four times over. The two key
+orders, the first differing byte at offset 3, the same-key-set flag, the
+address artifact and the three class states all reproduce exactly on every
+revision.
 
 That is the re-verification, and it is the reason the parity verdicts do not
 have to be argued from the source diff alone.
+
+**The oracle-side seed audit is green on the candidate now.** On the same
+runs, the boot job's step "Audit the replay seed against the oracle" is
+**success** on `9401e1ad` and on `29c241d1`, where it was **failure** on
+`6d5ca0ae` — lane 1's ruling and fix closed it. See §5.1.
 
 ### 6.2 The comparator's own negative controls
 
