@@ -28,7 +28,9 @@
 //! backing resolvers and the documented omissions (fields with no backing
 //! column in star-db).
 
-use async_graphql::{Context, EmptySubscription, MergedObject, Object, Schema, SimpleObject, ID};
+use async_graphql::{
+    ComplexObject, Context, EmptySubscription, MergedObject, Object, Schema, SimpleObject, ID,
+};
 use async_graphql_axum::GraphQLRequest;
 use axum::{
     extract::State,
