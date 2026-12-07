@@ -1049,10 +1049,11 @@
       "options": {},
       "port": {
         "enqueued_by": [
-          "migration/crates/star-account-reports/src/course_reports_api.rs"
+          "migration/crates/star-account-reports/src/course_reports_api.rs",
+          "migration/crates/star-worker/src/course_report.rs"
         ],
-        "handler": null,
-        "status": "queued_only"
+        "handler": "crate::course_report::run_report(ctx).await",
+        "status": "implemented"
       },
       "tag": "CourseReport#run_report"
     },
@@ -2716,6 +2717,7 @@
       "AccountReport#run_report": "crate::account_report::run_report(ctx).await",
       "ContentExport#export": "crate::course_export::export_content(ctx).await",
       "ContentMigration#import_content": "crate::course_copy::import_content(ctx).await",
+      "CourseReport#run_report": "crate::course_report::run_report(ctx).await",
       "OutcomeImport::run": "outcome_import_run(ctx).await"
     },
     "not_implemented": [

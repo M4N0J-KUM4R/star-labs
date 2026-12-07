@@ -10,8 +10,16 @@
 //!
 //! The output feeds `tools/rewrite_manifest.py`, which rewrites the manifest's
 //! verdicts and FAIL reasons from it. The manifest itself is re-checked
-//! against the mounted schema by `tests/operations_manifest_integration.rs`,
-//! so the probe is a diagnostic, not the gate.
+//! against the mounted schema by `tests/operations_manifest_integration.rs`.
+//!
+//! The probe is also a gate, and that is what keeps the manifest reproducible
+//! from this probe. `tools/rewrite_manifest.py` derives a verdict from one
+//! measurement only: the mounted schema ANSWERED the operation, so the verdict
+//! is PASS, and it REJECTED it, so the verdict is FAIL. The probe asserts
+//! exactly that rule against the manifest, for every operation, so a stale
+//! variable -- an id that matches no seeded row -- or a hand-edited verdict
+//! fails HERE, where the verdict was measured, and not in a document that
+//! merely quotes the measurement.
 //!
 //! `cargo test` swallows the stdout of a passing test, so the probe writes
 //! its report through a child process (the child inherits the test runner's
@@ -238,12 +246,17 @@ async fn probe_prints_every_manifest_outcome() {
         (
             "SaveAssignment",
             SAVEASSIGNMENT_DOCUMENT,
-            json!({ "id": "1", "name": "n", "description": null, "dueAt": null, "unlockAt": null, "lockAt": null, "pointsPossible": 10.0, "state": null, "assignmentOverrides": null }),
+            // The id is the SEEDED assignment, the same way the neighbouring
+            // cases use it. A literal id measures the variable and not the
+            // port: `updateAssignment` answers "assignment not found: {id}"
+            // for an id that matches no row (mutations.rs:459-463), so the
+            // probe would report a REJECTED operation the schema answers.
+            json!({ "id": assignment.to_string(), "name": "n", "description": null, "dueAt": null, "unlockAt": null, "lockAt": null, "pointsPossible": 10.0, "state": null, "assignmentOverrides": null }),
         ),
         (
             "CreateSubmission",
             CREATESUBMISSION_DOCUMENT,
-            json!({ "assignmentLid": "1", "submissionID": "1", "type": "online_text_entry", "body": "b", "fileIds": null, "mediaId": null, "resourceLinkLookupUuid": null, "url": null, "studentId": null }),
+            json!({ "assignmentLid": assignment.to_string(), "submissionID": submission.to_string(), "type": "online_text_entry", "body": "b", "fileIds": null, "mediaId": null, "resourceLinkLookupUuid": null, "url": null, "studentId": null }),
         ),
         (
             "PostAssignmentGrades",
@@ -253,7 +266,7 @@ async fn probe_prints_every_manifest_outcome() {
         (
             "GetConversationsQuery",
             GETCONVERSATIONSQUERY_DOCUMENT,
-            json!({ "filters": null, "searchTerm": null, "myConversations": false, "includeAllConversations": false }),
+            json!({ "userID": teacher.to_string(), "filters": null, "searchTerm": null, "myConversations": false, "includeAllConversations": false }),
         ),
         (
             "GetStudentAssignment",
@@ -276,13 +289,19 @@ async fn probe_prints_every_manifest_outcome() {
         (
             "getCoursePeopleQuery",
             GETCOURSEPEOPLEQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "enrollmentRoleIds": null, "sortField": "name", "sortDirection": null, "enrollmentsSortField": "userName", "enrollmentsSortDirection": null }),
+            // `EnrollmentsSortFieldType` has three members in Canvas
+            // (`app/graphql/types/enrollments_sort_input_type.rb:22-28`):
+            // `role`, `section_name`, `last_activity_at`. A value outside
+            // them is rejected by the validation, not by the schema, so the
+            // probe would measure the variable and not the port.
+            json!({ "courseId": id, "searchTerm": null, "enrollmentRoleIds": null, "sortField": "name", "sortDirection": null, "enrollmentsSortField": "role", "enrollmentsSortDirection": null }),
         ),
     ];
 
     let manifest: Value = serde_json::from_str(MANIFEST).expect("manifest");
     let mut report = String::new();
     report.push_str("\n=== PROBE RESULTS ===\n");
+    let mut divergences: Vec<String> = Vec::new();
     for (operation, document, variables) in cases {
         let resp = server
             .post("/api/graphql")
@@ -311,6 +330,21 @@ async fn probe_prints_every_manifest_outcome() {
         } else {
             "REJECTED"
         };
+        // The verdict `tools/rewrite_manifest.py` would write for this
+        // measurement: the mounted schema ANSWERED the operation, so PASS,
+        // and it REJECTED it, so FAIL. The manifest must already say that,
+        // or the manifest is not what the probe measured.
+        let measured = if errors.is_empty() { "PASS" } else { "FAIL" };
+        if recorded != measured {
+            divergences.push(format!(
+                "{operation}: the manifest records {recorded}, the mounted schema {} it",
+                if errors.is_empty() {
+                    "answered"
+                } else {
+                    "rejected"
+                }
+            ));
+        }
         use std::fmt::Write as _;
         let _ = writeln!(
             report,
@@ -342,6 +376,21 @@ async fn probe_prints_every_manifest_outcome() {
             let _ = file.write_all(report.as_bytes());
         }
     }
+
+    // The gate. The report is written first, so a divergence is in the CI log
+    // with the whole measurement and not only in the panic message.
+    //
+    // A divergence means the manifest records a verdict the mounted schema
+    // does not support, and the two causes are different: a stale VARIABLE
+    // (an id that matches no seeded row) or a hand-edited VERDICT. The
+    // SaveAssignment case was the first: the probe sent the literal "1" for
+    // an assignment it had seeded, the schema rightly rejected it, and the
+    // manifest's PASS was never what the probe measured.
+    assert!(
+        divergences.is_empty(),
+        "the manifest's verdicts and this probe disagree: {}",
+        divergences.join("; ")
+    );
 }
 
 /// Write the report where the CI log keeps it.
