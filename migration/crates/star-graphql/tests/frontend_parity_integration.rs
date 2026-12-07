@@ -799,6 +799,13 @@ async fn the_course_roster_answers_as_canvas_answers_it() {
     }
 }
 
+/// The roster's nodes, as the answer carries them.
+fn roster_nodes(value: &Value) -> &Vec<Value> {
+    value["data"]["course"]["usersConnection"]["nodes"]
+        .as_array()
+        .expect("the roster's nodes")
+}
+
 /// The SIS fields are present ONLY for a caller with the right, and a
 /// caller without it gets NULL — the key is still there.
 #[tokio::test]
@@ -809,12 +816,6 @@ async fn the_roster_sis_fields_follow_the_rights() {
     };
     let fixture = seed_fixture(&pool, &prefix).await;
 
-    let roster = |value: &Value| -> &Vec<Value> {
-        value["data"]["course"]["usersConnection"]["nodes"]
-            .as_array()
-            .expect("the roster's nodes")
-    };
-
     // The ALLOWED case: the teacher holds `read_sis` on the course, so the
     // SIS id is there.
     let (_, teacher) = gql_raw(
@@ -824,7 +825,7 @@ async fn the_roster_sis_fields_follow_the_rights() {
         people_variables(fixture.course_id),
     )
     .await;
-    let teacher_nodes = roster(&teacher);
+    let teacher_nodes = roster_nodes(&teacher);
     assert_eq!(teacher_nodes.len(), 20, "Canvas' default page size is 20");
     assert_eq!(teacher_nodes[0]["sisId"], "S-ROSTER-001");
     assert_eq!(teacher_nodes[0]["loginId"], "roster01@example.com");
@@ -852,7 +853,7 @@ async fn the_roster_sis_fields_follow_the_rights() {
         people_variables(fixture.course_id),
     )
     .await;
-    let student_nodes = roster(&student);
+    let student_nodes = roster_nodes(&student);
     assert!(
         student_nodes[0].as_object().unwrap().contains_key("sisId"),
         "the key must be PRESENT even without the right: {}",
@@ -868,7 +869,7 @@ async fn the_roster_sis_fields_follow_the_rights() {
         people_variables(fixture.course_id),
     )
     .await;
-    let ta_nodes = roster(&ta);
+    let ta_nodes = roster_nodes(&ta);
     assert_eq!(ta_nodes[0]["sisId"], Value::Null);
     assert_eq!(ta_nodes[0]["loginId"], "roster01@example.com");
 }
