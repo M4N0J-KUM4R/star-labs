@@ -373,8 +373,8 @@ async fn mark_complete(
 /// report goes to `error` with its `end_at` and a message.
 async fn mark_failed(db: &PgPool, report: &ReportRow, failure: &str) -> Result<(), JobError> {
     let message = format!(
-        "Generating the report, {}, failed\n{}",
-        report.report_type, failure
+        "Generating the report, {}, failed\n{failure}",
+        report.report_type
     );
     sqlx::query(
         "UPDATE course_reports \
@@ -471,7 +471,9 @@ async fn generate(db: &PgPool, report: &ReportRow) -> Result<(), String> {
         )
     };
 
-    let attachment_id = store_artifact(db, report, &filename, &bytes, &content_type).await?;
+    let attachment_id = store_artifact(db, report, &filename, &bytes, &content_type)
+        .await
+        .map_err(|error| error.message().to_string())?;
     mark_complete(db, report, attachment_id)
         .await
         .map_err(|error| error.message().to_string())
@@ -511,7 +513,7 @@ async fn build_artifacts(db: &PgPool, report: &ReportRow) -> Result<Vec<Artifact
                 course.name, enrollment.user_name
             ));
         };
-        let bytes = build_docx(db, &course, &pace, None, Some(enrollment)).await?;
+        let bytes = build_docx(db, &course, &pace, None, Some(&enrollment)).await?;
         push_artifact(
             &mut artifacts,
             format!("{}'s_Pace", enrollment.user_name),
@@ -1159,7 +1161,7 @@ fn cell(text: &str) -> String {
 }
 
 /// The XML of a table row.
-fn row(cells: &[String]) -> String {
+fn row(cells: Vec<String>) -> String {
     format!("<w:tr>{}</w:tr>", cells.concat())
 }
 
