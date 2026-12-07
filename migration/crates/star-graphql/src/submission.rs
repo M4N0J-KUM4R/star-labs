@@ -737,20 +737,20 @@ impl Submission {
 }
 
 /// The assignment facts the grade and user guards read.
-struct AssignmentGuardFacts {
+pub(crate) struct AssignmentGuardFacts {
     /// Canvas `Assignment.post_manually?` — the assignment releases its
     /// grades by hand, so an unposted grade stays hidden.
-    post_manually: bool,
+    pub(crate) post_manually: bool,
     /// Canvas `Assignment.anonymize_students?` — the assignment hides the
     /// names of its students.
-    anonymize_students: bool,
+    pub(crate) anonymize_students: bool,
     /// Whether the caller instructs the assignment's course: the port's
     /// stand-in for Canvas' `view_all_grades` / `manage_grades`.
     ///
     /// Canvas' TA and designer roles carry `manage_grades` as well, so a TA
     /// reads the grades the teacher reads — including a grade that has not
     /// been posted to the student yet.
-    viewer_teaches_course: bool,
+    pub(crate) viewer_teaches_course: bool,
 }
 
 /// Read the assignment facts the grade and user guards need.
