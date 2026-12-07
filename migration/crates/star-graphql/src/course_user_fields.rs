@@ -917,9 +917,7 @@ pub(crate) async fn roster_enrollments(
 fn enrollment_order_by(
     sort: Option<&crate::graphql_enums_inputs::EnrollmentsSortInputType>,
 ) -> String {
-    use crate::graphql_enums_inputs::{
-        EnrollmentsSortDirectionType, EnrollmentsSortFieldType, EnrollmentsSortInputType,
-    };
+    use crate::graphql_enums_inputs::{EnrollmentsSortDirectionType, EnrollmentsSortFieldType};
     let Some(sort) = sort else {
         return "e.id".to_string();
     };
