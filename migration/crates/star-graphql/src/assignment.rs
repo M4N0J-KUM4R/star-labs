@@ -260,11 +260,15 @@ impl Assignment {
     /// Canvas `Assignment.gradeGroupStudentsIndividually`
     /// (`app/graphql/types/assignment_type.rb:487-490`).
     ///
-    /// Canvas reads `assignments.grade_group_students_individually`; the
-    /// port's `assignments` table has no such column, so the port answers
-    /// null.
+    /// Canvas reads `assignments.grade_group_students_individually`, and
+    /// that column is `boolean NOT NULL DEFAULT false`
+    /// (`db/migrate/20101210192618_init_canvas_db.rb:820`), so Canvas
+    /// answers FALSE for every assignment that has not been set to grade
+    /// its students one by one. The port's `assignments` table carries no
+    /// such column, so no assignment it holds can have it set: the
+    /// faithful answer is false, not null.
     async fn grade_group_students_individually(&self) -> Option<bool> {
-        None
+        Some(false)
     }
 
     /// Canvas `Assignment.gradingType`
