@@ -717,6 +717,7 @@ owner credentials and nothing on shared staging.
 | `byte-order-parity.json` | **47780925798** | **`6d5ca0ae`** | the same three verdicts, re-verified on the candidate (§6.1) |
 | `byte-order-parity.json` | **47784968147** | **`9401e1ad`** | the same three verdicts, re-verified on the candidate's new commits — **byte-for-byte identical** to the original |
 | `byte-order-parity.json` | **47789607130** | **`29c241d1`** | the same three verdicts, re-verified on the candidate's merge commit (§6.1) |
+| `byte-order-parity.json` | **47793942602** | **`8293301f`** | the same three verdicts, re-verified on the candidate's tip — **byte-for-byte identical**, fifth time |
 | `compare.json` | 47772833004 | **`c1cd66f5`** | the same-path benchmark: both tiers 100% correct, `verdict: complete`, `comparison_published: true`, the deltas |
 | `parity.json` | 47772833004 | **`c1cd66f5`** | the live parity verdict that GATED the measurement |
 | `replay-report` | **47777039621** | **`6d5ca0ae`** | the regenerated replay baseline: **279/476**, **197** failing cases, `courses-get-courses` among them |
@@ -1039,11 +1040,15 @@ recording **200 / 0 / `equivalent`**, Rails vs the recording **200 / 0 /
 
 **The `byte-order-parity.json` files from `47765170176` (on `03df28a0` +
 this lane's tooling), `47780925798` (on `6d5ca0ae`), `47784968147` (on
-`9401e1ad`) and `47789607130` (on `29c241d1`) are BYTE-FOR-BYTE IDENTICAL.**
-Not "the same verdict": the same bytes, four times over. The two key
-orders, the first differing byte at offset 3, the same-key-set flag, the
-address artifact and the three class states all reproduce exactly on every
-revision.
+`9401e1ad`), `47789607130` (on `29c241d1`) and `47793942602` (on
+`8293301f`) are BYTE-FOR-BYTE IDENTICAL.** Not "the same verdict": the same
+bytes, **five times over**. The two key orders, the first differing byte at
+offset 3, the same-key-set flag, the address artifact and the three class
+states all reproduce exactly on every revision.
+
+And on the candidate's latest tip, `8293301f`, run **47793942602** is
+**success** with **all three** steps green — "Audit the replay seed against
+the oracle", the values comparison, and the bytes comparison.
 
 That is the re-verification, and it is the reason the parity verdicts do not
 have to be argued from the source diff alone.
