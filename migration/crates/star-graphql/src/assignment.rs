@@ -230,6 +230,12 @@ impl Assignment {
         self.allowed_extensions.as_deref().map(split_csv)
     }
 
+    /// Canvas `Assignment.assignmentGroupId` — the id of the group the
+    /// assignment is in (`app/graphql/types/assignment_type.rb`).
+    async fn assignment_group_id(&self) -> Option<ID> {
+        self.assignment_group_id.map(|id| ID(id.to_string()))
+    }
+
     /// Canvas `Assignment.assignmentGroup`
     /// (`app/graphql/types/assignment_type.rb:721`).
     async fn assignment_group(
@@ -1841,8 +1847,11 @@ impl crate::mutations_batch_c::RubricAssessment {
         crate::fetch_user(&gctx.pool, assessor_id).await
     }
 
-    /// Canvas `RubricAssessment.ratings` — the criterion ratings.
-    async fn ratings(
+    /// Canvas `RubricAssessment.assessmentRatings` — the criterion ratings.
+    ///
+    /// Canvas' field is `assessmentRatings`
+    /// (`ui/shared/assignments/graphql/student/RubricAssessment.js:38`).
+    async fn assessment_ratings(
         &self,
     ) -> Option<Vec<crate::entities_modules_discussions_submissions::RubricAssessmentRating>> {
         None
