@@ -515,9 +515,11 @@ async fn gradeable_students_allow_new_anonymous_id_hides_names_and_sorts_by_anon
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     let by_name: Vec<Value> = by_name.json();
+    // The pseudonym is the `anonymous_id` of Canvas' anonymous display
+    // (`canvas-src/lib/api/v1/user.rb:247`).
     let ids: Vec<&str> = by_name
         .iter()
-        .map(|s| s["id"].as_str().unwrap_or_default())
+        .map(|s| s["anonymous_id"].as_str().unwrap_or_default())
         .collect();
     assert_eq!(ids, vec!["zz-anon", "aa-anon"], "{by_name:?}");
 
