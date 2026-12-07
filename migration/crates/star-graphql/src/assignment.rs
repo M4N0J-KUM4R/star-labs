@@ -1518,7 +1518,7 @@ impl LtiAssetProcessorConnection {
 
 /// Canvas GraphQL `LtiAssetReport`
 /// (`app/graphql/types/lti_asset_report_type.rb`).
-#[derive(Debug, Clone, SimpleObject)]
+#[derive(Debug, Clone)]
 pub struct LtiAssetReport {
     pub id: ID,
     pub comment: Option<String>,
@@ -1598,7 +1598,7 @@ impl LtiAssetReport {
 }
 
 /// Canvas GraphQL `LtiAssetReport.asset`.
-#[derive(Debug, Clone, SimpleObject)]
+#[derive(Debug, Clone)]
 pub struct LtiAssetReportAsset {
     pub attachment_id: Option<ID>,
     pub submission_attempt: Option<i32>,
@@ -1607,6 +1607,21 @@ pub struct LtiAssetReportAsset {
 
 #[Object]
 impl LtiAssetReportAsset {
+    /// Canvas `LtiAssetReportAsset.attachmentId`.
+    async fn attachment_id(&self) -> Option<ID> {
+        self.attachment_id.clone()
+    }
+
+    /// Canvas `LtiAssetReportAsset.submissionAttempt`.
+    async fn submission_attempt(&self) -> Option<i32> {
+        self.submission_attempt
+    }
+
+    /// Canvas `LtiAssetReportAsset.attachmentName`.
+    async fn attachment_name(&self) -> Option<&str> {
+        self.attachment_name.as_deref()
+    }
+
     /// Canvas `LtiAssetReportAsset.discussionEntryVersion` — the discussion
     /// entry the report is about.
     async fn discussion_entry_version(&self) -> Option<LtiAssetReportDiscussionEntryVersion> {
@@ -1615,7 +1630,7 @@ impl LtiAssetReportAsset {
 }
 
 /// Canvas GraphQL `LtiAssetReport.asset.discussionEntryVersion`.
-#[derive(Debug, Clone, SimpleObject)]
+#[derive(Debug, Clone)]
 pub struct LtiAssetReportDiscussionEntryVersion {
     pub id: ID,
     pub message_intro: Option<String>,
@@ -1722,7 +1737,7 @@ impl RubricAssessment {
 
 /// Canvas GraphQL `RubricAssessmentRating`
 /// (`app/graphql/types/rubric_assessment_rating_type.rb`).
-#[derive(Debug, Clone, SimpleObject)]
+#[derive(Debug, Clone)]
 pub struct RubricAssessmentRating {
     pub id: ID,
     pub comments: Option<String>,

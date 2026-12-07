@@ -104,8 +104,8 @@ pub use files::{File, Folder};
 use files::{FileConnection, FolderConnection};
 use grading_periods::GradingPeriodGroup;
 use graphql_enums_inputs::{
-    AssignmentFilter, CourseUsersFilter, CourseUsersSortInputType, DiscussionFilter, PageFilter,
-    QuizFilter,
+    AssignmentFilter, CourseUsersFilter, CourseUsersSortInputType, DiscussionFilter,
+    EnrollmentType, EnrollmentsSortInputType, PageFilter, QuizFilter,
 };
 pub use groups::{Group, GroupSet};
 use groups::{GroupConnection, GroupSetConnection};
@@ -193,13 +193,13 @@ pub(crate) struct UserRow {
     created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow)]
 /// The `enrollments` columns the port reads. Every read of an enrollment row
 /// goes through this list, so the row struct and the SQL cannot drift apart.
 pub(crate) const ENROLLMENT_COLUMNS: &str = "id, user_id, course_id, role, workflow_state, \
      created_at, updated_at, \"type\" AS enrollment_type, last_activity_at, \
      total_activity_time, associated_user_id, course_section_id, sis_source_id";
 
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct EnrollmentRow {
     pub(crate) id: i64,
     pub(crate) user_id: i64,
@@ -1003,7 +1003,7 @@ impl Enrollment {
 
     /// Canvas `Enrollment.type` — the enrollment's Canvas type
     /// (`app/graphql/types/enrollment_type.rb:129`).
-    async fn enrollment_type(&self) -> crate::EnrollmentType {
+    async fn enrollment_type(&self) -> EnrollmentType {
         crate::graphql_enums_inputs::enrollment_type_from_str(Some(&self.enrollment_type))
     }
 
@@ -1112,7 +1112,9 @@ impl Enrollment {
         let Some(section_id) = self.course_section_id else {
             return Ok(None);
         };
-        Ok(terms_sections::fetch_course_section(&gctx.pool, section_id).await?)
+        // The enrollment is already visible, so the section needs no second
+        // permission check.
+        Ok(terms_sections::fetch_section_unchecked(&gctx.pool, section_id).await?)
     }
 }
 
