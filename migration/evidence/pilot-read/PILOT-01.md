@@ -169,7 +169,35 @@ comparison is what isolates the key order from the artifact.
 
 ### 3.3 Verdict
 
-See `byte-order-parity.json` (artifact of run 47760384299) and §5.
+**VALUES — VERIFIED on `03df28a0`.** Run 47760384299, job "Compare the candidate
+and the live oracle against the recorded case" — **success**. Artifact
+`oracle-equivalence.json`:
+
+| Comparison | Status | Differences | Result |
+| --- | --- | --- | --- |
+| Rust vs the recording | 200 | 0 | `equivalent` |
+| Rails vs the recording | 200 | 0 | `equivalent` |
+| **Rust vs Rails (the two live answers)** | **200** | **0** | **`equivalent`** |
+
+Both backends were live in the same job, both answered 200, and their
+answers agree with each other and with the recorded contract. This is the
+LIVE comparison, not the stored body: the artifact records
+`"evidence": "live_responses_only"` and
+`"recorded_body_used_as_answer": false`.
+
+**BYTES — see `byte-order-parity.json`** (artifact of run 47762192230, the
+same comparison with the byte-level verdict added). The tool reports the
+byte verdict beside the value verdict and never folds one into the other;
+the key-order divergence of §2 is what it is there to show.
+
+**Note on the corpus's inline literal.** The recorded body holds
+`http://127.0.0.1:[..]/feeds/calendars/course_<uuid>.ics`. The recording's
+own port was not a fact about Canvas, so the corpus wildcards it. The live
+comparison above never used that literal: both answers are live and each
+reports its own address. The two authorities therefore differ, which is an
+artifact of the two addresses, and the byte verdict reports it as such —
+neither a pass nor a failure — while the masked comparison (path and query
+kept) is what isolates the key order.
 
 ---
 
@@ -249,7 +277,28 @@ attributable to their own backend.
 | `pilot-posture-verdict.json` | 47758072068 | the 9 posture proofs, the exact upstream counts |
 | `pilot-posture-systemd-verdict.json` | 47758072068 | the same 9 proofs with a systemd-started service |
 | `pilot-identity-verdict.json` | 47758072034 | the 10 identity/delegation proofs |
-| `byte-order-parity.json` | 47760384299 | the VALUES verdict and the BYTES verdict, reported separately |
+| `oracle-equivalence.json` | 47760384299 | the LIVE values parity: Rust vs Rails vs the recording, all 200, 0 differences |
+| `byte-order-parity.json` | 47762192230 | the VALUES verdict and the BYTES verdict, reported separately |
+
+### 5.1 A pre-existing failure that is NOT this lane's
+
+The `rails-oracle-bootstrap` workflow's **first** job ("Boot the pinned
+Canvas Rails and probe the courses API") fails at its **seed-audit** step on
+`03df28a0`: `audit_seed: 2 value(s) in the seed are not the oracle's value and
+nothing explains them: the seed invented them` (the `accounts` table: row 1
+`name`, and row 7 `parent_account_id`).
+
+This is **pre-existing and outside this lane**:
+
+* `migration/tools/parity/audit_seed.py` and
+  `migration/tools/parity/replay-seed.json` are **byte-identical** between
+  the base SHA `64dc9547` and the green SHA `03df28a0`;
+* the same failure is visible on the earlier run 47305797331 (`6e3506e3`);
+* it is in the **diagnostic boot job**, which is a separate job from the
+  comparison job — the comparison job in the same run **succeeded**.
+
+It is reported here because it is red on the candidate SHA. It is the seed
+lane's to own, not this lane's.
 
 ---
 
