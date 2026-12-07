@@ -69,16 +69,22 @@ fn selected_fields(set: &SelectionSet, fragments: &Fragments) -> Vec<(Name, Sele
         match &item.node {
             Selection::Field(field) => {
                 out.push((
-                    field.response_key().node.clone(),
-                    field.selection_set.node.clone(),
+                    field.node.response_key().node.clone(),
+                    field.node.selection_set.node.clone(),
                 ));
             }
             Selection::InlineFragment(fragment) => {
-                out.extend(selected_fields(&fragment.selection_set.node, fragments));
+                out.extend(selected_fields(
+                    &fragment.node.selection_set.node,
+                    fragments,
+                ));
             }
             Selection::FragmentSpread(spread) => {
-                if let Some(definition) = fragments.get(&spread.fragment_name.node) {
-                    out.extend(selected_fields(&definition.selection_set.node, fragments));
+                if let Some(definition) = fragments.get(&spread.node.fragment_name.node) {
+                    out.extend(selected_fields(
+                        &definition.node.selection_set.node,
+                        fragments,
+                    ));
                 }
             }
         }
