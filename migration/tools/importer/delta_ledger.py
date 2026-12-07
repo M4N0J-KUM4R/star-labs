@@ -192,6 +192,11 @@ def build_delta_ledger(before_dir: pathlib.Path, after_dir: pathlib.Path,
 
     # THE RESTORE. The after state is thrown away and the before state is
     # put back; then the delta is replayed over it.
+    #
+    # A revocation is a write. The restore throws it away exactly as it
+    # throws away an insert, so the replay has to apply it: the rows the
+    # after state does NOT hold are deleted. A replay that only adds and
+    # changes leaves the revoked rows behind, and the grant comes back.
     restore: dict[str, Any] = {"tables": {}, "lost_writes": 0,
                                "recovered_writes": 0, "end_state_matches": True}
     for table in DELTA_TABLES:
@@ -200,26 +205,48 @@ def build_delta_ledger(before_dir: pathlib.Path, after_dir: pathlib.Path,
         change = delta_of(left, right)
         # the restore: the before state, exactly
         restored_digest = state_digest(left)
-        # the restore WITHOUT the replay: what the writes cost
-        lost = len(change["added"]) + len(change["changed"])
+        # the restore WITHOUT the replay: what the writes cost. A removal
+        # costs a write just as an addition does.
+        lost = (len(change["added"]) + len(change["changed"])
+                + len(change["removed"]))
         # the replay: the delta written back over the restored state
         replayed = {row_key(r): r for r in left}
         for r in change["added"]:
             replayed[row_key(r)] = r
         for c in change["changed"]:
             replayed[c["id"]] = c["after"]
+        # the revocations: the rows the after state does not hold are gone
+        for r in change["removed"]:
+            replayed.pop(row_key(r), None)
         replay_digest = state_digest(list(replayed.values()))
         end_matches = replay_digest == state_digest(right)
+        # The writes the replay ACTUALLY brought back, counted by looking at
+        # the replayed state rather than by adding up the delta: an added
+        # row is back when it is there with the after facts, a changed row
+        # when it carries the after facts, and a removed row when it is
+        # gone. Reporting the delta's size instead would claim writes the
+        # replay did not make.
+        recovered = 0
+        for r in change["added"]:
+            if row_key(r) in replayed and canonical(replayed[row_key(r)]) == canonical(r):
+                recovered += 1
+        for c in change["changed"]:
+            if c["id"] in replayed and canonical(replayed[c["id"]]) == canonical(c["after"]):
+                recovered += 1
+        for r in change["removed"]:
+            if row_key(r) not in replayed:
+                recovered += 1
         restore["tables"][table] = {
             "lost_by_the_restore": lost,
             "removed_rows_the_restore_brings_back": len(change["removed"]),
+            "recovered_by_the_replay": recovered,
             "restored_digest": restored_digest,
             "after_replay_digest": replay_digest,
             "uninterrupted_digest": state_digest(right),
             "end_state_matches": end_matches,
         }
         restore["lost_writes"] += lost
-        restore["recovered_writes"] += lost
+        restore["recovered_writes"] += recovered
         if not end_matches:
             restore["end_state_matches"] = False
 
@@ -283,11 +310,12 @@ def write_md(report: dict, out_path: pathlib.Path) -> None:
     lines.append(f"- the end state after the replay equals the uninterrupted "
                  f"end state: **{'yes' if r['end_state_matches'] else 'NO'}**\n")
     lines.append("| family | lost by the restore | removed rows the restore "
-                 "brings back | end state matches |")
-    lines.append("|---|---|---|---|")
+                 "brings back | recovered by the replay | end state matches |")
+    lines.append("|---|---|---|---|---|")
     for table, row in r["tables"].items():
         lines.append(f"| {table} | {row['lost_by_the_restore']} | "
                      f"{row['removed_rows_the_restore_brings_back']} | "
+                     f"{row['recovered_by_the_replay']} | "
                      f"{'yes' if row['end_state_matches'] else 'NO'} |")
     lines.append("")
     g = report["guarantees"]
@@ -332,9 +360,32 @@ def main(argv=None) -> int:
           f"changed={report['totals']['changed']}, "
           f"removed={report['totals']['removed']}; the restore lost "
           f"{report['restore']['lost_writes']} write(s) and the replay "
-          f"recovered them: "
+          f"recovered {report['restore']['recovered_writes']} of them; the "
+          f"end state after the replay equals the uninterrupted end state: "
           f"{'yes' if report['restore']['end_state_matches'] else 'NO'}")
     print(f"reports: {args.out_json}, {args.out_md}")
+
+    # A measured fact that is only PRINTED is not a guarantee. The replay
+    # has to reach the end state the uninterrupted run reached; when it
+    # does not, the tool fails and the workflow that runs it fails with it.
+    # The reports are written either way, so the finding is still on the
+    # record.
+    if not report["restore"]["end_state_matches"]:
+        offenders = sorted(
+            table for table, row in report["restore"]["tables"].items()
+            if not row["end_state_matches"])
+        print("::error::the replay did not reach the end state the "
+              "uninterrupted run reached: "
+              + ", ".join(offenders))
+        for table in offenders:
+            row = report["restore"]["tables"][table]
+            print(f"  - {table}: recovered "
+                  f"{row['recovered_by_the_replay']} of the "
+                  f"{row['lost_by_the_restore']} write(s) the restore threw "
+                  f"away; the replayed digest {row['after_replay_digest']} is "
+                  f"not the uninterrupted digest "
+                  f"{row['uninterrupted_digest']}")
+        return 1
     return 0
 
 

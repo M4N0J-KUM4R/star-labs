@@ -1193,8 +1193,17 @@ def run(args) -> int:
 def _check_recovery(conn) -> list[str]:
     """Show what an old snapshot does, and what the procedure keeps.
 
-    The later write is a real row: the id sequence hands it out, exactly as
-    it would for a write that arrived after the snapshot was taken.
+    The later write is a real row: the id sequence hands it out, exactly as it
+    would for a write that arrived after the snapshot was taken.
+
+    Two kinds of write are proved, because they fail in opposite ways:
+
+      * an INSERT, which the restore throws away and the replay has to
+        bring back, and
+      * a REMOVAL -- a revoked grant -- which the restore BRINGS BACK and
+        the replay has to take away again. A replay that only adds and
+        changes lets the revoked enrollment come back: the grant the
+        revocation took away is alive again.
     """
     lines: list[str] = []
     table = "enrollments"
@@ -1248,6 +1257,94 @@ def _check_recovery(conn) -> list[str]:
         f"replay wrote {outcome['replayed']} row(s) back")
     lines.append(
         f"delta replay: the later write ({later_id}) survived the restore")
+
+    lines.extend(_check_revocation(conn, table))
+    return lines
+
+
+def _check_revocation(conn, table: str) -> list[str]:
+    """Prove a revoked grant does not come back.
+
+    A revocation is a write: the enrollment is deleted after the snapshot
+    was taken. The restore of the old snapshot BRINGS THE ROW BACK -- that
+    is what a restore does -- so the replay has to delete it again. A replay
+    that leaves the removals out ends with the revoked enrollment in the
+    table, and the grant is alive again.
+
+    The end state is compared with the state the uninterrupted run reached,
+    which is the state the table held before the restore.
+    """
+    lines: list[str] = []
+    snapshot_rows = recovery.live_rows(conn, table)
+    if not snapshot_rows:
+        raise ImportFailure("the revocation check needs an enrollment to "
+                            "revoke")
+
+    # the enrollment that is revoked: the first one the table holds, so
+    # the check does not depend on which id the sequence handed out.
+    revoked_id = sorted(snapshot_rows)[0]
+
+    # the revocation: the row is deleted after the snapshot was taken
+    with conn.cursor() as cur:
+        cur.execute(f"DELETE FROM {table} WHERE id = %s", (revoked_id,))
+
+    # the state the uninterrupted run reached: the table without the row
+    uninterrupted = recovery.live_rows(conn, table)
+    if revoked_id in uninterrupted:
+        raise ImportFailure("the revocation did not delete the enrollment")
+
+    # the negative control: the restore of the old snapshot brings the
+    # revoked row BACK. That is what a restore does, and it is exactly why
+    # the delta has to carry the revocation.
+    try:
+        with conn.transaction():
+            recovery.restore_snapshot(conn, table, snapshot_rows)
+            after_restore = recovery.live_rows(conn, table)
+            if revoked_id not in after_restore:
+                raise ImportFailure(
+                    "the old snapshot did not bring the revoked enrollment "
+                    "back, so the rehearsal would prove nothing")
+            raise _Rollback
+    except _Rollback:
+        pass
+    lines.append(
+        f"revocation: enrollment {revoked_id} was deleted after the snapshot; "
+        f"the old snapshot brings it back, so the delta has to carry the "
+        f"revocation")
+
+    # the procedure: freeze, capture, restore, replay, unfreeze
+    outcome = recovery.freeze_capture_restore_replay(conn, table, snapshot_rows)
+    final = recovery.live_rows(conn, table)
+    if revoked_id in final:
+        raise ImportFailure(
+            f"the delta replay brought the revoked enrollment {revoked_id} "
+            f"back: the grant the revocation took away is alive again")
+    if recovery.is_frozen(conn):
+        raise ImportFailure("the writes were left frozen")
+    lines.append(
+        f"freeze: the delta held {outcome['delta_size']} write(s) and the "
+        f"replay applied {outcome['replayed']} of them")
+
+    # the end state has to be the state the uninterrupted run reached: the
+    # same rows, with the same facts.
+    if set(final) != set(uninterrupted):
+        raise ImportFailure(
+            "the end state after the replay is not the state the "
+            "uninterrupted run reached")
+    for key, row in uninterrupted.items():
+        held = final.get(key)
+        if held is None:
+            raise ImportFailure(
+                f"the end state after the replay does not hold the row {key} "
+                f"the uninterrupted run reached")
+        if families.canonical_facts(table, held) != families.canonical_facts(
+                table, row):
+            raise ImportFailure(
+                f"the end state after the replay holds different facts for "
+                f"the row {key} than the uninterrupted run reached")
+    lines.append(
+        f"delta replay: the revoked enrollment ({revoked_id}) stayed revoked, "
+        f"and the end state equals the state the uninterrupted run reached")
     return lines
 
 
