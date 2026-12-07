@@ -471,7 +471,7 @@ async fn generate(db: &PgPool, report: &ReportRow) -> Result<(), String> {
         )
     };
 
-    let attachment_id = store_artifact(db, report, &filename, &bytes, &content_type)
+    let attachment_id = store_artifact(db, report, &filename, &bytes, content_type)
         .await
         .map_err(|error| error.message().to_string())?;
     mark_complete(db, report, attachment_id)
@@ -1076,7 +1076,7 @@ async fn build_docx(
 }
 
 /// The items of the pace, grouped by their module.
-fn group_by_module<'a>(items: &'a [PaceItemRow]) -> Vec<(i64, &'a str, Vec<&'a PaceItemRow>)> {
+fn group_by_module(items: &[PaceItemRow]) -> Vec<(i64, &str, Vec<&PaceItemRow>)> {
     let mut groups: Vec<(i64, &str, Vec<&PaceItemRow>)> = Vec::new();
     for item in items {
         match groups
