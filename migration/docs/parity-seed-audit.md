@@ -132,7 +132,8 @@ no parent. That is what the CI oracle's `accounts` table measured as (run
 The seeding script now creates the FIXTURE's accounts at the FIXTURE's ids,
 with the fixture's names and parents, and points the special-account
 settings at the fixture's `Default Account` and `Site Admin`. Measured on the
-run 2026-12-07 (run 47796270879), the CI oracle's `accounts` table is:
+run 2026-12-07 (run 47798768442, the run that carries this change with the
+two declarations already REMOVED), the CI oracle's `accounts` table is:
 
 ```
     accounts                       5     20       0      0     0  
@@ -154,7 +155,11 @@ in the same run:
 ```
 
 The ids the recording pins are still the ids the recording pins: the teacher
-role 44, the student role 43, the developer key 1, the access token 7.
+role 44, the student role 43, the developer key 1, the access token 7. And
+the oracle still answers the recorded case: the run's equivalence artifact
+says `result: "equivalent"`, Rust-vs-Rails `mismatches: 0`, every header the
+same, with the only byte-level divergence being the pre-existing
+`key_order` difference (not client-observable, `serde_json`'s BTreeMap).
 
 ### The three safety rules, MEASURED against the pin
 
@@ -250,6 +255,21 @@ classification says so:
 So a CI oracle whose seeding script regresses will now FAIL the audit on
 those two cells instead of passing on a declaration. That is the point: a
 declaration is a declared exception, and this one is no longer needed.
+
+The removal was measured on BOTH oracles, because the declarations only ever
+excused the CI one:
+
+* the CI oracle (run 47798768442, declarations removed): `accounts 5 20 0 0
+  0` - 20 the same, **0 stale**, 0 different.
+* the recording environment (the local disposable oracle, the independent
+  source, declarations removed): `accounts 5 20 0 0 0` - the same numbers.
+
+The `enrollments` row 12 declaration STAYS and is still exercised: it is
+measured against the RECORDING environment, whose oracle has since
+reactivated that enrollment. Against the recording oracle the audit reports
+`enrollments 4 27 4 1 0` - one stale cell, row 12 - and against the CI oracle
+`enrollments 4 28 4 0 0`, because the CI oracle is seeded with the fixture's
+own `completed`.
 
 **Why not WRONG.** The WRONG class is for a value the recording never saw
 AND no recorded case depends on, where the oracle's value is the best
