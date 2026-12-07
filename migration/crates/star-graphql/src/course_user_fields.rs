@@ -717,7 +717,7 @@ pub(crate) async fn caller_may_read_activity(
     let Ok(course_id) = course_id.parse::<i64>() else {
         return Ok(false);
     };
-    Ok(crate::user_instructs_course(pool, caller_id, course_id).await?)
+    crate::user_instructs_course(pool, caller_id, course_id).await
 }
 
 /// The caller may remove an enrollment from the course.
@@ -734,7 +734,7 @@ pub(crate) async fn caller_may_manage_enrollments(
     let Ok(course_id) = course_id.parse::<i64>() else {
         return Ok(false);
     };
-    Ok(crate::user_instructs_course(pool, caller_id, course_id).await?)
+    crate::user_instructs_course(pool, caller_id, course_id).await
 }
 
 /// The caller may read SIS ids.

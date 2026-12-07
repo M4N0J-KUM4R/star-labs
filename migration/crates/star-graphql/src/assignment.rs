@@ -513,13 +513,11 @@ impl Assignment {
         let Some(standard_id) = self.grading_standard_id else {
             return Ok(None);
         };
-        Ok(
-            crate::grading_standards_account_notifications::fetch_grading_standard(
-                &gctx.pool,
-                standard_id,
-            )
-            .await?,
+        crate::grading_standards_account_notifications::fetch_grading_standard(
+            &gctx.pool,
+            standard_id,
         )
+        .await
     }
 
     /// Canvas `Assignment.hasSubmittedSubmissions`
@@ -1484,7 +1482,7 @@ impl LtiAssetProcessor {
         let Some(tool_id) = self.external_tool_id else {
             return Ok(None);
         };
-        Ok(crate::external_tools::fetch_external_tool(&gctx.pool, tool_id).await?)
+        crate::external_tools::fetch_external_tool(&gctx.pool, tool_id).await
     }
 }
 
@@ -1716,7 +1714,7 @@ impl RubricAssessment {
         let Some(assessor_id) = self.assessor_id else {
             return Ok(None);
         };
-        Ok(crate::fetch_user(&gctx.pool, assessor_id).await?)
+        crate::fetch_user(&gctx.pool, assessor_id).await
     }
 
     /// Canvas `RubricAssessment.assessmentRatings` — the ratings.
@@ -1929,7 +1927,7 @@ impl SubmissionComment {
         let Some(author_id) = self.author_id else {
             return Ok(None);
         };
-        Ok(crate::fetch_user(&gctx.pool, author_id).await?)
+        crate::fetch_user(&gctx.pool, author_id).await
     }
 }
 
