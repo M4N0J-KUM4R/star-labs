@@ -21,8 +21,9 @@ mod module_assignment_overrides;
 mod submission_json;
 use std::collections::{HashMap, HashSet};
 use submission_json::{
-    canvas_json, canvas_json_response, AnonymousUserDisplay, GradeableStudentBody,
-    GradeableStudentJson, SubmissionJson, SubmissionSummaryJson, UserDisplay,
+    canvas_json, canvas_json_response, AnonymousUserDisplay, AuthorJson, EmptyJson,
+    GradeableStudentBody, GradeableStudentJson, SubmissionCommentJson, SubmissionJson,
+    SubmissionSummaryJson, UserDisplay,
 };
 
 // Server-rendered UI loaders + the shared grading write (star-ui, issue
