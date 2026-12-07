@@ -462,7 +462,7 @@ pub fn course_json(row: &CourseJsonRow, base_url: &str, variant: CourseJsonVaria
         integration_id: None,
         enrollments: None,
         hide_final_grades: row.hide_final_grades.unwrap_or(false),
-        workflow_state: api_state(&row.workflow_state),
+        workflow_state: api_state(&row.workflow_state).to_string(),
         restrict_enrollments_to_course_dates: row
             .restrict_enrollments_to_course_dates
             .unwrap_or(false),
