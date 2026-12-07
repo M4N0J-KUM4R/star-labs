@@ -1751,7 +1751,7 @@ pub(crate) async fn fetch_submission_comments(
             cursor: encode_cursor(row.id),
             node: crate::root_types::SubmissionComment {
                 id: row.id,
-                submission_id: submission_id,
+                submission_id,
                 author_id: row.author_id.unwrap_or_default(),
                 comment: row.comment,
                 created_at: row.created_at,
