@@ -107,12 +107,18 @@ reported as a row the oracle does not hold and does not fail the audit: a
 row the oracle has dropped is a fact about the oracle, not a value the seed
 invented.
 
-### The CI oracle is a DIFFERENT oracle
+### The CI oracle now MIRRORS the recording - on the accounts table
 
 The "Rails oracle bootstrap" workflow boots a fresh Canvas and seeds it
-**from this same fixture**, so its account rows are the fixture's account
-rows only where its seeding script carried them. Measured on the run
-2026-12-07 (run 47765170176), the CI oracle's `accounts` table was:
+**from this same fixture**, so its rows are the fixture's rows only where its
+seeding script carried them.
+
+It did not carry the accounts. `tools/rails_oracle/seed_from_replay_seed.rb`
+asked `Account.default` and `Account.site_admin` for their accounts FIRST, so
+Canvas minted its own at ids 1 and 2: the fixture's ids 4 and 5 did not
+exist, its id 1 was a different account, and its account 7 was created with
+no parent. That is what the CI oracle's `accounts` table measured as (run
+2026-12-07, run 47780925798):
 
 ```
     accounts                       5     10       0      0     2  
@@ -123,71 +129,105 @@ rows only where its seeding script carried them. Measured on the run
           row 7 parent_account_id: oracle=None seed=7
 ```
 
-That is not the seed inventing two values. It is the CI oracle's own
-seeding, and `tools/rails_oracle/seed_from_replay_seed.rb` says so itself:
-
-* **row 1's `name`** - `seed_from_replay_seed.rb:277` finds that Canvas'
-  own bootstrap already owns id 1 (its default account) and leaves it alone,
-  recording the difference as a deviation at `seed_from_replay_seed.rb:278`.
-  The CI oracle's id 1 is a *different account* that took the id; it never
-  was the recording's account 1.
-* **rows 4 and 5** - the fixture's `Default Account` and `Site Admin` are
-  not created: `seed_from_replay_seed.rb:180` and `:181` let Canvas own
-  those two accounts (`Account.default` and `Account.site_admin`), and the
-  deviation is recorded at `:194` and `:200`.
-* **row 7's `parent_account_id`** - `seed_from_replay_seed.rb:160` creates
-  the leftover fixture accounts with `parent_account_id: nil` hardcoded,
-  and `:285` calls it without carrying the fixture's parent. The fixture
-  says 7; the oracle's seeding says NULL.
-
-**That is a defect in the oracle's seeding script, not in the seed** -- and
-that script is not this lane's file. It is reported here with its
-file:line, and the rows it makes diverge are declared in the audit with the
-measured reason (below), so the audit keeps saying what it means.
-
-## The two accounts rows: MEASURED, not assumed
-
-A diff against a live oracle cannot tell you which value the recording saw.
-Only a measurement can, because only a measurement compares the port
-against the recording. These two rows are measured, and the measurement is
-on both sides.
-
-**What the live CI oracle says now**
-
-| row | column | CI oracle | seed |
-| --- | --- | --- | --- |
-| 1 | `name` | `'Default Account'` | `'Canvas Root'` |
-| 7 | `parent_account_id` | `None` | `7` |
-
-**What the recorded corpus implies the recording saw**
-
-The corpus never reads account 1 or account 7 -- `accounts/6` is the only
-account in any recorded request URL, and no recorded body names account 1
-or 7. What the corpus DOES carry is the proof of which oracle the recording
-came from, in Canvas' own recorded answers:
+The seeding script now creates the FIXTURE's accounts at the FIXTURE's ids,
+with the fixture's names and parents, and points the special-account
+settings at the fixture's `Default Account` and `Site Admin`. Measured on the
+run 2026-12-07 (run 47796270879), the CI oracle's `accounts` table is:
 
 ```
-    migration/rust/app-cases/http/groups-post-groups.body
-      "account_id":4,"context_name":"Default Account"
-    migration/rust/app-cases/http/accounts-get-course-creation-accounts.body
-      {"id":8,"name":"Manually-Created Courses","parent_account_id":6
+    accounts                       5     20       0      0     0  
 ```
 
-So the recording environment had an **account 4 named `Default Account`**
-and an **account 8 named `Manually-Created Courses` hanging under account
-6**. The CI oracle has **neither**: account 4 does not exist there, and
-account 8 is not in the fixture at all. The recording environment is the
-LOCAL disposable oracle, and the local disposable oracle holds exactly what
-the seed holds:
+**20 values the same, 0 mapped, 0 stale, 0 different** - the same as the
+recording environment's oracle above, and the two rows the oracle used to be
+missing (4 and 5) are there. The seed summary the run archives says the same
+in the same run:
+
+```json
+    "default_account_id": 4,
+    "site_admin_account_id": 5,
+    "parity_account_id": 6,
+    "teacher_role_id": 44,
+    "student_role_id": 43,
+    "developer_key_id": 1,
+    "access_token_id": 7
+```
+
+The ids the recording pins are still the ids the recording pins: the teacher
+role 44, the student role 43, the developer key 1, the access token 7.
+
+### The three safety rules, MEASURED against the pin
+
+The rules were checked against the pinned Canvas
+(`instructure/canvas-lms@1c9f0bb8013ed69c4f2efe11fd483025469b7e6c`) before
+the script was touched, because two of the three are not safe for the reason
+they were given.
+
+**1. Carrying the parent is safe - and the recording HELD that row.** The
+recording environment's account 7 hung under itself: `parent_account_id` 7,
+created 2026-11-26 20:21:17.234783 and updated 20:21:17.514774 - written a
+fraction of a second after the row was created, which is how a parent looks
+when it is set after the row exists. Canvas' own model refuses it:
+`validate :account_chain_loop, if: :parent_account_id_changed?`
+(`app/models/account.rb:217`, `:1340-1348`) rejects a parent that would put
+the account in its own chain. The recording wrote it around the model, so the
+seed writes it the same way - the row is created through the model and the
+parent is written with `update_column`, which skips the validation.
+
+**2. Creating the fixture's `Default Account`/`Site Admin` at ids 4 and 5 is
+safe - but NOT for the reason it was given.** `Account.default` and
+`Account.site_admin` do NOT resolve by name and they do NOT take the lowest
+id. `get_special_account` (`app/models/account.rb:2122-2153`) reads the
+SETTING that names the account - `Setting.get("default_account_id")` - and
+mints a new account only when that setting names nothing. There is no
+name-based resolution of the default account anywhere in the pinned source.
+
+So the safe move is the opposite of "let Canvas' rows win": the settings
+have to name the FIXTURE's accounts, and they have to be pointed BEFORE
+anything asks for them. That is what makes the oracle's domain root account
+the recording's domain root account. Measured on the recording environment:
+
+```
+    default_account_id    | 4
+    site_admin_account_id | 5
+```
+
+and the pseudonyms are in account 4 - which is where they have to be,
+because a bearer token only authenticates when its user owns a pseudonym in
+the DOMAIN root account. The CI oracle's summary now reports the same two
+ids.
+
+**3. Renaming account 1 is NOT needed - and the mechanism that was feared is
+not the one Canvas has.** Nothing is renamed. In the CI container the
+accounts table starts EMPTY except for the migration's id 0 (`db:migrate`
+creates only the "Dummy Root Account",
+`db/migrate/20111111214312_load_initial_data.rb:39`), and
+`db:load_environment` does not call `create_default_accounts` - that is
+`load_initial_data` (`lib/tasks/db_load_data.rake:74-81`, `:218`). So
+account 1 is CREATED from the fixture's row 1, which names it "Canvas
+Root". `Account.default` then resolves to the fixture's `Default Account`
+(4) through the setting, so there is no second default account to mint -
+and the seed asks for it WITHOUT `force_create: true`, so a setting that
+names nothing FAILS the seed loudly instead of quietly minting a row.
+
+### The two accounts rows: no longer exceptions
+
+These two rows were declared `STALE` because the CI oracle's seeding script
+did not carry the fixture's accounts. That reason is gone, and so is the
+need for the exception: the cells are now the same values, not excused
+values.
+
+The measurement that placed them is kept, because it is what makes them
+safe to carry in the first place. The recording environment's accounts:
 
 ```
     id |           name           | parent_account_id |         created_at         |         updated_at
     ----+--------------------------+-------------------+----------------------------+----------------------------
      1 | Canvas Root              |                   | 2026-11-26 20:02:57.230686 | 2026-11-26 20:02:57.230686
      4 | Default Account          |                   | 2026-11-26 20:08:03.051089 | 2026-12-07 06:54:04.196518
+     5 | Site Admin               |                   | 2026-11-26 20:08:03.254747 | 2026-11-26 20:08:03.254747
      6 | Parity Account           |                   | 2026-11-26 20:08:03.317648 | 2026-11-27 15:09:08.120212
      7 | Canvas Root              |                 7 | 2026-11-26 20:21:17.234783 | 2026-11-26 20:21:17.514774
-     8 | Manually-Created Courses |                 6 | 2026-11-26 20:48:17.451497 | 2026-11-26 20:48:17.451497
 ```
 
 Account 1 was created at 20:02:57 and its `updated_at` is the SAME
@@ -197,29 +237,72 @@ group's category at 20:48:31, the group itself on 2026-11-27). Account 7's
 last write is 2026-11-26 20:21:17, the same seeding operation that created
 it, and that is also before the recording's own rows.
 
-**Both rows are therefore STALE**: the seed holds the value the recording
-was captured against, and the oracle's current value must never replace it.
-That is not "the seed is right because the seed is right" -- it is the
-recorded corpus naming account 4 and account 8, the timestamps, and the seed
-matching the oracle the recording came from, field for field, 20 values out
-of 20.
+**The declarations are REMOVED, and the removal is checked.** With the
+declarations gone, the two cells are no longer excused, and the audit's own
+classification says so:
+
+```
+    accounts row 1 name: with the CI oracle's OLD value -> different=1 stale=0
+    accounts row 7 parent_account_id: with the CI oracle's OLD value -> different=1 stale=0
+    accounts with the oracle holding the fixture's values -> same=20 stale=0 different=0
+```
+
+So a CI oracle whose seeding script regresses will now FAIL the audit on
+those two cells instead of passing on a declaration. That is the point: a
+declaration is a declared exception, and this one is no longer needed.
 
 **Why not WRONG.** The WRONG class is for a value the recording never saw
 AND no recorded case depends on, where the oracle's value is the best
-available. That cannot apply here: the oracle's value is the value of a
-*different account in a different database* -- one that was built FROM this
-seed -- and "fixing" the seed to it would move the seed AWAY from the
-recording. It would also break the audit against the recording's own
-oracle, and it would give the port two accounts named `Default Account`
-(account 1 and account 4) when the recorded group case needs account 4.
+available. That cannot apply here: the oracle's value was the value of a
+*different account in a different database* - one that was built FROM this
+seed - and "fixing" the seed to it would move the seed AWAY from the
+recording. It would also break the audit against the recording's own oracle,
+and it would give the port two accounts named `Default Account` (account 1
+and account 4) when the recorded group case needs account 4.
 
 **Why not UNRESOLVED.** An unresolved row is one no measurement can place.
-Both of these are placed: the corpus names the recording's accounts 4 and
-8, and the local oracle -- the one the recording came from -- holds the
-seed's values, untouched since before the recording's own rows.
+Both of these are placed: the corpus names the recording's accounts 4 and 8
+(`migration/rust/app-cases/http/groups-post-groups.body` carries
+`"account_id":4,"context_name":"Default Account"`), the timestamps are
+untouched since before the recording's own rows, and the local oracle - the
+one the recording came from - holds the seed's values, field for field, 20
+values out of 20.
 
-Both rows are declared in `audit_seed.py`'s `STALE_ROWS`, with the row's id,
-so the declaration covers exactly these two cells and nothing else.
+### The remaining gap: the seeding script still drops 21 tables
+
+The CI audit is now a real check of the seed for the ten tables the seeding
+script creates. It is still a check of the SCRIPT for the twenty-one it
+does not, and the audit says so by name - a row the oracle does not hold is
+reported, never hidden:
+
+```
+    assignments                    1      0       0      0     0  
+        1 row(s) the oracle does not hold: 1
+    folders                        4      0       0      0     0  
+        4 row(s) the oracle does not hold: 1, 2, 4, 7
+    role_overrides                10      0       0      0     0  
+        10 row(s) the oracle does not hold: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+    submissions                    2      0       0      0     0  
+        2 row(s) the oracle does not hold: 14, 15
+    submission_versions           15      0       0      0     0  
+    versions                       4      0       0      0     0  
+    page_revisions                 1      -       -     -  the oracle holds no page revisions any more
+```
+
+(and the same for `calendar_events`, `discussion_entries`,
+`discussion_topic_summaries`, `discussion_topics`, `external_tools`, `files`,
+`group_categories`, `group_memberships`, `groups`, `lti_registrations`,
+`pages`, `rubric_associations`, `rubrics`, `submission_comments`).
+
+Those are the tables `seed_from_replay_seed.rb` lists in its own
+`CREATED_TABLES` as "not needed by the pilot listing case". `role_overrides`
+is the one that matters most: the recording environment holds ten rows that
+deny the destructive permissions to the parity account's AccountAdmin and
+TeacherEnrollment roles, and the CI oracle holds NONE of them, so the CI
+oracle permits what the recording refused. That is the same class of defect
+this commit fixed for the accounts, and it is NOT closed here: it needs the
+seed's `role_overrides` rows to be carried with the roles they name, which
+is a change to what the oracle permits, not to what it holds.
 
 ### The rewrite that hid a port defect - gone
 
@@ -373,13 +456,29 @@ That is the check that fails on a value the seed invented: the seed's value
 against the oracle's raw value, field by field, with the classes declared
 and nothing else allowed.
 
-**That oracle is seeded FROM the seed**, so its account rows are the
-fixture's account rows only where `seed_from_replay_seed.rb` carried them.
-The audit therefore checks two things against it: that the seed invented
-nothing, and that the oracle's own seeding carried the fixture faithfully.
-The two accounts rows above are the second kind: they are declared, with
-the seeding script's own deviation named, so the audit keeps reporting the
-divergence instead of calling it a rewrite.
+**That oracle is seeded FROM the seed**, so its rows are the fixture's rows
+only where `seed_from_replay_seed.rb` carried them. The audit therefore
+checks two things against it: that the seed invented nothing, and that the
+oracle's own seeding carried the fixture faithfully.
+
+For the accounts table, the second one is now a real check: the seeding
+script carries the fixture's accounts, and the audit compares them field by
+field with no declaration to hide behind. A CI oracle whose seeding script
+regresses will FAIL the audit on the two cells that used to be declared
+stale, instead of passing on a declaration. For the twenty-one tables the
+seeding script does not create, the audit can still only check the script -
+it says so by naming every row the oracle does not hold.
+
+**The gate's paths.** `.github/workflows/seed-audit.yml` runs the lint on
+every push and pull request that touches the seed, the dump tool, the audit
+tool or the oracle's own tooling. It used to name
+`migration/rust/app-cases/replay-seed.json`, which does not exist - the seed
+is `migration/tools/parity/replay-seed.json` - so that line guarded
+nothing. The seed, the dump tool that writes it, the audit tool that reads
+it and the helper it imports are now named one by one, and the lint fails
+loudly when one of them is not where the gate expects it: a path filter
+covers a DIRECTORY, so a tool moved out of it would otherwise stop being
+guarded, silently.
 
 **What still needs wiring.** The oracle-side audit only runs when that
 workflow is dispatched, because booting Rails for every pull request is

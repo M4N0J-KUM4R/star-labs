@@ -245,27 +245,11 @@ STALE: dict[tuple[str, str], str] = {
 # A stale difference in ONE row, declared with that row's id.
 #
 # The per-column table above cannot say WHICH row a difference belongs to,
-# and for these three the row is the whole point: a per-column declaration
-# would excuse every row of the column, and one of them is a column the
-# seed must keep exact.
+# and for this one the row is the whole point: a per-column declaration would
+# excuse every row of the column, and this is a column the seed must keep
+# exact.
 #
 # Each entry below is a MEASUREMENT, not a guess:
-#
-# * `accounts` row 1's `name` - the recording environment's account 1 was
-#   named "Canvas Root". The disposable oracle the recording was captured
-#   against holds exactly that: the row was created 2026-11-26 20:02:57 and
-#   has not been touched since, which is BEFORE the recorded rows the same
-#   session created (the group's category, 2026-11-26 20:48:31). The CI
-#   oracle's id 1 is a different account - Canvas' own bootstrap default
-#   account - which `tools/rails_oracle/seed_from_replay_seed.rb` leaves
-#   alone, so the seed keeps the recording's value.
-#
-# * `accounts` row 7's `parent_account_id` - the recording environment's
-#   account 7 hung under itself: the disposable oracle holds parent_account_id
-#   7, last touched 2026-11-26 20:21:17, again before the recording's own
-#   rows. The CI oracle's seeding script creates that row with
-#   `parent_account_id: nil` instead of carrying the fixture's parent, so
-#   the seed keeps the recording's value.
 #
 # * `enrollments` row 12's `workflow_state` - the coordinator's measurement:
 #   the seed says `completed`, the oracle says `active`, and changing the
@@ -276,9 +260,19 @@ STALE: dict[tuple[str, str], str] = {
 #
 # A row the recording cannot resolve is left alone and reported, not guessed:
 # changing an unresolvable row is a coin flip that can break a case.
+#
+# The two `accounts` rows that used to be declared here are GONE, because they
+# are no longer exceptions - they are the same values. They were declared
+# against the CI oracle, whose seeding script did not carry the fixture's
+# accounts: it let `Account.default` and `Account.site_admin` mint Canvas'
+# own accounts at ids 1 and 2, so the fixture's ids 4 and 5 did not exist and
+# its id 1 was a different account. The seeding script now creates the
+# FIXTURE's accounts at the FIXTURE's ids and points the special-account
+# settings at the fixture's `Default Account` and `Site Admin`, so the CI
+# oracle's `accounts` table is 5 rows and 20 values the same - the same as
+# the recording environment's - and a declaration would excuse a difference
+# that is no longer there.
 STALE_ROWS: dict[tuple[str, int, str], str] = {
-    ("accounts", 1, "name"): "the recording environment's account 1 was named 'Canvas Root' and was never touched after it was created; the CI oracle's id 1 is Canvas' own bootstrap default account",
-    ("accounts", 7, "parent_account_id"): "the recording environment's account 7 hung under itself; the CI oracle's seeding script creates it with no parent because it does not carry the fixture's parent",
     ("enrollments", 12, "workflow_state"): "the recording saw the concluded enrollment and the oracle has since reactivated it; the recorded group-categories export lists one member only, and 'active' would list two",
 }
 
