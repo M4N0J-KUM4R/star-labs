@@ -752,6 +752,62 @@ here so that a red "Rust migration validation" on this branch is read as what
 it is: a pre-existing race in another lane's integration test, not a
 regression in the evidence this lane produced.
 
+### 5.3 A red "Dependency audit" that is pre-existing on the candidate
+
+The "Production build" workflow's **Dependency audit** job is red on this
+branch (run 47786405849, job "Dependency audit", step "Audit locked
+dependencies"), and it is **red on the candidate too**:
+
+| Run | SHA | Job | Result |
+| --- | --- | --- | --- |
+| 47786405849 | `d50f68b5` (this branch) | Dependency audit | **failure** |
+| 47787051529 | **`6d5ca0ae`** (the candidate) | Dependency audit | **failure** |
+
+Same step, same advisory, on **both**:
+
+```
+error: 1 vulnerability found!
+Crate:    serde_json
+Version:  1.0.154
+Title:    Deserializing RawValue from Map skips JSON validation
+Date:     2026-12-06
+ID:       RUSTSEC-2026-0649
+Solution: Upgrade to >=1.0.157 (patched)
+```
+
+The gate is `cargo audit --file Cargo.lock`
+(`.github/workflows/production-build.yml:165`) and it fetches the advisory
+database live, so a run that fetched the database before this advisory
+landed passes and a run that fetched it after does not. That is why the
+candidate's own earlier "Production build" run was green and a run on the
+**same candidate SHA** is now red. **This is a pre-existing red on
+`6d5ca0ae`, not this lane's change.**
+
+**Why this lane does not repair it here.** The requirement is already
+`serde_json = "1"` (`migration/Cargo.toml:63`), so only the **lock** pins the
+vulnerable build — `migration/Cargo.lock` pins `serde_json 1.0.154`. The
+repair is a lockfile bump to `>= 1.0.157`, and `migration/Cargo.lock` is
+**not a file this lane owns**; a lockfile bump re-resolves the whole
+workspace's dependency set, which is the owner's call, not this lane's.
+
+**Why this lane does not silence it either.** `migration/.cargo/audit.toml`
+ignores exactly two advisories, and its own comment gives the rule: they are
+for optional sqlx backend crates that are **never compiled here** and have
+**no compatible upgrade** within sqlx 0.8. This advisory is different on
+both counts — it **is** compiled here, and it **has** a patch. Adding
+RUSTSEC-2026-0649 to that ignore list would be weakening a gate to make a
+build go green, and this lane does not do that.
+
+**One piece of context for the owner's decision, stated as context and not
+as a reason to ignore anything.** The advisory's title names
+`serde_json::RawValue`. The workspace does **not** use `RawValue` anywhere:
+a search across `migration/crates/**` finds no `RawValue` and no
+`raw_value` feature — the `raw_value` hits are unrelated local variables
+that happen to share the name. So the specific deserialization path the
+advisory describes is not exercised by this codebase. That is the owner's
+information; the repair is still the lockfile bump, because a patched
+version is available and the gate is the gate.
+
 ---
 
 ## 6. Reproduction
