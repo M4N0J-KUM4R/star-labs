@@ -866,6 +866,7 @@ impl SubmissionConnection {
 /// Resolve one page of an assignment's submissions for a viewer, applying the
 /// `enrollmentsConnection` roster rule: admins and course teachers see every
 /// submission, anyone else sees only their own.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn fetch_visible_submission_page(
     pool: &PgPool,
     viewer_id: i64,
