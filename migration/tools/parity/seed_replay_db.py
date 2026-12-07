@@ -419,6 +419,7 @@ def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
                 except Exception as exc:  # noqa: BLE001 - report and continue
                     cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
                     failed.append(f"{table}: {exc}")
+        realign_sequences(conn, sorted({table for table, _, _ in rows}))
         conn.commit()
 
     print(f"seed_replay_db: seeded {ok}/{len(rows)} tables")
@@ -427,6 +428,34 @@ def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
     if failed:
         return 1
     return identity_control(url)
+
+
+def realign_sequences(conn, tables: list[str]) -> list[str]:
+    """Move the id sequences past the ids that were seeded.
+
+    The seed writes explicit ids, so the sequence would otherwise hand the
+    next row an id that is already taken: `POST /courses/:id/pages/:url/duplicate`
+    copies the front page and collided with the seeded row, and the port
+    answered a 500 where Canvas answers a 200.
+
+    A real import has to do this too, and the import already does
+    (`tools/importer/writers.py`, `realign_sequences`): the seed is the same
+    rows written the same way, so it carries the same state.
+
+    The ROWS are untouched -- only the sequence moves, so the seed still
+    holds exactly what the oracle held.
+    """
+    moved = []
+    with conn.cursor() as cur:
+        for table in tables:
+            cur.execute(
+                "SELECT setval(pg_get_serial_sequence(%s, 'id'), "
+                "GREATEST(COALESCE((SELECT MAX(id) FROM " + table + "), 0), 1)) "
+                "WHERE pg_get_serial_sequence(%s, 'id') IS NOT NULL",
+                (table, table),
+            )
+            moved.append(table)
+    return moved
 
 
 def identity_control(url: str) -> int:
