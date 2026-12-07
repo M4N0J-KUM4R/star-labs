@@ -238,7 +238,12 @@ async fn probe_prints_every_manifest_outcome() {
         (
             "SaveAssignment",
             SAVEASSIGNMENT_DOCUMENT,
-            json!({ "id": "1", "name": "n", "description": null, "dueAt": null, "unlockAt": null, "lockAt": null, "pointsPossible": 10.0, "state": null, "assignmentOverrides": null }),
+            // The id is the SEEDED assignment, the same way the neighbouring
+            // cases use it. A literal id measures the variable and not the
+            // port: `updateAssignment` answers "assignment not found: {id}"
+            // for an id that matches no row (mutations.rs:459-463), so the
+            // probe would report a REJECTED operation the schema answers.
+            json!({ "id": assignment.to_string(), "name": "n", "description": null, "dueAt": null, "unlockAt": null, "lockAt": null, "pointsPossible": 10.0, "state": null, "assignmentOverrides": null }),
         ),
         (
             "CreateSubmission",

@@ -276,6 +276,20 @@ async fn assert_verdict(
 ) -> Value {
     let verdict = recorded_verdict(manifest, operation)
         .unwrap_or_else(|| panic!("{operation} is not in the manifest"));
+    // The manifest's verdict IS the truth, so the outcome the caller expects
+    // must be the one the manifest records. Without this the test could
+    // assert an outcome the manifest contradicts -- a manifest that says
+    // PASS while the test expects the schema to reject the operation -- and
+    // the disagreement between the two would pass unnoticed.
+    let recorded = match verdict.as_str() {
+        "PASS" => Outcome::Answered,
+        "FAIL" => Outcome::Rejected,
+        other => panic!("{operation}: only a PASS or FAIL entry is exercised here, got {other}"),
+    };
+    assert_eq!(
+        expected, recorded,
+        "{operation}: this test expects {expected:?} but the manifest records {verdict}"
+    );
     let body = gql_post(server, token, document, variables).await;
     let errors = error_messages(&body);
     let actual = if errors.is_empty() {
@@ -561,6 +575,43 @@ async fn manifest_pass_operations_are_answered() {
     assert_eq!(completion, 100, "{body}");
     assert_eq!(context_id, Some(course), "{body}");
 
+    // SaveAssignment: the teacher saves the assignment, and the payload
+    // carries the assignment it wrote.
+    //
+    // The operation is Canvas' own `updateAssignment`
+    // (`ui/features/assignments_show_teacher_deprecated/react/assignmentData.js`),
+    // and it names the assignment it updates -- so the id must be the SEEDED
+    // assignment. A literal id measures the variable and not the port:
+    // `updateAssignment` answers "assignment not found: {id}" for an id that
+    // matches no row (mutations.rs:459-463), so the schema would be recorded
+    // as rejecting an operation it answers.
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "SaveAssignment",
+        SAVEASSIGNMENT_DOCUMENT,
+        json!({
+            "id": assignment.to_string(),
+            "name": "Manifest Assignment saved",
+            "description": null,
+            "dueAt": null,
+            "unlockAt": null,
+            "lockAt": null,
+            "pointsPossible": 25.0,
+            "state": "published",
+            "assignmentOverrides": null
+        }),
+        Outcome::Answered,
+    )
+    .await;
+    let saved = &body["data"]["updateAssignment"]["assignment"];
+    assert_eq!(saved["name"], "Manifest Assignment saved", "{body}");
+    assert_eq!(saved["pointsPossible"], 25.0, "{body}");
+    assert_eq!(saved["state"], "published", "{body}");
+    assert_eq!(saved["gid"], assignment.to_string(), "{body}");
+    assert_eq!(saved["lid"], assignment.to_string(), "{body}");
+
     // The outcomes cluster: the account's proficiency scale, the account
     // chain behind the group tree, and the group's outcomes with their
     // alignments.
@@ -808,21 +859,6 @@ async fn manifest_fail_operations_are_rejected() {
             "GetCourseProficiencyRatings",
             GETCOURSEPROFICIENCYRATINGS_DOCUMENT,
             json!({ "courseID": id, "cursor": null }),
-        ),
-        (
-            "SaveAssignment",
-            SAVEASSIGNMENT_DOCUMENT,
-            json!({
-                "id": "1",
-                "name": "n",
-                "description": null,
-                "dueAt": null,
-                "unlockAt": null,
-                "lockAt": null,
-                "pointsPossible": 10.0,
-                "state": null,
-                "assignmentOverrides": null
-            }),
         ),
         (
             "GetConversationsQuery",
@@ -1117,20 +1153,20 @@ async fn every_manifest_entry_is_exercised() {
         "GetFilesQuery",
         "PostAssignmentGrades",
         "GetStudentAssignment",
-        // FAIL
-        "GetAssignments",
         "GetAssignmentsQuery",
         "GetQuizzesQuery",
         "GetPagesQuery",
-        "GetCourseQuery",
-        "GetCourseProficiencyRatings",
+        "GetDiscussionsQuery",
         "GetAccountOutcomeProficiency",
         "LearningOutcomesGroupQuery",
         "SearchOutcomeAlignmentsQuery",
         "SaveAssignment",
         "CreateSubmission",
+        // FAIL
+        "GetAssignments",
+        "GetCourseQuery",
+        "GetCourseProficiencyRatings",
         "GetConversationsQuery",
-        "GetDiscussionsQuery",
         "getCoursePeopleQuery",
     ];
 
