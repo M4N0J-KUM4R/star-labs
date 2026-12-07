@@ -214,10 +214,13 @@ impl SubmissionJson {
             excused: row.excused,
             attempt: row.attempt,
             submission_type: row.submission_type,
-            submitted_at: row.submitted_at,
+            // Canvas renders a time with seconds and no fraction
+            // (`canvas-src/config/initializers/json.rb:24`), so the body
+            // carries the rendered string.
+            submitted_at: row.submitted_at.map(submission_json::canvas_time),
             body: row.body,
             assignment_id: row.assignment_id,
-            graded_at: row.graded_at,
+            graded_at: row.graded_at.map(submission_json::canvas_time),
             // Canvas sends the column as `value != false`, so a NULL column
             // reads true (`lib/api/v1/submission.rb:288-290`).
             grade_matches_current_submission: row.grade_matches_current_submission.unwrap_or(true),
@@ -226,9 +229,9 @@ impl SubmissionJson {
             late_policy_status: row.late_policy_status,
             points_deducted: row.points_deducted,
             grading_period_id: None,
-            cached_due_date: row.cached_due_date,
+            cached_due_date: row.cached_due_date.map(submission_json::canvas_naive_time),
             extra_attempts: row.extra_attempts,
-            posted_at: row.posted_at,
+            posted_at: row.posted_at.map(submission_json::canvas_naive_time),
             redo_request: row.redo_request,
             sticker: None,
             custom_grade_status_id: None,

@@ -55,19 +55,28 @@ pub struct SubmissionJson {
     pub excused: Option<bool>,
     pub attempt: i32,
     pub submission_type: Option<String>,
-    pub submitted_at: Option<DateTime<Utc>>,
+    /// Canvas renders a time with SECONDS and no fraction
+    /// (`canvas-src/config/initializers/json.rb:24`,
+    /// `ActiveSupport::JSON::Encoding.time_precision = 0`), so the body
+    /// carries the rendered string, not the timestamp: `serde_json` would
+    /// write the microseconds.
+    pub submitted_at: Option<String>,
     pub body: Option<String>,
     pub assignment_id: i64,
-    pub graded_at: Option<DateTime<Utc>>,
+    pub graded_at: Option<String>,
     pub grade_matches_current_submission: bool,
     pub grader_id: Option<i64>,
     pub workflow_state: String,
     pub late_policy_status: Option<String>,
     pub points_deducted: Option<f64>,
     pub grading_period_id: Option<i64>,
-    pub cached_due_date: Option<NaiveDateTime>,
+    /// A `timestamp without time zone` column, rendered the way Canvas
+    /// renders one: the second, with the `Z` suffix.
+    pub cached_due_date: Option<String>,
     pub extra_attempts: Option<i32>,
-    pub posted_at: Option<NaiveDateTime>,
+    /// A `timestamp without time zone` column, rendered the way Canvas
+    /// renders one.
+    pub posted_at: Option<String>,
     pub redo_request: bool,
     pub sticker: Option<String>,
     pub custom_grade_status_id: Option<i64>,
@@ -262,6 +271,13 @@ pub fn canvas_time(value: DateTime<Utc>) -> String {
     value.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// Canvas renders a `timestamp without time zone` column the way it renders
+/// a timestamp: the second, with the `Z` suffix
+/// (`canvas-src/config/initializers/json.rb:24`).
+pub fn canvas_naive_time(value: NaiveDateTime) -> String {
+    value.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
 /// The base-36 form of an id, the way Ruby's `Integer#to_s(36)` writes it.
 pub fn to_base36(mut value: i64) -> String {
     if value == 0 {
@@ -433,4 +449,276 @@ pub fn canvas_json_response(body: String) -> Response {
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
     response
+}
+
+// ---------------------------------------------------------------------------
+// The byte classes the recorded corpus cannot exercise
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The positions of `keys` in `text`, in the order they appear.
+    fn key_positions(text: &str, keys: &[&str]) -> Vec<usize> {
+        keys.iter()
+            .map(|key| {
+                text.find(key)
+                    .unwrap_or_else(|| panic!("{key} is not in the body: {text}"))
+            })
+            .collect()
+    }
+
+    /// Canvas' key order for a submission, as the recorded body has it
+    /// (`migration/rust/app-cases/http/submissions-api-get-courses-assignments-submissions.body`).
+    const SUBMISSION_KEY_ORDER: &[&str] = &[
+        "\"id\"",
+        "\"user_id\"",
+        "\"url\"",
+        "\"score\"",
+        "\"grade\"",
+        "\"excused\"",
+        "\"attempt\"",
+        "\"submission_type\"",
+        "\"submitted_at\"",
+        "\"body\"",
+        "\"assignment_id\"",
+        "\"graded_at\"",
+        "\"grade_matches_current_submission\"",
+        "\"grader_id\"",
+        "\"workflow_state\"",
+        "\"late_policy_status\"",
+        "\"points_deducted\"",
+        "\"grading_period_id\"",
+        "\"cached_due_date\"",
+        "\"extra_attempts\"",
+        "\"posted_at\"",
+        "\"redo_request\"",
+        "\"sticker\"",
+        "\"custom_grade_status_id\"",
+        "\"late\"",
+        "\"missing\"",
+        "\"seconds_late\"",
+        "\"entered_grade\"",
+        "\"entered_score\"",
+        "\"preview_url\"",
+        "\"anonymous_id\"",
+    ];
+
+    /// The `include[]` keys, in the order Canvas' `submission_json` writes
+    /// them (`canvas-src/lib/api/v1/submission.rb:115-190`), and the
+    /// `all_submissions` key the update action writes last (`:1078`).
+    const INCLUDE_KEY_ORDER: &[&str] = &[
+        "\"submission_history\"",
+        "\"provisional_grades\"",
+        "\"submission_comments\"",
+        "\"rubric_assessment\"",
+        "\"user\"",
+        "\"read_state\"",
+        "\"anonymous_id\"",
+        "\"all_submissions\"",
+    ];
+
+    /// Canvas' key order for the anonymized student
+    /// (`canvas-src/lib/api/v1/user.rb:247-252`).
+    const ANONYMOUS_KEY_ORDER: &[&str] = &[
+        "\"anonymous_id\"",
+        "\"avatar_image_url\"",
+        "\"display_name\"",
+    ];
+
+    fn a_submission() -> SubmissionJson {
+        SubmissionJson {
+            id: Some(14),
+            user_id: 3,
+            url: None,
+            score: None,
+            grade: None,
+            excused: None,
+            attempt: 1,
+            submission_type: Some("online_text_entry".to_string()),
+            submitted_at: Some("2026-11-27T14:51:04Z".to_string()),
+            body: Some("Parity submission body.".to_string()),
+            assignment_id: 1,
+            graded_at: None,
+            grade_matches_current_submission: true,
+            grader_id: None,
+            workflow_state: "submitted".to_string(),
+            late_policy_status: None,
+            points_deducted: None,
+            grading_period_id: None,
+            cached_due_date: None,
+            extra_attempts: None,
+            posted_at: None,
+            redo_request: false,
+            sticker: None,
+            custom_grade_status_id: None,
+            late: false,
+            missing: false,
+            seconds_late: 0,
+            entered_grade: None,
+            entered_score: None,
+            preview_url:
+                "http://star.example/courses/1/assignments/1/submissions/3?preview=1&version=1"
+                    .to_string(),
+            attachments: Vec::new(),
+            submission_history: None,
+            provisional_grades: None,
+            submission_comments: None,
+            rubric_assessment: None,
+            user: None,
+            read_state: None,
+            anonymous_id: Some("uRjPo".to_string()),
+            all_submissions: Vec::new(),
+        }
+    }
+
+    /// The replay compares a body as TEXT (`rust-anything`'s `text_matches`,
+    /// `src/app.rs:940`), so Canvas' key ORDER is part of the answer. A
+    /// `serde_json::Map` sorts its keys, which is why the body is a typed
+    /// struct that is serialized directly.
+    #[test]
+    fn the_submission_body_carries_canvas_key_order_not_the_sorted_one() {
+        let text = canvas_json(&a_submission());
+        let positions = key_positions(&text, SUBMISSION_KEY_ORDER);
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "the body is not in Canvas' key order: {text}"
+        );
+        assert!(
+            text.starts_with("{\"id\":14,"),
+            "the body does not start with the id: {text}"
+        );
+    }
+
+    /// The `include[]` keys are merged into the STRUCT, not into a map: a
+    /// merge into a `serde_json::Value` would sort them and put them before
+    /// the fields they belong after.
+    #[test]
+    fn the_include_keys_follow_the_fields_they_belong_after() {
+        let mut body = a_submission();
+        body.submission_history = Some(Vec::new());
+        body.provisional_grades = Some(serde_json::json!({}));
+        body.submission_comments = Some(Vec::new());
+        body.rubric_assessment = Some(serde_json::json!({}));
+        body.user = Some(UserDisplay {
+            id: 3,
+            anonymous_id: "3".to_string(),
+            display_name: "Parity Student".to_string(),
+            avatar_image_url: "http://star.example/images/messages/avatar-50.png".to_string(),
+            html_url: "http://star.example/courses/1/users/3".to_string(),
+            pronouns: None,
+        });
+        body.read_state = Some("read".to_string());
+        body.all_submissions = vec![a_submission()];
+
+        let text = canvas_json(&body);
+        let positions = key_positions(&text, INCLUDE_KEY_ORDER);
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "the include keys are not in Canvas' order: {text}"
+        );
+        let preview = text.find("\"preview_url\"").expect("the preview url");
+        let comments = text.find("\"submission_comments\"").expect("the comments");
+        assert!(
+            preview < comments,
+            "the comments are not after the preview url: {text}"
+        );
+    }
+
+    /// Canvas escapes the HTML entities in its JSON answers
+    /// (`canvas-src/config/application.rb:182`), and `serde_json` escapes
+    /// none of them.
+    #[test]
+    fn the_body_escapes_the_html_entities_canvas_escapes() {
+        let mut body = a_submission();
+        body.body = Some("a < b & c > d".to_string());
+        let text = canvas_json(&body);
+        assert!(
+            text.contains("a \\u003c b \\u0026 c \\u003e d"),
+            "the body does not escape the HTML entities: {text}"
+        );
+        assert!(
+            !text.contains("a < b & c > d"),
+            "the body has raw HTML entities: {text}"
+        );
+    }
+
+    /// Canvas renders a time with SECONDS and no fraction
+    /// (`canvas-src/config/initializers/json.rb:24`), and `serde_json`
+    /// writes the microseconds.
+    #[test]
+    fn the_body_renders_times_with_seconds() {
+        let stamp = DateTime::parse_from_rfc3339("2026-11-27T14:51:04.937108Z")
+            .expect("a timestamp")
+            .with_timezone(&Utc);
+        assert_eq!(canvas_time(stamp), "2026-11-27T14:51:04Z");
+
+        let naive = chrono::NaiveDate::from_ymd_opt(2026, 11, 27)
+            .expect("a date")
+            .and_hms_opt(14, 51, 4)
+            .expect("a time");
+        assert_eq!(
+            canvas_naive_time(naive),
+            "2026-11-27T14:51:04Z",
+            "a timestamp without time zone carries the Z suffix"
+        );
+    }
+
+    /// The anonymized student is Canvas' `anonymous_user_display_json`
+    /// (`canvas-src/lib/api/v1/user.rb:247-252`): the pseudonym, the default
+    /// fallback avatar and the display name — and nothing else.
+    #[test]
+    fn the_anonymized_student_carries_canvas_key_order() {
+        let body = GradeableStudentBody::Anonymous(AnonymousUserDisplay::new(
+            "uRjPo".to_string(),
+            "http://star.example",
+            "Student".to_string(),
+        ));
+        let text = canvas_json(&body);
+        let positions = key_positions(&text, ANONYMOUS_KEY_ORDER);
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "the anonymized student is not in Canvas' key order: {text}"
+        );
+        assert_eq!(text.matches("\"anonymous_id\"").count(), 1, "{text}");
+        assert!(
+            !text.contains("\"id\""),
+            "the anonymized student has no id: {text}"
+        );
+        assert!(
+            text.contains("/images/messages/avatar-50.png"),
+            "the anonymized student carries the fallback avatar: {text}"
+        );
+    }
+
+    /// The named student is Canvas' `user_display_json`
+    /// (`canvas-src/lib/api/v1/user.rb:233-240`).
+    #[test]
+    fn the_gradeable_student_carries_canvas_key_order() {
+        let body = GradeableStudentBody::Named(GradeableStudentJson::named(UserDisplay {
+            id: 3,
+            anonymous_id: "3".to_string(),
+            display_name: "Parity Student".to_string(),
+            avatar_image_url: "http://star.example/images/messages/avatar-50.png".to_string(),
+            html_url: "http://star.example/courses/1/users/3".to_string(),
+            pronouns: None,
+        }));
+        let text = canvas_json(&body);
+        let positions = key_positions(
+            &text,
+            &[
+                "\"id\"",
+                "\"anonymous_id\"",
+                "\"display_name\"",
+                "\"avatar_image_url\"",
+                "\"html_url\"",
+                "\"pronouns\"",
+            ],
+        );
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "the gradeable student is not in Canvas' key order: {text}"
+        );
+    }
 }
