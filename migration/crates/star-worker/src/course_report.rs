@@ -654,7 +654,10 @@ async fn pace_for_section(
     course_id: i64,
     section_id: i64,
 ) -> Result<Option<PaceRow>, String> {
-    load_pace(db, "cpm.course_section_id = $2", course_id, section_id).await
+    if let Some(pace) = load_pace(db, "cpm.course_section_id = $2", course_id, section_id).await? {
+        return Ok(Some(pace));
+    }
+    load_primary_pace(db, course_id).await
 }
 
 /// The pace of an enrollment (`canvas-src/app/models/course_pace.rb:481-492`):

@@ -369,6 +369,17 @@ async fn report_row(
     .expect("read the report row")
 }
 
+/// Why the report failed, when it did — the reason is part of the fact.
+async fn report_message(pool: &PgPool, report_id: i64) -> Option<String> {
+    let row: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT message FROM course_reports WHERE id = $1")
+            .bind(report_id)
+            .fetch_optional(pool)
+            .await
+            .expect("read the report message");
+    row.and_then(|(message,)| message)
+}
+
 /// The id of the report the request created.
 async fn report_id(pool: &PgPool, course_id: i64, teacher_id: i64) -> i64 {
     sqlx::query_scalar(
@@ -461,7 +472,8 @@ async fn a_request_queues_a_job_and_the_worker_delivers_the_report() {
     // The report reaches the terminal state Canvas reports, and it holds a
     // file.
     let (state, progress, attachment_id, start_at, end_at) = report_row(pool, report_id).await;
-    assert_eq!(state, "complete", "the report is complete");
+    let message = report_message(pool, report_id).await;
+    assert_eq!(state, "complete", "the report is complete: {message:?}");
     assert_eq!(progress, Some(100));
     assert!(attachment_id.is_some(), "the report holds its attachment");
     assert!(start_at.is_some(), "the report records when it started");
@@ -675,7 +687,8 @@ async fn two_sections_are_delivered_as_one_zip() {
     run_report_job(pool, report_id).await;
 
     let (state, _, _, _, _) = report_row(pool, report_id).await;
-    assert_eq!(state, "complete", "the report is complete");
+    let message = report_message(pool, report_id).await;
+    assert_eq!(state, "complete", "the report is complete: {message:?}");
 
     let (file_id, filename, content_type, _) = report_file(pool, report_id).await;
     assert_eq!(filename, "course_pace.zip", "two files are one zip");
