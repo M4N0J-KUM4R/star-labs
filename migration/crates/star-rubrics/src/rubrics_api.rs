@@ -139,6 +139,21 @@ async fn account_gate(
     account_id: i64,
     auth: &AuthUser,
 ) -> Result<Option<Response>, ApiError> {
+    if let Some(reject) = account_context_gate(state, account_id).await? {
+        return Ok(Some(reject));
+    }
+    if let Some(reject) = account_authorization_gate(state, account_id, auth).await? {
+        return Ok(Some(reject));
+    }
+    Ok(None)
+}
+
+/// Canvas `before_action :require_context` for an account context: the
+/// account has to exist.
+async fn account_context_gate(
+    state: &AppState,
+    account_id: i64,
+) -> Result<Option<Response>, ApiError> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1)")
         .bind(account_id)
         .fetch_one(&state.db)
@@ -146,11 +161,19 @@ async fn account_gate(
     if !exists {
         return Ok(Some(context_not_found()));
     }
+    Ok(None)
+}
 
+/// Canvas `authorized_action(@context, @current_user, :manage_rubrics)` for
+/// an account context.
+async fn account_authorization_gate(
+    state: &AppState,
+    account_id: i64,
+    auth: &AuthUser,
+) -> Result<Option<Response>, ApiError> {
     if !is_admin(auth) && !is_account_admin(&state.db, auth.id, account_id).await? {
         return Ok(Some(forbidden()));
     }
-
     Ok(None)
 }
 
@@ -673,20 +696,28 @@ pub async fn show_account_rubric(
     RawQuery(raw): RawQuery,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
-    if let Some(reject) = account_gate(&state, account_id, &auth).await? {
+    // Canvas' order: `require_context` (the account has to exist), then
+    // `validate_args` as a before_action
+    // (`app/controllers/rubrics_api_controller.rb:266-267`), then the
+    // action's own authorization, then the rubric lookup. So an invalid
+    // `style` is the 400 the argument check renders, and it is reported
+    // before the authorization and before the lookup.
+    if let Some(reject) = account_context_gate(&state, account_id).await? {
         return Ok(reject);
     }
-
-    // Canvas resolves the rubric first and only then reports the argument
-    // errors, so an unknown rubric wins over an invalid `style`.
-    let Some(rubric) = fetch_account_rubric(&state.db, account_id, rubric_id).await? else {
-        return Ok(rubric_not_found());
-    };
 
     let args = ShowArgs::parse(raw.as_deref());
     if let Some(errors) = validate_args(&args) {
         return Ok(json_response(StatusCode::BAD_REQUEST, errors));
     }
+
+    if let Some(reject) = account_authorization_gate(&state, account_id, &auth).await? {
+        return Ok(reject);
+    }
+
+    let Some(rubric) = fetch_account_rubric(&state.db, account_id, rubric_id).await? else {
+        return Ok(rubric_not_found());
+    };
 
     let nested = fetch_rubric_with_nested(&state.db, rubric.id)
         .await?

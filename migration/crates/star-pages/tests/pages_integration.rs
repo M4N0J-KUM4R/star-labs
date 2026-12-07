@@ -129,13 +129,28 @@ async fn seed_feature_flag(
     .expect("seed feature flag");
 }
 
-/// The account the seeded course belongs to.
-async fn course_account(pool: &PgPool, course_id: i64) -> i64 {
-    sqlx::query_scalar("SELECT account_id FROM courses WHERE id = $1")
-        .bind(course_id)
+/// A dedicated account for this run.
+///
+/// A feature flag on the shared account 1 would be this run's flag in every
+/// other run in the shard as well, and the accessibility checker is read off
+/// the course's account. The flag therefore belongs to an account this run
+/// owns ("Test isolation" in migration/CLAUDE.md).
+async fn seed_account(pool: &PgPool, prefix: &str, name: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO accounts (name) VALUES ($1) RETURNING id")
+        .bind(format!("{prefix}-{name}"))
         .fetch_one(pool)
         .await
-        .expect("the course's account")
+        .expect("seed account")
+}
+
+/// Put the course under an account this run owns.
+async fn move_course_under_account(pool: &PgPool, course_id: i64, account_id: i64) {
+    sqlx::query("UPDATE courses SET account_id = $1 WHERE id = $2")
+        .bind(account_id)
+        .bind(course_id)
+        .execute(pool)
+        .await
+        .expect("move course under the run's account");
 }
 
 async fn cleanup(pool: &PgPool, prefix: &str) {
@@ -147,6 +162,11 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
         .execute(pool)
         .await;
     let _ = sqlx::query("DELETE FROM courses WHERE course_code LIKE $1")
+        .bind(format!("{prefix}%"))
+        .execute(pool)
+        .await;
+    // The account this run owns goes with its course.
+    let _ = sqlx::query("DELETE FROM accounts WHERE name LIKE $1")
         .bind(format!("{prefix}%"))
         .execute(pool)
         .await;
@@ -757,7 +777,8 @@ async fn accessibility_scan_happy_path() {
         .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
 
-    let account = course_account(&pool, course).await;
+    let account = seed_account(&pool, &prefix, "A11yAccount").await;
+    move_course_under_account(&pool, course, account).await;
     seed_feature_flag(&pool, &prefix, "Account", account, "a11y_checker_ga1").await;
 
     let resp = server
@@ -788,7 +809,8 @@ async fn accessibility_scan_by_url_slug() {
     seed_page(&pool, course, "Slug Page", "slug-page", "body").await;
     let bearer = auth(teacher, "teacher");
 
-    let account = course_account(&pool, course).await;
+    let account = seed_account(&pool, &prefix, "A11yAccount").await;
+    move_course_under_account(&pool, course, account).await;
     seed_feature_flag(&pool, &prefix, "Account", account, "a11y_checker_ga1").await;
 
     let resp = server
@@ -863,7 +885,8 @@ async fn accessibility_queue_scan_happy_path() {
     let page = seed_page(&pool, course, "Queue Page", "queue-page", "body").await;
     let bearer = auth(teacher, "teacher");
 
-    let account = course_account(&pool, course).await;
+    let account = seed_account(&pool, &prefix, "A11yAccount").await;
+    move_course_under_account(&pool, course, account).await;
     seed_feature_flag(&pool, &prefix, "Account", account, "a11y_checker_ga1").await;
 
     let resp = server
