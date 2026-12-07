@@ -1000,6 +1000,31 @@ async fn delete_page(
         return Err(ApiError::Forbidden);
     }
 
+    // Canvas refuses to delete the front page: the page's errors are rendered
+    // as a 400 and the page is left in place
+    // (`app/controllers/wiki_pages_api_controller.rb:552-555`). The port must
+    // not soft-delete it either, or every later read of the front page breaks.
+    let front_page: Option<(bool,)> = sqlx::query_as(
+        "SELECT front_page FROM pages WHERE id = $1 AND workflow_state <> 'deleted'",
+    )
+    .bind(page_id_num)
+    .fetch_optional(&state.db)
+    .await?;
+    if front_page.map(|(is_front,)| is_front).unwrap_or(false) {
+        return Err(ApiError::canvas_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({
+                "errors": {
+                    "front_page": [{
+                        "attribute": "front_page",
+                        "message": "The front page cannot be deleted",
+                        "type": "The front page cannot be deleted",
+                    }]
+                }
+            }),
+        ));
+    }
+
     let result = sqlx::query(
         "UPDATE pages SET workflow_state = 'deleted', updated_at = now() WHERE id = $1",
     )
@@ -1513,12 +1538,110 @@ pub struct AltTextImage {
     pub alt_text: String,
 }
 
+/// Whether the account's `feature` flag is enabled.
+///
+/// Canvas' `Account#feature_enabled?` reads the flag for the account; an
+/// absent row is disabled (`app/models/feature_flag.rb`). The port keeps the
+/// overrides in `feature_flags`.
+async fn account_feature_enabled(
+    db: &PgPool,
+    account_id: i64,
+    feature: &str,
+) -> Result<bool, ApiError> {
+    let row: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM feature_flags \
+         WHERE context_type = 'Account' AND context_id = $1 AND feature = $2 \
+           AND state = 'enabled' LIMIT 1",
+    )
+    .bind(account_id)
+    .bind(feature)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
+/// Whether the course's `feature` flag is enabled.
+async fn course_feature_enabled(
+    db: &PgPool,
+    course_id: i64,
+    feature: &str,
+) -> Result<bool, ApiError> {
+    let row: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM feature_flags \
+         WHERE context_type = 'Course' AND context_id = $1 AND feature = $2 \
+           AND state = 'enabled' LIMIT 1",
+    )
+    .bind(course_id)
+    .bind(feature)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
+/// The site admin account, the one the port keeps at the top of the tree.
+async fn site_admin_account_id(db: &PgPool) -> Result<Option<i64>, ApiError> {
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT id FROM accounts \
+         WHERE parent_account_id IS NULL AND workflow_state <> 'deleted' \
+         ORDER BY id ASC LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(id,)| id))
+}
+
+/// Whether Canvas' alt-text feature is enabled for the context.
+///
+/// `ai_alt_text_feature_enabled?`
+/// (`app/controllers/wiki_pages_api_controller.rb:746-748`) is
+/// `Account.site_admin.feature_enabled?(:block_content_editor_ai_alt_text) &&
+/// @context.try(:block_content_editor_enabled?)`. A group context does not
+/// answer `block_content_editor_enabled?`, so the feature is off there.
+async fn ai_alt_text_feature_enabled(
+    db: &PgPool,
+    course_id: Option<i64>,
+) -> Result<bool, ApiError> {
+    let Some(course_id) = course_id else {
+        return Ok(false);
+    };
+    let Some(site_admin_id) = site_admin_account_id(db).await? else {
+        return Ok(false);
+    };
+    if !account_feature_enabled(db, site_admin_id, "block_content_editor_ai_alt_text").await? {
+        return Ok(false);
+    }
+    course_feature_enabled(db, course_id, "block_content_editor").await
+}
+
+/// Whether Canvas' accessibility checker is enabled for the course.
+///
+/// `Course#a11y_checker_enabled?` (`app/models/course.rb:4170-4172`) is
+/// `(account.feature_enabled?(:a11y_checker) && feature_enabled?(:a11y_checker_eap))
+/// || account.feature_enabled?(:a11y_checker_ga1)`.
+async fn course_a11y_checker_enabled(db: &PgPool, course_id: i64) -> Result<bool, ApiError> {
+    let account: Option<(Option<i64>,)> =
+        sqlx::query_as("SELECT account_id FROM courses WHERE id = $1")
+            .bind(course_id)
+            .fetch_optional(db)
+            .await?;
+    let Some((Some(account_id))) = account else {
+        return Ok(false);
+    };
+    if account_feature_enabled(db, account_id, "a11y_checker_ga1").await? {
+        return Ok(true);
+    }
+    if !account_feature_enabled(db, account_id, "a11y_checker").await? {
+        return Ok(false);
+    }
+    course_feature_enabled(db, course_id, "a11y_checker_eap").await
+}
+
 /// POST /courses/{courseId}/pages_ai/alt_text — stub.
 ///
-/// Canvas requires content-manage rights (teachers/admins), a valid
-/// `attachment_id` and a configured AI client. No AI client exists here, so
-/// the handler validates the request and answers the Canvas response shape
-/// with placeholder text instead of calling an external service.
+/// Canvas checks the content-manage right, then the feature flag, then the AI
+/// client, and only then the request parameters
+/// (`app/controllers/wiki_pages_api_controller.rb:735-746`). The feature flag
+/// is off, so the answer is the 403 the feature check renders.
 async fn generate_alt_text(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
@@ -1527,6 +1650,16 @@ async fn generate_alt_text(
 ) -> Result<Json<AltTextResponse>, ApiError> {
     if !user_teacher_of_course(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
+    }
+
+    // Canvas renders the feature refusal itself
+    // (`app/controllers/wiki_pages_api_controller.rb:738-741`), before it
+    // looks at the request.
+    if !ai_alt_text_feature_enabled(&state.db, Some(course_id)).await? {
+        return Err(ApiError::canvas_error(
+            StatusCode::FORBIDDEN,
+            "The feature is not available",
+        ));
     }
 
     // Canvas `ai_alt_text_params_valid?`: blank attachment_id -> 400.
@@ -1648,14 +1781,50 @@ async fn list_group_pages(
     Ok(Json(Vec::new()))
 }
 
+/// Request body for POST /groups/{groupId}/pages.
+///
+/// Canvas reads the title from `wiki_page[title]`
+/// (`app/controllers/wiki_pages_api_controller.rb:415-416`); the port reads
+/// the flat form the API accepts.
+#[derive(Debug, Deserialize, Default)]
+pub struct CreateGroupPage {
+    pub title: Option<String>,
+}
+
 /// POST /groups/{groupId}/pages — Canvas group wiki pages#create (declined).
+///
+/// Canvas builds the page, authorizes the create, and only then saves it
+/// (`app/controllers/wiki_pages_api_controller.rb:414-434`). A blank title
+/// fails the save, so the answer is the 400 the page's errors render — that
+/// answer does not need a group page row. A valid title still declines: this
+/// schema has no group-scoped pages to write.
 async fn create_group_page(
     State(state): State<AppState>,
     Path(group_id): Path<i64>,
     auth: AuthUser,
+    payload: Option<Json<CreateGroupPage>>,
 ) -> Result<(StatusCode, Json<PageDetail>), ApiError> {
     ensure_group(&state.db, group_id).await?;
     ensure_group_manage_access(&state.db, group_id, &auth).await?;
+
+    let title = payload
+        .and_then(|Json(body)| body.title)
+        .unwrap_or_default();
+    if title.trim().is_empty() {
+        return Err(ApiError::canvas_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({
+                "errors": {
+                    "title": [{
+                        "attribute": "title",
+                        "message": "Title can't be blank",
+                        "type": "Title can't be blank",
+                    }]
+                }
+            }),
+        ));
+    }
+
     Err(ApiError::Forbidden)
 }
 
@@ -1819,6 +1988,16 @@ async fn generate_group_alt_text(
     ensure_group(&state.db, group_id).await?;
     ensure_group_manage_access(&state.db, group_id, &auth).await?;
 
+    // A group context does not answer `block_content_editor_enabled?`, so
+    // Canvas' alt-text feature is off there and the route refuses
+    // (`app/controllers/wiki_pages_api_controller.rb:738-748`).
+    if !ai_alt_text_feature_enabled(&state.db, None).await? {
+        return Err(ApiError::canvas_error(
+            StatusCode::FORBIDDEN,
+            "The feature is not available",
+        ));
+    }
+
     let attachment_id = payload
         .and_then(|Json(body)| body.attachment_id)
         .ok_or_else(|| ApiError::BadRequest("attachment_id is required".into()))?;
@@ -1863,16 +2042,24 @@ fn stub_accessibility_response(page: &PageDetail, scan_path: &str) -> Accessibil
 
 /// POST /courses/{courseId}/pages/{urlOrId}/accessibility/scan —
 /// synchronous accessibility scan. Teacher/admin required.
+///
+/// Canvas loads the page first (the `get_wiki_page` before_action), then
+/// checks the granular content right, then the accessibility checker flag
+/// (`app/controllers/wiki_pages_api_controller.rb:728-733`). With the checker
+/// off the answer is the 403 the flag check renders.
 async fn accessibility_scan(
     State(state): State<AppState>,
     Path((course_id, page_ref)): Path<(i64, String)>,
     auth: AuthUser,
 ) -> Result<Json<AccessibilityScanResponse>, ApiError> {
+    let page = load_page_in_course(&state.db, course_id, &page_ref).await?;
     if !user_teacher_of_course(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
+    if !course_a11y_checker_enabled(&state.db, course_id).await? {
+        return Err(ApiError::Forbidden);
+    }
 
-    let page = load_page_in_course(&state.db, course_id, &page_ref).await?;
     let scan_path = format!("/courses/{course_id}/pages/{}", page_ref);
     Ok(Json(stub_accessibility_response(&page, &scan_path)))
 }
@@ -1885,11 +2072,14 @@ async fn accessibility_queue_scan(
     Path((course_id, page_ref)): Path<(i64, String)>,
     auth: AuthUser,
 ) -> Result<Json<AccessibilityScanResponse>, ApiError> {
+    let page = load_page_in_course(&state.db, course_id, &page_ref).await?;
     if !user_teacher_of_course(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
+    if !course_a11y_checker_enabled(&state.db, course_id).await? {
+        return Err(ApiError::Forbidden);
+    }
 
-    let page = load_page_in_course(&state.db, course_id, &page_ref).await?;
     let scan_path = format!("/courses/{course_id}/pages/{}", page_ref);
     Ok(Json(stub_accessibility_response(&page, &scan_path)))
 }
