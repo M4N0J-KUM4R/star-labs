@@ -82,6 +82,7 @@ mod root_data;
 mod root_mutations;
 mod root_types;
 mod rubrics;
+mod selection_order;
 mod student_assignment;
 mod submission;
 mod terms_sections;
@@ -1526,7 +1527,17 @@ async fn graphql_handler(
         })
         .finish();
 
-    let resp = schema.execute(req.into_inner()).await;
+    let request = req.into_inner();
+    let query = request.query.clone();
+    let operation_name = request.operation_name.clone();
+    let mut resp = schema.execute(request).await;
+
+    // Canvas answers the fields of an object in the order the query selects
+    // them, and the parity corpus compares the answer BYTE FOR BYTE, so the
+    // key order is part of the contract. async-graphql resolves the fields
+    // concurrently and writes them in the order they COMPLETE, so the answer
+    // is put back in the query's order before it is written.
+    selection_order::apply(&query, operation_name.as_deref(), &mut resp.data);
 
     // Canvas escapes `>`, `<` and `&` in every JSON body it writes:
     // `ActiveSupport::JSON::Encoding.escape_html_entities_in_json = true`

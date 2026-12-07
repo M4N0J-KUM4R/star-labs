@@ -1233,14 +1233,41 @@ async fn a_cursor_does_not_cross_the_tenant() {
     .fetch_one(&pool)
     .await
     .expect("seed the other course");
+    let other_section_id: i64 = sqlx::query_scalar(
+        "INSERT INTO course_sections (course_id, name, workflow_state) \
+         VALUES ($1, 'Parity Other Course', 'active') RETURNING id",
+    )
+    .bind(other_course_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed the other course section");
+    let other_group_id: i64 = sqlx::query_scalar(
+        "INSERT INTO assignment_groups (course_id, name, position, group_weight, workflow_state) \
+         VALUES ($1, 'Assignments', 1, 0, 'available') RETURNING id",
+    )
+    .bind(other_course_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seed the other assignment group");
     let other_assignment_id = seed_assignment(
         &pool,
         other_course_id,
-        fixture.group_id,
+        other_group_id,
         "Parity Other Assignment",
         1,
         "on_paper",
         false,
+    )
+    .await;
+    // The teacher teaches the OTHER course too, so the other course's page is
+    // readable — and holds only the other course's rows.
+    seed_enrollment(
+        &pool,
+        fixture.teacher_id,
+        other_course_id,
+        "teacher",
+        "TeacherEnrollment",
+        other_section_id,
     )
     .await;
 
@@ -1282,4 +1309,30 @@ async fn a_cursor_does_not_cross_the_tenant() {
     assert_eq!(other_nodes.len(), 1);
     assert_eq!(other_nodes[0]["name"], "Parity Other Assignment");
     assert_ne!(other_assignment_id, fixture.assignment_ids[0]);
+
+    // THIS course's cursor does not walk into the other course: the cursor
+    // is opaque, and a caller that presents one keeps reading the course it
+    // asked for.
+    let (_, crossed) = gql_raw(
+        &server,
+        &auth(fixture.teacher_id, "teacher"),
+        GETASSIGNMENTS_DOCUMENT,
+        assignments_variables(other_course_id, fixture.student_id, Some(&end_cursor)),
+    )
+    .await;
+    let crossed_nodes = crossed["data"]["legacyNode"]["assignmentsConnection"]["nodes"]
+        .as_array()
+        .expect("the other course's nodes");
+    for node in crossed_nodes {
+        assert_ne!(
+            node["name"], "Parity Assignment",
+            "the cursor must not carry another course's rows: {crossed}"
+        );
+    }
+    assert!(
+        crossed_nodes
+            .iter()
+            .all(|node| node["name"] == "Parity Other Assignment"),
+        "the other course's rows only: {crossed}"
+    );
 }

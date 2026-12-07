@@ -361,8 +361,27 @@ impl SubmissionInterfaceFields for Submission {
         &self,
         ctx: &Context<'_>,
     ) -> Result<Option<bool>, async_graphql::Error> {
+        // Canvas `Submission.hideGradeFromStudent`
+        // (`app/graphql/interfaces/submission_interface.rb:132-136`) is the
+        // SUBMISSION's own property — `method: :hide_grade_from_student?` —
+        // and it is the same for every reader: it says the grade is not
+        // released to the student yet. It is NOT the reader's own right to
+        // read the grade; that is `gradeHidden` (:312-315), which Canvas
+        // answers with `!submission.user_can_read_grade?(current_user,
+        // session)` and the port answers with `!viewer_may_read_grade`.
         let gctx = ctx.data::<GraphQLContext>()?;
-        Ok(Some(!self.viewer_may_read_grade(gctx).await?))
+        let facts = crate::submission::fetch_assignment_guard_facts(
+            &gctx.pool,
+            self.assignment_id_num()?,
+            gctx.auth_user.id,
+        )
+        .await?;
+        let Some(facts) = facts else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.canvas_hide_grade_from_student(facts.post_manually),
+        ))
     }
 
     async fn si_extra_attempts(
