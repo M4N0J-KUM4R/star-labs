@@ -1995,8 +1995,10 @@ async fn full_lifecycle_create_update_enroll_unenroll_delete() {
         .any(|e| e["user"]["id"] == student));
 
     // 7. Admin soft-deletes the course; it vanishes from lists.
+    // Canvas requires the event: a delete whose `event` is neither `delete`
+    // nor `conclude` is a 400 (`app/controllers/courses_controller.rb:1544`).
     let resp = server
-        .delete(&format!("/courses/{course_id}"))
+        .delete(&format!("/courses/{course_id}?event=delete"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
     assert_eq!(resp.status_code(), 204, "body: {}", resp.text());

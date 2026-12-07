@@ -143,8 +143,58 @@ fn auth(user_id: i64, role: &str) -> String {
     format!("Bearer {token}")
 }
 
+/// Turn a feature flag on for a context.
+///
+/// Canvas gates the summary routes on the course's `discussion_summary` flag
+/// (`app/models/discussion_topic.rb:1555-1568`) and the discussion-type
+/// migration on the SITE ADMIN's `disallow_threaded_replies_manage` flag
+/// (`app/controllers/discussion_topics_api_controller.rb:1119`). An absent
+/// row is off in both.
+///
+/// The flag's `display_name` carries the run's prefix, so the cleanup can
+/// take the row back: a flag on the site admin account is shared with every
+/// other run in the shard, and a flag left behind would turn the routes on
+/// for a test that expects them off.
+async fn seed_feature_flag(
+    pool: &PgPool,
+    prefix: &str,
+    context_type: &str,
+    context_id: i64,
+    feature: &str,
+) {
+    sqlx::query(
+        "INSERT INTO feature_flags (context_type, context_id, feature, display_name, state) \
+         VALUES ($1, $2, $3, $4, 'enabled')",
+    )
+    .bind(context_type)
+    .bind(context_id)
+    .bind(feature)
+    .bind(format!("{prefix}-{feature}"))
+    .execute(pool)
+    .await
+    .expect("seed feature flag");
+}
+
+/// The account the port reads the site-admin flags from.
+async fn site_admin_account(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT id FROM accounts WHERE parent_account_id IS NULL AND workflow_state <> 'deleted' \
+         ORDER BY id ASC LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("the site admin account")
+}
+
 /// Delete every row created by this run, in FK-safe order.
 async fn cleanup(pool: &PgPool, prefix: &str) {
+    // The feature flags this run turned on carry its prefix, and they are
+    // taken back with it: a flag on the site admin account is shared with
+    // every other run in the shard.
+    let _ = sqlx::query("DELETE FROM feature_flags WHERE display_name LIKE $1")
+        .bind(format!("{prefix}%"))
+        .execute(pool)
+        .await;
     let _ = sqlx::query(
         "DELETE FROM discussion_topic_summaries WHERE discussion_topic_id IN
          (SELECT id FROM discussion_topics WHERE title LIKE $1)",
@@ -195,6 +245,17 @@ async fn course_summary_is_generated_reused_and_flagged_obsolete() {
 
     let topic_id = seed_topic(&pool, &prefix, course, "SummaryTopic", "side_comment").await;
     let url = format!("/courses/{course}/discussion_topics/{topic_id}/summaries");
+
+    // The course's `discussion_summary` flag is off: Canvas refuses before it
+    // looks for a summary (`app/models/discussion_topic.rb:1555-1568`), so the
+    // answer is the 403 the flag renders, not a 404 for a missing summary.
+    let resp = server
+        .get(&url)
+        .add_header(axum::http::header::AUTHORIZATION, teacher_bearer.clone())
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    seed_feature_flag(&pool, &prefix, "Course", course, "discussion_summary").await;
 
     // No summary yet: Canvas answers 404 with its JSON error body.
     let resp = server
@@ -482,7 +543,28 @@ async fn update_discussion_types_covers_every_side_comment_and_migrate_disallow_
 
     let url = format!("/courses/{course}/discussion_topics/update_discussion_types");
 
-    // A student may not manage the discussion types.
+    // The site admin's `disallow_threaded_replies_manage` flag is off:
+    // Canvas raises `ActiveRecord::RecordNotFound` before it authorizes
+    // anyone (`app/controllers/discussion_topics_api_controller.rb:1119-1121`),
+    // which the API renders as a 404.
+    let resp = server
+        .put(&url)
+        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .json(&json!({ "threaded": [first], "not_threaded": [second] }))
+        .await;
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+
+    let site_admin = site_admin_account(&pool).await;
+    seed_feature_flag(
+        &pool,
+        &prefix,
+        "Account",
+        site_admin,
+        "disallow_threaded_replies_manage",
+    )
+    .await;
+
+    // With the flag on, a student may not manage the discussion types.
     let resp = server
         .put(&url)
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
