@@ -15,8 +15,8 @@ run actually built — not as an inheritance:
 
 | Verdict | Produced on | Run |
 | --- | --- | --- |
-| Backend attribution — posture, systemd posture, posture controls | **`6d5ca0ae`** | 47777039621 |
-| Rails delegation — identity | **`6d5ca0ae`** | 47777039827 |
+| Backend attribution — posture, systemd posture, posture controls | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039621, 47783342916, 47783342720 |
+| Rails delegation — identity | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039827, 47783342720 |
 | Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`** | 47760384299, 47765170176, re-run 47780925798 |
 | Same-path benchmark | **`c1cd66f5`** — **two commits behind** the candidate, see §4 | 47772833004 |
 
@@ -617,11 +617,13 @@ owner credentials and nothing on shared staging.
 | --- | --- | --- | --- |
 | `pilot-posture-verdict.json` | 47758072068 | `03df28a0` | the 9 posture proofs, the exact upstream counts |
 | `pilot-posture-verdict.json` | **47777039621** | **`6d5ca0ae`** | the same 9 proofs, re-run on the candidate |
+| `pilot-posture-verdict.json` | **47783342916** | **`b1455499`** | the same 9 proofs, on this branch's own head |
 | `pilot-posture-systemd-verdict.json` | 47758072068 | `03df28a0` | the same 9 proofs with a systemd-started service |
 | `pilot-posture-systemd-verdict.json` | **47777039621** | **`6d5ca0ae`** | the same 9 proofs, re-run on the candidate |
 | `pilot-posture-control-verdict.json` | **47777039621** | **`6d5ca0ae`** | the 2 unit-parsing negative controls |
 | `pilot-identity-verdict.json` | 47758072034 | `03df28a0` | the 10 identity/delegation proofs |
 | `pilot-identity-verdict.json` | **47777039827** | **`6d5ca0ae`** | the same 10 proofs, re-run on the candidate |
+| `pilot-identity-verdict.json` | **47783342720** | **`b1455499`** | the same 10 proofs, on this branch's own head |
 | `oracle-equivalence.json` | 47760384299 | `03df28a0` | the LIVE values parity on the green SHA itself: Rust vs Rails vs the recording, all 200, 0 differences |
 | `byte-order-parity.json` | 47765170176 | `03df28a0` + this lane's tooling | the VALUES verdict, the HEADERS verdict and the BYTES verdict, reported separately, with the two key orders and the three named classes |
 | `byte-order-parity.json` | **47780925798** | **`6d5ca0ae`** | the same three verdicts, re-verified on the candidate (§6.1) |
@@ -673,6 +675,82 @@ audit is green, and this file does not claim it is.
 
 It is reported here because it is red on the candidate SHA. It is the seed
 lane's to own, not this lane's.
+
+### 5.2 A red "Rust migration validation" on this branch that is NOT this lane's
+
+The PR run of "Rust migration validation" on this branch's head `b1455499`
+(run 47783342743) failed in **Test shard 1**, on one test:
+`a_student_who_never_logged_in_is_in_the_list`
+(`migration/crates/star-courses/tests/recent_students_integration.rs:137`),
+with `403` where it expected `200`:
+
+```
+thread 'a_student_who_never_logged_in_is_in_the_list' panicked at
+  crates/star-courses/tests/recent_students_integration.rs:137:5:
+assertion `left == right` failed: body:
+  {"status":"unauthorized","errors":[{"message":"user not authorized to perform that action"}]}
+  left: 403
+ right: 200
+```
+
+**It is a FLAKE, and this lane's change cannot have caused it.** Measured,
+not argued:
+
+* **The same SHA re-run passes.** Run **47785117306** (`workflow_dispatch`,
+  `headSha` `b1455499`, the *identical* commit): **success** — all four
+  shards green, the `test` gate green, and the failing test reports
+  `a_student_who_never_logged_in_is_in_the_list ... ok`. Identical code,
+  different outcome.
+* **The candidate passes it too, on a re-run.** Run **47785136702**
+  (`workflow_dispatch`, `headSha` **`6d5ca0ae`** — the candidate tip,
+  exactly): **success**, all four shards green, the `test` gate green, and
+  the same test reports `a_student_who_never_logged_in_is_in_the_list ... ok`.
+  So the failing run was the outlier on **both** SHAs.
+* **This lane changed no Rust.** The branch's only change is
+  `migration/evidence/pilot-read/PILOT-01.md` — a markdown file. Nothing in
+  `migration/crates/**` reads it: there is no `include_str!` or
+  `include_bytes!` of it, and no reference to `migration/evidence` anywhere
+  in the Rust sources. The test shard's inputs are the Rust crates, and they
+  are the candidate's.
+
+**The mechanism, from the source.** The test file holds **two** tests that
+each insert a course with the **same** `course_code = 'RS'` and each call the
+same `cleanup()`, and `cleanup()`'s first two deletes are **not scoped to the
+per-run prefix**:
+
+```sql
+DELETE FROM enrollments WHERE course_id IN (SELECT id FROM courses WHERE course_code = 'RS');
+DELETE FROM courses WHERE course_code = 'RS';
+```
+
+Only the third delete uses the prefix (`email LIKE prefix%@test.local`).
+The shard runs `cargo test --locked --no-fail-fast <crates> -- --test-threads=2`
+(`.github/workflows/rust-migration.yml:176`), so the two `#[tokio::test]`
+functions in that file **do run concurrently**, against the shard's one
+Postgres — and one test's cleanup can delete the other test's rows.
+
+That is not a new hazard: the workflow's own comment says it — "The crates
+of a shard share one Postgres, and their suites seed rows with fixed ids.
+Two suites running at once can collide on those ids, so the shards use the
+same thread limit as the nightly workflow." `course_code = 'RS'` is exactly
+such a fixed id, and unlike the fixed ids the workflow accounts for, this
+one is **not** scoped per run. The route
+checks the course and then the enrollment
+(`migration/crates/star-courses/src/lib.rs:2947` `course_exists`, then
+`:2951` `check_teacher_or_admin`, which reads
+`enrollments WHERE user_id = $1 AND course_id = $2 AND role = 'teacher'`), and
+the two deletes above are two separate statements — so a request that lands
+**between** them sees the course still present but its enrollment already
+gone, and gets **403** instead of 200.
+
+This is a **shared-database test-isolation defect in another lane's test
+file** — the same class of problem the parity tooling already records for the
+corpus (`migration/tools/parity/replay_flaky_cases.txt` names the corpus
+cases whose verdict moves with the order they ran in). **It is lane 3's
+crate, and this lane does not edit `migration/crates/**`.** It is reported
+here so that a red "Rust migration validation" on this branch is read as what
+it is: a pre-existing race in another lane's integration test, not a
+regression in the evidence this lane produced.
 
 ---
 
