@@ -748,7 +748,8 @@ owner credentials and nothing on shared staging.
 | `byte-order-parity.json` | **47784968147** | **`9401e1ad`** | the same three verdicts, re-verified on the candidate's new commits — **byte-for-byte identical** to the original |
 | `byte-order-parity.json` | **47789607130** | **`29c241d1`** | the same three verdicts, re-verified on the candidate's merge commit (§6.1) |
 | `byte-order-parity.json` | **47793942602** | **`8293301f`** | the same three verdicts, re-verified on the candidate's tip — **byte-for-byte identical**, fifth time |
-| `byte-order-parity.json` | **47798230851** | **`8e4661e4`** | the same three verdicts, re-verified on the candidate's latest tip — **byte-for-byte identical**, sixth time |
+| `byte-order-parity.json` | **47798230851** | **`8e4661e4`** | the same three verdicts, re-verified on the candidate — **byte-for-byte identical**, sixth time |
+| `byte-order-parity.json` | **47805807211** | **`5aa57aca`** | the same three verdicts, re-verified on the candidate's latest tip — **byte-for-byte identical**, seventh time |
 | `compare.json` | 47772833004 | **`c1cd66f5`** | the same-path benchmark: both tiers 100% correct, `verdict: complete`, `comparison_published: true`, the deltas |
 | `parity.json` | 47772833004 | **`c1cd66f5`** | the live parity verdict that GATED the measurement |
 | `replay-report` | **47777039621** | **`6d5ca0ae`** | the regenerated replay baseline: **279/476**, **197** failing cases, `courses-get-courses` among them |
@@ -851,10 +852,11 @@ byte-identical to the candidate's (sha256 `5e7b0647…`):
 | 47788254213 | `fd4495f2` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** (`the student who never logged in is in the list: []`) — the *student's* enrollment was already deleted, so the query returned no rows |
 | 47802265045 | `9ec5b6f9` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** again — the same symptom as `fd4495f2` |
 | 47804131080 | `26c8c3c0` | `:126` `.expect("seed enrollment")` | **a foreign-key violation** — `23503`, `Key (course_id)=(255) is not present in table "courses"` |
+| 47805884767 | `a8d6777c` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** — the fifth failure, the same symptom as `fd4495f2` and `9ec5b6f9` |
 | 47785117306 | `b1455499` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
 | 47785136702 | `6d5ca0ae` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
 
-Same test, same file, **three different symptoms**, four failures and two
+Same test, same file, **three different symptoms**, five failures and two
 green re-runs. That is the signature of a race, not of a regression.
 
 **The third symptom is the cleanest proof of all, because it is the
@@ -878,8 +880,8 @@ violation), the enrollment gone before the request (`:137`, the 403), and
 the enrollment gone before the list is read (`:145`, the empty list).
 
 **It recurs, and this lane's branch will show it red at random.** The
-occurrences landed on `b1455499`, `fd4495f2` and `9ec5b6f9`; the heads
-between them were green. The fix is a **prefix-scoped cleanup** in
+occurrences landed on `b1455499`, `fd4495f2`, `9ec5b6f9`, `26c8c3c0` and
+`a8d6777c`; the heads between them were green. The fix is a **prefix-scoped cleanup** in
 `migration/crates/star-courses/tests/recent_students_integration.rs` — the
 same isolation the rest of that lane's fixtures use — and it belongs to
 lane 3, which owns `migration/crates/**`. This lane reports it and does not
@@ -1101,13 +1103,14 @@ recording **200 / 0 / `equivalent`**, Rails vs the recording **200 / 0 /
 
 **The `byte-order-parity.json` files from `47765170176` (on `03df28a0` +
 this lane's tooling), `47780925798` (on `6d5ca0ae`), `47784968147` (on
-`9401e1ad`), `47789607130` (on `29c241d1`), `47793942602` (on `8293301f`)
-and `47798230851` (on `8e4661e4`) are BYTE-FOR-BYTE IDENTICAL.** Not "the
-same verdict": the same bytes, **six times over**. The two key orders, the first differing byte at
+`9401e1ad`), `47789607130` (on `29c241d1`), `47793942602` (on `8293301f`),
+`47798230851` (on `8e4661e4`) and `47805807211` (on `5aa57aca`) are
+BYTE-FOR-BYTE IDENTICAL.** Not "the same verdict": the same bytes, **seven
+times over**. The two key orders, the first differing byte at
 offset 3, the same-key-set flag, the address artifact and the three class
 states all reproduce exactly on every revision.
 
-And on the candidate's latest tip, `8e4661e4`, run **47798230851** is
+And on the candidate's latest tip, `5aa57aca`, run **47805807211** is
 **success** with **all three** steps green — "Audit the replay seed against
 the oracle", the values comparison, and the bytes comparison — and its
 `byte-order-parity.json` is byte-for-byte identical to the original too.
