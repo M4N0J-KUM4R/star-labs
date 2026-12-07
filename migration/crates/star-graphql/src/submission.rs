@@ -377,7 +377,10 @@ impl Submission {
     async fn rubric_assessments_connection(
         &self,
     ) -> Option<crate::assignment::RubricAssessmentConnection> {
-        None
+        // Canvas answers an empty connection here, not a null one: the
+        // connection exists and holds nothing
+        // (`app/graphql/types/submission_type.rb`).
+        Some(crate::assignment::empty_rubric_assessments())
     }
 
     /// Canvas `Submission.ltiAssetReportsConnection`

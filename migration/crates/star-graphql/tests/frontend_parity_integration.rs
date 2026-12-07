@@ -509,6 +509,7 @@ async fn seed_fixture(pool: &PgPool, _prefix: &str) -> Fixture {
         Some("90"),
         true,
         "graded",
+        "on_paper",
     )
     .await;
     let unposted_submission_id = seed_submission(
@@ -519,6 +520,7 @@ async fn seed_fixture(pool: &PgPool, _prefix: &str) -> Fixture {
         Some("85"),
         false,
         "graded",
+        "on_paper",
     )
     .await;
     // The plain assignment carries the comments the corpus recorded: a
@@ -531,6 +533,7 @@ async fn seed_fixture(pool: &PgPool, _prefix: &str) -> Fixture {
         None,
         true,
         "submitted",
+        "online_text_entry",
     )
     .await;
     seed_comments(pool, plain_submission_id, teacher_id, student_id).await;
@@ -610,11 +613,12 @@ async fn seed_submission(
     grade: Option<&str>,
     posted: bool,
     workflow_state: &str,
+    submission_type: &str,
 ) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO submissions (assignment_id, user_id, body, score, grade, \
                                  submission_type, workflow_state, graded_at, posted_at) \
-         VALUES ($1, $2, 'answer', $3, $4, 'online_text_entry', $5, \
+         VALUES ($1, $2, 'answer', $3, $4, $7, $5, \
                  CASE WHEN $3 IS NULL THEN NULL ELSE now() END, \
                  CASE WHEN $6 THEN now() ELSE NULL END) \
          RETURNING id",
@@ -625,6 +629,7 @@ async fn seed_submission(
     .bind(grade)
     .bind(workflow_state)
     .bind(posted)
+    .bind(submission_type)
     .fetch_one(pool)
     .await
     .expect("seed submission")
