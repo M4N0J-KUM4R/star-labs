@@ -269,18 +269,46 @@ environment gate** — 0 steps executed, deployment `8339765754` → `failure`.
 
 ### 4.2 The prepared dispatch (needs the owner's approval)
 
+The **same-path benchmark** is the `compare` job. Its condition is
+`if: github.event_name == 'workflow_dispatch'` (line 287) and its
+environment is `performance-staging` (line 290). It does **not** require
+`strict_release` — that input belongs to the separate `strict-release` job
+(line 637), which is a different thing (see §4.5).
+
 ```sh
 gh workflow run performance-evidence.yml \
   -R M4N0J-KUM4R/star-labs \
   --ref <the ref carrying 03df28a0> \
-  -f strict_release=true
+  -f strict_release=false
 ```
 
-The branch the run lands on must be one the `performance-staging`
-environment's branch policy admits. The policy currently names `main` only,
-and `03df28a0` is on `coordinator/int-329` — so either the owner adds that
-ref to the environment's branch policy, or the candidate lands on `main`
-first. **That choice is the owner's; this lane does not make it.**
+Two owner actions are needed before this produces anything:
+
+1. **The ref must be admitted by the environment's branch policy.** The
+   `performance-staging` deployment branch policy names **`main` only**, and
+   `03df28a0` is on `coordinator/int-329`. Either the owner adds that ref to
+   the environment's branch policy, or the candidate lands on `main` first.
+   **That choice is the owner's; this lane does not make it.**
+2. **The deployment must be approved.** The environment's
+   `required_reviewers` is the owner. The `compare` job builds both tiers in
+   the job and reads **none** of the environment's secrets — the environment
+   stands in front of it as an approval gate, which is its purpose.
+
+### 4.5 `strict-release` is a different job, and it is not the benchmark
+
+The `strict-release` job (line 637) additionally requires
+`inputs.strict_release`, **and** every one of its steps is guarded by
+`github.ref == 'refs/heads/main'` (line 660 rejects any other ref). It
+compares the candidate against the owner's **own Rails staging instance**
+through `secrets.RAILS_BASE_URL` / `secrets.RAILS_TOKEN`.
+
+It is therefore not the same-path benchmark, and it needs more than the
+benchmark does: the ref must be `main`, and it reads the owner's staging
+credentials. This lane does not dispatch it, and it does not need it: the
+strict live parity of §3 is proved against the **pinned** Canvas booted from
+`instructure/canvas-lms@1c9f0bb8013ed69c4f2efe11fd483025469b7e6c` and
+seeded from the same committed fixture the candidate is seeded from, with no
+owner credentials and nothing on shared staging.
 
 ### 4.3 What the run will measure (both tiers, same path, same shape)
 
@@ -365,7 +393,7 @@ gh workflow run rails-oracle-bootstrap.yml \
 gh workflow run performance-evidence.yml \
   -R M4N0J-KUM4R/star-labs \
   --ref <the ref carrying 03df28a0> \
-  -f strict_release=true
+  -f strict_release=false
 ```
 
 The comparison's own negative controls gate the lane
