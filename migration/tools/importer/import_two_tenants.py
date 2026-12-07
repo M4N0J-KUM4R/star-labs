@@ -88,6 +88,7 @@ import families  # noqa: E402
 import object_bytes  # noqa: E402
 import recovery  # noqa: E402
 import writers  # noqa: E402
+import writer_switch  # noqa: E402
 
 MIGRATION_DIR = TOOL_DIR.parent.parent / "crates" / "star-db" / "migrations"
 DEFAULT_SOURCE = TOOL_DIR.parent / "reconcile" / "fixtures" / "source_two_tenants.json"
@@ -1160,6 +1161,9 @@ def run(args) -> int:
             # ---- the write freeze and the delta replay --------------------
             report.extend(_check_recovery(conn))
 
+            # ---- the writer switch and its rollback ----------------------
+            report.extend(_check_writer_switch(conn))
+
             # ---- the quarantine -------------------------------------------
             report.append(
                 f"quarantine: {len(quarantined)} row(s) refused, each with a "
@@ -1345,6 +1349,86 @@ def _check_revocation(conn, table: str) -> list[str]:
     lines.append(
         f"delta replay: the revoked enrollment ({revoked_id}) stayed revoked, "
         f"and the end state equals the state the uninterrupted run reached")
+    return lines
+
+
+def _check_writer_switch(conn) -> list[str]:
+    """Rehearse the writer switch and the rollback.
+
+    The switch is the moment the writer of an entity changes. The write
+    that happens DURING the switch is the one a cutover loses, so it is
+    made on purpose and the rollback has to keep it. The control is what a
+    restore of the old backup would have cost: a restored old backup is
+    not write rollback.
+    """
+    lines: list[str] = []
+    table = "enrollments"
+    entity = "enrollments"
+
+    # a job the old writer queued for the entity, and a second one that is
+    # already finished: only the queued one is translated
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO jobs (tag, workflow_state, strand, context_type, "
+            "context_id) VALUES (%s, 'queued', %s, 'Course', 1) RETURNING id",
+            (writer_switch.RAILS, f"{writer_switch.RAILS}:{entity}"))
+        queued_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO jobs (tag, workflow_state, strand, context_type, "
+            "context_id) VALUES (%s, 'completed', %s, 'Course', 1) "
+            "RETURNING id", (writer_switch.RAILS, f"{writer_switch.RAILS}:{entity}"))
+        finished_id = cur.fetchone()[0]
+    conn.commit()
+
+    def write_during_the_switch(connection):
+        """A write that lands while the writer is being switched."""
+        pair = _free_enrollment_pair(connection)
+        if pair is None:
+            raise ImportFailure(
+                "the writer switch needs a user and a course that hold no "
+                "enrollment")
+        with connection.cursor() as cur:
+            cur.execute(
+                "INSERT INTO enrollments (user_id, course_id, role, type, "
+                "workflow_state, root_account_id) "
+                "VALUES (%s, %s, 'student', 'StudentEnrollment', 'active', 1) "
+                "RETURNING id", (pair[0], pair[1]))
+            new_id = cur.fetchone()[0]
+        connection.commit()
+        return {"table": table, "id": new_id}
+
+    switch_lines = writer_switch.rehearse_switch(
+        conn, entity, (table,),
+        old_writer=writer_switch.RAILS, new_writer=writer_switch.RUST,
+        write_after=write_during_the_switch)
+    lines.extend(switch_lines)
+    # the queued job was translated to the new writer, the finished one was
+    # left alone: a job nobody runs is a lost effect.
+    with conn.cursor() as cur:
+        cur.execute("SELECT tag, strand FROM jobs WHERE id = %s", (queued_id,))
+        tag, strand = cur.fetchone()
+        cur.execute("SELECT tag FROM jobs WHERE id = %s", (finished_id,))
+        finished_tag = cur.fetchone()[0]
+    if tag != writer_switch.RUST:
+        raise ImportFailure(
+            f"the queued job still names {tag!r}: the new worker only runs the "
+            f"jobs that name its own tag, so the job nobody runs")
+    if strand != f"{writer_switch.RUST}:{entity}":
+        raise ImportFailure(
+            f"the queued job still holds the strand {strand!r}: it competes "
+            f"with the old writer's jobs for the same slot")
+    if finished_tag != writer_switch.RAILS:
+        raise ImportFailure(
+            "a finished job was translated: it is history, not pending work")
+    lines.append(
+        f"jobs: the queued job was translated to {writer_switch.RUST} and the "
+        f"finished one was left alone")
+
+    # the switch state is left as it was: the rehearsal is a rehearsal.
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM jobs WHERE id = ANY(%s)",
+                    ([queued_id, finished_id],))
+    conn.commit()
     return lines
 
 
