@@ -288,19 +288,29 @@ async fn setup() -> Option<(TestServer, PgPool, String)> {
 }
 
 /// A user, seeded the way Canvas leaves one behind.
+///
+/// `email` is the address the port stores on the user row; `login_id` is
+/// Canvas' `pseudonyms.unique_id`, which is what `User.loginId` answers
+/// (`app/graphql/types/user_type.rb:262-284`). Canvas keeps the two the
+/// same string, and the recorded corpus carries that string, so the corpus'
+/// login id goes in `login_id` and the address is the test's own — the
+/// `users.email` column is unique, and every test in this file runs in
+/// parallel against one database.
 async fn seed_user(
     pool: &PgPool,
     name: &str,
     email: &str,
+    login_id: &str,
     role: &str,
     sis_source_id: Option<&str>,
 ) -> i64 {
     sqlx::query_scalar(
-        "INSERT INTO users (name, email, password_hash, role, sortable_name, sis_source_id) \
-         VALUES ($1, $2, $3, $4, $1, $5) RETURNING id",
+        "INSERT INTO users (name, email, login_id, password_hash, role, sortable_name, sis_source_id) \
+         VALUES ($1, $2, $3, $4, $5, $1, $6) RETURNING id",
     )
     .bind(name)
     .bind(email)
+    .bind(login_id)
     .bind(star_auth::hash_password("pw-test-1234").expect("hash"))
     .bind(role)
     .bind(sis_source_id)
@@ -333,7 +343,7 @@ async fn seed_enrollment(
 }
 
 /// Seed the disposable Canvas fixture the corpus was recorded against.
-async fn seed_fixture(pool: &PgPool, _prefix: &str) -> Fixture {
+async fn seed_fixture(pool: &PgPool, prefix: &str) -> Fixture {
     // The account the course belongs to, and the teacher as its admin —
     // Canvas' AccountAdmin role on the course's account is where the
     // teacher's SIS right comes from.
@@ -345,9 +355,15 @@ async fn seed_fixture(pool: &PgPool, _prefix: &str) -> Fixture {
     .await
     .expect("seed account");
 
+    // Canvas' teacher (user 1) is an admin of the course's account, so the
+    // teacher's SIS right comes from that account membership. The LOGIN IDs
+    // are the ones the recorded corpus carries; the ADDRESSES carry the
+    // test's own prefix, because `users.email` is unique and every test in
+    // this file runs in parallel against one database.
     let teacher_id = seed_user(
         pool,
         "Parity User",
+        &format!("{prefix}-parity-user@test.local"),
         "parity-user@example.com",
         "teacher",
         Some("S-TEACHER-1"),
@@ -363,16 +379,26 @@ async fn seed_fixture(pool: &PgPool, _prefix: &str) -> Fixture {
     let student_id = seed_user(
         pool,
         "Parity Student",
+        &format!("{prefix}-student@test.local"),
         "student@example.com",
         "student",
         Some("S-STUDENT-1"),
     )
     .await;
-    let ta_id = seed_user(pool, "Parity TA", "ta@example.com", "ta", Some("S-TA-1")).await;
+    let ta_id = seed_user(
+        pool,
+        "Parity TA",
+        &format!("{prefix}-ta@test.local"),
+        "ta@example.com",
+        "ta",
+        Some("S-TA-1"),
+    )
+    .await;
     // A caller who is in no course at all.
     let outsider_id = seed_user(
         pool,
         "Parity Outsider",
+        &format!("{prefix}-outsider@test.local"),
         "outsider@example.com",
         "student",
         Some("S-OUTSIDER-1"),
@@ -391,6 +417,7 @@ async fn seed_fixture(pool: &PgPool, _prefix: &str) -> Fixture {
         let id = seed_user(
             pool,
             &format!("Parity Roster {i:02}"),
+            &format!("{prefix}-roster{i:02}@test.local"),
             &format!("roster{i:02}@example.com"),
             "student",
             sis_source_id.as_deref(),
