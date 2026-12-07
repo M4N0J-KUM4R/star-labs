@@ -234,23 +234,36 @@ async fn alt_text_stub_matches_canvas_shape() {
     // is off -- it needs the site admin's `block_content_editor_ai_alt_text`
     // with the course's `block_content_editor`, and the port reads the site
     // admin flag from the globally-first root account, which a test may not
-    // seed ("Test isolation" in migration/CLAUDE.md) -- so every caller gets
-    // the 403 the feature check renders, before the request is read.
+    // seed ("Test isolation" in migration/CLAUDE.md) -- so the route refuses
+    // before it reads the request.
     //
     // The recorded case `wiki-pages-api-post-courses-pages-ai-alt-text` says
     // the same: Canvas answers 403 there.
-    for bearer in [auth(teacher, "teacher"), auth(student, "student")] {
-        let resp = server
-            .post(&format!("/courses/{course}/pages_ai/alt_text"))
-            .add_header(axum::http::header::AUTHORIZATION, bearer)
-            .json(&json!({ "attachment_id": 4242 }))
-            .await;
-        assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
-        assert_eq!(
-            resp.json::<Value>()["error"],
-            "The feature is not available"
-        );
-    }
+    // The teacher holds the content-manage right, so the route reaches the
+    // feature check and answers the 403 the feature renders.
+    let resp = server
+        .post(&format!("/courses/{course}/pages_ai/alt_text"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .json(&json!({ "attachment_id": 4242 }))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert_eq!(
+        resp.json::<Value>()["error"],
+        "The feature is not available"
+    );
+
+    // The student does not hold the right, and Canvas answers that before it
+    // looks at the feature.
+    let resp = server
+        .post(&format!("/courses/{course}/pages_ai/alt_text"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .json(&json!({ "attachment_id": 4242 }))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert_eq!(
+        resp.json::<Value>()["errors"][0]["message"],
+        "user not authorized to perform that action"
+    );
 
     // A blank attachment_id is refused the same way: the feature check comes
     // before the parameter check.
