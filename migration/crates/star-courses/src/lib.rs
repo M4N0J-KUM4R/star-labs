@@ -2909,36 +2909,41 @@ pub struct RecentStudentsQuery {
 }
 
 /// A student record with last-login timestamp (Canvas `users_json`).
+///
+/// The fields and their order are Canvas' `user_json` for this route
+/// (`app/controllers/courses_controller.rb:1339` renders
+/// `user_json(u, @current_user, session, ["last_login"])`). The declaration
+/// order IS the output order, so the struct keeps Canvas' order:
+/// `id, name, created_at, sortable_name, short_name`, then the sis fields
+/// and the login, then the requested `last_login`.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct RecentStudent {
     pub id: i64,
     pub name: String,
-    pub short_name: String,
+    pub created_at: DateTime<Utc>,
     pub sortable_name: String,
-    pub email: String,
-    pub avatar_url: Option<String>,
+    pub short_name: String,
+    pub sis_user_id: Option<String>,
+    pub integration_id: Option<String>,
+    pub login_id: String,
     pub last_login: Option<DateTime<Utc>>,
-}
-
-/// Paginated recent students response.
-#[derive(Debug, Clone, Serialize)]
-pub struct PaginatedRecentStudents {
-    pub data: Vec<RecentStudent>,
-    pub page: i64,
-    pub per_page: i64,
-    pub total: i64,
 }
 
 /// GET /courses/{courseId}/recent_students — Canvas `CoursesController#recent_students`.
 ///
-/// Requires `read_reports` (teacher/admin). Returns students who have logged
-/// in, ordered by `last_login DESC NULLS LAST`, paginated.
+/// Requires `read_reports` (teacher/admin). Canvas' scope is
+/// `User.for_course_with_last_login` (`app/models/user.rb:505-519`): every
+/// student enrollment in the course, with `last_login` the maximum
+/// `pseudonyms.current_login_at` of the pseudonyms in the course's root
+/// account, ordered by `last_login DESC NULLS LAST`. The students who never
+/// logged in are IN the list — Canvas does not filter them out, so the port
+/// must not either.
 async fn list_recent_students(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
     Query(query): Query<RecentStudentsQuery>,
-) -> Result<Json<PaginatedRecentStudents>, ApiError> {
+) -> Result<Json<Vec<RecentStudent>>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -2947,50 +2952,49 @@ async fn list_recent_students(
         return Err(ApiError::Forbidden);
     }
 
-    let (page, per_page, offset) = Pagination {
+    // Canvas paginates the list and renders the page itself, so only the
+    // page size and the offset are needed here.
+    let (_page, per_page, offset) = Pagination {
         page: query.page,
         per_page: query.per_page,
     }
     .resolve();
 
-    let (total,): (i64,) = sqlx::query_as(
-        r#"
-        SELECT COUNT(DISTINCT e.user_id)
-        FROM enrollments e
-        JOIN users u ON u.id = e.user_id
-        WHERE e.course_id = $1 AND e.role = 'student' AND u.last_login IS NOT NULL
-        "#,
-    )
-    .bind(course_id)
-    .fetch_one(&state.db)
-    .await?;
+    // Canvas joins the pseudonyms of the course's ROOT ACCOUNT, so the
+    // login is the one the root account knows.
+    let root_account_id: Option<(i64,)> =
+        sqlx::query_as("SELECT root_account_id FROM courses WHERE id = $1")
+            .bind(course_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let root_account_id = root_account_id.map(|(id,)| id).unwrap_or(0);
 
     let students: Vec<RecentStudent> = sqlx::query_as(
         r#"
-        SELECT DISTINCT ON (u.id)
-               u.id, u.name, u.name AS short_name,
+        SELECT u.id, u.name, u.created_at,
                COALESCE(u.sortable_name, u.name) AS sortable_name,
-               u.email, p.avatar_url, u.last_login
+               COALESCE(u.short_name, u.name) AS short_name,
+               u.sis_user_id, u.integration_id,
+               COALESCE(u.login_id, u.email) AS login_id,
+               MAX(p.current_login_at) AS last_login
         FROM enrollments e
         JOIN users u ON u.id = e.user_id
-        LEFT JOIN user_profiles p ON p.user_id = u.id
-        WHERE e.course_id = $1 AND e.role = 'student' AND u.last_login IS NOT NULL
-        ORDER BY u.id, u.last_login DESC NULLS LAST
+        LEFT JOIN pseudonyms p ON p.user_id = u.id AND p.account_id = $4
+        WHERE e.course_id = $1 AND e.workflow_state <> 'deleted'
+          AND e.type = 'StudentEnrollment'
+        GROUP BY u.id
+        ORDER BY last_login DESC NULLS LAST, u.id
         LIMIT $2 OFFSET $3
         "#,
     )
     .bind(course_id)
     .bind(per_page)
     .bind(offset)
+    .bind(root_account_id)
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(PaginatedRecentStudents {
-        data: students,
-        page,
-        per_page,
-        total,
-    }))
+    Ok(Json(students))
 }
 
 /// Query params for GET /courses/{courseId}/search_users (Canvas subset).
@@ -3080,7 +3084,12 @@ async fn search_course_users(
     let order_col = match query.sort.as_deref() {
         Some("name") => "sortable_name",
         Some("email") => "email",
-        Some("recent_login") => "last_login",
+        // Canvas sorts on the user's last login, which lives on the
+        // pseudonym and not on the user row
+        // (`User.for_course_with_last_login`, `app/models/user.rb:505-519`).
+        Some("recent_login") => {
+            "(SELECT MAX(p.current_login_at) FROM pseudonyms p WHERE p.user_id = u.id)"
+        }
         _ => "sortable_name",
     };
     let order_dir = match query.order.as_deref() {
@@ -3099,8 +3108,7 @@ async fn search_course_users(
         WHERE e.course_id = $1
           AND ($2::text IS NULL OR u.name ILIKE $2 OR u.email ILIKE $2)
           AND ($3::text IS NULL OR e.role = $3)
-        ORDER BY u.id, (e.role = 'teacher') DESC, e.role
-        ORDER BY {} {}
+        ORDER BY u.id, (e.role = 'teacher') DESC, e.role, {} {}
         LIMIT $4 OFFSET $5
         "#,
         order_col, order_dir
@@ -3549,7 +3557,15 @@ async fn course_activity_stream_summary(
 }
 
 /// GET /users/{userId}/courses — Canvas `CoursesController#user_index`.
-/// Callers may read their own courses; admins may read anyone's.
+///
+/// Canvas' `require_user_or_observer` (`app/controllers/courses_controller.rb:4540-4549`)
+/// lets the caller's own user through, and otherwise asks the TARGET user's
+/// policy: `:read` (which the user grants to an account admin of one of the
+/// accounts the target belongs to) or any of `:read_roster`,
+/// `:manage_students`, `:allow_course_admin_actions` and the temporary
+/// enrollment rights. The port's `users.role` marker cannot express that
+/// second case — Canvas has no `users.role` column — so the shared
+/// permission layer answers it.
 async fn list_user_courses(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3563,7 +3579,21 @@ async fn list_user_courses(
     if user_exists.is_none() {
         return Err(ApiError::NotFound);
     }
-    if auth.id != user_id && !is_admin(&auth) {
+    let allowed = star_permissions::check::can_read_user_scope(
+        &state.db,
+        auth.id,
+        user_id,
+        &[
+            "read_roster",
+            "manage_students",
+            "allow_course_admin_actions",
+            "temporary_enrollments_add",
+            "temporary_enrollments_edit",
+            "temporary_enrollments_delete",
+        ],
+    )
+    .await?;
+    if !allowed {
         return Err(ApiError::Forbidden);
     }
 

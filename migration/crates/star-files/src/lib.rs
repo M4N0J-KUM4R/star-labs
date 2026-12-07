@@ -214,6 +214,31 @@ fn is_admin(auth: &AuthUser) -> bool {
     auth.role == "admin"
 }
 
+/// Whether the caller may read a USER-scoped surface of the target user —
+/// the user's files and folders.
+///
+/// Canvas decides this in the TARGET user's policy
+/// (`app/models/user.rb:1469-1533`): the caller may read the target's
+/// files and folders when the caller IS the target user, or when the
+/// caller holds `:manage_user_logins` over one of the accounts the target
+/// user is associated with (`check_accounts_right?`,
+/// `app/models/user.rb:1406-1409`).
+///
+/// The port's `users.role` marker cannot express the second case: Canvas
+/// has no `users.role` column at all — the account admin lives in
+/// `account_users` (`role = 'admin'` in the port's vocabulary) — so a
+/// handler that answers "self or admin" with the marker refuses the
+/// account admin Canvas allows. Measured against the pinned oracle: the
+/// account admin of account 6 reads another user's folders and files, and
+/// a student is refused both.
+async fn can_read_user_scope(
+    db: &PgPool,
+    auth: &AuthUser,
+    target_user_id: i64,
+) -> Result<bool, ApiError> {
+    star_permissions::check::can_read_user_scope(db, auth.id, target_user_id, &[]).await
+}
+
 /// Whether the user has an `account_users` row for the account.
 async fn user_account_admin(db: &PgPool, user_id: i64, account_id: i64) -> Result<bool, ApiError> {
     let row: (bool,) = sqlx::query_as(
@@ -2722,7 +2747,7 @@ async fn get_user_file(
         .await?
         .ok_or(ApiError::NotFound)?;
 
-    if auth.id != user_id && !is_admin(&auth) {
+    if !can_read_user_scope(&state.db, &auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
 
@@ -3095,7 +3120,7 @@ async fn list_user_files(
     auth: AuthUser,
 ) -> Result<Json<Vec<FileResponse>>, ApiError> {
     // Canvas: only self or admin may list a user's files.
-    if auth.id != user_id && !is_admin(&auth) {
+    if !can_read_user_scope(&state.db, &auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
 
@@ -4100,8 +4125,9 @@ async fn resolve_path_user(
     Query(params): Query<ResolvePathQuery>,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
-    // Canvas: only self or admin.
-    if auth.id != user_id && !is_admin(&auth) {
+    // Canvas: the caller may read the target user's scope when the caller is
+    // that user or holds an account-level right over one of its accounts.
+    if !can_read_user_scope(&state.db, &auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
     let can_view_hidden =
@@ -4201,7 +4227,7 @@ async fn show_user_folder(
     Path((user_id, id)): Path<(i64, String)>,
     auth: AuthUser,
 ) -> Result<Json<FolderResponse>, ApiError> {
-    if auth.id != user_id && !is_admin(&auth) {
+    if !can_read_user_scope(&state.db, &auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
     if id == "root" {
@@ -4252,7 +4278,7 @@ async fn list_all_user_folders(
     Query(params): Query<FolderListQuery>,
     auth: AuthUser,
 ) -> Result<Json<Vec<FolderResponse>>, ApiError> {
-    if auth.id != user_id && !is_admin(&auth) {
+    if !can_read_user_scope(&state.db, &auth, user_id).await? {
         return Err(ApiError::Forbidden);
     }
     let (per_page, offset) = pagination(params.page, params.per_page);
