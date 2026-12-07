@@ -545,7 +545,9 @@ impl Assignment {
     /// course as an admin or whose own submission is eligible
     /// (`:863-876`). The port stores no score statistics, so it answers
     /// null — a documented deviation.
-    async fn score_statistic(&self) -> Option<AssignmentScoreStatistic> {
+    async fn score_statistic(
+        &self,
+    ) -> Option<crate::entities_modules_discussions_submissions::AssignmentScoreStatistic> {
         None
     }
 
@@ -1426,26 +1428,6 @@ pub(crate) async fn fetch_assignment_page(
 // have no rows. The TYPES are still declared, with Canvas' field names and
 // nullability, so the pinned document is ANSWERED rather than rejected.
 
-/// Canvas GraphQL `AssignmentScoreStatistic`
-/// (`app/graphql/types/assignment_type.rb:184-215`).
-#[derive(Debug, Clone, SimpleObject)]
-pub struct AssignmentScoreStatistic {
-    /// The number of scores for the assignment.
-    pub count: Option<i32>,
-    /// The lower quartile score.
-    pub lower_q: Option<f64>,
-    /// The maximum score.
-    pub maximum: Option<f64>,
-    /// The mean score.
-    pub mean: Option<f64>,
-    /// The median score.
-    pub median: Option<f64>,
-    /// The minimum score.
-    pub minimum: Option<f64>,
-    /// The upper quartile score.
-    pub upper_q: Option<f64>,
-}
-
 /// Canvas GraphQL `LtiAssetProcessor`
 /// (`app/graphql/types/lti_asset_processor_type.rb`).
 #[derive(Debug, Clone)]
@@ -1680,121 +1662,11 @@ impl LtiAssetReportConnection {
     }
 }
 
-/// Canvas GraphQL `RubricAssessment`
-/// (`app/graphql/types/rubric_assessment_type.rb`).
-#[derive(Debug, Clone)]
-pub struct RubricAssessment {
-    pub id: ID,
-    pub artifact_attempt: Option<i32>,
-    pub assessment_type: Option<String>,
-    pub assessor_id: Option<i64>,
-    pub score: Option<f64>,
-}
-
-#[Object]
-impl RubricAssessment {
-    /// Canvas `RubricAssessment._id` — the legacy canvas id.
-    #[graphql(name = "_id")]
-    async fn _id(&self) -> ID {
-        self.id.clone()
-    }
-
-    async fn artifact_attempt(&self) -> Option<i32> {
-        self.artifact_attempt
-    }
-
-    /// Canvas `RubricAssessment.assessmentType`.
-    async fn assessment_type(&self) -> Option<&str> {
-        self.assessment_type.as_deref()
-    }
-
-    /// Canvas `RubricAssessment.assessor` — the user who assessed.
-    async fn assessor(&self, ctx: &Context<'_>) -> Result<Option<User>, async_graphql::Error> {
-        let gctx = ctx.data::<GraphQLContext>()?;
-        let Some(assessor_id) = self.assessor_id else {
-            return Ok(None);
-        };
-        crate::fetch_user(&gctx.pool, assessor_id).await
-    }
-
-    /// Canvas `RubricAssessment.assessmentRatings` — the ratings.
-    async fn assessment_ratings(&self) -> Option<Vec<RubricAssessmentRating>> {
-        None
-    }
-
-    /// Canvas `RubricAssessment.rubricAssociation`.
-    async fn rubric_association(&self) -> Option<RubricAssociation> {
-        None
-    }
-
-    async fn score(&self) -> Option<f64> {
-        self.score
-    }
-}
-
-/// Canvas GraphQL `RubricAssessmentRating`
-/// (`app/graphql/types/rubric_assessment_rating_type.rb`).
-#[derive(Debug, Clone)]
-pub struct RubricAssessmentRating {
-    pub id: ID,
-    pub comments: Option<String>,
-    pub comments_html: Option<String>,
-    pub description: Option<String>,
-    pub points: Option<f64>,
-    pub artifact_attempt: Option<i32>,
-    pub rubric_assessment_id: Option<ID>,
-}
-
-#[Object]
-impl RubricAssessmentRating {
-    /// Canvas `RubricAssessmentRating._id` — the legacy canvas id.
-    #[graphql(name = "_id")]
-    async fn _id(&self) -> ID {
-        self.id.clone()
-    }
-
-    /// Canvas `RubricAssessmentRating.criterion` — the rubric criterion the
-    /// rating is for.
-    async fn criterion(&self) -> Option<crate::root_types::RubricCriterion> {
-        None
-    }
-
-    async fn comments(&self) -> Option<&str> {
-        self.comments.as_deref()
-    }
-
-    async fn comments_html(&self) -> Option<&str> {
-        self.comments_html.as_deref()
-    }
-
-    async fn description(&self) -> Option<&str> {
-        self.description.as_deref()
-    }
-
-    /// Canvas `RubricAssessmentRating.outcome` — the learning outcome the
-    /// criterion measures.
-    async fn outcome(&self) -> Option<crate::root_types::LearningOutcome> {
-        None
-    }
-
-    async fn points(&self) -> Option<f64> {
-        self.points
-    }
-
-    async fn artifact_attempt(&self) -> Option<i32> {
-        self.artifact_attempt
-    }
-
-    async fn rubric_assessment_id(&self) -> Option<ID> {
-        self.rubric_assessment_id.clone()
-    }
-}
-
 /// Relay connection edge for `RubricAssessment`.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct RubricAssessmentEdge {
     pub cursor: String,
-    pub node: RubricAssessment,
+    pub node: crate::mutations_batch_c::RubricAssessment,
 }
 
 /// Relay connection for `RubricAssessment`.
@@ -1808,7 +1680,7 @@ pub struct RubricAssessmentConnection {
 #[ComplexObject]
 impl RubricAssessmentConnection {
     /// Canvas `RubricAssessmentConnection.nodes`.
-    async fn nodes(&self) -> Option<Vec<Option<RubricAssessment>>> {
+    async fn nodes(&self) -> Option<Vec<Option<crate::mutations_batch_c::RubricAssessment>>> {
         Some(
             self.edges
                 .iter()
@@ -1877,11 +1749,13 @@ pub(crate) async fn fetch_submission_comments(
         .into_iter()
         .map(|row| SubmissionCommentEdge {
             cursor: encode_cursor(row.id),
-            node: SubmissionComment {
-                id: ID(row.id.to_string()),
+            node: crate::root_types::SubmissionComment {
+                id: row.id,
+                submission_id: submission_id,
+                author_id: row.author_id.unwrap_or_default(),
                 comment: row.comment,
-                author_id: row.author_id,
                 created_at: row.created_at,
+                updated_at: row.created_at,
             },
         })
         .collect();
@@ -1893,49 +1767,11 @@ pub(crate) async fn fetch_submission_comments(
     })
 }
 
-/// Canvas GraphQL `SubmissionComment`
-/// (`app/graphql/types/submission_comment_type.rb`).
-#[derive(Debug, Clone)]
-pub struct SubmissionComment {
-    pub id: ID,
-    pub comment: Option<String>,
-    pub author_id: Option<i64>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[Object]
-impl SubmissionComment {
-    /// Canvas `SubmissionComment._id` — the legacy canvas id.
-    #[graphql(name = "_id")]
-    async fn _id(&self) -> ID {
-        self.id.clone()
-    }
-
-    /// Canvas `SubmissionComment.comment` — the comment as plain text
-    /// (`app/graphql/types/submission_comment_type.rb:57-60`).
-    async fn comment(&self) -> Option<&str> {
-        self.comment.as_deref()
-    }
-
-    async fn created_at(&self) -> DateTime<Utc> {
-        self.created_at
-    }
-
-    /// Canvas `SubmissionComment.author`.
-    async fn author(&self, ctx: &Context<'_>) -> Result<Option<User>, async_graphql::Error> {
-        let gctx = ctx.data::<GraphQLContext>()?;
-        let Some(author_id) = self.author_id else {
-            return Ok(None);
-        };
-        crate::fetch_user(&gctx.pool, author_id).await
-    }
-}
-
 /// Relay connection edge for `SubmissionComment`.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct SubmissionCommentEdge {
     pub cursor: String,
-    pub node: SubmissionComment,
+    pub node: crate::root_types::SubmissionComment,
 }
 
 /// Relay connection for `SubmissionComment`.
@@ -1949,12 +1785,144 @@ pub struct SubmissionCommentConnection {
 #[ComplexObject]
 impl SubmissionCommentConnection {
     /// Canvas `SubmissionCommentConnection.nodes`.
-    async fn nodes(&self) -> Option<Vec<Option<SubmissionComment>>> {
+    async fn nodes(&self) -> Option<Vec<Option<crate::root_types::SubmissionComment>>> {
         Some(
             self.edges
                 .iter()
                 .map(|edge| Some(edge.node.clone()))
                 .collect(),
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The grade summary's own field names on the port's existing types
+// ---------------------------------------------------------------------------
+//
+// The port already carries a type for each of these Canvas names — the
+// mutation payload's `RubricAssessment`, the rubric rating, the score
+// statistic and the submission comment. They are the same Canvas TYPES, so
+// they carry the field names the pinned document selects; the fields below
+// are the ones the port's own rows do not carry, and they answer null (or
+// an empty list) the way Canvas answers them when there is nothing to say.
+
+/// Canvas' `RubricAssessment` field names
+/// (`app/graphql/types/rubric_assessment_type.rb`).
+#[ComplexObject]
+impl crate::mutations_batch_c::RubricAssessment {
+    /// Canvas `RubricAssessment._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        self.id.clone()
+    }
+
+    /// Canvas `RubricAssessment.artifactAttempt`.
+    ///
+    /// The port's `rubric_assessments` row carries no attempt, so it answers
+    /// null.
+    async fn artifact_attempt(&self) -> Option<i32> {
+        None
+    }
+
+    /// Canvas `RubricAssessment.assessmentType`.
+    async fn assessment_type(&self) -> Option<String> {
+        None
+    }
+
+    /// Canvas `RubricAssessment.assessor` — the user who assessed.
+    async fn assessor(&self, ctx: &Context<'_>) -> Result<Option<User>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let Ok(assessor_id) = self.assessor_id.0.parse::<i64>() else {
+            return Ok(None);
+        };
+        crate::fetch_user(&gctx.pool, assessor_id).await
+    }
+
+    /// Canvas `RubricAssessment.ratings` — the criterion ratings.
+    async fn ratings(
+        &self,
+    ) -> Option<Vec<crate::entities_modules_discussions_submissions::RubricAssessmentRating>> {
+        None
+    }
+
+    /// Canvas `RubricAssessment.rubricAssociation`.
+    async fn rubric_association(&self) -> Option<RubricAssociation> {
+        None
+    }
+}
+
+/// Canvas' `RubricAssessmentRating` field names
+/// (`app/graphql/types/rubric_assessment_rating_type.rb`).
+#[ComplexObject]
+impl crate::entities_modules_discussions_submissions::RubricAssessmentRating {
+    /// Canvas `RubricAssessmentRating._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> Option<String> {
+        self.rating_id.clone()
+    }
+
+    /// Canvas `RubricAssessmentRating.criterion` — the criterion rated.
+    async fn criterion(&self) -> Option<crate::root_types::RubricCriterion> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.comments`.
+    async fn comments(&self) -> Option<&str> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.commentsHtml`.
+    async fn comments_html(&self) -> Option<&str> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.description`.
+    async fn description(&self) -> Option<&str> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.outcome` — the outcome measured.
+    async fn outcome(&self) -> Option<crate::root_types::LearningOutcome> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.artifactAttempt`.
+    async fn artifact_attempt(&self) -> Option<i32> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.rubricAssessmentId`.
+    async fn rubric_assessment_id(&self) -> Option<ID> {
+        None
+    }
+}
+
+/// Canvas' `AssignmentScoreStatistic` field names
+/// (`app/graphql/types/assignment_type.rb:184-215`).
+#[ComplexObject]
+impl crate::entities_modules_discussions_submissions::AssignmentScoreStatistic {
+    /// Canvas `AssignmentScoreStatistic.lowerQ`.
+    async fn lower_q(&self) -> Option<f64> {
+        None
+    }
+
+    /// Canvas `AssignmentScoreStatistic.maximum`.
+    async fn maximum(&self) -> Option<f64> {
+        None
+    }
+
+    /// Canvas `AssignmentScoreStatistic.median`.
+    async fn median(&self) -> Option<f64> {
+        None
+    }
+
+    /// Canvas `AssignmentScoreStatistic.minimum`.
+    async fn minimum(&self) -> Option<f64> {
+        None
+    }
+
+    /// Canvas `AssignmentScoreStatistic.upperQ`.
+    async fn upper_q(&self) -> Option<f64> {
+        None
     }
 }

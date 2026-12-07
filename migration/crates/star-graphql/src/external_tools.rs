@@ -190,7 +190,7 @@ impl ExternalTool {
     /// answers null.
     async fn label_for(
         &self,
-        placement: crate::graphql_enums_inputs::ExternalToolPlacement,
+        placement: crate::graphql_enums_inputs::ExternalToolPlacementType,
     ) -> Option<String> {
         let _ = placement;
         None
