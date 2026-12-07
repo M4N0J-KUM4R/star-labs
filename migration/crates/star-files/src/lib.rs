@@ -2282,6 +2282,10 @@ async fn attachment_context_grants(
 ///   [`user_can_read_group`].
 /// * a User context answers `:read` only to the user themself
 ///   (`app/models/user.rb:1469-1470`).
+/// * a CourseReport context answers `:read` only to the report's owner
+///   (`app/models/course_report.rb:98-103`) — the course report's file is
+///   attached to the report, so this is the grant that lets the report's
+///   owner download it and refuses everybody else.
 /// * a Folder context answers its own `:read`: `visible?` and the folder's
 ///   context granting `read_files` (`app/models/folder.rb:598-599`) — the
 ///   recorded folder-context file reaches its teacher exactly this way.
@@ -2319,8 +2323,31 @@ async fn user_can_read_through_context(
             Some(folder_id) => folder_grants_read(db, user_id, role, folder_id).await,
             None => Ok(false),
         },
+        "CourseReport" => match file.context_id {
+            Some(report_id) => course_report_grants_read(db, user_id, report_id).await,
+            None => Ok(false),
+        },
         _ => Ok(false),
     }
+}
+
+/// Canvas `CourseReport`'s policy (`app/models/course_report.rb:98-103`):
+/// `given do |user, _, _| self.user == user end` and `can :read` — the report
+/// belongs to the user who asked for it, and to nobody else.
+///
+/// The course report's file is attached to the report
+/// (`canvas-src/lib/course_pace_docx_generator.rb:83-86`), so this is the
+/// grant that lets the report's owner download it.
+async fn course_report_grants_read(
+    db: &PgPool,
+    user_id: i64,
+    report_id: i64,
+) -> Result<bool, ApiError> {
+    let owner: Option<(i64,)> = sqlx::query_as("SELECT user_id FROM course_reports WHERE id = $1")
+        .bind(report_id)
+        .fetch_optional(db)
+        .await?;
+    Ok(matches!(owner, Some((owner,)) if owner == user_id))
 }
 
 /// Canvas `Folder#grants_right?(user, session, :read)`
