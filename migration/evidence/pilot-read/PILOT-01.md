@@ -16,12 +16,16 @@ Candidate SHA: `03df28a0` (PR #359, `coordinator/int-329`).
 | 3 | Backend attribution — which backend answered each request | **9/9 PASS** | `pilot-posture-verdict.json`, run 47758072068 |
 | 3 | The same, with the service started by systemd | **9/9 PASS** | `pilot-posture-systemd-verdict.json`, run 47758072068 |
 | 4 | Rails delegation for non-pilot / stale / revoked callers | **10/10 PASS** | `pilot-identity-verdict.json`, run 47758072034 |
-| 1 | Strict live parity — VALUES (field by field) | see §3 | `byte-order-parity.json`, run 47760384299 |
-| 1 | Strict live parity — BYTES (key order) | see §3 | `byte-order-parity.json`, run 47760384299 |
+| 1 | Strict live parity — VALUES (field by field) | **equivalent, 0 mismatches** | `byte-order-parity.json`, run 47762192230 |
+| 1 | Strict live parity — HEADERS | **all same** | `byte-order-parity.json`, run 47762192230 |
+| 1 | Strict live parity — BYTES (key order) | **differ, kind `key_order`** | `byte-order-parity.json`, run 47762192230 |
 | 2 | Same-path performance on both backends | **PENDING — owner gate** | see §4 |
 
 All four reusable verdicts were produced by runs on `03df28a0` itself; none
-is inherited from an earlier SHA.
+is inherited from an earlier SHA. The three live-parity verdicts were
+produced by runs whose candidate is `03df28a0` plus this lane's own
+tooling and evidence commits — **no product source is changed by this
+lane**, so the binary those runs built is the green candidate's binary.
 
 ### 1.1 Backend attribution (requirement 3)
 
@@ -116,6 +120,15 @@ Measured facts:
    begins `account_id, apply_assignment_group_weights, blueprint, calendar,
    …`. The first divergence is at index 0.
 
+**Measured against a live Canvas answer** (run 47762192230, §3.3): the live
+Rails answer's first eight keys are `id, name, course_code, account_id,
+created_at, start_at, default_view, enrollment_term_id`; the live Rust
+answer's are `account_id, apply_assignment_group_weights, blueprint,
+calendar, course_code, course_color, created_at, default_view`. Same key
+SET, different ORDER, first differing byte at **offset 3**, classified
+**`key_order`**. The VALUES verdict in the same run is `equivalent` with 0
+mismatches — so the two facts are exactly as separated above.
+
 **The fix belongs to lane 3** (`migration/crates/star-courses/**`). This lane
 reports it and does not edit it. The fix is to build the body from a TYPED
 `#[derive(Serialize)]` struct whose DECLARATION ORDER is Canvas' order
@@ -167,10 +180,10 @@ failure — and is **masked out** of the byte comparison (the path and query
 are kept, so a different resource is still a difference). The masked
 comparison is what isolates the key order from the artifact.
 
-### 3.3 Verdict
+### 3.3 Verdict — MEASURED on `03df28a0`
 
-**VALUES — VERIFIED on `03df28a0`.** Run 47760384299, job "Compare the candidate
-and the live oracle against the recorded case" — **success**. Artifact
+**Run 47760384299** (on the green SHA itself), job "Compare the candidate and
+the live oracle against the recorded case" — **success**. Artifact
 `oracle-equivalence.json`:
 
 | Comparison | Status | Differences | Result |
@@ -180,24 +193,55 @@ and the live oracle against the recorded case" — **success**. Artifact
 | **Rust vs Rails (the two live answers)** | **200** | **0** | **`equivalent`** |
 
 Both backends were live in the same job, both answered 200, and their
-answers agree with each other and with the recorded contract. This is the
-LIVE comparison, not the stored body: the artifact records
-`"evidence": "live_responses_only"` and
-`"recorded_body_used_as_answer": false`.
+answers agree with each other and with the recorded contract. The artifact
+records `"evidence": "live_responses_only"` and
+`"recorded_body_used_as_answer": false` — the stored body was the contract,
+never an answer.
 
-**BYTES — see `byte-order-parity.json`** (artifact of run 47762192230, the
-same comparison with the byte-level verdict added). The tool reports the
-byte verdict beside the value verdict and never folds one into the other;
-the key-order divergence of §2 is what it is there to show.
+**Run 47762192230**, the same comparison with the byte-level verdict added.
+Artifact `byte-order-parity.json`:
 
-**Note on the corpus's inline literal.** The recorded body holds
+| Fact | Verdict |
+| --- | --- |
+| status | Rust **200**, Rails **200** |
+| **VALUES** | **`equivalent`, 0 mismatches**, no differing field paths |
+| **HEADERS** | **`all_same: true`** — `content-type`, `link` (by its pagination) and `x-canvas-user-id` all match |
+| **BYTES, raw** | **NOT identical** |
+| **BYTES, with the self-reported address masked out** | **NOT identical** |
+| **key order matches** | **false** |
+| **same keys** | **true** |
+| **byte difference kind** | **`key_order`** |
+| **first differing byte** | **offset 3** |
+| address artifact | present (1 authority each) — reported separately, masked out of the comparison |
+
+The two key orders, as read out of the live answers:
+
+| | first eight keys |
+| --- | --- |
+| **Canvas (live)** | `id`, `name`, `course_code`, `account_id`, `created_at`, `start_at`, `default_view`, `enrollment_term_id` |
+| **the port (live)** | `account_id`, `apply_assignment_group_weights`, `blueprint`, `calendar`, `course_code`, `course_color`, `created_at`, `default_view` |
+
+Same key SET, different ORDER, first divergence at index 0 — exactly the
+divergence of §2, now measured against a **live Canvas answer** rather than
+against the stored body.
+
+**So, stated separately and precisely:**
+
+1. **Every VALUE matches.** The pilot's field-by-field parity holds against
+   a live Canvas: same status, same body field by field (arrays by
+   position), same relevant headers.
+2. **The BYTES differ**, in key order only. This is a real divergence from
+   Canvas' bytes and it is invisible to the corpus — see §2. It is lane 3's
+   crate to fix.
+
+**The corpus's inline literal.** The recorded body holds
 `http://127.0.0.1:[..]/feeds/calendars/course_<uuid>.ics`. The recording's
 own port was not a fact about Canvas, so the corpus wildcards it. The live
-comparison above never used that literal: both answers are live and each
-reports its own address. The two authorities therefore differ, which is an
-artifact of the two addresses, and the byte verdict reports it as such —
-neither a pass nor a failure — while the masked comparison (path and query
-kept) is what isolates the key order.
+comparison never used that literal: both answers are live and each reports
+its own address. The two authorities therefore differ — an artifact of the
+two addresses — and the byte verdict reports it as such, neither a pass nor
+a failure, while the masked comparison (path and query kept) is what
+isolates the key order.
 
 ---
 
@@ -277,8 +321,8 @@ attributable to their own backend.
 | `pilot-posture-verdict.json` | 47758072068 | the 9 posture proofs, the exact upstream counts |
 | `pilot-posture-systemd-verdict.json` | 47758072068 | the same 9 proofs with a systemd-started service |
 | `pilot-identity-verdict.json` | 47758072034 | the 10 identity/delegation proofs |
-| `oracle-equivalence.json` | 47760384299 | the LIVE values parity: Rust vs Rails vs the recording, all 200, 0 differences |
-| `byte-order-parity.json` | 47762192230 | the VALUES verdict and the BYTES verdict, reported separately |
+| `oracle-equivalence.json` | 47760384299 | the LIVE values parity on the green SHA: Rust vs Rails vs the recording, all 200, 0 differences |
+| `byte-order-parity.json` | 47762192230 | the VALUES verdict, the HEADERS verdict and the BYTES verdict, reported separately, with the two key orders |
 
 ### 5.1 A pre-existing failure that is NOT this lane's
 
