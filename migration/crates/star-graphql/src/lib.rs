@@ -907,15 +907,21 @@ impl User {
     }
 }
 
-/// Canvas GraphQL `Enrollment` (subset of `enrollment_type.rb`). Field names
-/// are camelCased by the SimpleObject derive: `id`, `userId`, `courseId`,
-/// `role`, `state`, `createdAt`, `updatedAt`.
+/// The numeric id behind a Canvas id.
 ///
-/// The roster's own fields — `_id`, `type`, `lastActivityAt`,
+/// The port's `Enrollment` carries the ids as `ID` (the GraphQL string
+/// form), and the queries behind the roster's fields need the number.
+fn enrollment_num(id: &ID) -> Result<i64, async_graphql::Error> {
+    id.0.parse::<i64>()
+        .map_err(|_| async_graphql::Error::new(format!("invalid canvas id: {id:?}")))
+}
+
+/// Canvas GraphQL `Enrollment` (`app/graphql/types/enrollment_type.rb`).
+///
+/// The fields are Canvas' own: `id`, `_id`, `userId`, `courseId`, `role`,
+/// `state`, `createdAt`, `updatedAt`, `type`, `lastActivityAt`,
 /// `totalActivityTime`, `canBeRemoved`, `sisRole`, `htmlUrl`,
-/// `associatedUser` and `section` — are declared by the `Object` impl below,
-/// because Canvas declares them on `Types::EnrollmentType` and the port's
-/// `Enrollment` is the roster's row.
+/// `associatedUser` and `section`.
 #[derive(Debug, Clone)]
 pub struct Enrollment {
     pub(crate) id: ID,
@@ -1030,14 +1036,6 @@ impl Enrollment {
         self.updated_at
     }
 
-    /// The enrollment's own id, for the queries that need it.
-    fn id_num(&self) -> Result<i64, async_graphql::Error> {
-        self.id
-            .0
-            .parse::<i64>()
-            .map_err(|_| async_graphql::Error::new("invalid enrollment id"))
-    }
-
     /// Canvas `Enrollment.type` — the enrollment's Canvas type
     /// (`app/graphql/types/enrollment_type.rb:129`).
     async fn enrollment_type(&self) -> EnrollmentType {
@@ -1057,8 +1055,8 @@ impl Enrollment {
         if !course_user_fields::caller_may_read_activity(
             &gctx.pool,
             gctx.auth_user.id,
-            self.user_id,
-            &self.course_id,
+            enrollment_num(&self.user_id)?,
+            &self.course_id.0,
         )
         .await?
         {
@@ -1080,8 +1078,8 @@ impl Enrollment {
         if !course_user_fields::caller_may_read_activity(
             &gctx.pool,
             gctx.auth_user.id,
-            self.user_id,
-            &self.course_id,
+            enrollment_num(&self.user_id)?,
+            &self.course_id.0,
         )
         .await?
         {
@@ -1104,7 +1102,7 @@ impl Enrollment {
             course_user_fields::caller_may_manage_enrollments(
                 &gctx.pool,
                 gctx.auth_user.id,
-                &self.course_id,
+                &self.course_id.0,
             )
             .await?,
         ))
@@ -1122,7 +1120,10 @@ impl Enrollment {
     /// page for the enrollment's user.
     async fn html_url(&self, ctx: &Context<'_>) -> Result<Option<String>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
-        Ok(course_user_fields::course_user_url(&gctx.pool, &self.course_id, &self.user_id).await?)
+        Ok(
+            course_user_fields::course_user_url(&gctx.pool, &self.course_id.0, &self.user_id.0)
+                .await?,
+        )
     }
 
     /// Canvas `Enrollment.associatedUser`
