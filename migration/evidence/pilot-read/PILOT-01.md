@@ -1,14 +1,29 @@
 # PILOT-01 — the one production read: `GET /api/v1/courses`
 
+## The receipt
+
+```
+PILOT-01 | PARTIAL | coordinator/pilot-read | PR #361 | https://github.com/M4N0J-KUM4R/star-labs/actions/runs/47798230851 | GET /api/v1/courses on the live pinned Canvas (no query string): 200, every VALUE equal, every relevant header equal, BYTES differ in key order only (first differing byte at offset 3, same key SET) | the same 200 on the candidate: VALUES equivalent / 0 mismatches, HEADERS all_same, BYTES still differ in key order (same offset 3, same key SET) | the key-order fix in migration/crates/star-courses/** (lane 3's crate; also a REPLAY-parity fix) + the same pattern in star-assignments (lane 6's crate - it carries 2 of the 3 key-order-only cases) + HTML escaping and timestamp precision, both LATENT in this fixture
+```
+
+**PARTIAL, not READY**, and the reason is one sentence: the **values**
+parity holds and is re-verified on the candidate, but the **bytes** still
+differ on this very case and the corpus replay **measures** that —
+`courses-get-courses` is one of the 197 failing cases. The branch head is
+named in the commit that carries this file; the file is the evidence, and it
+is written so that it does not need the commit to be read.
+
 Scope, stated once: exactly ONE read qualifies for the pilot —
 `GET /api/v1/courses`, **no query string**, called by the **verified pilot
 actor**. Nothing else. The shipped allowlist (`infra/star-edge/enabled.map`)
 stays empty; this lane produces evidence and does not enable traffic.
 
-Candidate SHA: **`d42643a4`** (tip of `coordinator/int-329`) — a merge of
-**this lane's own evidence** into the integration branch; over it, every file
-on the parity path is **byte-identical** to `8e4661e4`, which is the SHA the
-latest parity verdict was produced on. The candidate carries the regenerated
+Candidate SHA: **`5aa57aca`** (tip of `coordinator/int-329`) — a fourth
+regeneration of the shared baseline on the tree that carries this lane's
+merged evidence. Over it, every file on the parity path is
+**byte-identical** to `8e4661e4`, which is the SHA the latest parity
+verdict was produced on, and the baseline's facts are unchanged:
+**279/476**, **197** failing cases, `courses-get-courses` at line 580. The candidate carries the regenerated
 replay baseline at **279/476** with **197** failing cases, the regenerated
 knowledge vault, lane 1's manifest-probe fix, lane 1's seed-staleness ruling
 and fix, the `serde_json` advisory fix, lane 3's earlier REST fix and the
