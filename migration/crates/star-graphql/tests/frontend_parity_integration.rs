@@ -554,6 +554,20 @@ async fn seed_fixture(pool: &PgPool, _prefix: &str) -> Fixture {
     .execute(pool)
     .await
     .expect("seed submission read");
+    // The student has NOT read the two graded submissions: Canvas' per-user
+    // participation rows say so, and the row wins over the posting rule
+    // (`app/models/submission.rb:3121-3123`).
+    for submission_id in [posted_submission_id, unposted_submission_id] {
+        sqlx::query(
+            "INSERT INTO submission_reads (submission_id, user_id, read_state) \
+             VALUES ($1, $2, 'unread')",
+        )
+        .bind(submission_id)
+        .bind(student_id)
+        .execute(pool)
+        .await
+        .expect("seed submission read");
+    }
 
     Fixture {
         course_id,
