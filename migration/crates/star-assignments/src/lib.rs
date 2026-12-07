@@ -1285,7 +1285,7 @@ async fn write_submission_update(
     update: SubmissionUpdate,
 ) -> Result<(), ApiError> {
     match update.grade {
-        SubmissionGrade::Nothing => Ok(()),
+        SubmissionGrade::Nothing => {}
         SubmissionGrade::Score(score) => {
             sqlx::query(
                 r#"
@@ -1308,7 +1308,6 @@ async fn write_submission_update(
             .bind(grader_id)
             .execute(pool)
             .await?;
-            Ok(())
         }
         SubmissionGrade::Clear => {
             sqlx::query(
@@ -1327,7 +1326,6 @@ async fn write_submission_update(
             .bind(grader_id)
             .execute(pool)
             .await?;
-            Ok(())
         }
         SubmissionGrade::Excuse => {
             sqlx::query(
@@ -1349,9 +1347,8 @@ async fn write_submission_update(
             .bind(grader_id)
             .execute(pool)
             .await?;
-            Ok(())
         }
-    }?;
+    }
 
     // Canvas applies the status keys AFTER the grade
     // (`canvas-src/app/controllers/submissions_api_controller.rb:963-996`):
@@ -2117,8 +2114,9 @@ async fn get_student_submission(
         .bind(auth.id)
         .fetch_one(&state.db)
         .await?;
+        let was_unread = read_state == "unread";
         entry.read_state = Some(read_state);
-        if read_state == "unread" {
+        if was_unread {
             sqlx::query(
                 r#"
                 INSERT INTO submission_reads
@@ -2876,7 +2874,7 @@ async fn gradeable_students(
     };
 
     if !include_provisional_grades {
-        let students = rows
+        let students: Vec<GradeableStudentBody> = rows
             .into_iter()
             .map(|(submission_id, user_id, anonymous_id, name)| {
                 display(submission_id, user_id, &anonymous_id, &name)
