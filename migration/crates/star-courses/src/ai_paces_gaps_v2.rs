@@ -478,10 +478,12 @@ async fn account_courses_batch_update(
         return Err(ApiError::NotFound);
     }
     // Canvas authorizes the account admin before it looks at the request
-    // (`app/controllers/courses_controller.rb:3830-3834`): the account admin
-    // of account 6 holds `:manage_courses_admin`, so the port must not answer
-    // 403 for it.
-    if !star_permissions::is_account_admin(&state.db, auth.id, account_id).await? {
+    // (`app/controllers/courses_controller.rb:3830-3834`): a site admin holds
+    // the right on every account, and an admin of the account itself holds it
+    // too, so the account admin of account 6 reaches the parameter check.
+    if !is_admin(&auth)
+        && !star_permissions::is_account_admin(&state.db, auth.id, account_id).await?
+    {
         return Err(ApiError::Forbidden);
     }
     let fields = payload.map(|Json(p)| p).unwrap_or_default();

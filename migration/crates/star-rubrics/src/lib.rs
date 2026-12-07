@@ -1977,7 +1977,12 @@ async fn download_account_rubrics(
         return Err(ApiError::NotFound);
     }
 
-    if !is_account_admin(&state.db, auth.id, account_id).await? {
+    // Canvas authorizes the account admin before it looks at the request
+    // (`app/controllers/rubrics_api_controller.rb:387-394`): a site admin
+    // holds the right on every account (the site admin account sits at the
+    // top of every account chain) and an admin of the account itself holds it
+    // too, so the account admin of account 6 reaches the parameter check.
+    if !is_admin(&auth) && !is_account_admin(&state.db, auth.id, account_id).await? {
         return Err(ApiError::Forbidden);
     }
 
