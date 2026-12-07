@@ -1122,7 +1122,7 @@ impl Enrollment {
     /// page for the enrollment's user.
     async fn html_url(&self, ctx: &Context<'_>) -> Result<Option<String>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
-        course_user_fields::course_user_url(&gctx.pool, &self.course_id.0, &self.user_id.0).await?
+        course_user_fields::course_user_url(&gctx.pool, &self.course_id.0, &self.user_id.0).await
     }
 
     /// Canvas `Enrollment.associatedUser`
