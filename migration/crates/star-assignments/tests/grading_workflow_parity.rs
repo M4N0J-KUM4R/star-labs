@@ -649,7 +649,8 @@ async fn an_unknown_anonymous_submission_is_not_found() {
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
 
     let stored: (Option<f64>, Option<String>) = sqlx::query_as(
-        "SELECT score, grade FROM submissions WHERE assignment_id = $1 AND anonymous_id = 'uRjPo'",
+        "SELECT score::float8, grade FROM submissions \
+         WHERE assignment_id = $1 AND anonymous_id = 'uRjPo'",
     )
     .bind(assignment)
     .fetch_one(&pool)
@@ -721,7 +722,7 @@ async fn a_grade_is_stored_with_its_text_and_its_status() {
         Option<bool>,
         Option<String>,
     ) = sqlx::query_as(
-        "SELECT score, grade, grader_id, workflow_state, excused, late_policy_status \
+        "SELECT score::float8, grade, grader_id, workflow_state, excused, late_policy_status \
              FROM submissions WHERE id = $1",
     )
     .bind(submission)
