@@ -430,8 +430,13 @@ impl SubmissionInterfaceFields for Submission {
         &self,
         _ctx: &Context<'_>,
     ) -> Result<Option<String>, async_graphql::Error> {
-        // Canvas `submissions.custom_grade_status` has no column in star-lms.
-        Ok(None)
+        // Canvas answers the custom grade status's NAME and never a null:
+        // `status&.name.to_s`
+        // (`app/graphql/interfaces/submission_interface.rb:439-444`) turns a
+        // submission with no custom grade status into the EMPTY STRING.
+        // star-lms carries no custom grade status at all, so the port
+        // answers the empty string too.
+        Ok(Some(String::new()))
     }
 
     async fn si_late_policy_status(
