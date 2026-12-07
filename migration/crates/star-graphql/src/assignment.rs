@@ -1835,6 +1835,16 @@ pub(crate) async fn fetch_assignment(
     Ok(row.map(Assignment::from))
 }
 
+/// The empty rubric-assessments connection.
+///
+/// Canvas answers a connection with nothing in it, not a null one.
+pub(crate) fn empty_rubric_assessments() -> RubricAssessmentConnection {
+    RubricAssessmentConnection {
+        edges: Vec::new(),
+        page_info: PageInfo::new(false, false, None, None),
+    }
+}
+
 /// Fetch the comments on a submission.
 ///
 /// Canvas' `Submission.commentsConnection` returns the submission's visible
