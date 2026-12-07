@@ -1,0 +1,17 @@
+[request]
+operation = "GetAssignments"
+frontend_file = "ui/features/grade_summary/graphql/Assignments.ts"
+actor = "student-other-student"
+canvas_pin = "instructure/canvas-lms@1c9f0bb8013ed69c4f2efe11fd483025469b7e6c"
+
+[request.variables]
+courseID = "1"
+gradingPeriodID = <unset>
+studentId = "14"
+after = <unset>
+
+[response]
+status = 200
+
+[note]
+"The student asking for ANOTHER student's grade: Canvas answers an empty connection, not the other student's rows."

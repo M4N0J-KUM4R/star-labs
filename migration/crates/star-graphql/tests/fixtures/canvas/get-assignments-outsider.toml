@@ -1,0 +1,17 @@
+[request]
+operation = "GetAssignments"
+frontend_file = "ui/features/grade_summary/graphql/Assignments.ts"
+actor = "outsider"
+canvas_pin = "instructure/canvas-lms@1c9f0bb8013ed69c4f2efe11fd483025469b7e6c"
+
+[request.variables]
+courseID = "1"
+gradingPeriodID = <unset>
+studentId = "3"
+after = <unset>
+
+[response]
+status = 200
+
+[note]
+"The grade summary as a caller outside the course: Canvas answers a null node, not an error."
