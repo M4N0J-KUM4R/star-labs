@@ -16,16 +16,16 @@ Candidate SHA: `03df28a0` (PR #359, `coordinator/int-329`).
 | 3 | Backend attribution — which backend answered each request | **9/9 PASS** | `pilot-posture-verdict.json`, run 47758072068 |
 | 3 | The same, with the service started by systemd | **9/9 PASS** | `pilot-posture-systemd-verdict.json`, run 47758072068 |
 | 4 | Rails delegation for non-pilot / stale / revoked callers | **10/10 PASS** | `pilot-identity-verdict.json`, run 47758072034 |
-| 1 | Strict live parity — VALUES (field by field) | **equivalent, 0 mismatches** | `byte-order-parity.json`, run 47762192230 |
-| 1 | Strict live parity — HEADERS | **all same** | `byte-order-parity.json`, run 47762192230 |
-| 1 | Strict live parity — BYTES (key order) | **differ, kind `key_order`** | `byte-order-parity.json`, run 47762192230 |
+| 1 | Strict live parity — VALUES (field by field) | **equivalent, 0 mismatches** | `byte-order-parity.json`, run 47765170176 |
+| 1 | Strict live parity — HEADERS | **all same** | `byte-order-parity.json`, run 47765170176 |
+| 1 | Strict live parity — BYTES | **3 named classes** | `byte-order-parity.json`, run 47765170176 |
 | 2 | Same-path performance on both backends | **PENDING — owner gate** | see §4 |
 
 All four reusable verdicts were produced by runs on `03df28a0` itself; none
 is inherited from an earlier SHA. The three live-parity verdicts were
-produced by runs whose candidate is `03df28a0` plus this lane's own
-tooling and evidence commits — **no product source is changed by this
-lane**, so the binary those runs built is the green candidate's binary.
+produced by run 47765170176, whose candidate is `03df28a0` plus this lane's
+own tooling and evidence commits — **no product source is changed by this
+lane**, so the binary that run built is the green candidate's binary.
 
 ### 1.1 Backend attribution (requirement 3)
 
@@ -120,7 +120,7 @@ Measured facts:
    begins `account_id, apply_assignment_group_weights, blueprint, calendar,
    …`. The first divergence is at index 0.
 
-**Measured against a live Canvas answer** (run 47762192230, §3.3): the live
+**Measured against a live Canvas answer** (run 47765170176, §3.3): the live
 Rails answer's first eight keys are `id, name, course_code, account_id,
 created_at, start_at, default_view, enrollment_term_id`; the live Rust
 answer's are `account_id, apply_assignment_group_weights, blueprint,
@@ -248,7 +248,7 @@ records `"evidence": "live_responses_only"` and
 `"recorded_body_used_as_answer": false` — the stored body was the contract,
 never an answer.
 
-**Run 47762192230**, the same comparison with the byte-level verdict added.
+**Run 47765170176**, the same comparison with the byte-level verdict added.
 Artifact `byte-order-parity.json`:
 
 | Fact | Verdict |
@@ -263,6 +263,14 @@ Artifact `byte-order-parity.json`:
 | **byte difference kind** | **`key_order`** |
 | **first differing byte** | **offset 3** |
 | address artifact | present (1 authority each) — reported separately, masked out of the comparison |
+
+The three byte-level classes, each with its own measured state:
+
+| Class | State | Client-observable |
+| --- | --- | --- |
+| `key_order` | **observed** | no |
+| `html_escaping` | **latent** (the fixture carries no `<`, `>` or `&`) | no |
+| `timestamp_precision` | **latent** (the fixture's instants are whole seconds) | no |
 
 The two key orders, as read out of the live answers:
 
@@ -399,8 +407,8 @@ attributable to their own backend.
 | `pilot-posture-verdict.json` | 47758072068 | the 9 posture proofs, the exact upstream counts |
 | `pilot-posture-systemd-verdict.json` | 47758072068 | the same 9 proofs with a systemd-started service |
 | `pilot-identity-verdict.json` | 47758072034 | the 10 identity/delegation proofs |
-| `oracle-equivalence.json` | 47760384299 | the LIVE values parity on the green SHA: Rust vs Rails vs the recording, all 200, 0 differences |
-| `byte-order-parity.json` | 47762192230 | the VALUES verdict, the HEADERS verdict and the BYTES verdict, reported separately, with the two key orders |
+| `oracle-equivalence.json` | 47760384299 | the LIVE values parity on the green SHA itself: Rust vs Rails vs the recording, all 200, 0 differences |
+| `byte-order-parity.json` | 47765170176 | the VALUES verdict, the HEADERS verdict and the BYTES verdict, reported separately, with the two key orders and the three named classes |
 
 ### 5.1 A pre-existing failure that is NOT this lane's
 
