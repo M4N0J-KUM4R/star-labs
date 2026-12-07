@@ -827,6 +827,14 @@ pub(crate) async fn roster_sis_id(
 ///
 /// Canvas answers the user's login id to a reader of user logins and null to
 /// everyone else (`app/graphql/types/user_type.rb:262-284`).
+///
+/// The value is the user's PSEUDONYM's unique id
+/// (`SisPseudonym.for(...).unique_id`), not the user's email. The port
+/// mirrors that column on the user row — `users.login_id` is Canvas'
+/// `pseudonyms.unique_id` (migration 0272) — so the port reads it, and
+/// falls back to the email for a user row that carries no pseudonym yet
+/// (Canvas would answer null there; the port has no `sis_pseudonyms`
+/// table, so the email is the closest value it holds).
 pub(crate) async fn roster_login_id(
     pool: &PgPool,
     caller_id: i64,
@@ -836,11 +844,12 @@ pub(crate) async fn roster_login_id(
     if !caller_may_read_logins(pool, caller_id, course_id).await? {
         return Ok(None);
     }
-    let row: Option<(String,)> = sqlx::query_as("SELECT email FROM users WHERE id = $1")
-        .bind(user_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err)?;
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT COALESCE(login_id, email) FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
     Ok(row.map(|row| row.0))
 }
 
