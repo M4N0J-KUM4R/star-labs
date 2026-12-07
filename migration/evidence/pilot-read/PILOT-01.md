@@ -1,0 +1,283 @@
+# PILOT-01 — the one production read: `GET /api/v1/courses`
+
+Scope, stated once: exactly ONE read qualifies for the pilot —
+`GET /api/v1/courses`, **no query string**, called by the **verified pilot
+actor**. Nothing else. The shipped allowlist (`infra/star-edge/enabled.map`)
+stays empty; this lane produces evidence and does not enable traffic.
+
+Candidate SHA: `03df28a0` (PR #359, `coordinator/int-329`).
+
+---
+
+## 1. What is proven, and where the proof is
+
+| # | Proof | Verdict | Evidence |
+| --- | --- | --- | --- |
+| 3 | Backend attribution — which backend answered each request | **9/9 PASS** | `pilot-posture-verdict.json`, run 47758072068 |
+| 3 | The same, with the service started by systemd | **9/9 PASS** | `pilot-posture-systemd-verdict.json`, run 47758072068 |
+| 4 | Rails delegation for non-pilot / stale / revoked callers | **10/10 PASS** | `pilot-identity-verdict.json`, run 47758072034 |
+| 1 | Strict live parity — VALUES (field by field) | see §3 | `byte-order-parity.json`, run 47760384299 |
+| 1 | Strict live parity — BYTES (key order) | see §3 | `byte-order-parity.json`, run 47760384299 |
+| 2 | Same-path performance on both backends | **PENDING — owner gate** | see §4 |
+
+All four reusable verdicts were produced by runs on `03df28a0` itself; none
+is inherited from an earlier SHA.
+
+### 1.1 Backend attribution (requirement 3)
+
+`pilot-posture-verdict.json` — run 47758072068, job "Canvas parity replay" —
+9 passed, 0 failed, 0 blocked. Each proof names the exact count:
+
+| Proof | What it established |
+| --- | --- |
+| `the-deployment-is-the-shipped-posture` | the unit states `rails-default` with the pair `GET /api/v1/courses`, scope `default`, bound 30s; unit and edge both name `canvas.internal:3000` |
+| `the-running-process-received-the-exact-route-value` | the **running process** (pid 16404) received `STAR_EDGE_RUST_ROUTES=GET /api/v1/courses` as ONE environment entry — read from `/proc/<pid>/environ`, not by re-parsing the unit |
+| `a-fresh-generation-is-served-by-rust` | 200, the edge stamped `rust`, the port's freshness verdict was `fresh`, the stand-in Rails was consulted **0 times** |
+| `a-stale-generation-is-served-by-rails` | the port handed the request on; Rails consulted **exactly once** |
+| `a-missing-generation-is-served-by-rails` | Rails consulted **exactly once** |
+| `a-write-on-the-admitted-path-reaches-rails` | the POST reached Rails, consulted **exactly once**, and **the port was never asked** |
+| `a-query-string-stays-on-rails` | `?per_page=2` reached Rails, consulted **exactly once**, and **the port was never asked** |
+| `the-stopped-candidate-fails-with-the-edge-502` | the edge's **own 502**, edge stamped `rust`, Rails consulted **0 times** — visible, never a silent answer from Rails |
+| `the-rollback-answers-while-the-candidate-is-stopped` | the shipped switch emptied the allowlist and the edge reloaded: the same URL answered by Rails, consulted **exactly once**, while `star-http` stayed down |
+
+`pilot-posture-systemd-verdict.json` — the same nine proofs with the service
+started by real `systemctl` (pid 16649). 9 passed, 0 failed, 0 blocked.
+
+The counts are exact, not approximate: they are the stand-in Rails' own
+request counters, and the port's answer carries its own stamp.
+
+### 1.2 Rails delegation (requirement 4)
+
+`pilot-identity-verdict.json` — run 47758072034, job "Pilot identity" — 10
+passed, 0 failed, 0 blocked:
+
+| Proof | What it established |
+| --- | --- |
+| `the-pilot-actor-is-answered-by-rust` | 200, upstream consulted **0 times**, identity `pilot`, the port stamped the answer |
+| `an-ordinary-student-is-delegated-to-rails` | upstream consulted **exactly once**, identity `delegated`, **the caller's own bearer** reached the upstream |
+| `an-ordinary-observer-is-delegated-to-rails` | upstream consulted **exactly once**, identity `delegated`, the caller's own bearer reached the upstream |
+| `a-caller-with-no-bearer-is-delegated-to-rails` | upstream consulted **exactly once**, identity `delegated` |
+| `the-ports-copy-matches-canvas-for-the-pilot` | the port's own copy answers exactly what Canvas answered for this identity: same courses, same fields, same enrollment |
+| `the-ports-copy-matches-canvas-for-the-student` | as above, for the student |
+| `the-ports-copy-matches-canvas-for-the-observer` | as above, for the observer |
+| `a-stale-generation-sends-the-pilot-actor-to-rails` | 200, upstream consulted **exactly once**, identity `pilot`, freshness `stale` |
+| `a-revoked-pilot-key-is-refused` | upstream consulted **exactly once**, identity `delegated`: the revoked credential resolved to no caller and was refused at once |
+| `a-deployment-without-the-gate-says-open` | with no pilot key configured the port answers as before and stamps `open`, so the missing gate is visible in traffic rather than silent |
+
+In every delegated case the port was asked and handed the request on, and
+the upstream was consulted exactly once — never twice, never zero.
+
+### 1.3 Rollback while Rust is stopped (requirement 5)
+
+Both states are proven, in `pilot-posture-verdict.json`:
+
+* **Rust stopped, rollback NOT yet switched** → the edge returns **its own
+  502** (`the-stopped-candidate-fails-with-the-edge-502`). The stand-in
+  Rails was consulted **0 times**: the failure is visible, never a silent
+  Rails answer.
+* **Rust stopped, rollback switched** → the same URL is answered by Rails,
+  consulted **exactly once**, while `star-http` stays down
+  (`the-rollback-answers-while-the-candidate-is-stopped`).
+
+---
+
+## 2. The key-order divergence — a real defect, in another lane's crate
+
+**The corpus replay cannot see this, for any case.** The differ
+(`migration/tools/parity/golden_differ.py:205` `diff_shape`) walks the
+*shape's* keys and looks up `value[key]`. It never compares where a key sits
+in the text. `migration/tools/parity/equivalence_check.py:333`
+`ordered_equal` compares JSON objects by their key SETS, not their order.
+So a green replay is **not** evidence of key-order parity.
+
+Measured facts:
+
+1. **The port's order is alphabetical, and that is the default.**
+   `migration/crates/star-courses/src/lib.rs:168` `course_json` builds the
+   body with the `json!` macro into a `serde_json::Value`. `serde_json::Map`
+   is a `BTreeMap` unless the `preserve_order` feature is enabled, and
+   **there is no `preserve_order` feature anywhere in this workspace**
+   (checked across every `Cargo.toml` and `Cargo.lock`; `serde_json = "1"`
+   at `migration/Cargo.toml:63`).
+2. **Canvas' order is explicit and citable.**
+   `canvas-src/lib/api/v1/course_json.rb:22-35` `BASE_ATTRIBUTES`
+   (`id name course_code account_id created_at start_at default_view
+   enrollment_term_id is_public grading_standard_id root_account_id uuid
+   license grade_passback_setting`), then `methods_to_send`
+   (`canvas-src/lib/api/v1/course_json.rb:65-72`), then the unconditional
+   writes in `to_hash` (`canvas-src/lib/api/v1/course_json.rb:74-93`:
+   `enrollments`, `needs_grading_count`, `public_description`,
+   `hide_final_grades`, `workflow_state`, `course_format`,
+   `restrict_enrollments_to_course_dates`), then
+   `calendar`/`time_zone`/`blueprint`/`template`.
+3. **The recorded body holds Canvas' order.** The corpus case
+   `migration/rust/app-cases/http/courses-get-courses.body` begins
+   `id, name, course_code, account_id, …`; the port's alphabetical order
+   begins `account_id, apply_assignment_group_weights, blueprint, calendar,
+   …`. The first divergence is at index 0.
+
+**The fix belongs to lane 3** (`migration/crates/star-courses/**`). This lane
+reports it and does not edit it. The fix is to build the body from a TYPED
+`#[derive(Serialize)]` struct whose DECLARATION ORDER is Canvas' order
+(declaration order IS the output order), instead of a `json!` map literal —
+plus reproducing Canvas' HTML escaping (`canvas-src/config/application.rb:182`
+sets `ActiveSupport::JSON::Encoding.escape_html_entities_in_json = true`, so
+Canvas escapes `>`, `<` and `&`; `serde_json` escapes none).
+
+---
+
+## 3. Strict live parity, for `GET /api/v1/courses` (no query string)
+
+Both backends are live in one job: the **pinned Canvas** at
+`instructure/canvas-lms@1c9f0bb8013ed69c4f2efe11fd483025469b7e6c`, booted in
+disposable containers from the committed fixture, and the **candidate**
+`star-http` built by the same job. The comparison is between two live
+answers; the recorded body is the contract they are compared against and is
+never used as an answer in its place.
+
+### 3.1 The two facts, reported separately
+
+`migration/tools/parity/byte_order_parity.py` reports:
+
+* **VALUES** — every field of the live Rust answer carries the same value as
+  the same field of the live Rails answer, using the corpus' own comparison
+  semantics (`equivalence_check.check_case`). Objects are compared by their
+  fields and **arrays by their positions**, so Canvas' array order still has
+  to match. This is the verdict the pilot needs.
+* **BYTES** — whether the two bodies are the same text, and if not, the
+  first differing byte offset and whether the difference is the **key order**
+  or the **content**.
+
+A byte difference is never reported as a value difference, and a value
+difference is never hidden by a byte difference.
+
+### 3.2 The corpus's inline literal is an artifact, and is reported as one
+
+The recorded body holds
+`http://127.0.0.1:[..]/feeds/calendars/course_<uuid>.ics` while a live
+server answers with the address it was reached on. The port derives that URL
+from the request's Host header
+(`migration/crates/star-courses/src/lib.rs:132` `request_base_url`, used at
+`:201`), so **the port is correct and the stored literal is what differs**.
+
+In this live comparison the literal never enters: both answers are live, so
+both report their own address. The two authorities necessarily differ, and
+that difference is reported as **its own artifact** — neither a pass nor a
+failure — and is **masked out** of the byte comparison (the path and query
+are kept, so a different resource is still a difference). The masked
+comparison is what isolates the key order from the artifact.
+
+### 3.3 Verdict
+
+See `byte-order-parity.json` (artifact of run 47760384299) and §5.
+
+---
+
+## 4. The same-path performance comparison — what only the owner's approval can produce
+
+**Status: PENDING, blocked on one owner gate.** Everything that does not need
+that gate is prepared.
+
+### 4.1 Why it is not already satisfied
+
+* The `Performance evidence` workflow is PATH-FILTERED to
+  `migration/tools/parity/{perf_bench,equivalence_check,test_perf_bench,test_equivalence_check,seed_replay_db,test_seed_replay_db}.py`,
+  `infra/star-edge/{nginx.conf,enabled.map}` and its own workflow file.
+  PR #359 touched none of those paths, so the workflow **did not run** for
+  it: `compare` and `strict-release` are **absent from #359's check list,
+  not passing** (27 checks, none of them these two).
+* The `compare` and `strict-release` jobs run inside the
+  **`performance-staging`** environment. That environment's
+  `required_reviewers` is the owner, and its deployment branch policy names
+  **`main` only**.
+
+This was measured, not assumed: dispatching the workflow on the candidate
+branch produced run 47759149856, whose `compare` job was **rejected at the
+environment gate** — 0 steps executed, deployment `8339765754` → `failure`.
+
+### 4.2 The prepared dispatch (needs the owner's approval)
+
+```sh
+gh workflow run performance-evidence.yml \
+  -R M4N0J-KUM4R/star-labs \
+  --ref <the ref carrying 03df28a0> \
+  -f strict_release=true
+```
+
+The branch the run lands on must be one the `performance-staging`
+environment's branch policy admits. The policy currently names `main` only,
+and `03df28a0` is on `coordinator/int-329` — so either the owner adds that
+ref to the environment's branch policy, or the candidate lands on `main`
+first. **That choice is the owner's; this lane does not make it.**
+
+### 4.3 What the run will measure (both tiers, same path, same shape)
+
+The `compare` job builds BOTH tiers in the job and measures the same
+listing twice through the SAME rendered `infra/star-edge/nginx.conf`, on
+the runner's own loopback:
+
+| | Rails tier | Rust tier |
+| --- | --- | --- |
+| what answers | the pinned Canvas booted in the job, seeded from `migration/tools/parity/replay-seed.json` | the `star-http` this job built |
+| address | `http://127.0.0.1:18080` | `http://127.0.0.1:8099` |
+| hops from the edge | 1, loopback, no TLS | 1, loopback, no TLS |
+| credential | its own, minted in the container | its own, from a file |
+
+Identical request mix, identical budget (`--concurrency 6 --warmup 40
+--duration 8 --repeats 2`), identical edge URL. The driver publishes
+**no comparison** when the two tiers' paths are not the same shape, and an
+`incomplete` or `not-comparable` run is never published as green.
+
+Reported per tier: correct requests/s (only correct responses counted),
+p50/p95/p99, max, CPU-s per 1,000 correct requests, peak RSS, the process
+set sampled, and the PostgreSQL load deltas. Plus the live parity verdict
+that gates the measurement, and the combined edge+Rails+Rust footprint.
+
+### 4.4 What it will not claim
+
+No invented speedup. The comparison is a measurement of this pairing on
+this runner; the artifact's own `delta.definition` is `rust - canvas` and
+its `verdict` is `complete` only when both tiers were measured and were
+attributable to their own backend.
+
+---
+
+## 5. Artifacts
+
+| Artifact | Run | What it carries |
+| --- | --- | --- |
+| `pilot-posture-verdict.json` | 47758072068 | the 9 posture proofs, the exact upstream counts |
+| `pilot-posture-systemd-verdict.json` | 47758072068 | the same 9 proofs with a systemd-started service |
+| `pilot-identity-verdict.json` | 47758072034 | the 10 identity/delegation proofs |
+| `byte-order-parity.json` | 47760384299 | the VALUES verdict and the BYTES verdict, reported separately |
+
+---
+
+## 6. Reproduction
+
+```sh
+# the reusable proofs (both run on the candidate SHA)
+#   47758072068  Canvas parity replay   -> pilot-posture-verdict.json
+#                                         -> pilot-posture-systemd-verdict.json
+#   47758072034  Pilot identity         -> pilot-identity-verdict.json
+
+# the strict live parity (live pinned Canvas vs live candidate)
+gh workflow run rails-oracle-bootstrap.yml \
+  -R M4N0J-KUM4R/star-labs \
+  --ref <the ref carrying 03df28a0> \
+  -f case=courses-get-courses.toml
+#   -> byte-order-parity.json
+
+# the same-path benchmark: needs the owner's approval of performance-staging
+gh workflow run performance-evidence.yml \
+  -R M4N0J-KUM4R/star-labs \
+  --ref <the ref carrying 03df28a0> \
+  -f strict_release=true
+```
+
+The comparison's own negative controls gate the lane
+(`migration/tools/parity/test_byte_order_parity.py`, 13 controls): a changed
+value is reported as content, a reordered key is reported as key order, a
+changed value of the same length is still content, the self-reported address
+cannot decide either verdict, and an unreachable backend is `unavailable`,
+never a pass.
