@@ -563,7 +563,12 @@ impl Assignment {
     /// Canvas answers null unless the account has the `lti_asset_processor`
     /// feature (`:838`); the port has no asset processors, so it answers
     /// null.
-    async fn lti_asset_processors_connection(&self) -> Option<LtiAssetProcessorConnection> {
+    async fn lti_asset_processors_connection(
+        &self,
+        first: Option<i32>,
+        after: Option<String>,
+    ) -> Option<LtiAssetProcessorConnection> {
+        let _ = (first, after);
         None
     }
 

@@ -317,6 +317,12 @@ impl Submission {
         self.si_custom_grade_status(ctx).await
     }
 
+    /// Canvas `Submission.late` — whether the submission was late
+    /// (`app/graphql/interfaces/submission_interface.rb`).
+    async fn late(&self) -> Option<bool> {
+        self.late
+    }
+
     /// Canvas `Submission.gradingPeriodId`
     /// (`app/graphql/types/submission_type.rb:66-70`).
     ///
