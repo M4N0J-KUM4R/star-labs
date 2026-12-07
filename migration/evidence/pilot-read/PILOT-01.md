@@ -834,12 +834,33 @@ byte-identical to the candidate's (sha256 `5e7b0647…`):
 | --- | --- | --- | --- |
 | 47783342743 | `b1455499` | `:137` `assert_eq!(resp.status_code(), 200, …)` | **403** — the teacher's enrollment was already deleted, so `check_teacher_or_admin` refused |
 | 47788254213 | `fd4495f2` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** (`the student who never logged in is in the list: []`) — the *student's* enrollment was already deleted, so the query returned no rows |
-| 47802265045 | `9ec5b6f9` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** again — the third occurrence, the same symptom as `fd4495f2` |
+| 47802265045 | `9ec5b6f9` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** again — the same symptom as `fd4495f2` |
+| 47804131080 | `26c8c3c0` | `:126` `.expect("seed enrollment")` | **a foreign-key violation** — `23503`, `Key (course_id)=(255) is not present in table "courses"` |
 | 47785117306 | `b1455499` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
 | 47785136702 | `6d5ca0ae` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
 
-Same test, same file, **two different symptoms**, three failures and two
+Same test, same file, **three different symptoms**, four failures and two
 green re-runs. That is the signature of a race, not of a regression.
+
+**The third symptom is the cleanest proof of all, because it is the
+database itself reporting the collision.** The failure is not an assertion
+about the answer — it is the **INSERT** failing:
+
+```
+seed enrollment: Database(PgDatabaseError { code: "23503",
+  message: "insert or update on table \"enrollments\" violates foreign key
+            constraint \"enrollments_course_id_fkey\"",
+  detail: Some("Key (course_id)=(255) is not present in table \"courses\".") })
+```
+
+The test had just inserted its course and got id **255**; by the time it
+inserted the enrollment, **the other test's cleanup had already deleted
+that course** — because the cleanup's `DELETE FROM courses WHERE course_code
+= 'RS'` does not scope on the per-run prefix. The same unscoped delete,
+landing at three different moments in the other test's lifetime, produces
+the three symptoms: the course gone before the enrollment (`:126`, the FK
+violation), the enrollment gone before the request (`:137`, the 403), and
+the enrollment gone before the list is read (`:145`, the empty list).
 
 **It recurs, and this lane's branch will show it red at random.** The
 occurrences landed on `b1455499`, `fd4495f2` and `9ec5b6f9`; the heads
