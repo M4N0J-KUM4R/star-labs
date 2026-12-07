@@ -510,6 +510,106 @@ pub async fn require_any(
     Err(ApiError::Forbidden)
 }
 
+/// The accounts a user is associated with (Canvas `User#associated_accounts`).
+///
+/// Canvas builds the list from the user's `user_account_associations`
+/// (`app/models/user.rb:152-153`), which the user sync fills from the
+/// accounts the user's pseudonyms live in (`app/models/user.rb:862-938`).
+/// The port carries no association table, so it reads the two relations it
+/// does have: the accounts of the courses the user is enrolled in, and the
+/// accounts the user holds a membership in.
+///
+/// The difference matters for one case only: a user who belongs to an
+/// account only through a pseudonym. Canvas would find that account and
+/// the port would not, so the port refuses where Canvas allows.
+async fn associated_accounts(db: &PgPool, user_id: i64) -> Result<Vec<i64>, ApiError> {
+    let rows: Vec<(i64,)> = sqlx::query_as(
+        r#"
+        SELECT c.account_id
+        FROM enrollments e
+        JOIN courses c ON c.id = e.course_id
+        WHERE e.user_id = $1
+          AND e.workflow_state <> 'deleted'
+          AND c.account_id IS NOT NULL
+        UNION
+        SELECT account_id FROM account_users WHERE user_id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows.into_iter().map(|(account_id,)| account_id).collect())
+}
+
+/// Canvas `User#check_accounts_right?(user, right)`.
+///
+/// The right is looked for in the accounts the TARGET user is associated
+/// with, not in the caller's own accounts: `app/models/user.rb:1406-1409`
+/// hands each of the target's accounts to `Account#grants_right?` and asks
+/// whether that account grants the right to the caller.
+pub async fn can_via_user_accounts(
+    db: &PgPool,
+    caller_id: i64,
+    target_user_id: i64,
+    permissions: &[&str],
+) -> Result<bool, ApiError> {
+    for account_id in associated_accounts(db, target_user_id).await? {
+        let context = PermissionContext::Account { account_id };
+        for permission in permissions {
+            if can(db, caller_id, &context, permission).await? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the caller may read a user-scoped surface of the target user:
+/// the user's files, folders or course list.
+///
+/// Canvas decides this in the TARGET user's policy
+/// (`app/models/user.rb:1469-1533`):
+///
+/// * the caller IS the target user — yes (`given { |user| user == self }`);
+/// * the caller holds `:manage_user_logins` in one of the accounts the
+///   target user is associated with — yes (`given { |user|
+///   check_accounts_right?(user, :manage_user_logins) }`, `:1528-1531`).
+///
+/// The port's `users.role` marker cannot express the second case. Canvas
+/// has no `users.role` column at all — the account admin lives in
+/// `account_users` (`role = 'admin'` in the port's vocabulary, Canvas'
+/// `role_id` pointing at `AccountAdmin`) — so a handler that answers "self
+/// or admin" with the `users.role` marker refuses the account admin
+/// Canvas allows. Measured against the pinned oracle: the account admin of
+/// account 6 reads another user's folders, files and course list, and a
+/// student is refused all three.
+///
+/// `extra_permissions` carries the rights the CALLING controller asks for
+/// on top of the user's own `:read` / `:read_files`
+/// (`CoursesController#require_user_or_observer`, `app/controllers/
+/// courses_controller.rb:4540-4549`).
+pub async fn can_read_user_scope(
+    db: &PgPool,
+    caller_id: i64,
+    target_user_id: i64,
+    extra_permissions: &[&str],
+) -> Result<bool, ApiError> {
+    if caller_id == target_user_id {
+        return Ok(true);
+    }
+    if is_site_admin(db, caller_id).await? {
+        return Ok(true);
+    }
+    if can_via_user_accounts(db, caller_id, target_user_id, &["manage_user_logins"]).await? {
+        return Ok(true);
+    }
+    if extra_permissions.is_empty() {
+        return Ok(false);
+    }
+    can_via_user_accounts(db, caller_id, target_user_id, extra_permissions).await
+}
+
 /// Whether the user may read the account.
 ///
 /// Canvas' Account `:read` right is not a registry permission
