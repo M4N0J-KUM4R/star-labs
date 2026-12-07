@@ -2576,11 +2576,13 @@ async fn list_account_users(
     auth: AuthUser,
     Query(pag): Query<Pagination>,
 ) -> Result<Json<PaginatedAccountUsers>, ApiError> {
-    if !is_admin(&auth) {
-        return Err(ApiError::Forbidden);
-    }
-
-    // Verify account exists
+    // Canvas `users#api_index` loads the context first and then asks for
+    // `:read_roster` ON THAT ACCOUNT (`app/controllers/users_controller.rb:287-289`),
+    // so a missing account is a 404 and an account the caller may not read is
+    // a 403. The right is the account's own — an account admin holds
+    // `read_roster` on the account they administer, and the port's
+    // `users.role` marker cannot express that (Canvas has no `users.role`
+    // column; the account admin lives in `account_users`).
     let account_exists: Option<(i32,)> = sqlx::query_as(r#"SELECT 1 FROM accounts WHERE id = $1"#)
         .bind(account_id)
         .fetch_optional(&state.db)
@@ -2589,6 +2591,17 @@ async fn list_account_users(
 
     if account_exists.is_none() {
         return Err(ApiError::NotFound);
+    }
+
+    let may_read_roster = star_permissions::check::can(
+        &state.db,
+        auth.id,
+        &star_permissions::PermissionContext::Account { account_id },
+        "read_roster",
+    )
+    .await?;
+    if !may_read_roster {
+        return Err(ApiError::Forbidden);
     }
 
     let (page, per_page, offset) = pag.resolve();

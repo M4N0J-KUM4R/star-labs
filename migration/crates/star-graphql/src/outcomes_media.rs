@@ -1186,6 +1186,39 @@ fn alignment_url(
     }
 }
 
+/// Canvas `context.grants_right?(current_user, session, :manage_outcomes)` —
+/// the right behind `LearningOutcome.alignments`
+/// (`app/graphql/types/learning_outcome_type.rb:141`).
+///
+/// For a COURSE context that is the course permission, which the teacher
+/// role holds; for an ACCOUNT context it is the account permission, which
+/// the port models with the administrator flag.
+pub(crate) async fn caller_manages_outcomes(
+    pool: &PgPool,
+    gctx: &GraphQLContext,
+    context_type: &str,
+    context_id: i64,
+) -> Result<bool, async_graphql::Error> {
+    if gctx.is_admin() {
+        return Ok(true);
+    }
+    if context_type != "Course" {
+        return Ok(false);
+    }
+    let row: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM enrollments \
+         WHERE user_id = $1 AND course_id = $2 AND role = 'teacher' \
+           AND workflow_state <> 'deleted' \
+         LIMIT 1",
+    )
+    .bind(gctx.auth_user.id)
+    .bind(context_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(row.is_some())
+}
+
 /// The alignments of one outcome inside one context.
 pub(crate) async fn fetch_outcome_alignments(
     pool: &PgPool,

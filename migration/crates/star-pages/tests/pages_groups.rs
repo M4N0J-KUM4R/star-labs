@@ -408,16 +408,24 @@ async fn group_page_routes_decline_without_group_wiki() {
         }
     }
 
-    // Writes: the parent-course teacher holds manage rights — declined too.
+    // Writes: the parent-course teacher holds manage rights. Canvas builds
+    // the page and only then saves it
+    // (`app/controllers/wiki_pages_api_controller.rb:414-434`), so a blank
+    // title fails the save and the answer is the 400 the page's errors
+    // render -- not a refusal.
     let resp = server
         .post(&format!("/groups/{group_id}/pages"))
         .add_header(axum::http::header::AUTHORIZATION, teacher_bearer.clone())
         .await;
     assert_eq!(
         resp.status_code(),
-        403,
-        "group page create must be declined; body: {}",
+        400,
+        "group page create with a blank title must be the 400 Canvas renders; body: {}",
         resp.text()
+    );
+    assert_eq!(
+        resp.json::<Value>()["errors"]["title"][0]["message"],
+        "Title can't be blank"
     );
 
     // Canvas creates a page only on the wiki's collection, so the group

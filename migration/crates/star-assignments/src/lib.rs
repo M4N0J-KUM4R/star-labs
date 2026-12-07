@@ -8425,15 +8425,20 @@ async fn mark_submission_item_read_for(
     user_id: i64,
     item: &str,
 ) -> Result<StatusCode, ApiError> {
-    if !matches!(item, "grade" | "comment" | "rubric") {
-        return Err(ApiError::BadRequest(format!("unknown item: {item}")));
-    }
     ensure_assignment_in_course(&state.db, course_id, assignment_id).await?;
     let submission_id = find_submission(&state.db, assignment_id, user_id).await?;
 
-    // Canvas: authorized_action(@submission, @current_user, :mark_item_read)
-    if auth.id != user_id && !check_teacher_or_admin(&state.db, auth.id, course_id, auth).await? {
+    // Canvas authorizes the submission before it looks at the item
+    // (`app/controllers/submissions_api_controller.rb:1493-1502`): the
+    // submission's policy grants `:mark_item_read` to the submission's own
+    // user (`app/models/submission.rb:587-590`), so any other caller — a
+    // teacher included — is refused before the item is validated.
+    if auth.id != user_id {
         return Err(ApiError::Forbidden);
+    }
+
+    if !matches!(item, "grade" | "comment" | "rubric") {
+        return Err(ApiError::BadRequest(format!("unknown item: {item}")));
     }
 
     sqlx::query(
