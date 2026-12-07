@@ -1658,6 +1658,53 @@ fn merge_user_input(query: Option<String>, body: Option<String>) -> Option<Strin
         .filter(|value| !value.is_empty())
 }
 
+/// Whether the course's `feature` is enabled, the way Canvas decides it.
+///
+/// Canvas' `Course#feature_enabled?` (`app/models/feature_flag.rb`) reads the
+/// flag for the course, then for the course's account and its ancestors, then
+/// for the site admin account. The port keeps the overrides in `feature_flags`,
+/// and an absent row is disabled there as well.
+async fn course_feature_enabled(
+    db: &PgPool,
+    course_id: i64,
+    feature: &str,
+) -> Result<bool, ApiError> {
+    let row: Option<(i32,)> = sqlx::query_as(
+        r#"
+        WITH RECURSIVE account_chain AS (
+            SELECT id, parent_account_id, 0 AS depth
+            FROM accounts
+            WHERE id = (SELECT account_id FROM courses WHERE id = $1)
+              AND workflow_state <> 'deleted'
+            UNION ALL
+            SELECT parent.id, parent.parent_account_id, chain.depth + 1
+            FROM accounts parent
+            JOIN account_chain chain ON parent.id = chain.parent_account_id
+            WHERE parent.workflow_state <> 'deleted'
+              AND chain.depth < 10
+        )
+        SELECT 1
+        FROM feature_flags ff
+        WHERE ff.feature = $2 AND ff.state = 'enabled'
+          AND (
+            (ff.context_type = 'Course' AND ff.context_id = $1)
+            OR (ff.context_type = 'Account'
+                AND ff.context_id IN (SELECT id FROM account_chain))
+            OR (ff.context_type = 'Account' AND ff.context_id = (
+                  SELECT id FROM accounts
+                  WHERE parent_account_id IS NULL AND workflow_state <> 'deleted'
+                  ORDER BY id ASC LIMIT 1))
+          )
+        LIMIT 1
+        "#,
+    )
+    .bind(course_id)
+    .bind(feature)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
 /// GET /courses/{courseId}/discussion_topics/{topicId}/summaries.
 ///
 /// Canvas `find_summary`: the caller's last summary of the discussion.
@@ -1672,7 +1719,13 @@ async fn find_course_summary(
         return Err(ApiError::Forbidden);
     }
     ensure_course_topic(&state.db, course_id, topic_id).await?;
-    if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
+    // Canvas refuses the summary routes when the course's `discussion_summary`
+    // feature is off: `DiscussionTopic#user_can_summarize?`
+    // (`app/models/discussion_topic.rb:1555-1568`) needs the flag, and it is
+    // checked before the summary is looked up.
+    if !course_feature_enabled(&state.db, course_id, "discussion_summary").await?
+        || !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await?
+    {
         return Err(ApiError::Forbidden);
     }
 
@@ -1697,7 +1750,11 @@ async fn find_or_create_course_summary(
         return Err(ApiError::Forbidden);
     }
     ensure_course_topic(&state.db, course_id, topic_id).await?;
-    if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
+    // Canvas refuses the summary routes when the course's `discussion_summary`
+    // feature is off (`app/models/discussion_topic.rb:1555-1568`).
+    if !course_feature_enabled(&state.db, course_id, "discussion_summary").await?
+        || !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await?
+    {
         return Err(ApiError::Forbidden);
     }
 
@@ -3190,7 +3247,13 @@ async fn course_summary_feedback(
         return Err(ApiError::Forbidden);
     }
     ensure_course_topic(&state.db, course_id, topic_id).await?;
-    if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
+    // Canvas checks `user_can_summarize?` first
+    // (`app/controllers/discussion_topics_api_controller.rb:297`), so the
+    // feature refusal comes before the summary lookup and before the action
+    // validation.
+    if !course_feature_enabled(&state.db, course_id, "discussion_summary").await?
+        || !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await?
+    {
         return Err(ApiError::Forbidden);
     }
 
