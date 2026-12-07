@@ -632,13 +632,17 @@ pub enum GradeState {
     Deleted,
 }
 
-/// Canvas `ExternalToolPlacement` enum
+/// Canvas' external-tool placement enum
 /// (`app/graphql/types/external_tool_placement_type.rb:22-30`).
 ///
-/// Canvas names the enum `ExternalToolPlacement` — not
-/// `ExternalToolPlacementType` — and it carries exactly these four members.
+/// Canvas names this enum `ExternalToolPlacement`; the port's
+/// `external_tools::ExternalToolPlacement` already carries that GraphQL
+/// name for the CONFIGURED placement (a different shape), so the enum is
+/// named `ExternalToolPlacementType` here. The members are Canvas' own, so
+/// the pinned document's `labelFor(placement: ActivityAssetProcessor)` is
+/// accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
-pub enum ExternalToolPlacement {
+pub enum ExternalToolPlacementType {
     #[graphql(name = "homework_submission")]
     HomeworkSubmission,
     #[graphql(name = "ActivityAssetProcessor")]
