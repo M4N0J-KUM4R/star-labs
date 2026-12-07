@@ -1691,7 +1691,6 @@ pub struct RubricAssessment {
     pub assessment_type: Option<String>,
     pub assessor_id: Option<i64>,
     pub score: Option<f64>,
-    pub rubric_association_id: Option<i64>,
 }
 
 #[Object]
