@@ -453,9 +453,8 @@ pub struct BatchUpdatePayload {
     /// The stance body: {courses: [{id, name?, course_code?, workflow_state?}]}
     /// (Canvas's params are a course[...] hash keyed by id).
     pub courses: Option<Vec<BatchCourseFields>>,
-    /// Accepted for Canvas compatibility (the ids-only form); it carries
-    /// no fields, so it only drives the completed progress.
-    #[allow(dead_code)]
+    /// Accepted for Canvas compatibility (the ids-only form); Canvas requires
+    /// it to be an array (`app/controllers/courses_controller.rb:3833`).
     pub course_ids: Option<Vec<i64>>,
 }
 
@@ -478,10 +477,25 @@ async fn account_courses_batch_update(
     if account.is_none() {
         return Err(ApiError::NotFound);
     }
-    if !is_admin(&auth) {
+    // Canvas authorizes the account admin before it looks at the request
+    // (`app/controllers/courses_controller.rb:3830-3834`): a site admin holds
+    // the right on every account, and an admin of the account itself holds it
+    // too, so the account admin of account 6 reaches the parameter check.
+    if !is_admin(&auth)
+        && !star_permissions::is_account_admin(&state.db, auth.id, account_id).await?
+    {
         return Err(ApiError::Forbidden);
     }
     let fields = payload.map(|Json(p)| p).unwrap_or_default();
+    // Canvas validates `course_ids[]` after the authorization and answers 400
+    // when the parameter is not an array
+    // (`app/controllers/courses_controller.rb:3833`).
+    if fields.course_ids.is_none() {
+        return Err(ApiError::canvas_message(
+            StatusCode::BAD_REQUEST,
+            "must specify course_ids[]",
+        ));
+    }
     for course in fields.courses.unwrap_or_default() {
         if let Some(workflow_state) = course.workflow_state.as_deref() {
             if !matches!(
