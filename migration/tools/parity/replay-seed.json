@@ -1439,10 +1439,12 @@
    "sortable_name",
    "email",
    "password_hash",
-   "role"
+   "role",
+   "created_at"
   ],
   "rows": [
    {
+    "created_at": "2026-11-26T20:10:15Z",
     "email": "parity@example.com",
     "id": 1,
     "name": "Parity User",
@@ -1451,6 +1453,7 @@
     "sortable_name": "User, Parity"
    },
    {
+    "created_at": "2026-11-26T20:48:21Z",
     "email": "user2@example.com",
     "id": 2,
     "name": "Test Student",
@@ -1459,6 +1462,7 @@
     "sortable_name": "Student, Test"
    },
    {
+    "created_at": "2026-11-27T05:29:37Z",
     "email": "student@example.com",
     "id": 3,
     "name": "Parity Student",
@@ -1467,6 +1471,7 @@
     "sortable_name": "Student, Parity"
    },
    {
+    "created_at": "2026-11-27T09:32:55Z",
     "email": "user4@example.com",
     "id": 4,
     "name": "Probe Plain",
@@ -1475,6 +1480,7 @@
     "sortable_name": "Plain, Probe"
    },
    {
+    "created_at": "2026-11-27T09:38:45Z",
     "email": "user5@example.com",
     "id": 5,
     "name": "Probe Teacher",
@@ -1483,6 +1489,7 @@
     "sortable_name": "Teacher, Probe"
    },
    {
+    "created_at": "2026-11-27T12:32:49Z",
     "email": "4edb9dc84f40b2a60f1ba4226251e725c2b3e5e1",
     "id": 6,
     "name": "Test Student",
@@ -1491,6 +1498,7 @@
     "sortable_name": "Student, Test"
    },
    {
+    "created_at": "2026-11-27T13:00:42Z",
     "email": "66128c72c2d932c144a86ac0e90edf3f78879f21",
     "id": 7,
     "name": "Test Student",
@@ -1499,6 +1507,7 @@
     "sortable_name": "Student, Test"
    },
    {
+    "created_at": "2026-11-27T13:51:40Z",
     "email": "4c96f8dbf95063694a3d07b5f26dd8587cba9abb",
     "id": 8,
     "name": "Test Student",
@@ -1507,6 +1516,7 @@
     "sortable_name": "Student, Test"
    },
    {
+    "created_at": "2026-11-27T14:31:24Z",
     "email": "throwaway@example.com",
     "id": 9,
     "name": "Parity Throwaway Student",
