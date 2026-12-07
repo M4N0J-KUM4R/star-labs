@@ -886,11 +886,14 @@ pub(crate) async fn fetch_visible_submission_page(
     first: Option<i32>,
     after: Option<&str>,
 ) -> Result<SubmissionConnection, async_graphql::Error> {
-    let scoped_to_self =
-        !viewer_is_admin && !user_teaches_course(pool, viewer_id, course_id).await?;
-    // Canvas' `SubmissionSearch` scopes a student to their own submissions
+    // Canvas scopes a student to their own submissions
     // (`app/graphql/types/assignment_type.rb:782-800`), so a filter for
-    // somebody else answers nothing for a caller who may not read them.
+    // somebody else answers nothing for a caller who may not read them. A
+    // caller who may read the grades — the teacher AND the TA, which is
+    // Canvas' `view_all_grades` (`permissions_registry.rb:1959-1963`) and
+    // `manage_grades` (:1094-1098) — reads the students' submissions.
+    let scoped_to_self =
+        !viewer_is_admin && !crate::user_instructs_course(pool, viewer_id, course_id).await?;
     let user_id = if scoped_to_self {
         match filter_user_id {
             Some(requested) if requested != viewer_id => {
@@ -967,28 +970,6 @@ pub(crate) async fn fetch_submission_page(
 // ---------------------------------------------------------------------------
 // Permission helpers
 // ---------------------------------------------------------------------------
-
-// Copied verbatim from lib.rs (user_teaches_course) to keep the lib.rs diff
-// of this slice minimal across the parallel gql-foundation branches, the same
-// approach as terms_sections.rs.
-async fn user_teaches_course(
-    pool: &PgPool,
-    user_id: i64,
-    course_id: i64,
-) -> Result<bool, async_graphql::Error> {
-    let row: Option<(i32,)> = sqlx::query_as(
-        r#"SELECT 1 FROM enrollments
-           WHERE user_id = $1 AND course_id = $2 AND role = 'teacher'
-             AND workflow_state != 'deleted'
-           LIMIT 1"#,
-    )
-    .bind(user_id)
-    .bind(course_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
-    Ok(row.is_some())
-}
 
 // ---------------------------------------------------------------------------
 // Single-record fetch (Canvas `Query.node` / `Query.legacyNode`)
