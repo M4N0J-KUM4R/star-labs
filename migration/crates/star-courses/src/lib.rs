@@ -6,6 +6,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
+    response::IntoResponse,
     routing::{delete, get, post, put},
     Json, Router,
 };
@@ -148,6 +149,252 @@ fn request_base_url(headers: &HeaderMap) -> String {
     format!("{scheme}://{host}")
 }
 
+/// The calendar block of a course body.
+///
+/// Canvas sends one key (`canvas-src/lib/api/v1/course.rb:204-211`).
+#[derive(Debug, Clone, Serialize)]
+pub struct CourseCalendar {
+    pub ics: String,
+}
+
+/// Which Canvas route the course body came from.
+///
+/// Canvas writes `hide_final_grades` in two different places, and WHERE it
+/// lands is part of the answer:
+///
+/// - as a `methods:` attribute, when the route asks for it
+///   (`canvas-src/lib/api/v1/course_json.rb:67`) -- that puts it between
+///   `friendly_name` and `apply_assignment_group_weights`;
+/// - in `to_hash` (`:80`), which puts it after `enrollments`.
+///
+/// `GET /api/v1/courses/:id` asks for it
+/// (`canvas-src/app/controllers/courses_controller.rb:2375`), so its body
+/// carries it early. The index and `GET /api/v1/users/:id/courses` do not
+/// (`courses_for_user`, `:4368-4540`), so their bodies carry it after the
+/// enrollments. Both bodies carry the SAME keys; only the order differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CourseJsonVariant {
+    /// The course index and the user-course list: `hide_final_grades` after
+    /// `enrollments`.
+    Index,
+    /// One course: `hide_final_grades` after `friendly_name`.
+    Show,
+}
+
+/// One enrollment inside a course body.
+///
+/// Canvas' `default_enrollment_attributes`
+/// (`canvas-src/lib/api/v1/course_json.rb:174-181`) writes the keys in this
+/// order, and the replay compares the body as text, so the order is part of
+/// the answer.
+#[derive(Debug, Clone, Serialize)]
+pub struct CourseEnrollment {
+    /// Canvas' `enrollment.sis_type` (`course_json.rb:176`).
+    #[serde(rename = "type")]
+    pub enrollment_type: String,
+    /// The ROLE RECORD's name, not the enrollment's own type
+    /// (`course_json.rb:177`).
+    pub role: String,
+    pub role_id: Option<i64>,
+    pub user_id: i64,
+    pub enrollment_state: String,
+    pub limit_privileges_to_course_section: bool,
+}
+
+/// Canvas' course body, written in Canvas' key order.
+///
+/// `serde_json::Map` is a `BTreeMap`, so a body built from a map comes out
+/// with ALPHABETICAL keys, while Canvas writes
+/// `id, name, course_code, account_id, created_at, …`
+/// (`canvas-src/lib/api/v1/course_json.rb:22-93`,
+/// `canvas-src/lib/api/v1/course.rb:106-186`). The replay compares the body as
+/// text -- one line, matched as a whole (`rust-anything`'s `text_matches`,
+/// `src/app.rs:940`) -- so the order IS the answer. The [`Serialize`]
+/// implementation writes the fields out one by one, in the order Canvas writes
+/// them.
+///
+/// The three SIS fields are three-state: `None` means the key is ABSENT (the
+/// caller has no `:read_sis` / `:manage_sis` right), `Some(None)` means the
+/// key is PRESENT and null (the right is held, the column is empty). Canvas
+/// writes the key only when the caller has the right
+/// (`canvas-src/lib/api/v1/course_json.rb:117-130`) and clears only its
+/// `OPTIONAL_FIELDS` (`:44`), so a present-null SIS id is NOT cleared.
+#[derive(Debug, Clone)]
+pub struct CourseJson {
+    pub variant: CourseJsonVariant,
+    pub id: i64,
+    pub name: String,
+    pub course_code: Option<String>,
+    pub account_id: Option<i64>,
+    pub created_at: DateTime<Utc>,
+    pub start_at: Option<DateTime<Utc>>,
+    pub default_view: String,
+    pub enrollment_term_id: Option<i64>,
+    pub is_public: Option<bool>,
+    pub grading_standard_id: Option<i64>,
+    pub root_account_id: Option<i64>,
+    pub uuid: Option<String>,
+    pub license: Option<String>,
+    pub grade_passback_setting: Option<String>,
+    pub end_at: Option<DateTime<Utc>>,
+    pub public_syllabus: bool,
+    pub public_syllabus_to_auth: bool,
+    pub storage_quota_mb: Option<i64>,
+    pub is_public_to_auth_users: bool,
+    pub homeroom_course: bool,
+    pub course_color: Option<String>,
+    pub friendly_name: Option<String>,
+    pub apply_assignment_group_weights: bool,
+    pub calendar: CourseCalendar,
+    pub time_zone: Option<String>,
+    pub blueprint: bool,
+    pub template: bool,
+    /// ABSENT when the caller may not read the SIS ids, PRESENT-AND-NULL when
+    /// the right is held and the column is empty.
+    pub sis_course_id: Option<Option<String>>,
+    /// ABSENT without `:manage_sis`, PRESENT-AND-NULL with it.
+    pub sis_import_id: Option<Option<i64>>,
+    /// ABSENT when the caller may not read the SIS ids, PRESENT-AND-NULL when
+    /// the right is held and the column is empty.
+    pub integration_id: Option<Option<String>>,
+    /// ABSENT when the route carries no enrollments, PRESENT-AND-NULL-free
+    /// otherwise. Canvas writes them after the SIS fields
+    /// (`canvas-src/lib/api/v1/course_json.rb:99-104`).
+    pub enrollments: Option<Vec<CourseEnrollment>>,
+    pub hide_final_grades: bool,
+    pub workflow_state: String,
+    pub restrict_enrollments_to_course_dates: bool,
+    /// `hash["locale"] = course.locale unless course.locale.nil?`
+    /// (`canvas-src/lib/api/v1/course.rb:151`) -- absent, not null.
+    pub locale: Option<String>,
+}
+
+impl Serialize for CourseJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(None)?;
+        // `api_json`'s `only:` attributes -- `BASE_ATTRIBUTES`
+        // (`canvas-src/lib/api/v1/course_json.rb:22-35`).
+        map.serialize_entry("id", &self.id)?;
+        map.serialize_entry("name", &self.name)?;
+        map.serialize_entry("course_code", &self.course_code)?;
+        map.serialize_entry("account_id", &self.account_id)?;
+        map.serialize_entry("created_at", &canvas_timestamp(self.created_at))?;
+        map.serialize_entry("start_at", &canvas_optional_timestamp(self.start_at))?;
+        map.serialize_entry("default_view", &self.default_view)?;
+        map.serialize_entry("enrollment_term_id", &self.enrollment_term_id)?;
+        map.serialize_entry("is_public", &self.is_public)?;
+        map.serialize_entry("grading_standard_id", &self.grading_standard_id)?;
+        map.serialize_entry("root_account_id", &self.root_account_id)?;
+        map.serialize_entry("uuid", &self.uuid)?;
+        map.serialize_entry("license", &self.license)?;
+        map.serialize_entry("grade_passback_setting", &self.grade_passback_setting)?;
+        // `api_json`'s `methods:` attributes (`:65-72`), then `end_at`.
+        map.serialize_entry("end_at", &canvas_optional_timestamp(self.end_at))?;
+        map.serialize_entry("public_syllabus", &self.public_syllabus)?;
+        map.serialize_entry("public_syllabus_to_auth", &self.public_syllabus_to_auth)?;
+        map.serialize_entry("storage_quota_mb", &self.storage_quota_mb)?;
+        map.serialize_entry("is_public_to_auth_users", &self.is_public_to_auth_users)?;
+        map.serialize_entry("homeroom_course", &self.homeroom_course)?;
+        map.serialize_entry("course_color", &self.course_color)?;
+        map.serialize_entry("friendly_name", &self.friendly_name)?;
+        // `hide_final_grades` is a `methods:` attribute only when the route
+        // asks for it (`course_json.rb:67`); then it lands here.
+        if self.variant == CourseJsonVariant::Show {
+            map.serialize_entry("hide_final_grades", &self.hide_final_grades)?;
+        }
+        // The block in `course_json` (`canvas-src/lib/api/v1/course.rb:128`,
+        // `:151`).
+        map.serialize_entry(
+            "apply_assignment_group_weights",
+            &self.apply_assignment_group_weights,
+        )?;
+        if let Some(locale) = &self.locale {
+            map.serialize_entry("locale", locale)?;
+        }
+        // `add_helper_dependant_entries` (`course.rb:206`, `:209`).
+        map.serialize_entry("calendar", &self.calendar)?;
+        map.serialize_entry("time_zone", &self.time_zone)?;
+        // `apply_master_course_settings` (`course.rb:251-253`) and
+        // `hash["template"]` (`course.rb:163`).
+        map.serialize_entry("blueprint", &self.blueprint)?;
+        map.serialize_entry("template", &self.template)?;
+        // `Api::V1::CourseJson#to_hash` (`course_json.rb:74-93`): the SIS
+        // fields, the enrollments, `hide_final_grades`, `workflow_state` and
+        // `restrict_enrollments_to_course_dates`.
+        if let Some(sis_course_id) = &self.sis_course_id {
+            map.serialize_entry("sis_course_id", sis_course_id)?;
+        }
+        if let Some(sis_import_id) = &self.sis_import_id {
+            map.serialize_entry("sis_import_id", sis_import_id)?;
+        }
+        if let Some(integration_id) = &self.integration_id {
+            map.serialize_entry("integration_id", integration_id)?;
+        }
+        if let Some(enrollments) = &self.enrollments {
+            map.serialize_entry("enrollments", enrollments)?;
+        }
+        if self.variant == CourseJsonVariant::Index {
+            map.serialize_entry("hide_final_grades", &self.hide_final_grades)?;
+        }
+        map.serialize_entry("workflow_state", &self.workflow_state)?;
+        map.serialize_entry(
+            "restrict_enrollments_to_course_dates",
+            &self.restrict_enrollments_to_course_dates,
+        )?;
+        map.end()
+    }
+}
+
+/// A timestamp, rendered the way Canvas renders one.
+///
+/// Canvas sets `ActiveSupport::JSON::Encoding.time_precision = 0`
+/// (`canvas-src/config/initializers/json.rb:24`), so a time is written with
+/// seconds and no fraction: `2026-11-26T20:10:16Z`. `serde_json` writes a
+/// `DateTime<Utc>` with MICROSECONDS when it has them
+/// (`2026-12-07T07:07:29.025511Z`), which is a different answer.
+fn canvas_timestamp(value: DateTime<Utc>) -> String {
+    value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// A timestamp that may be absent; absent is null, not a zero time.
+fn canvas_optional_timestamp(value: Option<DateTime<Utc>>) -> Option<String> {
+    value.map(canvas_timestamp)
+}
+
+/// Canvas' JSON body, escaped the way Canvas escapes it.
+///
+/// Canvas turns `escape_html_entities_in_json` on
+/// (`canvas-src/config/application.rb:182`), and ActiveSupport's encoder then
+/// rewrites `>`, `<` and `&` -- and the two line separators
+/// (`activesupport/lib/active_support/json/encoding.rb:64-70`).
+/// `serde_json` escapes none of them, and the replay compares the body as
+/// text, so a body that carries a `&` differs from Canvas' answer unless the
+/// port escapes it the way Canvas does. The same helper lives in
+/// `star-audit::gradebook_history`.
+fn canvas_json<T: Serialize>(value: &T) -> String {
+    let raw = serde_json::to_string(value).unwrap_or_else(|_| "[]".to_string());
+    raw.replace('>', "\\u003e")
+        .replace('<', "\\u003c")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// A course body, with the content type Canvas sends.
+///
+/// `application/json; charset=utf-8` is what the recorded course answers
+/// carry (`migration/rust/app-cases/http/courses-get-courses.toml`).
+fn course_response<T: Serialize>(value: &T, status: StatusCode) -> axum::response::Response {
+    let mut response = (status, canvas_json(value)).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    response
+}
+
 /// Build the body Canvas returns for one course.
 ///
 /// Key set and nullability come from `Api::V1::CourseJson`: `BASE_ATTRIBUTES`
@@ -165,7 +412,10 @@ fn request_base_url(headers: &HeaderMap) -> String {
 /// `elementary_enabled? ? alt_name.presence : nil`
 /// (`canvas-src/app/models/course.rb:4226-4228`) -- so null is the faithful
 /// answer, not a stub.
-pub fn course_json(row: &CourseJsonRow, base_url: &str) -> Value {
+///
+/// The body is a typed [`CourseJson`], not a map: the replay compares the body
+/// as text and `serde_json::Map` sorts its keys.
+pub fn course_json(row: &CourseJsonRow, base_url: &str, variant: CourseJsonVariant) -> CourseJson {
     // Canvas derives the feed code rather than storing it:
     // `"#{reflection_type_name}_#{uuid || id}"`; reflection_type_name
     // is the underscored base class (Canvas config/initializers/active_record.rb),
@@ -174,50 +424,50 @@ pub fn course_json(row: &CourseJsonRow, base_url: &str) -> Value {
     let row_id = row.id.to_string();
     let feed_code = format!("course_{}", row.uuid.as_deref().unwrap_or(&row_id));
 
-    let mut body = json!({
-        "id": row.id,
-        "name": row.name,
-        "course_code": row.course_code,
-        "account_id": row.account_id,
-        "created_at": row.created_at,
-        "start_at": row.start_at,
-        "end_at": row.end_at,
+    CourseJson {
+        variant,
+        id: row.id,
+        name: row.name.clone(),
+        course_code: row.course_code.clone(),
+        account_id: row.account_id,
+        created_at: row.created_at,
+        start_at: row.start_at,
         // `default_view ||= default_home_page`, and default_home_page is
         // "modules" (canvas-src/app/models/course.rb:1561, :4388-4390).
-        "default_view": row.default_view.as_deref().unwrap_or("modules"),
-        "enrollment_term_id": row.enrollment_term_id,
-        "is_public": row.is_public,
-        "grading_standard_id": row.grading_standard_id,
-        "root_account_id": row.root_account_id,
-        "uuid": row.uuid,
-        "license": row.license,
-        "grade_passback_setting": row.grade_passback_setting,
-        "public_syllabus": row.public_syllabus,
-        "public_syllabus_to_auth": row.public_syllabus_to_auth,
-        "storage_quota_mb": row.storage_quota.map(|bytes| bytes / DECIMAL_MEGABYTE),
-        "is_public_to_auth_users": row.is_public_to_auth_users,
-        "homeroom_course": row.homeroom_course.unwrap_or(false),
-        "course_color": Value::Null,
-        "friendly_name": Value::Null,
-        "apply_assignment_group_weights": row.apply_assignment_group_weights.unwrap_or(false),
-        "hide_final_grades": row.hide_final_grades.unwrap_or(false),
-        "workflow_state": api_state(&row.workflow_state),
-        "restrict_enrollments_to_course_dates":
-            row.restrict_enrollments_to_course_dates.unwrap_or(false),
-        "calendar": { "ics": format!("{base_url}/feeds/calendars/{feed_code}.ics") },
-        "time_zone": row.time_zone,
-        "blueprint": row.blueprint.unwrap_or(false),
-        "template": row.template.unwrap_or(false),
-    });
-
-    // `hash["locale"] = course.locale unless course.locale.nil?`
-    // (canvas-src/lib/api/v1/course.rb:151) -- absent, not null.
-    if let Some(locale) = &row.locale {
-        body.as_object_mut()
-            .expect("course_json builds an object")
-            .insert("locale".to_string(), json!(locale));
+        default_view: row.default_view.as_deref().unwrap_or("modules").to_string(),
+        enrollment_term_id: row.enrollment_term_id,
+        is_public: row.is_public,
+        grading_standard_id: row.grading_standard_id,
+        root_account_id: row.root_account_id,
+        uuid: row.uuid.clone(),
+        license: row.license.clone(),
+        grade_passback_setting: row.grade_passback_setting.clone(),
+        end_at: row.end_at,
+        public_syllabus: row.public_syllabus.unwrap_or(false),
+        public_syllabus_to_auth: row.public_syllabus_to_auth.unwrap_or(false),
+        storage_quota_mb: row.storage_quota.map(|bytes| bytes / DECIMAL_MEGABYTE),
+        is_public_to_auth_users: row.is_public_to_auth_users.unwrap_or(false),
+        homeroom_course: row.homeroom_course.unwrap_or(false),
+        course_color: None,
+        friendly_name: None,
+        apply_assignment_group_weights: row.apply_assignment_group_weights.unwrap_or(false),
+        calendar: CourseCalendar {
+            ics: format!("{base_url}/feeds/calendars/{feed_code}.ics"),
+        },
+        time_zone: row.time_zone.clone(),
+        blueprint: row.blueprint.unwrap_or(false),
+        template: row.template.unwrap_or(false),
+        sis_course_id: None,
+        sis_import_id: None,
+        integration_id: None,
+        enrollments: None,
+        hide_final_grades: row.hide_final_grades.unwrap_or(false),
+        workflow_state: api_state(&row.workflow_state),
+        restrict_enrollments_to_course_dates: row
+            .restrict_enrollments_to_course_dates
+            .unwrap_or(false),
+        locale: row.locale.clone(),
     }
-    body
 }
 
 /// Valid course workflow states (Canvas API v1).
@@ -628,7 +878,7 @@ async fn list_courses(
     headers: HeaderMap,
     auth: AuthUser,
     Query(pag): Query<Pagination>,
-) -> Result<Json<Vec<Value>>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     // Canvas' course index paginates at ten records by default (the generic
     // API list default is fifty). Keep this route's default local so unrelated
     // endpoints retain their own pagination contract.
@@ -656,7 +906,10 @@ async fn list_courses(
     .fetch_all(&state.db)
     .await?;
 
-    let mut courses: Vec<Value> = rows.iter().map(|row| course_json(row, &base_url)).collect();
+    let mut courses: Vec<CourseJson> = rows
+        .iter()
+        .map(|row| course_json(row, &base_url, CourseJsonVariant::Index))
+        .collect();
 
     // Canvas includes the caller's enrollment records in the list response,
     // even without an `include` parameter. Keep the join constrained to this
@@ -689,34 +942,42 @@ async fn list_courses(
         .bind(&course_ids)
         .fetch_all(&state.db)
         .await?;
-        let mut by_course = std::collections::HashMap::<i64, Vec<Value>>::new();
+        let mut by_course = std::collections::HashMap::<i64, Vec<CourseEnrollment>>::new();
         for enrollment in enrollments {
-            by_course.entry(enrollment.course_id).or_default().push(json!({
-                "type": sis_enrollment_type(enrollment.enrollment_type.as_deref(), &enrollment.port_role),
-                "role": enrollment.role_name,
-                "role_id": enrollment.role_id,
-                "user_id": auth.id,
-                "enrollment_state": enrollment.enrollment_state,
-                "limit_privileges_to_course_section": enrollment.limit_privileges_to_course_section,
-            }));
+            by_course
+                .entry(enrollment.course_id)
+                .or_default()
+                .push(CourseEnrollment {
+                    enrollment_type: sis_enrollment_type(
+                        enrollment.enrollment_type.as_deref(),
+                        &enrollment.port_role,
+                    )
+                    .to_string(),
+                    role: enrollment.role_name,
+                    role_id: enrollment.role_id,
+                    user_id: auth.id,
+                    enrollment_state: enrollment.enrollment_state,
+                    limit_privileges_to_course_section: enrollment
+                        .limit_privileges_to_course_section,
+                });
         }
         for (row, course) in rows.iter().zip(courses.iter_mut()) {
-            course["enrollments"] = json!(by_course.remove(&row.id).unwrap_or_default());
+            course.enrollments = Some(by_course.remove(&row.id).unwrap_or_default());
             let context = star_permissions::PermissionContext::Course { course_id: row.id };
             let can_manage_sis =
                 star_permissions::can(&state.db, auth.id, &context, "manage_sis").await?;
             let can_read_sis = can_manage_sis
                 || star_permissions::can(&state.db, auth.id, &context, "read_sis").await?;
             if can_read_sis || can_manage_sis {
-                course["sis_course_id"] = json!(row.sis_source_id);
-                course["integration_id"] = json!(row.integration_id);
+                course.sis_course_id = Some(row.sis_source_id.clone());
+                course.integration_id = Some(row.integration_id.clone());
             }
             if can_manage_sis {
-                course["sis_import_id"] = json!(row.sis_batch_id);
+                course.sis_import_id = Some(row.sis_batch_id);
             }
         }
     }
-    Ok(Json(courses))
+    Ok(course_response(&courses, StatusCode::OK))
 }
 
 /// Canvas `Enrollment#sis_type`: API's enrollment `type` is the short SIS
@@ -927,13 +1188,78 @@ async fn create_course_in_account(
     Path(account_id): Path<i64>,
     auth: AuthUser,
     Json(payload): Json<CreateCourse>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let course = create_course_record(&state.db, &auth, payload, account_id).await?;
     let row = course_json_row_by_id(&state.db, course.id).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(course_json(&row, &request_base_url(&headers))),
-    ))
+    // Canvas renders the new course with the create route's own `includes`
+    // (`canvas-src/app/controllers/courses_controller.rb:1053-1073`): the
+    // enrollments are absent there, and `hide_final_grades` lands with the
+    // other `methods:` attributes.
+    let body = course_json(&row, &request_base_url(&headers), CourseJsonVariant::Show);
+    Ok(course_response(&body, StatusCode::CREATED))
+}
+
+/// The enrollments Canvas carries in a course body.
+///
+/// Canvas passes enrollment records to `course_json`
+/// (`canvas-src/lib/api/v1/course_json.rb:99-104`): the CALLER's own records
+/// for one course, and the SUBJECT user's records for the index and
+/// `GET /users/:id/courses`
+/// (`canvas-src/app/controllers/courses_controller.rb:4528`, `:4368`).
+///
+/// Canvas renders the enrollment's role from the ROLE RECORD, not from the
+/// enrollment's type (`course_json.rb:177-178`: `role: enrollment.role.name`,
+/// `role_id: enrollment.role.id`). The two coincide for a teacher and for a
+/// student, and they do NOT for a student view: Canvas gives a
+/// `StudentViewEnrollment` the StudentEnrollment role
+/// (`canvas-src/app/models/enrollment.rb:167`), so a student view is reported
+/// as a `StudentEnrollment` and never as the `StudentViewEnrollment` its own
+/// type column carries.
+async fn course_enrollments(
+    db: &PgPool,
+    user_id: i64,
+    course_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, Vec<CourseEnrollment>>, ApiError> {
+    let mut by_course = std::collections::HashMap::<i64, Vec<CourseEnrollment>>::new();
+    if course_ids.is_empty() {
+        return Ok(by_course);
+    }
+    let enrollments = sqlx::query_as::<_, CourseListEnrollment>(
+        "SELECT e.course_id, e.type AS enrollment_type, e.role AS port_role, e.role_id, \
+                e.workflow_state AS enrollment_state, \
+                COALESCE(r.name, \
+                  CASE WHEN e.type = 'StudentViewEnrollment' THEN 'StudentEnrollment' \
+                       ELSE e.type END, \
+                  CASE e.role \
+                  WHEN 'teacher' THEN 'TeacherEnrollment' WHEN 'ta' THEN 'TaEnrollment' \
+                  WHEN 'designer' THEN 'DesignerEnrollment' WHEN 'observer' THEN 'ObserverEnrollment' \
+                  ELSE 'StudentEnrollment' END) AS role_name, e.limit_privileges_to_course_section \
+         FROM enrollments e LEFT JOIN roles r ON r.id = e.role_id \
+         WHERE e.user_id = $1 AND e.course_id = ANY($2) \
+         AND e.workflow_state != 'deleted' ORDER BY e.id",
+    )
+    .bind(user_id)
+    .bind(course_ids.to_vec())
+    .fetch_all(db)
+    .await?;
+    for enrollment in enrollments {
+        by_course
+            .entry(enrollment.course_id)
+            .or_default()
+            .push(CourseEnrollment {
+                enrollment_type: sis_enrollment_type(
+                    enrollment.enrollment_type.as_deref(),
+                    &enrollment.port_role,
+                )
+                .to_string(),
+                role: enrollment.role_name,
+                role_id: enrollment.role_id,
+                user_id,
+                enrollment_state: enrollment.enrollment_state,
+                limit_privileges_to_course_section: enrollment.limit_privileges_to_course_section,
+            });
+    }
+    Ok(by_course)
 }
 
 /// GET /courses/{id} — get a single course (enrolled users or admin)
@@ -942,9 +1268,14 @@ async fn get_course(
     headers: HeaderMap,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let row = load_course_json_for_viewer(&state.db, course_id, &auth).await?;
-    Ok(Json(course_json(&row, &request_base_url(&headers))))
+    let mut body = course_json(&row, &request_base_url(&headers), CourseJsonVariant::Show);
+    // Canvas carries the caller's own enrollment records in the course body
+    // (`canvas-src/app/controllers/courses_controller.rb:2374-2376`).
+    let enrollments = course_enrollments(&state.db, auth.id, &[course_id]).await?;
+    body.enrollments = Some(enrollments.get(&course_id).cloned().unwrap_or_default());
+    Ok(course_response(&body, StatusCode::OK))
 }
 
 /// The full Canvas row for one course, behind the same gate as
@@ -1008,10 +1339,14 @@ async fn update_course(
     Path(course_id): Path<i64>,
     auth: AuthUser,
     Json(payload): Json<UpdateCourse>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     update_course_record(&state.db, course_id, &auth, payload).await?;
     let row = course_json_row_by_id(&state.db, course_id).await?;
-    Ok(Json(course_json(&row, &request_base_url(&headers))))
+    // Canvas renders the updated course with `[:hide_final_grades]` and NO
+    // enrollments (`canvas-src/app/controllers/courses_controller.rb:3791`),
+    // so the enrollments key is absent from the body.
+    let body = course_json(&row, &request_base_url(&headers), CourseJsonVariant::Show);
+    Ok(course_response(&body, StatusCode::OK))
 }
 
 /// Update a course behind the same gate + validation as `PUT /courses/{id}`.
@@ -3762,7 +4097,7 @@ async fn list_user_courses(
     headers: HeaderMap,
     Path(user_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<Value>>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let user_exists: Option<(i32,)> = sqlx::query_as(r#"SELECT 1 FROM users WHERE id = $1"#)
         .bind(user_id)
         .fetch_optional(&state.db)
@@ -3800,9 +4135,19 @@ async fn list_user_courses(
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(
-        rows.iter().map(|row| course_json(row, &base_url)).collect(),
-    ))
+    // Canvas renders these courses through `courses_for_user`
+    // (`canvas-src/app/controllers/courses_controller.rb:4368-4540`): the
+    // SUBJECT user's enrollment records, and `hide_final_grades` after them.
+    let course_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+    let enrollments = course_enrollments(&state.db, user_id, &course_ids).await?;
+    let mut courses: Vec<CourseJson> = rows
+        .iter()
+        .map(|row| course_json(row, &base_url, CourseJsonVariant::Index))
+        .collect();
+    for (row, course) in rows.iter().zip(courses.iter_mut()) {
+        course.enrollments = Some(enrollments.get(&row.id).cloned().unwrap_or_default());
+    }
+    Ok(course_response(&courses, StatusCode::OK))
 }
 
 /// POST /courses/{courseId}/ping — Canvas returns `{"success": true}`.
@@ -5479,9 +5824,238 @@ mod tests {
             .unwrap_or(false)
     }
 
+    /// The course body as a `Value`, for the key-set assertions.
+    ///
+    /// The body is a typed [`CourseJson`]; the key SET is read back through
+    /// `serde_json`, which sorts the keys -- the ORDER is asserted separately,
+    /// on the serialized text.
+    fn course_body(row: &CourseJsonRow, base_url: &str) -> Value {
+        serde_json::to_value(course_json(row, base_url, CourseJsonVariant::Show))
+            .expect("the course body serializes")
+    }
+
+    /// The positions of `keys` in `text`, in the order they appear.
+    fn key_positions(text: &str, keys: &[&str]) -> Vec<usize> {
+        keys.iter()
+            .map(|key| {
+                text.find(key)
+                    .unwrap_or_else(|| panic!("{key} is not in the body: {text}"))
+            })
+            .collect()
+    }
+
+    /// Canvas' key order for the course index, as the recorded body has it
+    /// (`migration/rust/app-cases/http/courses-get-courses.body`).
+    const INDEX_KEY_ORDER: &[&str] = &[
+        "\"id\"",
+        "\"name\"",
+        "\"course_code\"",
+        "\"account_id\"",
+        "\"created_at\"",
+        "\"start_at\"",
+        "\"default_view\"",
+        "\"enrollment_term_id\"",
+        "\"is_public\"",
+        "\"grading_standard_id\"",
+        "\"root_account_id\"",
+        "\"uuid\"",
+        "\"license\"",
+        "\"grade_passback_setting\"",
+        "\"end_at\"",
+        "\"public_syllabus\"",
+        "\"public_syllabus_to_auth\"",
+        "\"storage_quota_mb\"",
+        "\"is_public_to_auth_users\"",
+        "\"homeroom_course\"",
+        "\"course_color\"",
+        "\"friendly_name\"",
+        "\"apply_assignment_group_weights\"",
+        "\"calendar\"",
+        "\"time_zone\"",
+        "\"blueprint\"",
+        "\"template\"",
+        "\"sis_course_id\"",
+        "\"sis_import_id\"",
+        "\"integration_id\"",
+        "\"enrollments\"",
+        "\"hide_final_grades\"",
+        "\"workflow_state\"",
+        "\"restrict_enrollments_to_course_dates\"",
+    ];
+
+    /// Canvas' key order for one course, as the recorded body has it
+    /// (`migration/rust/app-cases/http/courses-get-courses-289.body`): the
+    /// same keys, with `hide_final_grades` moved up next to the other
+    /// `methods:` attributes.
+    const SHOW_KEY_ORDER: &[&str] = &[
+        "\"id\"",
+        "\"name\"",
+        "\"course_code\"",
+        "\"account_id\"",
+        "\"created_at\"",
+        "\"start_at\"",
+        "\"default_view\"",
+        "\"enrollment_term_id\"",
+        "\"is_public\"",
+        "\"grading_standard_id\"",
+        "\"root_account_id\"",
+        "\"uuid\"",
+        "\"license\"",
+        "\"grade_passback_setting\"",
+        "\"end_at\"",
+        "\"public_syllabus\"",
+        "\"public_syllabus_to_auth\"",
+        "\"storage_quota_mb\"",
+        "\"is_public_to_auth_users\"",
+        "\"homeroom_course\"",
+        "\"course_color\"",
+        "\"friendly_name\"",
+        "\"hide_final_grades\"",
+        "\"apply_assignment_group_weights\"",
+        "\"calendar\"",
+        "\"time_zone\"",
+        "\"blueprint\"",
+        "\"template\"",
+        "\"sis_course_id\"",
+        "\"sis_import_id\"",
+        "\"integration_id\"",
+        "\"enrollments\"",
+        "\"workflow_state\"",
+        "\"restrict_enrollments_to_course_dates\"",
+    ];
+
+    /// The replay compares the body as TEXT (`rust-anything`'s `text_matches`,
+    /// `src/app.rs:940`), so Canvas' key ORDER is part of the answer. A
+    /// `serde_json::Map` sorts its keys, which is why the body is a typed
+    /// struct with a hand-written `Serialize`.
+    #[test]
+    fn the_course_body_carries_canvas_key_order_not_the_sorted_one() {
+        let mut body = course_json(&row(), "http://star.example", CourseJsonVariant::Index);
+        body.sis_course_id = Some(None);
+        body.sis_import_id = Some(None);
+        body.integration_id = Some(None);
+        body.enrollments = Some(vec![CourseEnrollment {
+            enrollment_type: "teacher".to_string(),
+            role: "TeacherEnrollment".to_string(),
+            role_id: Some(44),
+            user_id: 1,
+            enrollment_state: "active".to_string(),
+            limit_privileges_to_course_section: false,
+        }]);
+        let text = canvas_json(&body);
+        let positions = key_positions(&text, INDEX_KEY_ORDER);
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "the index body is not in Canvas' key order: {text}"
+        );
+
+        let mut body = course_json(&row(), "http://star.example", CourseJsonVariant::Show);
+        body.sis_course_id = Some(None);
+        body.sis_import_id = Some(None);
+        body.integration_id = Some(None);
+        body.enrollments = Some(vec![CourseEnrollment {
+            enrollment_type: "teacher".to_string(),
+            role: "TeacherEnrollment".to_string(),
+            role_id: Some(44),
+            user_id: 1,
+            enrollment_state: "active".to_string(),
+            limit_privileges_to_course_section: false,
+        }]);
+        let text = canvas_json(&body);
+        let positions = key_positions(&text, SHOW_KEY_ORDER);
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "the course body is not in Canvas' key order: {text}"
+        );
+
+        // The two orders differ ONLY in where `hide_final_grades` lands, and
+        // the key SET is the same.
+        let index = serde_json::to_value(course_json(
+            &row(),
+            "http://star.example",
+            CourseJsonVariant::Index,
+        ))
+        .expect("the course body serializes");
+        let show = course_body(&row(), "http://star.example");
+        let mut index_keys: Vec<&str> = index
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut show_keys: Vec<&str> = show
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        index_keys.sort_unstable();
+        show_keys.sort_unstable();
+        assert_eq!(index_keys, show_keys);
+    }
+
+    /// The three SIS fields are three-state: absent without the right,
+    /// present-and-null with it. A present-null is NOT cleared by Canvas'
+    /// `clear_unneeded_fields` (`canvas-src/lib/api/v1/course_json.rb:44`),
+    /// and it must not be dropped here either.
+    #[test]
+    fn the_sis_fields_are_absent_or_present_and_null_but_never_dropped() {
+        let mut body = course_json(&row(), "http://star.example", CourseJsonVariant::Index);
+        let text = canvas_json(&body);
+        assert!(!text.contains("sis_course_id"), "{text}");
+        assert!(!text.contains("sis_import_id"), "{text}");
+        assert!(!text.contains("integration_id"), "{text}");
+
+        body.sis_course_id = Some(None);
+        body.sis_import_id = Some(None);
+        body.integration_id = Some(None);
+        let text = canvas_json(&body);
+        assert!(text.contains("\"sis_course_id\":null"), "{text}");
+        assert!(text.contains("\"sis_import_id\":null"), "{text}");
+        assert!(text.contains("\"integration_id\":null"), "{text}");
+
+        body.sis_course_id = Some(Some("SIS-1".to_string()));
+        let text = canvas_json(&body);
+        assert!(text.contains("\"sis_course_id\":\"SIS-1\""), "{text}");
+    }
+
+    /// Canvas escapes `>`, `<` and `&` in its JSON answers
+    /// (`canvas-src/config/application.rb:182`); `serde_json` escapes none of
+    /// them, and the replay compares the body as text.
+    #[test]
+    fn the_course_body_escapes_the_html_entities_canvas_escapes() {
+        let mut row = row();
+        row.name = "A & B <c> \"d\"".to_string();
+        let body = course_json(&row, "http://star.example", CourseJsonVariant::Index);
+        let text = canvas_json(&body);
+        assert!(
+            text.contains("\"name\":\"A \\u0026 B \\u003cc\\u003e\""),
+            "{text}"
+        );
+        assert!(!text.contains("A & B"), "{text}");
+        assert!(!text.contains("<c>"), "{text}");
+    }
+
+    /// Canvas renders a time with seconds and no fraction
+    /// (`canvas-src/config/initializers/json.rb:24` sets
+    /// `time_precision = 0`); `serde_json` writes a `DateTime<Utc>` with
+    /// microseconds.
+    #[test]
+    fn the_course_body_renders_timestamps_with_seconds_and_no_fraction() {
+        let mut row = row();
+        row.created_at = DateTime::from_timestamp(1_700_000_000, 123_456_000).expect("timestamp");
+        let body = course_json(&row, "http://star.example", CourseJsonVariant::Index);
+        let text = canvas_json(&body);
+        assert!(
+            text.contains("\"created_at\":\"2023-11-14T22:13:20Z\""),
+            "{text}"
+        );
+        assert!(!text.contains("2023-11-14T22:13:20.123456Z"), "{text}");
+    }
+
     #[test]
     fn course_json_emits_the_always_present_canvas_keys() {
-        let body = course_json(&row(), "http://star.example");
+        let body = course_body(&row(), "http://star.example");
         let mut keys: Vec<&str> = body
             .as_object()
             .expect("course_json builds an object")
@@ -5566,7 +6140,7 @@ mod tests {
             .collect();
         required.sort_unstable();
 
-        let body = course_json(&row(), "http://star.example");
+        let body = course_body(&row(), "http://star.example");
         let mut built: Vec<&str> = body
             .as_object()
             .expect("course_json builds an object")
@@ -5590,7 +6164,7 @@ mod tests {
         let mut row = row();
         row.workflow_state = "created".to_string();
         assert_eq!(
-            course_json(&row, "http://s")["workflow_state"],
+            course_body(&row, "http://s")["workflow_state"],
             "unpublished"
         );
     }
@@ -5599,29 +6173,29 @@ mod tests {
     fn storage_quota_mb_divides_by_a_decimal_megabyte() {
         // canvas-src/app/models/course.rb:2050-2052 uses 1.decimal_megabytes.
         // Canvas divides two integers, so the answer is an integer.
-        let body = course_json(&row(), "http://s");
+        let body = course_body(&row(), "http://s");
         assert_eq!(body["storage_quota_mb"], 500);
         assert!(body["storage_quota_mb"].is_i64());
 
         let mut row = row();
         row.storage_quota = None;
-        assert!(course_json(&row, "http://s")["storage_quota_mb"].is_null());
+        assert!(course_body(&row, "http://s")["storage_quota_mb"].is_null());
     }
 
     #[test]
     fn default_view_falls_back_to_modules() {
         // course.rb:1561 `default_view ||= default_home_page`, :4388-4390.
-        assert_eq!(course_json(&row(), "http://s")["default_view"], "modules");
+        assert_eq!(course_body(&row(), "http://s")["default_view"], "modules");
         let mut row = row();
         row.default_view = Some("feed".to_string());
-        assert_eq!(course_json(&row, "http://s")["default_view"], "feed");
+        assert_eq!(course_body(&row, "http://s")["default_view"], "feed");
     }
 
     #[test]
     fn calendar_ics_uses_the_derived_feed_code() {
         // ActiveRecord#feed_code = "<underscored base class>_<uuid or id>"
         // (canvas-src/config/initializers/active_record.rb:105-108).
-        let body = course_json(&row(), "https://star.example");
+        let body = course_body(&row(), "https://star.example");
         assert_eq!(
             body["calendar"]["ics"],
             format!(
@@ -5632,7 +6206,7 @@ mod tests {
 
         let mut row = row();
         row.uuid = None;
-        let body = course_json(&row, "https://star.example");
+        let body = course_body(&row, "https://star.example");
         assert_eq!(
             body["calendar"]["ics"],
             "https://star.example/feeds/calendars/course_7.ics"
@@ -5644,7 +6218,7 @@ mod tests {
         // course.rb:151 only sets locale when the column is set; the SIS keys
         // need :read_sis/:manage_sis (course_json.rb:117-130). Those fields
         // are added by handlers that have an actor and permission context.
-        let body = course_json(&row(), "http://s");
+        let body = course_body(&row(), "http://s");
         let map = body.as_object().expect("object");
         assert!(!map.contains_key("locale"));
         assert!(!map.contains_key("sis_course_id"));
@@ -5657,12 +6231,12 @@ mod tests {
 
         let mut row = row();
         row.locale = Some("es".to_string());
-        assert_eq!(course_json(&row, "http://s")["locale"], "es");
+        assert_eq!(course_body(&row, "http://s")["locale"], "es");
     }
 
     #[test]
     fn account_id_and_root_are_reported_as_integers_not_strings() {
-        let body = course_json(&row(), "http://s");
+        let body = course_body(&row(), "http://s");
         assert_eq!(body["account_id"], 3);
         assert_eq!(body["root_account_id"], 1);
         assert_eq!(body["enrollment_term_id"], 2);
