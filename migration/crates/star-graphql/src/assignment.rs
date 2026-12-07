@@ -1331,6 +1331,9 @@ pub(crate) async fn fetch_assignment_page(
                a.allowed_extensions, a.assignment_group_id, a.grading_type,
                a.group_category_id, a.lock_at, a.unlock_at, a.submission_types,
                a.workflow_state,
+               a.position, a.grading_period_id, a.grading_standard_id,
+               a.has_submitted_submissions, a.omit_from_final_grade,
+               a.moderated_grading, a.grades_published_at,
                COALESCE(ag.position, {missing})::bigint + {bias} AS order_group_position,
                COALESCE(a.position, {missing})::bigint + {bias} AS order_position
         FROM assignments a
