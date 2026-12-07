@@ -619,6 +619,7 @@ async fn seed_assignment(
 
 /// A graded submission, with the grade in Canvas' own text form
 /// (`submissions.grade`) and — when it is posted — `posted_at` stamped.
+#[allow(clippy::too_many_arguments)]
 async fn seed_submission(
     pool: &PgPool,
     assignment_id: i64,
@@ -979,6 +980,8 @@ async fn the_grade_visibility_follows_the_posting_rule() {
     };
     let fixture = seed_fixture(&pool, &prefix).await;
 
+    let posted_id = fixture.posted_submission_id.to_string();
+    let unposted_id = fixture.unposted_submission_id.to_string();
     let submissions = |value: &Value| -> Vec<Value> {
         value["data"]["legacyNode"]["assignmentsConnection"]["nodes"]
             .as_array()
@@ -1005,7 +1008,7 @@ async fn the_grade_visibility_follows_the_posting_rule() {
     let teacher_submissions = submissions(&teacher);
     let unposted = teacher_submissions
         .iter()
-        .find(|s| s["_id"] == fixture.unposted_submission_id.to_string())
+        .find(|s| s["_id"] == unposted_id)
         .expect("the teacher's unposted submission");
     assert_eq!(unposted["grade"], "85");
     assert_eq!(unposted["score"], 85.0);
@@ -1022,7 +1025,7 @@ async fn the_grade_visibility_follows_the_posting_rule() {
     let student_submissions = submissions(&student);
     let unposted = student_submissions
         .iter()
-        .find(|s| s["_id"] == fixture.unposted_submission_id.to_string())
+        .find(|s| s["_id"] == unposted_id)
         .expect("the student's unposted submission");
     assert_eq!(
         unposted["grade"],
@@ -1035,7 +1038,7 @@ async fn the_grade_visibility_follows_the_posting_rule() {
     // The POSTED grade is there for the student.
     let posted = student_submissions
         .iter()
-        .find(|s| s["_id"] == fixture.posted_submission_id.to_string())
+        .find(|s| s["_id"] == posted_id)
         .expect("the student's posted submission");
     assert_eq!(posted["grade"], "90");
     assert_eq!(posted["score"], 90.0);
@@ -1052,7 +1055,7 @@ async fn the_grade_visibility_follows_the_posting_rule() {
     let ta_submissions = submissions(&ta);
     let unposted = ta_submissions
         .iter()
-        .find(|s| s["_id"] == fixture.unposted_submission_id.to_string())
+        .find(|s| s["_id"] == unposted_id)
         .expect("the TA's unposted submission");
     assert_eq!(unposted["grade"], "85");
 }
