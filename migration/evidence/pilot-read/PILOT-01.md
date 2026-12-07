@@ -5,7 +5,22 @@ Scope, stated once: exactly ONE read qualifies for the pilot —
 actor**. Nothing else. The shipped allowlist (`infra/star-edge/enabled.map`)
 stays empty; this lane produces evidence and does not enable traffic.
 
-Candidate SHA: `03df28a0` (PR #359, `coordinator/int-329`).
+Candidate SHA: **`6d5ca0ae`** (tip of `coordinator/int-329`, which contains
+the candidate `c1cd66f5` the coordinator named, plus the regenerated replay
+baseline at **279/476** and the regenerated knowledge vault).
+
+**What each verdict was produced on, and what changed in the parity path
+since.** The reusable verdicts were produced on `03df28a0`; the live-parity
+verdicts on `03df28a0` plus this lane's own tooling; the benchmark on the
+candidate that carries the owner's approved run. Between `03df28a0` and
+`6d5ca0ae` the **only** change in the pilot read path is
+`migration/crates/star-courses/src/lib.rs` — and within it, **only the
+`recent_students` route**: `course_json` (`:168`) is byte-for-byte
+unchanged. The pilot case's own corpus (`courses-get-courses.body` /
+`.toml`) is byte-identical across the two SHAs, and no parity tool, seed,
+edge config or posture/identity checker changed. So the parity verdicts
+carry over; they are re-run on the current candidate below rather than
+assumed.
 
 ---
 
@@ -19,13 +34,16 @@ Candidate SHA: `03df28a0` (PR #359, `coordinator/int-329`).
 | 1 | Strict live parity — VALUES (field by field) | **equivalent, 0 mismatches** | `byte-order-parity.json`, run 47765170176 |
 | 1 | Strict live parity — HEADERS | **all same** | `byte-order-parity.json`, run 47765170176 |
 | 1 | Strict live parity — BYTES | **3 named classes** | `byte-order-parity.json`, run 47765170176 |
-| 2 | Same-path performance on both backends | **PENDING — owner gate** | see §4 |
+| 2 | Same-path performance on both backends | **complete, published** | `compare.json`, run 47772833004 |
 
-All four reusable verdicts were produced by runs on `03df28a0` itself; none
-is inherited from an earlier SHA. The three live-parity verdicts were
-produced by run 47765170176, whose candidate is `03df28a0` plus this lane's
+None of these verdicts is inherited from an earlier SHA. The reusable
+verdicts were produced by runs on `03df28a0` itself; the live-parity
+verdicts by run 47765170176, whose candidate is `03df28a0` plus this lane's
 own tooling and evidence commits — **no product source is changed by this
-lane**, so the binary that run built is the green candidate's binary.
+lane**, so the binary that run built is the green candidate's binary; the
+benchmark by run 47772833004 on the candidate carrying the owner's
+approval. See the header for what changed in the parity path since, and
+§6.1 for the re-run on the current candidate.
 
 ### 1.1 Backend attribution (requirement 3)
 
@@ -87,12 +105,50 @@ Both states are proven, in `pilot-posture-verdict.json`:
 
 ## 2. The key-order divergence — a real defect, in another lane's crate
 
-**The corpus replay cannot see this, for any case.** The differ
-(`migration/tools/parity/golden_differ.py:205` `diff_shape`) walks the
-*shape's* keys and looks up `value[key]`. It never compares where a key sits
-in the text. `migration/tools/parity/equivalence_check.py:333`
-`ordered_equal` compares JSON objects by their key SETS, not their order.
-So a green replay is **not** evidence of key-order parity.
+**The corpus replay MEASURES this. It is not an unmeasured divergence.**
+
+> **CORRECTION (this section previously claimed the opposite).** An earlier
+> draft of this file said the corpus replay "cannot see key order, for any
+> case", and cited `migration/tools/parity/golden_differ.py:205` `diff_shape`
+> and `migration/tools/parity/equivalence_check.py:333` `ordered_equal`. Those
+> two citations are correct about what they do — but they describe the
+> **parity harness**, not the **replay's** differ. The replay compares the
+> body as **TEXT**, so key order **does** affect the replay's PASS/FAIL. The
+> claim that the corpus cannot see key order is withdrawn.
+
+**The proof is inside the repo, and it is a controlled one** — the same
+course data, the same recorded-body style, only the serializer differs, and
+the verdict differs:
+
+| Case | Served by | Serializer | Replay verdict |
+| --- | --- | --- | --- |
+| `GET /api/v1/accounts/6/courses` | `star_accounts::account_courses` | a **typed struct** `AccountCourse` (`migration/crates/star-accounts/src/lib.rs:237-268`), declared in **Canvas' order** | **PASSES** |
+| `GET /api/v1/courses` | `star_courses::course_json` (`migration/crates/star-courses/src/lib.rs:168`) | `json!` into a `serde_json::Value` → **alphabetical** | **FAILS**, at `body $[0].calendar (value)` |
+
+`accounts-get-accounts-courses` is a corpus case (both `.toml` and `.body`
+are committed) and it is **not** among the report's failing cases. The
+committed `migration/rust/app-cases/replay-report.md` at the current
+candidate lists **197** failing cases (`### ` headings) against
+**`Passed: 279/476`** — and `courses-get-courses` is one of them, with the
+recorded body on the `-` side in Canvas' order and the port's body on the
+`+` side in alphabetical order:
+
+```diff
+- [{"id":1,"name":"Parity Course","course_code":"PARITY","account_id":6,"created_at":"2026-11-26T20:10:16Z",…
++ [{"account_id":6,"apply_assignment_group_weights":false,"blueprint":false,"calendar":{…
+```
+
+**The correct implementation already exists in this repo, and the port
+documents the rule itself** at `migration/crates/star-accounts/src/lib.rs:234-236`:
+
+> "`serde_json::Map` sorts its keys, so the order cannot come from a map. The
+> `Serialize` implementation writes the fields out one by one, in the order
+> above."
+
+`star_courses::course_json` is the **outlier**, not the pattern. So this is
+a **replay-parity** fix as much as a byte-parity one: fixing
+`star_courses::course_json` to use the ordered typed struct **should move the
+replay number**.
 
 Measured facts:
 
@@ -147,6 +203,16 @@ two renderings coincide on this data. That is a fact about the fixture, not
 a claim that the two renderers agree. The classes are real and they are
 reported as real; what this comparison shows is that the fixture does not
 exercise them.
+
+**The replay corpus DOES exercise the timestamp class**, which is worth
+recording: the report's own text diff for
+`courses-get-courses-users-362` reads
+`at body $.created_at, char 6: expected "2026-1⟨1⟩-26T20:10:15Z", got
+"2026-1⟨2⟩-07T07:07:29.025…"` — a **character offset**, and a port value
+carrying microseconds. Two things follow. First, that is independent proof
+that the replay compares bodies as **text** (it reports a character
+position). Second, the precision divergence is real in the corpus even
+though this fixture's own course row cannot show it.
 
 **No JSON client observes any of the three.** A JSON client reads the parsed
 document, and the parsed documents agree — which is why the VALUE verdict
@@ -303,29 +369,57 @@ isolates the key order.
 
 ---
 
-## 4. The same-path performance comparison — what only the owner's approval can produce
+## 4. The same-path performance comparison — MEASURED
 
-**Status: PENDING, blocked on one owner gate.** Everything that does not need
-that gate is prepared.
+**Status: DONE.** The owner approved the `performance-staging` deployment
+and the `compare` job completed. **Run 47772833004**, artifact
+`performance-compare`, `compare.json`:
 
-### 4.1 Why it is not already satisfied
+* `verdict: "complete"`, `comparison_published: true`
+* `not_comparable_reasons: []`, `failures: []`
+* the **live parity verdict gated the measurement** (`parity.json`:
+  `live_responses_only`, `recorded_body_used_as_answer: false`,
+  `result: equivalent`)
+* `delta.definition` = `rust - canvas`
 
-* The `Performance evidence` workflow is PATH-FILTERED to
-  `migration/tools/parity/{perf_bench,equivalence_check,test_perf_bench,test_equivalence_check,seed_replay_db,test_seed_replay_db}.py`,
-  `infra/star-edge/{nginx.conf,enabled.map}` and its own workflow file.
-  PR #359 touched none of those paths, so the workflow **did not run** for
-  it: `compare` and `strict-release` are **absent from #359's check list,
-  not passing** (27 checks, none of them these two).
-* The `compare` and `strict-release` jobs run inside the
-  **`performance-staging`** environment. That environment's
-  `required_reviewers` is the owner, and its deployment branch policy names
-  **`main` only**.
+### 4.1 The measured comparison
 
-This was measured, not assumed: dispatching the workflow on the candidate
-branch produced run 47759149856, whose `compare` job was **rejected at the
-environment gate** — 0 steps executed, deployment `8339765754` → `failure`.
+Both tiers answered the **same path** — `GET /api/v1/courses`, no query
+string — through the **same** rendered `infra/star-edge/nginx.conf`, over
+the runner's own loopback, at the same budget.
 
-### 4.2 The prepared dispatch (needs the owner's approval)
+| metric | Canvas (Rails) | Rust | delta (`rust - canvas`) |
+| --- | --- | --- | --- |
+| correct req/s (mean) | 23.73 | **148.22** | **+524.61%** |
+| p50 | 242.53 ms | **41.36 ms** | **−82.95%** |
+| p95 | 335.91 ms | **49.65 ms** | **−85.22%** |
+| p99 | 388.35 ms | **54.01 ms** | **−86.09%** |
+| CPU per 1,000 correct requests | 36.28 s | **15.38 s** | **−57.6%** |
+| peak RSS | 867.82 MB | **54.69 MB** | **−93.7%** |
+| combined edge + Rails + Rust peak RSS | — | 934.05 MB | — |
+
+**Both tiers were 100% correct.** Canvas 390/390, Rust 2,383/2,383, with
+`wrong_backend` 0, `status_err` 0, `parse_err` 0, `shape_err` 0, `exc` 0 on
+both sides. Only correct responses are counted.
+
+The fairness guards all held, and the artifact says so rather than assuming
+it: identical request mix, identical budget (concurrency 6, warm-up 40,
+8.0 s, 2 repeats), identical seed data, **equivalent network paths** (one
+loopback hop each, no TLS — `fairness.network_path.equivalent: true`), and
+separate, distinct credentials per tier.
+
+### 4.2 The one metric the comparison does NOT cover
+
+**The Rails tier's PostgreSQL load is absent**: `pg_available: false`. The
+pinned Canvas boots against its **own** container with its own database, so
+there is no single PostgreSQL instance to sample for that tier the way the
+Rust tier's `pg` block is sampled. The artifact reports this as absent
+rather than hiding it. So the comparison covers **CPU and RSS for both
+tiers** and **PostgreSQL load for the Rust tier only**; there is **no
+Rails-tier DB-load number to compare against it**, and none is claimed.
+
+(For completeness: the `strict-release` job is a different job and is not
+the benchmark — see §4.5.)
 
 The **same-path benchmark** is the `compare` job. Its condition is
 `if: github.event_name == 'workflow_dispatch'` (line 287) and its
@@ -352,23 +446,7 @@ Two owner actions are needed before this produces anything:
    the job and reads **none** of the environment's secrets — the environment
    stands in front of it as an approval gate, which is its purpose.
 
-### 4.5 `strict-release` is a different job, and it is not the benchmark
-
-The `strict-release` job (line 637) additionally requires
-`inputs.strict_release`, **and** every one of its steps is guarded by
-`github.ref == 'refs/heads/main'` (line 660 rejects any other ref). It
-compares the candidate against the owner's **own Rails staging instance**
-through `secrets.RAILS_BASE_URL` / `secrets.RAILS_TOKEN`.
-
-It is therefore not the same-path benchmark, and it needs more than the
-benchmark does: the ref must be `main`, and it reads the owner's staging
-credentials. This lane does not dispatch it, and it does not need it: the
-strict live parity of §3 is proved against the **pinned** Canvas booted from
-`instructure/canvas-lms@1c9f0bb8013ed69c4f2efe11fd483025469b7e6c` and
-seeded from the same committed fixture the candidate is seeded from, with no
-owner credentials and nothing on shared staging.
-
-### 4.3 What the run will measure (both tiers, same path, same shape)
+### 4.3 What the run measured (both tiers, same path, same shape)
 
 The `compare` job builds BOTH tiers in the job and measures the same
 listing twice through the SAME rendered `infra/star-edge/nginx.conf`, on
@@ -391,12 +469,33 @@ p50/p95/p99, max, CPU-s per 1,000 correct requests, peak RSS, the process
 set sampled, and the PostgreSQL load deltas. Plus the live parity verdict
 that gates the measurement, and the combined edge+Rails+Rust footprint.
 
-### 4.4 What it will not claim
+### 4.4 What it does not claim
 
 No invented speedup. The comparison is a measurement of this pairing on
 this runner; the artifact's own `delta.definition` is `rust - canvas` and
 its `verdict` is `complete` only when both tiers were measured and were
-attributable to their own backend.
+attributable to their own backend — which is what the 100%-correct counts
+and the `wrong_backend: 0` on both sides establish.
+
+It is **not** a claim about production latency, about a Rails instance
+tuned for production, or about any other machine. It is the same listing,
+the same fixture, the same edge and the same budget on one runner.
+
+### 4.5 `strict-release` is a different job, and it is not the benchmark
+
+The `strict-release` job (line 637) additionally requires
+`inputs.strict_release`, **and** every one of its steps is guarded by
+`github.ref == 'refs/heads/main'` (line 660 rejects any other ref). It
+compares the candidate against the owner's **own Rails staging instance**
+through `secrets.RAILS_BASE_URL` / `secrets.RAILS_TOKEN`.
+
+It is therefore not the same-path benchmark, and it needs more than the
+benchmark does: the ref must be `main`, and it reads the owner's staging
+credentials. This lane did not dispatch it, and the pilot read does not need
+it: the strict live parity of §3 is proved against the **pinned** Canvas booted from
+`instructure/canvas-lms@1c9f0bb8013ed69c4f2efe11fd483025469b7e6c` and
+seeded from the same committed fixture the candidate is seeded from, with no
+owner credentials and nothing on shared staging.
 
 ---
 
@@ -409,6 +508,8 @@ attributable to their own backend.
 | `pilot-identity-verdict.json` | 47758072034 | the 10 identity/delegation proofs |
 | `oracle-equivalence.json` | 47760384299 | the LIVE values parity on the green SHA itself: Rust vs Rails vs the recording, all 200, 0 differences |
 | `byte-order-parity.json` | 47765170176 | the VALUES verdict, the HEADERS verdict and the BYTES verdict, reported separately, with the two key orders and the three named classes |
+| `compare.json` | 47772833004 | the same-path benchmark: both tiers 100% correct, `verdict: complete`, `comparison_published: true`, the deltas |
+| `parity.json` | 47772833004 | the live parity verdict that GATED the measurement |
 
 ### 5.1 A pre-existing failure that is NOT this lane's
 
@@ -447,11 +548,12 @@ gh workflow run rails-oracle-bootstrap.yml \
   -f case=courses-get-courses.toml
 #   -> byte-order-parity.json
 
-# the same-path benchmark: needs the owner's approval of performance-staging
+# the same-path benchmark (needs the owner's approval of performance-staging)
 gh workflow run performance-evidence.yml \
   -R M4N0J-KUM4R/star-labs \
-  --ref <the ref carrying 03df28a0> \
+  --ref <the ref carrying the candidate> \
   -f strict_release=false
+#   -> compare.json, parity.json
 ```
 
 The comparison's own negative controls gate the lane
