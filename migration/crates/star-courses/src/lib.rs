@@ -963,18 +963,7 @@ async fn list_courses(
         }
         for (row, course) in rows.iter().zip(courses.iter_mut()) {
             course.enrollments = Some(by_course.remove(&row.id).unwrap_or_default());
-            let context = star_permissions::PermissionContext::Course { course_id: row.id };
-            let can_manage_sis =
-                star_permissions::can(&state.db, auth.id, &context, "manage_sis").await?;
-            let can_read_sis = can_manage_sis
-                || star_permissions::can(&state.db, auth.id, &context, "read_sis").await?;
-            if can_read_sis || can_manage_sis {
-                course.sis_course_id = Some(row.sis_source_id.clone());
-                course.integration_id = Some(row.integration_id.clone());
-            }
-            if can_manage_sis {
-                course.sis_import_id = Some(row.sis_batch_id);
-            }
+            apply_sis_rights(&state, &auth, course, row).await?;
         }
     }
     Ok(course_response(&courses, StatusCode::OK))
@@ -1195,7 +1184,8 @@ async fn create_course_in_account(
     // (`canvas-src/app/controllers/courses_controller.rb:1053-1073`): the
     // enrollments are absent there, and `hide_final_grades` lands with the
     // other `methods:` attributes.
-    let body = course_json(&row, &request_base_url(&headers), CourseJsonVariant::Show);
+    let mut body = course_json(&row, &request_base_url(&headers), CourseJsonVariant::Show);
+    apply_sis_rights(&state, &auth, &mut body, &row).await?;
     Ok(course_response(&body, StatusCode::CREATED))
 }
 
@@ -1262,6 +1252,37 @@ async fn course_enrollments(
     Ok(by_course)
 }
 
+/// The SIS keys of a course body, under the caller's rights.
+///
+/// Canvas writes `sis_course_id` and `integration_id` when the caller holds
+/// `:read_sis` or `:manage_sis` on the course, and `sis_import_id` only for
+/// `:manage_sis` (`canvas-src/lib/api/v1/course_json.rb:117-130`). The key is
+/// PRESENT even when the column is empty, so the three states stay distinct:
+/// absent without the right, present-and-null with it.
+///
+/// Every route that renders a course body has to answer this the same way.
+/// The course index did it and the single course and the user-course list did
+/// not, so their bodies carried 31 keys where Canvas carries 34.
+async fn apply_sis_rights(
+    state: &AppState,
+    auth: &AuthUser,
+    course: &mut CourseJson,
+    row: &CourseJsonRow,
+) -> Result<(), ApiError> {
+    let context = star_permissions::PermissionContext::Course { course_id: row.id };
+    let can_manage_sis = star_permissions::can(&state.db, auth.id, &context, "manage_sis").await?;
+    let can_read_sis =
+        can_manage_sis || star_permissions::can(&state.db, auth.id, &context, "read_sis").await?;
+    if can_read_sis {
+        course.sis_course_id = Some(row.sis_source_id.clone());
+        course.integration_id = Some(row.integration_id.clone());
+    }
+    if can_manage_sis {
+        course.sis_import_id = Some(row.sis_batch_id);
+    }
+    Ok(())
+}
+
 /// GET /courses/{id} — get a single course (enrolled users or admin)
 async fn get_course(
     State(state): State<AppState>,
@@ -1275,6 +1296,7 @@ async fn get_course(
     // (`canvas-src/app/controllers/courses_controller.rb:2374-2376`).
     let enrollments = course_enrollments(&state.db, auth.id, &[course_id]).await?;
     body.enrollments = Some(enrollments.get(&course_id).cloned().unwrap_or_default());
+    apply_sis_rights(&state, &auth, &mut body, &row).await?;
     Ok(course_response(&body, StatusCode::OK))
 }
 
@@ -1345,7 +1367,8 @@ async fn update_course(
     // Canvas renders the updated course with `[:hide_final_grades]` and NO
     // enrollments (`canvas-src/app/controllers/courses_controller.rb:3791`),
     // so the enrollments key is absent from the body.
-    let body = course_json(&row, &request_base_url(&headers), CourseJsonVariant::Show);
+    let mut body = course_json(&row, &request_base_url(&headers), CourseJsonVariant::Show);
+    apply_sis_rights(&state, &auth, &mut body, &row).await?;
     Ok(course_response(&body, StatusCode::OK))
 }
 
@@ -4146,6 +4169,7 @@ async fn list_user_courses(
         .collect();
     for (row, course) in rows.iter().zip(courses.iter_mut()) {
         course.enrollments = Some(enrollments.get(&row.id).cloned().unwrap_or_default());
+        apply_sis_rights(&state, &auth, course, row).await?;
     }
     Ok(course_response(&courses, StatusCode::OK))
 }
