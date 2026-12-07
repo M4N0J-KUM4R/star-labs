@@ -1040,6 +1040,9 @@ impl Enrollment {
 
     /// Canvas `Enrollment.type` — the enrollment's Canvas type
     /// (`app/graphql/types/enrollment_type.rb:129`).
+    ///
+    /// The field is called `type` in Canvas, not `enrollmentType`.
+    #[graphql(name = "type")]
     async fn enrollment_type(&self) -> EnrollmentType {
         crate::graphql_enums_inputs::enrollment_type_from_str(Some(&self.enrollment_type))
     }
