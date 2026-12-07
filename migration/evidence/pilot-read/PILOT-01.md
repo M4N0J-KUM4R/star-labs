@@ -5,7 +5,7 @@ Scope, stated once: exactly ONE read qualifies for the pilot —
 actor**. Nothing else. The shipped allowlist (`infra/star-edge/enabled.map`)
 stays empty; this lane produces evidence and does not enable traffic.
 
-Candidate SHA: **`8293301f`** (tip of `coordinator/int-329`) — the regenerated
+Candidate SHA: **`8e4661e4`** (tip of `coordinator/int-329`) — the regenerated
 replay baseline at **279/476** with **197** failing cases, the regenerated
 knowledge vault, lane 1's manifest-probe fix, lane 1's seed-staleness ruling
 and fix, the `serde_json` advisory fix, lane 3's earlier REST fix and the
@@ -18,7 +18,7 @@ run actually built — not as an inheritance:
 | --- | --- | --- |
 | Backend attribution — posture, systemd posture, posture controls | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039621, 47783342916, 47783342720 |
 | Rails delegation — identity | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039827, 47783342720 |
-| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`, `9401e1ad` and `29c241d1`**, and re-run again on `8293301f` (run 47793942602) | 47760384299, 47765170176, re-runs 47780925798, 47784968147, 47789607130, 47793942602 |
+| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`, `9401e1ad`, `29c241d1`, `8293301f` and `8e4661e4`** | 47760384299, 47765170176, re-runs 47780925798, 47784968147, 47789607130, 47793942602, 47798230851 |
 | Same-path benchmark | **`c1cd66f5`** — **seven commits behind** the candidate, see §4 | 47772833004 |
 
 **What changed in the parity path between `03df28a0` and `6d5ca0ae`, and why
@@ -58,6 +58,18 @@ included), `migration/crates/star-accounts/src/lib.rs`,
 `infra/star-edge/enabled.map`, the parity tool, its 21 controls, and this
 lane's workflow wiring. The parity verdict is re-run on `29c241d1` in §6.1
 and the artifact is **byte-for-byte identical** to the original.
+
+**And the candidate moved again, `8293301f` → `8e4661e4`** — one commit,
+`8e4661e4` "chore(replay): the shared baseline, regenerated on the tree that
+carries the advisory fix". The diff is **one file**, the regenerated report
+itself, and the report's **facts are identical**: `Passed: 279/476`, **197**
+failing cases, `courses-get-courses` at line 580, the two
+`submissions-api-…-submissions` cases at lines 3123 and 3162, and
+`accounts-get-accounts-courses` still **not** among them. Line for line, the
+two reports differ **only** in the runner's ephemeral port and the wall-clock
+timestamps of the seed — every differing line carries one or the other, and
+no differing line lacks both. Every other file on the parity path, and
+`migration/Cargo.lock` with it, is **byte-identical**.
 
 **And the candidate moved a second time, `29c241d1` → `8293301f`.** Two
 commits: `3ebc459c` "chore(replay): the shared baseline, regenerated on the
