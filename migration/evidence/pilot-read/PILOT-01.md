@@ -229,6 +229,44 @@ recorded body on the `-` side in Canvas' order and the port's body on the
 + [{"account_id":6,"apply_assignment_group_weights":false,"blueprint":false,"calendar":{…
 ```
 
+**The class is quantified across the whole corpus, not just this case.**
+Lane 1 measured it independently: after the runner wildcards the live
+body's port and the run's timestamp
+(`migration/crates/star-files/src/lib.rs:1614` `request_base_url`, whose own
+doc comment says the replay compares the recorded
+`http://127.0.0.1:[..]/...` against the port's own wildcarded port), **exactly
+THREE** recorded cases differ from their recording **only in key order** —
+and **all three FAIL** the replay:
+
+| Case | Served by | Crate | Replay verdict | Where it is reported |
+| --- | --- | --- | --- | --- |
+| `courses-get-courses` | `star_courses::course_json` | `star-courses` | **FAILS** | `body $[0].calendar (value)` |
+| `submissions-api-get-courses-assignments-submissions` | `star-assignments` | `star-assignments` | **FAILS** | `body $[0] (value)` |
+| `submissions-api-get-sections-assignments-submissions` | `star-assignments` | `star-assignments` | **FAILS** | `body $[0] (value)` |
+
+This lane checked all three in the **regenerated** baseline at the candidate
+`8293301f`: the three headings are there (lines 580, 3123, 3162), and the
+diff for each shows the same divergence — the recorded side in Canvas'
+order, the port's side **alphabetical**:
+
+```
+courses-get-courses                       recorded: id, name, course_code, account_id, …
+                                          port:     account_id, apply_assignment_group_weights, …
+submissions-api-…-assignments-submissions  recorded: id, user_id, url, score, grade, excused, …
+                                          port:     anonymous_id, assignment_id, attempt, body, …
+```
+
+**So the class spans TWO crates, and that is a scope fact worth stating
+plainly.** One of the three is `star-courses` — lane 3's crate, and the one
+the pilot's own case lives in. The other **two** are served by
+`migration/crates/star-assignments/src/lib.rs`, which is **lane 6's** crate
+(the coordinator's lane 6 owns `star-assignments`/`star-gradebook`/
+`star-enrollments`), and the same `json!`-into-a-`serde_json::Value`
+alphabetisation is the cause there too. The pilot's own read is not blocked
+on lane 6, but **the key-order class as a whole is not one crate's fix** —
+it is one pattern, and it needs the same typed-struct treatment wherever
+`json!` builds a body that Canvas renders in its own order.
+
 **The correct implementation already exists in this repo, and the port
 documents the rule itself** at `migration/crates/star-accounts/src/lib.rs:234-236`:
 
