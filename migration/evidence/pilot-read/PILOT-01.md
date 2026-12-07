@@ -694,7 +694,21 @@ assertion `left == right` failed: body:
 ```
 
 **It is a FLAKE, and this lane's change cannot have caused it.** Measured,
-not argued:
+not argued.
+
+**The race has produced two different failures in the same test**, which is
+what a race looks like. Both are in `recent_students_integration.rs`, a file
+byte-identical to the candidate's (sha256 `5e7b0647…`):
+
+| Run | SHA | Assertion that failed | What it saw |
+| --- | --- | --- | --- |
+| 47783342743 | `b1455499` | `:137` `assert_eq!(resp.status_code(), 200, …)` | **403** — the teacher's enrollment was already deleted, so `check_teacher_or_admin` refused |
+| 47788254213 | `fd4495f2` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** (`the student who never logged in is in the list: []`) — the *student's* enrollment was already deleted, so the query returned no rows |
+| 47785117306 | `b1455499` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
+| 47785136702 | `6d5ca0ae` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
+
+Same test, same file, two different symptoms, and green on re-run. That is
+the signature of a race, not of a regression.
 
 * **The same SHA re-run passes.** Run **47785117306** (`workflow_dispatch`,
   `headSha` `b1455499`, the *identical* commit): **success** — all four
