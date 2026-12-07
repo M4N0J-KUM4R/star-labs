@@ -6029,7 +6029,7 @@ mod tests {
         let body = course_json(&row, "http://star.example", CourseJsonVariant::Index);
         let text = canvas_json(&body);
         assert!(
-            text.contains("\"name\":\"A \\u0026 B \\u003cc\\u003e\""),
+            text.contains("\"name\":\"A \\u0026 B \\u003cc\\u003e \\\"d\\\"\""),
             "{text}"
         );
         assert!(!text.contains("A & B"), "{text}");
