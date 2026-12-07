@@ -184,11 +184,11 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     .bind(format!("{prefix}%@test.local"))
     .execute(pool)
     .await;
-    let _ = sqlx::query(&format!("DELETE FROM users WHERE email LIKE $1",))
+    let _ = sqlx::query("DELETE FROM users WHERE email LIKE $1")
         .bind(format!("{prefix}%@test.local"))
         .execute(pool)
         .await;
-    let _ = sqlx::query(&format!("DELETE FROM courses WHERE course_code LIKE $1"))
+    let _ = sqlx::query("DELETE FROM courses WHERE course_code LIKE $1")
         .bind(format!("{prefix}%"))
         .execute(pool)
         .await;
@@ -211,6 +211,23 @@ fn assert_keys_in_order(body: &str, keys: &[&str]) {
         );
         last = at;
     }
+}
+
+/// The persisted state of a graded submission: the score, the grade text
+/// next to it, the grader, the workflow state, the excuse and the late
+/// policy status.
+///
+/// The score is read as a `float8`: the column is a `numeric`
+/// (`migration/crates/star-db/migrations/0001_core_schema.sql:48`), and the
+/// other tests read it the same way.
+#[derive(Debug, sqlx::FromRow)]
+struct StoredGrade {
+    score: Option<f64>,
+    grade: Option<String>,
+    grader_id: Option<i64>,
+    workflow_state: String,
+    excused: Option<bool>,
+    late_policy_status: Option<String>,
 }
 
 /// Canvas' `SUBMISSION_JSON_FIELDS` + `SUBMISSION_JSON_METHODS` + the urls
@@ -714,14 +731,7 @@ async fn a_grade_is_stored_with_its_text_and_its_status() {
     // The ROW, not just the answer: Canvas stores the score AND the grade
     // text next to it (`assignment.score_to_grade(score, grade)`,
     // `canvas-src/app/models/abstract_assignment.rb:1793-1832`).
-    let row: (
-        Option<f64>,
-        Option<String>,
-        Option<i64>,
-        String,
-        Option<bool>,
-        Option<String>,
-    ) = sqlx::query_as(
+    let row: StoredGrade = sqlx::query_as(
         "SELECT score::float8, grade, grader_id, workflow_state, excused, late_policy_status \
              FROM submissions WHERE id = $1",
     )
@@ -729,17 +739,20 @@ async fn a_grade_is_stored_with_its_text_and_its_status() {
     .fetch_one(&pool)
     .await
     .expect("read the stored row");
-    assert_eq!(row.0, Some(88.0), "the score was not stored");
+    assert_eq!(row.score, Some(88.0), "the score was not stored");
     assert_eq!(
-        row.1.as_deref(),
+        row.grade.as_deref(),
         Some("88"),
         "the grade text was not stored"
     );
-    assert_eq!(row.2, Some(teacher), "the grader was not stored");
-    assert_eq!(row.3, "graded", "the workflow state was not stored");
-    assert_eq!(row.4, Some(false), "the submission was not unexcused");
+    assert_eq!(row.grader_id, Some(teacher), "the grader was not stored");
     assert_eq!(
-        row.5.as_deref(),
+        row.workflow_state, "graded",
+        "the workflow state was not stored"
+    );
+    assert_eq!(row.excused, Some(false), "the submission was not unexcused");
+    assert_eq!(
+        row.late_policy_status.as_deref(),
         Some("late"),
         "the late policy status was not stored"
     );
