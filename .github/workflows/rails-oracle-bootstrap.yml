@@ -463,7 +463,12 @@ jobs:
         # The lane's own negative controls: every check it makes must be
         # provable to fail. No network, no binary, no database.
         working-directory: migration
-        run: python3 -m unittest discover -s tools/parity -p 'test_oracle_equivalence.py'
+        run: |
+          python3 -m unittest discover -s tools/parity -p 'test_oracle_equivalence.py'
+          # The byte/order comparison's own controls: the values verdict and
+          # the bytes verdict each have to be provable to fail, and the
+          # self-reported address has to be provably unable to decide either.
+          python3 -m unittest discover -s tools/parity -p 'test_byte_order_parity.py'
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -580,6 +585,50 @@ jobs:
             --oracle-token-file "$RUNNER_TEMP/oracle.token" \
             --timeout 30 --out perf/oracle-equivalence.json
 
+      - name: Compare the two live answers by BYTES, not only by value
+        # The comparison above is a JSON WALK: it answers "is this field
+        # here and is its value the same". It cannot see KEY ORDER, because
+        # a structural walk never asks where in the text a field sits.
+        #
+        # That blindness matters for the pilot: the port builds the course
+        # body with the `json!` macro into a `serde_json::Value`, and
+        # `serde_json::Map` is a `BTreeMap` without the `preserve_order`
+        # feature, so the port emits its keys ALPHABETICALLY. Canvas emits
+        # its own canonical order (canvas-src/lib/api/v1/course_json.rb:22-35
+        # and the writes in `to_hash`). Two clients comparing the bytes see
+        # two different documents that a JSON walk calls equal.
+        #
+        # This step therefore reports the two facts SEPARATELY and never
+        # merges them: the VALUES verdict (every field, the same value) and
+        # the BYTES verdict (the same text, or the exact place where the
+        # text differs, classified as a key-order difference or a content
+        # difference).
+        #
+        # The self-reported address is reported as its own artifact and is
+        # masked out of the byte comparison, so the two answers' differing
+        # authorities cannot stand in for a real difference. It is neither a
+        # pass nor a failure: it is what a server reports about itself.
+        #
+        # A value difference fails this step. A key-order difference does
+        # NOT fail it — it is a real divergence from Canvas' bytes, but it is
+        # a defect in another lane's crate, and the pilot needs the value
+        # parity to hold, not the bytes to be identical. The byte verdict is
+        # published either way, so the divergence is visible rather than
+        # silent.
+        env:
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          ORACLE_CASE: ${{ inputs.case }}
+        working-directory: migration
+        run: |
+          set -euo pipefail
+          case_file="rust/app-cases/http/$ORACLE_CASE"
+          python3 tools/parity/byte_order_parity.py \
+            --case "$case_file" \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+            --rails-url "$ORACLE_BASE_URL" \
+            --rails-token-file "$RUNNER_TEMP/oracle.token" \
+            --timeout 30 --out perf/byte-order-parity.json
+
       - name: Stop the candidate
         if: always()
         run: |
@@ -608,6 +657,35 @@ jobs:
           PY
             else
               echo "no verdict file: the run failed before the comparison"
+            fi
+            if [ -f perf/byte-order-parity.json ]; then
+              echo
+              echo "### Values and bytes, reported separately"
+              echo
+              python3 - <<'PY'
+          import json
+          import pathlib
+
+          report = json.loads(pathlib.Path("perf/byte-order-parity.json").read_text())
+          byte = report.get("byte", {})
+          print(f"- values: {report.get('values', {}).get('result')} "
+                f"({report.get('values', {}).get('mismatches')} differences)")
+          print(f"- headers: all_same={report.get('headers', {}).get('all_same')}")
+          print(f"- bytes, raw identical: {byte.get('raw_identical')}")
+          print(f"- bytes, with the self-reported address masked out: "
+                f"{byte.get('identical_with_address_masked')}")
+          print(f"- key order matches: {byte.get('key_order_matches')}")
+          print(f"- byte difference kind: {byte.get('difference_kind')}")
+          for divergence in byte.get("divergences", []):
+              print(f"- byte divergence, {divergence['class']}: {divergence['state']}")
+          if "first_difference" in byte:
+              print(f"- first difference at byte {byte['first_difference']['offset']}")
+          if byte.get("address_artifact", {}).get("present"):
+              print("- the two answers report different self-addresses: an "
+                    "artifact of the two addresses, reported separately")
+          PY
+            else
+              echo "- no byte/order verdict file: the run failed before that comparison"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 

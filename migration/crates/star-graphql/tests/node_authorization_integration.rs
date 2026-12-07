@@ -466,14 +466,14 @@ async fn seed_all(
     });
 
     let outcome_group: i64 = sqlx::query_scalar(
-        "INSERT INTO learning_outcome_groups (course_id, title, workflow_state) \
-         VALUES ($1,$2,'active') RETURNING id",
+        "INSERT INTO outcome_groups (course_id, context_type, context_id, title, workflow_state) \
+         VALUES ($1,'Course',$1,$2,'active') RETURNING id",
     )
     .bind(course)
     .bind(format!("{prefix}-OutcomeGroupSecret"))
     .fetch_one(pool)
     .await
-    .expect("seed learning outcome group");
+    .expect("seed outcome group");
     seeded.push(Seeded {
         node_type: "LearningOutcomeGroup",
         id: outcome_group,

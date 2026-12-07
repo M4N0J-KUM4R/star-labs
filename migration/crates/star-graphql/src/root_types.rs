@@ -677,8 +677,11 @@ impl LearningOutcome {
     /// end
     /// ```
     ///
-    /// The port's stand-in for `:manage_outcomes` is the same one it uses
-    /// for `canEdit`: the global-admin flag.
+    /// The port answers the alignments when the caller holds Canvas'
+    /// `:manage_outcomes` on that context: for a course context the course
+    /// permission, which the teacher role holds; for an account context the
+    /// account permission, which the port models with the administrator
+    /// flag.
     async fn alignments(
         &self,
         ctx: &Context<'_>,
@@ -686,13 +689,20 @@ impl LearningOutcome {
         context_type: String,
     ) -> Result<Option<Vec<crate::outcomes_media::OutcomeAlignment>>, async_graphql::Error> {
         let gctx = ctx.data::<crate::GraphQLContext>()?;
-        if !gctx.is_admin() {
-            return Ok(None);
-        }
         let context_id = context_id
             .0
             .parse::<i64>()
             .map_err(|_| async_graphql::Error::new("invalid contextId"))?;
+        if !crate::outcomes_media::caller_manages_outcomes(
+            &gctx.pool,
+            gctx,
+            &context_type,
+            context_id,
+        )
+        .await?
+        {
+            return Ok(None);
+        }
         Ok(Some(
             crate::outcomes_media::fetch_outcome_alignments(
                 &gctx.pool,
