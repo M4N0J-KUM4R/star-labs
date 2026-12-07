@@ -1268,6 +1268,36 @@ pub struct UpdateDiscussionTypesParams {
     pub not_threaded: Option<Vec<i64>>,
 }
 
+/// Whether the site admin account's `feature` is enabled.
+///
+/// Canvas gates the discussion-type migration endpoints on a site-admin
+/// feature flag and raises `ActiveRecord::RecordNotFound` when it is off
+/// (`app/controllers/discussion_topics_api_controller.rb:1102`, `1119`), which
+/// the API renders as a 404. The port keeps the overrides in
+/// `feature_flags`, and an absent row is disabled.
+async fn site_admin_feature_enabled(db: &PgPool, feature: &str) -> Result<bool, ApiError> {
+    let site_admin: Option<(i64,)> = sqlx::query_as(
+        "SELECT id FROM accounts \
+         WHERE parent_account_id IS NULL AND workflow_state <> 'deleted' \
+         ORDER BY id ASC LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await?;
+    let Some((site_admin_id,)) = site_admin else {
+        return Ok(false);
+    };
+    let row: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM feature_flags \
+         WHERE context_type = 'Account' AND context_id = $1 AND feature = $2 \
+           AND state = 'enabled' LIMIT 1",
+    )
+    .bind(site_admin_id)
+    .bind(feature)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
 /// Canvas `migrate_disallow` response body.
 #[derive(Debug, Clone, Serialize)]
 pub struct MigrateDisallowResult {
@@ -1866,9 +1896,12 @@ async fn update_discussion_types(
     auth: AuthUser,
     payload: Option<Json<UpdateDiscussionTypesParams>>,
 ) -> Result<Response, ApiError> {
-    // Canvas gates the endpoint behind a site-admin feature flag (404 when
-    // it is off); the workspace has no feature-flag store, so the gate is
-    // not reproduced here.
+    // Canvas gates the endpoint behind a site-admin feature flag and raises
+    // `ActiveRecord::RecordNotFound` when it is off, which the API renders as
+    // a 404 (`app/controllers/discussion_topics_api_controller.rb:1119`).
+    if !site_admin_feature_enabled(&state.db, "disallow_threaded_replies_manage").await? {
+        return Err(ApiError::NotFound);
+    }
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
@@ -1924,9 +1957,12 @@ async fn migrate_disallow(
     Path(course_id): Path<i64>,
     auth: AuthUser,
 ) -> Result<Json<MigrateDisallowResult>, ApiError> {
-    // Canvas gates the endpoint behind a site-admin feature flag (404 when
-    // it is off); the workspace has no feature-flag store, so the gate is
-    // not reproduced here.
+    // Canvas gates the endpoint behind a site-admin feature flag and raises
+    // `ActiveRecord::RecordNotFound` when it is off, which the API renders as
+    // a 404 (`app/controllers/discussion_topics_api_controller.rb:1102`).
+    if !site_admin_feature_enabled(&state.db, "disallow_threaded_replies_fix_alert").await? {
+        return Err(ApiError::NotFound);
+    }
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
