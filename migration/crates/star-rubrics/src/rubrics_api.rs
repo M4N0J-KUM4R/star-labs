@@ -178,7 +178,11 @@ async fn course_gate(
 }
 
 /// Is the user an administrator of the account?
-async fn is_account_admin(pool: &PgPool, user_id: i64, account_id: i64) -> Result<bool, ApiError> {
+pub(crate) async fn is_account_admin(
+    pool: &PgPool,
+    user_id: i64,
+    account_id: i64,
+) -> Result<bool, ApiError> {
     let row: Option<(i32,)> = sqlx::query_as(
         r#"
         SELECT 1 FROM account_users
@@ -210,13 +214,23 @@ async fn fetch_account_rubric(
     account_id: i64,
     rubric_id: i64,
 ) -> Result<Option<Rubric>, ApiError> {
+    // Canvas resolves the rubric through the CONTEXT's own bookmarked
+    // associations (`@context.rubric_associations.bookmarked.find_by(rubric_id:
+    // params[:id])&.rubric`, `app/controllers/rubrics_api_controller.rb:295`).
+    // An account context therefore holds only the associations made on the
+    // account itself: a rubric that is only associated with one of the
+    // account's courses is not found here, and the route answers 404.
     let rubric: Option<Rubric> = sqlx::query_as(
         r#"
         SELECT r.id, r.course_id, r.title, r.points_possible, r.workflow_state,
                r.created_at, r.updated_at
-        FROM rubrics r
-        JOIN courses c ON c.id = r.course_id
-        WHERE r.id = $1 AND c.account_id = $2 AND r.workflow_state <> 'deleted'
+        FROM rubric_associations ra
+        JOIN rubrics r ON r.id = ra.rubric_id
+        WHERE ra.context_type = 'Account' AND ra.context_id = $2
+          AND ra.rubric_id = $1
+          AND ra.bookmarked
+          AND ra.workflow_state <> 'deleted'
+          AND r.workflow_state <> 'deleted'
         "#,
     )
     .bind(rubric_id)

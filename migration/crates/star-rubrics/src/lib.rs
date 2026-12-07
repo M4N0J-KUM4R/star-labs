@@ -15,6 +15,8 @@ use sqlx::PgPool;
 use star_auth::AuthUser;
 use star_common::{ApiError, ApiJson, AppState};
 
+use crate::rubrics_api::is_account_admin;
+
 mod rubrics_api;
 
 // Server-rendered UI loaders + the shared assessment write (star-ui, issue
@@ -1955,22 +1957,28 @@ async fn download_course_rubrics(
 ///
 /// Account-scoped export; star-lms rubrics live on courses, so the account's
 /// courses are selected through `courses.account_id`. Account admin only.
+///
+/// Canvas loads the account, then authorizes `:read_rubrics` or
+/// `:manage_rubrics` on it, and only then checks the `rubric_ids` parameter
+/// (`app/controllers/rubrics_api_controller.rb:387-394`). The account admin of
+/// account 6 holds `:manage_rubrics`, so the port must reach the parameter
+/// check instead of refusing.
 async fn download_account_rubrics(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
     ApiJson(params): ApiJson<DownloadRubrics>,
 ) -> Result<Response, ApiError> {
-    if !is_admin(&auth) {
-        return Err(ApiError::Forbidden);
-    }
-
     let account: Option<(i64,)> = sqlx::query_as("SELECT id FROM accounts WHERE id = $1")
         .bind(account_id)
         .fetch_optional(&state.db)
         .await?;
     if account.is_none() {
         return Err(ApiError::NotFound);
+    }
+
+    if !is_account_admin(&state.db, auth.id, account_id).await? {
+        return Err(ApiError::Forbidden);
     }
 
     let Some(rubric_ids) = required_rubric_ids(params) else {
