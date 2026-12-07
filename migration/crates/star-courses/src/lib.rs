@@ -1082,12 +1082,34 @@ pub async fn update_course_record(
     Ok(updated)
 }
 
+/// Query params for DELETE /courses/{id}.
+#[derive(Debug, Default, Deserialize)]
+pub struct DeleteCourseQuery {
+    pub event: Option<String>,
+}
+
 /// DELETE /courses/{id} — soft-delete a course (admin only: sets workflow_state = 'deleted')
+///
+/// Canvas validates the `event` parameter before it looks the caller up
+/// (`app/controllers/courses_controller.rb:4084-4090`): an API delete whose
+/// `event` is neither `delete` nor `conclude` answers 400 whatever the
+/// caller's rights are, so the port must refuse the same way and not reach
+/// its own authorization first.
 async fn delete_course(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
+    Query(query): Query<DeleteCourseQuery>,
     auth: AuthUser,
 ) -> Result<StatusCode, ApiError> {
+    if !course_exists(&state.db, course_id).await? {
+        return Err(ApiError::NotFound);
+    }
+    if !matches!(query.event.as_deref(), Some("delete") | Some("conclude")) {
+        return Err(ApiError::canvas_message(
+            StatusCode::BAD_REQUEST,
+            "Only \"delete\" and \"conclude\" events are allowed.",
+        ));
+    }
     if !is_admin(&auth) {
         return Err(ApiError::Forbidden);
     }
@@ -2107,6 +2129,100 @@ pub struct PaginatedBulkUserProgress {
 
 type StudentActivityRow = (i64, Option<i64>, Option<i64>, Option<i64>);
 
+/// Whether the course is module based, the way Canvas decides it.
+///
+/// `Course#module_based?` (`app/models/course.rb:656-659`) is true when the
+/// course has an active module that carries completion requirements.
+async fn course_is_module_based(db: &PgPool, course_id: i64) -> Result<bool, ApiError> {
+    let (count,): (i64,) = sqlx::query_as(
+        r#"
+        SELECT count(*)
+        FROM modules
+        WHERE course_id = $1
+          AND workflow_state = 'active'
+          AND completion_requirements IS NOT NULL
+          AND btrim(completion_requirements) <> ''
+        "#,
+    )
+    .bind(course_id)
+    .fetch_one(db)
+    .await?;
+    Ok(count > 0)
+}
+
+/// Whether the user is a student of the course, the way Canvas decides it.
+///
+/// `Course#user_is_student?(user, include_all: true)` counts a student
+/// enrollment that is not deleted; `include_all: true` keeps a concluded
+/// enrollment.
+async fn user_is_student_in_course(
+    db: &PgPool,
+    course_id: i64,
+    user_id: i64,
+) -> Result<bool, ApiError> {
+    let row: Option<(i32,)> = sqlx::query_as(
+        r#"
+        SELECT 1
+        FROM enrollments
+        WHERE course_id = $1 AND user_id = $2 AND role = 'student'
+          AND workflow_state <> 'deleted'
+        LIMIT 1
+        "#,
+    )
+    .bind(course_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
+/// Whether the course's `feature` is enabled, the way Canvas decides it.
+///
+/// Canvas' `Course#feature_enabled?` (`app/models/feature_flag.rb`) reads the
+/// flag for the course, then for the course's account and its ancestors, then
+/// for the site admin account. The port keeps the overrides in
+/// `feature_flags`, and an absent row is disabled there as well.
+async fn course_feature_enabled(
+    db: &PgPool,
+    course_id: i64,
+    feature: &str,
+) -> Result<bool, ApiError> {
+    let row: Option<(i32,)> = sqlx::query_as(
+        r#"
+        WITH RECURSIVE account_chain AS (
+            SELECT id, parent_account_id, 0 AS depth
+            FROM accounts
+            WHERE id = (SELECT account_id FROM courses WHERE id = $1)
+              AND workflow_state <> 'deleted'
+            UNION ALL
+            SELECT parent.id, parent.parent_account_id, chain.depth + 1
+            FROM accounts parent
+            JOIN account_chain chain ON parent.id = chain.parent_account_id
+            WHERE parent.workflow_state <> 'deleted'
+              AND chain.depth < 10
+        )
+        SELECT 1
+        FROM feature_flags ff
+        WHERE ff.feature = $2 AND ff.state = 'enabled'
+          AND (
+            (ff.context_type = 'Course' AND ff.context_id = $1)
+            OR (ff.context_type = 'Account'
+                AND ff.context_id IN (SELECT id FROM account_chain))
+            OR (ff.context_type = 'Account' AND ff.context_id = (
+                  SELECT id FROM accounts
+                  WHERE parent_account_id IS NULL AND workflow_state <> 'deleted'
+                  ORDER BY id ASC LIMIT 1))
+          )
+        LIMIT 1
+        "#,
+    )
+    .bind(course_id)
+    .bind(feature)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
 /// GET /courses/{courseId}/bulk_user_progress — Canvas
 /// `CoursesController#bulk_user_progress`.
 ///
@@ -2124,6 +2240,17 @@ async fn bulk_user_progress(
     }
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
+    }
+
+    // Canvas answers 400 when the course is not module based, before it reads
+    // any progress (`app/controllers/courses_controller.rb:4031-4036`). The
+    // port must refuse the same way instead of reaching `user_daily_activity`.
+    if !course_is_module_based(&state.db, course_id).await? {
+        return Err(ApiError::canvas_error_object(
+            StatusCode::BAD_REQUEST,
+            "No progress available because this course is not module based \
+             (meaning, it does not have modules and module completion requirements).",
+        ));
     }
 
     let (page, per_page, offset) = Pagination {
@@ -2187,9 +2314,12 @@ async fn bulk_user_progress(
 }
 
 /// POST /courses/{courseId}/dismiss_migration_limitation_message — Canvas
-/// `CoursesController#dismiss_migration_limitation_message`.
+/// `CoursesController#dismiss_migration_limitation_msg`.
 ///
-/// Feature-flagged; always returns 200 OK and does nothing.
+/// Canvas looks the caller's own alert on the course up and destroys it
+/// (`app/controllers/courses_controller.rb:4182-4191`); the route has no
+/// authorization step, because the alert belongs to the caller. With no alert
+/// the answer is a 404, not a success.
 async fn dismiss_migration_limitation_message(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
@@ -2198,9 +2328,28 @@ async fn dismiss_migration_limitation_message(
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
     }
-    if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
-        return Err(ApiError::Forbidden);
-    }
+    let alert: Option<(i64,)> = sqlx::query_as(
+        r#"
+        SELECT id
+        FROM quiz_migration_alerts
+        WHERE course_id = $1 AND user_id = $2
+        LIMIT 1
+        "#,
+    )
+    .bind(course_id)
+    .bind(auth.id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((alert_id,)) = alert else {
+        return Err(ApiError::canvas_message(
+            StatusCode::NOT_FOUND,
+            "Quiz migration alert not found",
+        ));
+    };
+    sqlx::query("DELETE FROM quiz_migration_alerts WHERE id = $1")
+        .bind(alert_id)
+        .execute(&state.db)
+        .await?;
     Ok(Json(serde_json::json!({ "success": true })))
 }
 
@@ -2680,6 +2829,23 @@ async fn user_progress(
         return Err(ApiError::NotFound);
     }
 
+    // Canvas renders the progress error when it cannot evaluate the
+    // progression: `CourseProgress#can_evaluate_progression?`
+    // (`app/models/course_progress.rb:224`) is `course.module_based? &&
+    // course.user_is_student?(user, include_all: true)`, and the controller
+    // answers 400 when that render carries an `:error` key
+    // (`app/controllers/courses_controller.rb:788-790`).
+    if !course_is_module_based(&state.db, course_id).await?
+        || !user_is_student_in_course(&state.db, course_id, user_id).await?
+    {
+        return Err(ApiError::canvas_error_object(
+            StatusCode::BAD_REQUEST,
+            "no progress available because this course is not module based \
+             (has modules and module completion requirements) or the user is not \
+             enrolled as a student in this course",
+        ));
+    }
+
     let (page_views, participation_count, total_activity_time): (
         Option<i64>,
         Option<i64>,
@@ -2715,8 +2881,12 @@ async fn user_progress(
 /// GET /courses/{courseId}/youtube_migration/conversion_status — Canvas
 /// `CoursesController#youtube_migration_conversion_status`.
 ///
-/// Returns the YouTube migration conversion state. Feature-flagged; always
-/// returns "not_started".
+/// With the `youtube_migration` feature off, Canvas renders the HTML-only
+/// `shared/errors/404_message` template for a JSON request
+/// (`app/controllers/courses_controller.rb:4288-4290`), which raises
+/// `ActionView::MissingTemplate` and answers the generic 500
+/// (`app/controllers/application_controller.rb:2325`). Measured against the
+/// pinned oracle, the recorded answer is that 500.
 async fn youtube_conversion_status(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
@@ -2724,6 +2894,9 @@ async fn youtube_conversion_status(
 ) -> Result<Json<Value>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
+    }
+    if !course_feature_enabled(&state.db, course_id, "youtube_migration").await? {
+        return Err(ApiError::canvas_internal_error());
     }
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -2737,15 +2910,19 @@ async fn youtube_conversion_status(
 /// POST /courses/{courseId}/youtube_migration/convert — Canvas
 /// `CoursesController#youtube_migration_convert`.
 ///
-/// Triggers a YouTube-to-Kaltura migration. Feature-flagged; no-op stub.
+/// Triggers a YouTube-to-Kaltura migration. The body is optional because
+/// Canvas checks the feature flag before it reads the request.
 async fn youtube_convert(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    Json(payload): Json<Map<String, Value>>,
+    payload: Option<Json<Map<String, Value>>>,
 ) -> Result<Json<Value>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
+    }
+    if !course_feature_enabled(&state.db, course_id, "youtube_migration").await? {
+        return Err(ApiError::canvas_internal_error());
     }
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -2763,6 +2940,11 @@ pub struct YoutubeScanQuery {
 
 /// GET /courses/{courseId}/youtube_migration/scan — Canvas
 /// `CoursesController#youtube_migration_scan`.
+///
+/// With the `youtube_migration` feature off, Canvas renders the HTML-only
+/// `shared/errors/404_message` template for a JSON request
+/// (`app/controllers/courses_controller.rb:4210-4212`), which raises
+/// `ActionView::MissingTemplate` and answers the generic 500.
 async fn youtube_scan(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
@@ -2771,6 +2953,9 @@ async fn youtube_scan(
 ) -> Result<Json<Value>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
+    }
+    if !course_feature_enabled(&state.db, course_id, "youtube_migration").await? {
+        return Err(ApiError::canvas_internal_error());
     }
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -2783,14 +2968,20 @@ async fn youtube_scan(
 
 /// POST /courses/{courseId}/youtube_migration/scan — Canvas
 /// `CoursesController#youtube_migration_scan` (POST triggers scan).
+///
+/// The body is optional because Canvas checks the feature flag before it
+/// reads the request.
 async fn youtube_scan_start(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    Json(payload): Json<Map<String, Value>>,
+    payload: Option<Json<Map<String, Value>>>,
 ) -> Result<Json<Value>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
+    }
+    if !course_feature_enabled(&state.db, course_id, "youtube_migration").await? {
+        return Err(ApiError::canvas_internal_error());
     }
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
