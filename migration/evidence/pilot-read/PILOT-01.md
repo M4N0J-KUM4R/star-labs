@@ -834,11 +834,20 @@ byte-identical to the candidate's (sha256 `5e7b0647…`):
 | --- | --- | --- | --- |
 | 47783342743 | `b1455499` | `:137` `assert_eq!(resp.status_code(), 200, …)` | **403** — the teacher's enrollment was already deleted, so `check_teacher_or_admin` refused |
 | 47788254213 | `fd4495f2` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** (`the student who never logged in is in the list: []`) — the *student's* enrollment was already deleted, so the query returned no rows |
+| 47802265045 | `9ec5b6f9` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** again — the third occurrence, the same symptom as `fd4495f2` |
 | 47785117306 | `b1455499` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
 | 47785136702 | `6d5ca0ae` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
 
-Same test, same file, two different symptoms, and green on re-run. That is
-the signature of a race, not of a regression.
+Same test, same file, **two different symptoms**, three failures and two
+green re-runs. That is the signature of a race, not of a regression.
+
+**It recurs, and this lane's branch will show it red at random.** The
+occurrences landed on `b1455499`, `fd4495f2` and `9ec5b6f9`; the heads
+between them were green. The fix is a **prefix-scoped cleanup** in
+`migration/crates/star-courses/tests/recent_students_integration.rs` — the
+same isolation the rest of that lane's fixtures use — and it belongs to
+lane 3, which owns `migration/crates/**`. This lane reports it and does not
+edit another lane's crate.
 
 * **The same SHA re-run passes.** Run **47785117306** (`workflow_dispatch`,
   `headSha` `b1455499`, the *identical* commit): **success** — all four
