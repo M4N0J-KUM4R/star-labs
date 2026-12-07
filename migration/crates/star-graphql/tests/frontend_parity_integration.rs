@@ -381,12 +381,19 @@ async fn seed_fixture(pool: &PgPool, _prefix: &str) -> Fixture {
 
     let mut roster_ids = Vec::new();
     for i in 1..=25 {
+        // ONE roster user holds NO SIS id, so the roster answers the third
+        // state: the caller HAS the right and the value is null.
+        let sis_source_id = if i == 7 {
+            None
+        } else {
+            Some(format!("S-ROSTER-{i:03}"))
+        };
         let id = seed_user(
             pool,
             &format!("Parity Roster {i:02}"),
             &format!("roster{i:02}@example.com"),
             "student",
-            Some(&format!("S-ROSTER-{i:03}")),
+            sis_source_id.as_deref(),
         )
         .await;
         roster_ids.push(id);
@@ -821,6 +828,19 @@ async fn the_roster_sis_fields_follow_the_rights() {
     assert_eq!(teacher_nodes.len(), 20, "Canvas' default page size is 20");
     assert_eq!(teacher_nodes[0]["sisId"], "S-ROSTER-001");
     assert_eq!(teacher_nodes[0]["loginId"], "roster01@example.com");
+    // The right held and NO value: the seventh roster user has no SIS id, so
+    // the field is PRESENT and null. A null here is not the same answer as
+    // the key being absent — in GraphQL a selected nullable field is always
+    // there, and Canvas answers null both when the caller may not read SIS
+    // and when there is no SIS id to read.
+    assert!(
+        teacher_nodes[6].as_object().unwrap().contains_key("sisId"),
+        "the key must be PRESENT when the caller holds the right: {}",
+        teacher_nodes[6]
+    );
+    assert_eq!(teacher_nodes[6]["name"], "Parity Roster 07");
+    assert_eq!(teacher_nodes[6]["sisId"], Value::Null);
+    assert_eq!(teacher_nodes[6]["loginId"], "roster07@example.com");
 
     // The DENIED cases: the student holds neither `read_sis` nor
     // `view_user_logins`, and the TA holds `view_user_logins` but not

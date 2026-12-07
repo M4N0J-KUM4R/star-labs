@@ -28,9 +28,7 @@
 //! backing resolvers and the documented omissions (fields with no backing
 //! column in star-db).
 
-use async_graphql::{
-    ComplexObject, Context, EmptySubscription, MergedObject, Object, Schema, SimpleObject, ID,
-};
+use async_graphql::{Context, EmptySubscription, MergedObject, Object, Schema, SimpleObject, ID};
 use async_graphql_axum::GraphQLRequest;
 use axum::{
     extract::State,
@@ -197,7 +195,7 @@ pub(crate) struct UserRow {
 /// goes through this list, so the row struct and the SQL cannot drift apart.
 pub(crate) const ENROLLMENT_COLUMNS: &str = "id, user_id, course_id, role, workflow_state, \
      created_at, updated_at, \"type\" AS enrollment_type, last_activity_at, \
-     total_activity_time, associated_user_id, course_section_id, sis_source_id";
+     total_activity_time, associated_user_id, course_section_id";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct EnrollmentRow {
@@ -218,8 +216,6 @@ pub(crate) struct EnrollmentRow {
     pub(crate) associated_user_id: Option<i64>,
     /// Canvas `enrollments.course_section_id`.
     pub(crate) course_section_id: Option<i64>,
-    /// Canvas `enrollments.sis_source_id`.
-    pub(crate) sis_source_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -917,34 +913,31 @@ impl User {
 ///
 /// The roster's own fields — `_id`, `type`, `lastActivityAt`,
 /// `totalActivityTime`, `canBeRemoved`, `sisRole`, `htmlUrl`,
-/// `associatedUser` and `section` — are added by the `ComplexObject` impl
-/// below, because Canvas declares them on `Types::EnrollmentType` and the
-/// port's `Enrollment` is the roster's row.
-#[derive(Debug, Clone, SimpleObject)]
-#[graphql(complex)]
+/// `associatedUser` and `section` — are declared by the `Object` impl below,
+/// because Canvas declares them on `Types::EnrollmentType` and the port's
+/// `Enrollment` is the roster's row.
+#[derive(Debug, Clone)]
 pub struct Enrollment {
-    pub id: ID,
-    pub user_id: ID,
-    pub course_id: ID,
-    pub role: String,
-    pub state: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub(crate) id: ID,
+    pub(crate) user_id: ID,
+    pub(crate) course_id: ID,
+    pub(crate) role: String,
+    pub(crate) state: String,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) updated_at: DateTime<Utc>,
     /// Canvas `enrollments.type` — `StudentEnrollment`,
     /// `TeacherEnrollment`, `TaEnrollment`, ... The port's own `role` column
     /// carries the coarse kind, so the type is derived from it when the
     /// Canvas column is absent.
-    pub enrollment_type: String,
+    pub(crate) enrollment_type: String,
     /// Canvas `enrollments.last_activity_at`.
-    pub last_activity_at: Option<DateTime<Utc>>,
+    pub(crate) last_activity_at: Option<DateTime<Utc>>,
     /// Canvas `enrollments.total_activity_time`.
-    pub total_activity_time: i32,
+    pub(crate) total_activity_time: i32,
     /// Canvas `enrollments.associated_user_id` — the observer's observee.
-    pub associated_user_id: Option<i64>,
+    pub(crate) associated_user_id: Option<i64>,
     /// Canvas `enrollments.course_section_id`.
-    pub course_section_id: Option<i64>,
-    /// Canvas `enrollments.sis_source_id` — the enrollment's SIS role.
-    pub sis_source_id: Option<String>,
+    pub(crate) course_section_id: Option<i64>,
 }
 
 impl From<EnrollmentRow> for Enrollment {
@@ -964,7 +957,6 @@ impl From<EnrollmentRow> for Enrollment {
             total_activity_time: row.total_activity_time,
             associated_user_id: row.associated_user_id,
             course_section_id: row.course_section_id,
-            sis_source_id: row.sis_source_id,
         }
     }
 }
@@ -992,13 +984,58 @@ pub(crate) fn enrollment_type_for_role(role: &str) -> String {
 /// `lastActivityAt` (:216-221), `totalActivityTime` (:223-228), `sisRole`
 /// (:230), `htmlUrl` (:236-245), `canBeRemoved` (:248-260),
 /// `associatedUser` (:95-98) and `section` (:107-110).
-#[ComplexObject]
+#[Object]
 impl Enrollment {
+    /// Canvas `Enrollment.id` — the relay global id
+    /// (`app/graphql/types/enrollment_type.rb:78`).
+    async fn id(&self) -> ID {
+        self.id.clone()
+    }
+
     /// Canvas `Enrollment._id` — the legacy canvas id
     /// (`app/graphql/types/enrollment_type.rb:80-83`).
     #[graphql(name = "_id")]
     async fn _id(&self) -> ID {
         self.id.clone()
+    }
+
+    /// Canvas `Enrollment.userId` (`app/graphql/types/enrollment_type.rb:85`).
+    async fn user_id(&self) -> ID {
+        self.user_id.clone()
+    }
+
+    /// Canvas `Enrollment.courseId`.
+    async fn course_id(&self) -> ID {
+        self.course_id.clone()
+    }
+
+    /// Canvas `Enrollment.role` (`app/graphql/types/enrollment_type.rb:153`).
+    async fn role(&self) -> &str {
+        &self.role
+    }
+
+    /// Canvas `Enrollment.state` — the workflow state
+    /// (`app/graphql/types/enrollment_type.rb:112`).
+    async fn state(&self) -> &str {
+        &self.state
+    }
+
+    /// Canvas `Enrollment.createdAt`.
+    async fn created_at(&self) -> DateTime<Utc> {
+        self.created_at
+    }
+
+    /// Canvas `Enrollment.updatedAt`.
+    async fn updated_at(&self) -> DateTime<Utc> {
+        self.updated_at
+    }
+
+    /// The enrollment's own id, for the queries that need it.
+    fn id_num(&self) -> Result<i64, async_graphql::Error> {
+        self.id
+            .0
+            .parse::<i64>()
+            .map_err(|_| async_graphql::Error::new("invalid enrollment id"))
     }
 
     /// Canvas `Enrollment.type` — the enrollment's Canvas type
