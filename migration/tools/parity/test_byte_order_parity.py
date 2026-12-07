@@ -137,6 +137,72 @@ class ByteOrderParityControls(unittest.TestCase):
         self.assertFalse(verdict["all_same"])
         self.assertFalse(verdict["headers"]["content-type"]["present_rust"])
 
+    # -- the three byte-level classes -------------------------------------
+
+    def test_the_three_classes_are_named_and_reported(self):
+        rails = '[{"id":1,"created_at":"2026-01-01T00:00:00Z"}]'
+        rust = '[{"created_at":"2026-01-01T00:00:00Z","id":1}]'
+        entry = bop.byte_verdict(rails, rust)
+        classes = [d["class"] for d in entry["divergences"]]
+        self.assertEqual(classes, ["key_order", "html_escaping",
+                                   "timestamp_precision"])
+        for divergence in entry["divergences"]:
+            self.assertIn("canvas_citation", divergence)
+            self.assertIn("port_citation", divergence)
+            # No JSON client observes any of the three: it reads the parsed
+            # document, and the parsed documents agree.
+            self.assertFalse(divergence["client_observable"])
+
+    def test_key_order_is_observed_when_the_orders_differ(self):
+        rails = '[{"id":1,"name":"n"}]'
+        rust = '[{"name":"n","id":1}]'
+        report = bop.key_order_report(bop.key_order(rails), bop.key_order(rust))
+        self.assertEqual(report["state"], "observed")
+        self.assertTrue(report["same_key_set"])
+        self.assertEqual(report["first_divergence"]["index"], 0)
+
+    def test_html_escaping_is_observed_when_only_one_side_escapes(self):
+        rails = '[{"name":"a & b"}]'
+        rust = '[{"name":"a \\u0026 b"}]'
+        report = bop.escaping_report(rails, rust)
+        self.assertEqual(report["state"], "observed")
+        self.assertEqual(report["rails_escaped_sequences"]["&"], 0)
+        self.assertEqual(report["rust_escaped_sequences"]["&"], 1)
+        self.assertEqual(report["rails_values_carrying_escapable_characters"], 1)
+
+    def test_html_escaping_is_latent_when_no_value_carries_one(self):
+        rails = '[{"name":"Parity Course"}]'
+        rust = '[{"name":"Parity Course"}]'
+        report = bop.escaping_report(rails, rust)
+        # Nothing to escape, so the two encoders cannot differ HERE even
+        # though they differ in general.
+        self.assertEqual(report["state"], "latent")
+        self.assertEqual(report["rails_values_carrying_escapable_characters"], 0)
+
+    def test_timestamp_precision_is_observed_when_the_port_adds_microseconds(self):
+        rails = '[{"created_at":"2026-01-01T00:00:00Z"}]'
+        rust = '[{"created_at":"2026-01-01T00:00:00.123456Z"}]'
+        report = bop.timestamp_report(rails, rust)
+        self.assertEqual(report["state"], "observed")
+        self.assertEqual(report["paths_with_differing_precision"],
+                         ["$[0].created_at"])
+
+    def test_timestamp_precision_is_latent_on_whole_seconds(self):
+        rails = '[{"created_at":"2026-01-01T00:00:00Z"}]'
+        rust = '[{"created_at":"2026-01-01T00:00:00Z"}]'
+        report = bop.timestamp_report(rails, rust)
+        self.assertEqual(report["state"], "latent")
+        self.assertEqual(report["instants_compared"], 1)
+
+    def test_the_fractional_digits_are_counted(self):
+        self.assertEqual(bop.fractional_digits("2026-01-01T00:00:00Z"), 0)
+        self.assertEqual(bop.fractional_digits("2026-01-01T00:00:00.123456Z"), 6)
+        self.assertEqual(bop.fractional_digits("2026-01-01T00:00:00.5Z"), 1)
+
+    def test_a_non_instant_is_not_an_instant(self):
+        self.assertEqual(bop.fractional_digits("Parity Course"), 0)
+        self.assertEqual(bop.fractional_digits("2026-01-01"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

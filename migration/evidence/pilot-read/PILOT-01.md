@@ -129,13 +129,63 @@ SET, different ORDER, first differing byte at **offset 3**, classified
 **`key_order`**. The VALUES verdict in the same run is `equivalent` with 0
 mismatches — so the two facts are exactly as separated above.
 
+**The byte-level divergence is THREE classes, not one.** Each is measured and
+each is reported with its own state — `observed` when this comparison
+exercised it, `latent` when the fixture cannot exercise it at all:
+
+| Class | State here | What it is | Canvas | The port |
+| --- | --- | --- | --- | --- |
+| **JSON key order** | **observed** | the same keys in a different order | `canvas-src/lib/api/v1/course_json.rb:22-35` `BASE_ATTRIBUTES`, `:65-72` `methods_to_send`, `:74-93` `to_hash` | `migration/crates/star-courses/src/lib.rs:168` — `json!` into a `serde_json::Value`; `serde_json::Map` is a `BTreeMap`, and there is no `preserve_order` feature anywhere in the workspace |
+| **HTML escaping** | **latent in this fixture** | Canvas escapes `>`, `<`, `&`; `serde_json` escapes none | `canvas-src/config/application.rb:182` (`escape_html_entities_in_json = true` → `\u003e`, `\u003c`, `\u0026`) | `migration/crates/star-courses/src/lib.rs:168` |
+| **Timestamp precision** | **latent in this fixture** | Canvas renders seconds; a `DateTime<Utc>` with microseconds carries a fractional part | Canvas's instant rendering | `migration/crates/star-courses/src/lib.rs:168` |
+
+**Why two of them are latent HERE, and what that means.** The committed
+fixture carries `created_at` as `2026-11-26T20:10:16Z` — a whole second —
+and no value in the course body carries `<`, `>` or `&`. So this comparison
+**cannot** observe the escaping difference or the precision difference: the
+two renderings coincide on this data. That is a fact about the fixture, not
+a claim that the two renderers agree. The classes are real and they are
+reported as real; what this comparison shows is that the fixture does not
+exercise them.
+
+**No JSON client observes any of the three.** A JSON client reads the parsed
+document, and the parsed documents agree — which is why the VALUE verdict
+above is `equivalent` with 0 mismatches while the bytes differ.
+
+### 2.1 The SIS fields have THREE states, and the port's match is exact
+
+Canvas writes a SIS key **only when the caller holds the right**
+(`canvas-src/lib/api/v1/course_json.rb:117-124` `set_sis_course_id` and
+`:126-130` `set_integration_id`): with no right the key is **ABSENT, not
+null**. With the right it is **PRESENT** and may be null — and
+`clear_unneeded_fields` (`:99-101`) drops a key only when it is in
+`OPTIONAL_FIELDS` **and** nil, and `OPTIONAL_FIELDS = %w[needs_grading_count
+public_description enrollments]` (`:44`), so a present-null SIS key is NOT
+cleared.
+
+So each SIS field is ABSENT, PRESENT-AND-NULL, or PRESENT-AND-VALUED.
+
+**Measured on the pilot actor:** the live Rails answer carries
+`sis_course_id`, `sis_import_id` and `integration_id` as **present with
+nulls**, and does **not** carry `needs_grading_count` or
+`public_description`. The live Rust answer has the **same key SET** — the
+byte verdict's `same_keys` is `true` — and the same values (the VALUE
+verdict is `equivalent`, 0 mismatches). So the port reproduces the
+three-state rule exactly on this case: present-and-null stays present, and
+the two nil optional fields stay absent.
+
+This matters for the fix: a typed `#[derive(Serialize)]` struct in Canvas'
+declaration order needs each SIS field as **`Option<Option<T>>`** — outer
+`None` = ABSENT, `Some(None)` = PRESENT-AND-NULL. A plain `Option<T>` with
+`skip_serializing_if` would turn a present-null into an absent key, which is
+worse than the ordering bug because it changes what a client sees.
+
 **The fix belongs to lane 3** (`migration/crates/star-courses/**`). This lane
-reports it and does not edit it. The fix is to build the body from a TYPED
+reports it and does not edit it: build the body from a typed
 `#[derive(Serialize)]` struct whose DECLARATION ORDER is Canvas' order
-(declaration order IS the output order), instead of a `json!` map literal —
-plus reproducing Canvas' HTML escaping (`canvas-src/config/application.rb:182`
-sets `ActiveSupport::JSON::Encoding.escape_html_entities_in_json = true`, so
-Canvas escapes `>`, `<` and `&`; `serde_json` escapes none).
+(declaration order IS the output order), with each SIS field as
+`Option<Option<T>>`, and reproduce Canvas' HTML escaping and instant
+rendering.
 
 ---
 

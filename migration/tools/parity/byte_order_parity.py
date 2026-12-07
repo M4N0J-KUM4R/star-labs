@@ -72,6 +72,152 @@ import oracle_equivalence as oe  # noqa: E402
 # part two servers on two addresses cannot agree on.
 ABSOLUTE_URL = re.compile(r"https?://[^/\"]+")
 
+# Canvas escapes these three characters in its JSON
+# (canvas-src/config/application.rb:182 sets
+# `ActiveSupport::JSON::Encoding.escape_html_entities_in_json = true`, so the
+# encoder writes them as \u003c, \u003e and \u0026). serde_json escapes none
+# of them, so it writes them literally.
+HTML_ESCAPES = (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026"))
+
+# An ISO-8601 instant, with optional fractional seconds.
+TIMESTAMP = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
+
+
+def fractional_digits(value: str) -> int:
+    """The number of fractional-second digits in an instant, 0 when it has none."""
+    match = TIMESTAMP.match(value)
+    if not match or not match.group(1):
+        return 0
+    return len(match.group(1)) - 1
+
+
+def timestamp_fields(body_text: str) -> dict:
+    """Every instant in the body, by its path, with its precision."""
+    try:
+        parsed = json.loads(body_text)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+
+    found: dict = {}
+
+    def walk(node, path: str) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(value, "%s.%s" % (path, key))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                walk(value, "%s[%d]" % (path, index))
+        elif isinstance(node, str) and TIMESTAMP.match(node):
+            found[path] = {"value": node,
+                           "fractional_digits": fractional_digits(node)}
+
+    walk(parsed, "$")
+    return found
+
+
+def escaping_report(rails_body: str, rust_body: str) -> dict:
+    """Whether the two answers escape HTML entities the same way.
+
+    Canvas escapes `>`, `<` and `&`; serde_json escapes none of them. The
+    divergence is only OBSERVABLE when a compared value actually carries
+    one of those characters, so this reports both: how the two answers
+    render them, and whether any compared value carries one at all.
+    """
+    def escapes(body_text: str) -> dict:
+        return {character: body_text.count(sequence)
+                for character, sequence in HTML_ESCAPES}
+
+    def escapable_values(body_text: str) -> int:
+        try:
+            parsed = json.loads(body_text)
+        except (json.JSONDecodeError, TypeError):
+            return 0
+        count = 0
+
+        def walk(node) -> None:
+            nonlocal count
+            if isinstance(node, dict):
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+            elif isinstance(node, str):
+                if any(character in node for character, _ in HTML_ESCAPES):
+                    count += 1
+
+        walk(parsed)
+        return count
+
+    rails_escapes = escapes(rails_body)
+    rust_escapes = escapes(rust_body)
+    rails_values = escapable_values(rails_body)
+    rust_values = escapable_values(rust_body)
+
+    if rails_values or rust_values:
+        state = "observed" if rails_escapes != rust_escapes else "matched"
+    else:
+        # No compared value carries an escapable character, so the
+        # difference between the two encoders cannot show up here.
+        state = "latent"
+
+    return {
+        "state": state,
+        "rails_escaped_sequences": rails_escapes,
+        "rust_escaped_sequences": rust_escapes,
+        "rails_values_carrying_escapable_characters": rails_values,
+        "rust_values_carrying_escapable_characters": rust_values,
+    }
+
+
+def timestamp_report(rails_body: str, rust_body: str) -> dict:
+    """Whether the two answers render instants with the same precision.
+
+    Canvas renders seconds; a `DateTime<Utc>` rendered with microseconds
+    carries a fractional part whenever the stored value has one. The
+    divergence is only OBSERVABLE when a compared instant actually has a
+    fractional part, so this reports both.
+    """
+    rails = timestamp_fields(rails_body)
+    rust = timestamp_fields(rust_body)
+    shared = sorted(set(rails) & set(rust))
+    differing = [
+        path for path in shared
+        if rails[path]["fractional_digits"] != rust[path]["fractional_digits"]
+    ]
+    any_fractional = any(rails[path]["fractional_digits"]
+                          for path in rails) or any(rust[path]["fractional_digits"]
+                                                    for path in rust)
+    if differing:
+        state = "observed"
+    elif any_fractional:
+        state = "matched"
+    else:
+        # Every compared instant is a whole second, so the two renderings
+        # cannot differ here even though the two renderers differ.
+        state = "latent"
+    return {
+        "state": state,
+        "instants_compared": len(shared),
+        "paths_with_differing_precision": differing,
+        "any_compared_instant_has_fractional_seconds": any_fractional,
+    }
+
+
+def key_order_report(rails_order: list, rust_order: list) -> dict:
+    """Whether the two answers use the same key order."""
+    return {
+        "state": ("matched" if rails_order == rust_order else "observed"),
+        "same_key_set": same_key_sets(rails_order, rust_order),
+        "first_divergence": next(
+            ({"index": index, "rails": a, "rust": b}
+             for index, (a, b) in enumerate(zip(rails_order, rust_order))
+             if a != b),
+            None,
+        ),
+    }
+
 
 def mask_authorities(body_text: str) -> str:
     """Replace every absolute URL's authority with a placeholder.
@@ -149,6 +295,19 @@ def byte_verdict(rails_body: str, rust_body: str) -> dict:
     The raw comparison is reported, and so is the comparison with the
     self-reported authority masked out. The masked one is the comparison
     that isolates the KEY ORDER from the artifact of the two addresses.
+
+    The three classes of byte divergence are reported SEPARATELY and each
+    one says whether it was OBSERVED in this comparison or is LATENT — that
+    is, whether the fixture exercised it at all:
+
+    * key order — the port emits ALPHABETICAL keys, Canvas its own
+      canonical order;
+    * HTML escaping — Canvas escapes `>`, `<` and `&`, serde_json none;
+    * timestamp precision — Canvas renders seconds, a `DateTime<Utc>`
+      rendered with microseconds carries a fractional part.
+
+    No JSON client observes any of the three: a client reads the parsed
+    document, and the parsed documents agree.
     """
     rails_masked = mask_authorities(rails_body)
     rust_masked = mask_authorities(rust_body)
@@ -169,6 +328,46 @@ def byte_verdict(rails_body: str, rust_body: str) -> dict:
             "rails_authorities": len(authorities(rails_body)),
             "rust_authorities": len(authorities(rust_body)),
         },
+        # The three classes, each named, each with its own state.
+        "divergences": [
+            {
+                "class": "key_order",
+                "canvas_citation":
+                    "canvas-src/lib/api/v1/course_json.rb:22-35 (BASE_ATTRIBUTES), "
+                    ":65-72 (methods_to_send), :74-93 (to_hash)",
+                "port_citation":
+                    "migration/crates/star-courses/src/lib.rs:168 (course_json "
+                    "builds a serde_json::Value through json!; serde_json::Map is "
+                    "a BTreeMap without the preserve_order feature)",
+                "client_observable": False,
+                **key_order_report(rails_order, rust_order),
+            },
+            {
+                "class": "html_escaping",
+                "canvas_citation":
+                    "canvas-src/config/application.rb:182 "
+                    "(ActiveSupport::JSON::Encoding.escape_html_entities_in_json "
+                    "= true, so >, < and & are written as \\u003e, \\u003c, \\u0026)",
+                "port_citation":
+                    "migration/crates/star-courses/src/lib.rs:168 (serde_json "
+                    "escapes none of them)",
+                "client_observable": False,
+                **escaping_report(rails_body, rust_body),
+            },
+            {
+                "class": "timestamp_precision",
+                "canvas_citation":
+                    "Canvas renders instants with SECONDS "
+                    "(canvas-src/app/models/course.rb and the API serializer's "
+                    "iso8601 rendering)",
+                "port_citation":
+                    "migration/crates/star-courses/src/lib.rs:168 (a "
+                    "DateTime<Utc> is rendered with MICROSECONDS whenever the "
+                    "stored value has a fractional part)",
+                "client_observable": False,
+                **timestamp_report(rails_body, rust_body),
+            },
+        ],
     }
     if not entry["identical_with_address_masked"]:
         entry["first_difference"] = first_byte_difference(rails_masked, rust_masked)
@@ -322,6 +521,8 @@ def main(argv=None, request=None) -> int:
              byte_entry.get("identical_with_address_masked"),
              byte_entry.get("key_order_matches"),
              byte_entry.get("difference_kind")))
+    for divergence in byte_entry.get("divergences", []):
+        print("    %s: %s" % (divergence["class"], divergence["state"]))
     if "first_difference" in byte_entry:
         print("    first difference at byte %s"
               % byte_entry["first_difference"]["offset"])

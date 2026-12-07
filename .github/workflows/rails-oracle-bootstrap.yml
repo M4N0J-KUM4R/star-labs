@@ -676,6 +676,8 @@ jobs:
                 f"{byte.get('identical_with_address_masked')}")
           print(f"- key order matches: {byte.get('key_order_matches')}")
           print(f"- byte difference kind: {byte.get('difference_kind')}")
+          for divergence in byte.get("divergences", []):
+              print(f"- byte divergence, {divergence['class']}: {divergence['state']}")
           if "first_difference" in byte:
               print(f"- first difference at byte {byte['first_difference']['offset']}")
           if byte.get("address_artifact", {}).get("present"):
