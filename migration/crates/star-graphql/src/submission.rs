@@ -636,7 +636,7 @@ impl Submission {
     /// (`app/models/submission.rb:3271-3273`), and
     /// `graded_or_resubmitted_without_posting?` is `(graded? || resubmitted?)
     /// && !posted?`.
-    fn canvas_hide_grade_from_student(&self, post_manually: bool) -> bool {
+    pub(crate) fn canvas_hide_grade_from_student(&self, post_manually: bool) -> bool {
         let posted = self.posted_at.is_some();
         if post_manually {
             // `posted_at.blank?`
@@ -758,7 +758,7 @@ struct AssignmentGuardFacts {
 /// `post_manually` and `anonymize_students` are Canvas columns that
 /// migration 0231 brought in as nullable, so they are coalesced to false —
 /// the same value a Canvas row carries.
-async fn fetch_assignment_guard_facts(
+pub(crate) async fn fetch_assignment_guard_facts(
     pool: &PgPool,
     assignment_id: i64,
     viewer_id: i64,

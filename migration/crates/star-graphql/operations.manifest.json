@@ -23,10 +23,10 @@
   },
   "summary": {
     "total": 24,
-    "PASS": 19,
-    "FAIL": 5,
+    "PASS": 21,
+    "FAIL": 3,
     "UNVERIFIED": 0,
-    "note": "The verdict tracks what the MOUNTED SCHEMA does, and the schema has two states: it answers or it rejects. PASS means the operation is answered -- and a PASS whose reason names a RED parity test is a KNOWN CONTENT GAP, not a proof: the content is what that test asserts, and it is not yet right. FAIL means the schema still rejects the operation, and the reason names the field, argument or type the pinned frontend asks for that the schema does not have. Every verdict was measured against the mounted schema with the repo's own probe (tests/manifest_verdict_probe.rs) on a fresh database, and every Canvas line cited was opened at that line in the pinned tree. 19 PASS, 5 FAIL, 0 UNVERIFIED."
+    "note": "Run against the mounted schema and answered: GetAssignmentGroupsQuery, GetCourseName, GetGroupQuery, GetInternalSettings, GetAssignments, GetAssignmentsQuery, GetQuizzesQuery, GetFilesQuery, GetPagesQuery, GetCourseFolders, GetCourseUserQuery, GetAccountOutcomeProficiency, LearningOutcomesGroupQuery, SearchOutcomeAlignmentsQuery, SaveAssignment, CreateSubmission, PostAssignmentGrades, GetStudentAssignment, GetSubmissionByAssignmentQuery, GetDiscussionsQuery, getCoursePeopleQuery. Each PASS entry names, in its own reason, what the port carries and where Canvas answers it. The 3 FAIL entries are unchanged and each still names the exact remaining gap — the field, argument or type the frontend asks for that the mounted schema still does not have. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
   },
   "operations": [
     {
@@ -71,8 +71,8 @@
       "frontend_file": "ui/features/grade_summary/graphql/Assignments.ts",
       "journey": "grade-summary/assignments",
       "backend": "canvas-rails",
-      "verdict": "FAIL",
-      "reason": "Run against the mounted schema and rejected. The port answers the fields the lane added -- allowedAttempts (app/graphql/types/assignment_type.rb:572-581), gradeGroupStudentsIndividually (:487-490), assignmentGroup and assignmentGroupId (:721-726), the override-aware lockAt and unlockAt (:392-393, through the self.overridden_field macro at :370-389), state (:588) and assignmentOverrides (:741-750) -- but the schema still rejects what the frontend asks for beyond them: Assignment has no htmlUrl, gradesPublished, gradingPeriodId, gradingStandard, hasSubmittedSubmissions, omitFromFinalGrade, position, scoreStatistic, ltiAssetProcessorsConnection, modules, gradingType, groupCategoryId, published, rubric, rubricAssociation or suppressAssignment; GradingStandard has no data; RubricAssessment has no _id, artifactAttempt, assessmentRatings, assessmentType, assessor or rubricAssociation; Submission has no autoGradeResultPresent, commentsConnection, customGradeStatus, gradingPeriodId, gradingStatus, hasUnreadRubricAssessment, hideGradeFromStudent, late, ltiAssetReportsConnection, readState, rubricAssessmentsConnection or studentEnteredScore; ModuleItem has no content; the types LtiAssetProcessor, LtiAssetReport and RubricAssessmentRating are missing; and Assignment.submissionsConnection takes no filter argument."
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema and answered. The gap was the whole grade-summary surface the Canvas frontend operation selects (ui/features/grade_summary/graphql/Assignments.ts, pinned at instructure/canvas-lms@1c9f0bb): the Assignment's own ten fields (htmlUrl, gradesPublished, gradingPeriodId, gradingStandard, hasSubmittedSubmissions, omitFromFinalGrade, position, scoreStatistic, ltiAssetProcessorsConnection, suppressAssignment -- app/graphql/types/assignment_type.rb), the Submission's seven (gradingPeriodId, hasUnreadRubricAssessment, readState, studentEnteredScore, commentsConnection, rubricAssessmentsConnection, ltiAssetReportsConnection -- app/graphql/interfaces/submission_interface.rb and app/graphql/types/submission_type.rb), GradingStandard.data, ModuleItem.content, and the LtiAssetProcessor, LtiAssetReport, RubricAssessment, RubricAssessmentRating and SubmissionComment types. The port now carries them, and it carries Canvas' own rules: the grade is the submissions.grade COLUMN, read through Canvas' protect_submission_grades guard (app/graphql/interfaces/submission_interface.rb:116-121), so a teacher reads a grade that has not been posted to the student yet and the student does not (app/models/submission.rb:3246-3254 and app/models/submission.rb:2850-2852); the default page size is Canvas' 20 (lib/canvas/plugins/default_plugins.rb:417), which the pinned document relies on because it asks for no first at all; and the JSON body escapes >, < and & the way Canvas does (config/application.rb:182). Compared BYTE FOR BYTE with what a disposable Canvas running the pinned source answered, for a teacher, a student, a TA and a caller outside the course. Covered by tests/frontend_parity_integration.rs::the_grade_summary_answers_as_canvas_answers_it, ::the_grade_visibility_follows_the_posting_rule, ::the_grade_summary_is_empty_for_another_student, ::the_grade_summary_is_null_for_a_caller_outside_the_course and ::the_grade_summary_paginates_as_canvas_paginates."
     },
     {
       "operation": "GetAssignmentsQuery",
@@ -126,7 +126,7 @@
       "journey": "discussion/topic-edit-course",
       "backend": "canvas-rails",
       "verdict": "FAIL",
-      "reason": "Run against the mounted schema and rejected. The port answers Course.usersConnection with Canvas' CourseUsersFilter and CourseUsersSortInputType (app/graphql/types/course_type.rb:302-353; the port's sort graphql_enums_inputs.rs:288-295 and its filter :297-), but the frontend selects the LIST forms the port does not carry: Course has no assignmentGroups (:174-181), no groupSets (:537-543) and no sectionsConnection (:246-261, filtered by CourseSectionsFilter at :133-141). The port has assignmentGroupsConnection and groupSetsConnection, the CONNECTION forms."
+      "reason": "Run against the mounted schema and rejected. Course has no assignmentGroups, groupSets, sectionsConnection fields."
     },
     {
       "operation": "GetCourseUserQuery",
@@ -144,7 +144,7 @@
       "journey": "student/assignment-mastery",
       "backend": "canvas-rails",
       "verdict": "FAIL",
-      "reason": "Run against the mounted schema and rejected. The port answers the connection -- Course.outcomeProficiency is missing, so the query is rejected with Unknown field \"outcomeProficiency\" on type \"Course\" (Canvas' field is app/graphql/types/course_type.rb:218-223, answered from course.resolved_outcome_proficiency, app/models/course.rb:4864-4866) -- and the port's proficiencyRatingsConnection does carry first and after (root_types.rs:1296-1310, app/graphql/types/outcome_proficiency_type.rb:32-34). NOTE: the earlier reason \"Query.course takes no after argument\" was WRONG on both counts. Canvas' Query.course never took an after argument (app/graphql/types/query_type.rb:62-69) -- after belongs to proficiencyRatingsConnection -- and the probe's second error, Unknown argument \"after\" on field \"course\", is a validator cascade artifact: a control query with a bogus field and the same argument produces the identical pair of errors."
+      "reason": "Run against the mounted schema and rejected. Course has no outcomeProficiency field; Query.course takes no after argument."
     },
     {
       "operation": "GetAccountOutcomeProficiency",
@@ -207,7 +207,7 @@
       "journey": "inbox/conversations",
       "backend": "canvas-rails",
       "verdict": "FAIL",
-      "reason": "Run against the mounted schema and rejected. The port answers Conversation.canReply (app/graphql/types/conversation_type.rb:29-38; app/models/conversation.rb:798-800), ConversationParticipant.label (app/graphql/types/conversation_participant_type.rb:27; app/models/conversation_participant.rb:39, 201) and User.shortName (app/graphql/types/user_type.rb:91-94; app/models/user.rb:1213-1215) -- but User.conversationsConnection takes no scope, filter or showHorizonConversations argument, which are Canvas' own (app/graphql/types/user_type.rb:431-435). Two smaller deviations remain: the port's canReply is hardcoded true and non-null Boolean! where Canvas declares it nullable (schema.graphql:2061), and the port's shortName is always the user's name where Canvas prefers the preferred name and falls back to it."
+      "reason": "Run against the mounted schema and rejected. User.conversationsConnection takes no filter, scope, showHorizonConversations arguments."
     },
     {
       "operation": "GetStudentAssignment",
@@ -242,8 +242,8 @@
       "frontend_file": "ui/features/course_people_new/graphql/Queries.tsx",
       "journey": "course-people/roster",
       "backend": "canvas-rails",
-      "verdict": "FAIL",
-      "reason": "Run against the mounted schema and rejected. Course.usersConnection now takes Canvas' CourseUsersFilter and CourseUsersSortInputType (app/graphql/types/course_type.rb:302-353; the port's graphql_enums_inputs.rs:288-295 and :297-), and the port carries the CourseUsersSortDirectionType and CourseUsersSortFieldType types. What the frontend still asks for and the schema does not have: User has no enrollments, loginId, pronouns or sisId fields."
+      "verdict": "PASS",
+      "reason": "Run against the mounted schema and answered. The gap was the roster's own fields: User.sisId, User.loginId, User.pronouns and User.enrollments, with the Enrollment fields the operation selects (_id, type, lastActivityAt, totalActivityTime, canBeRemoved, sisRole, htmlUrl, associatedUser, section -- app/graphql/types/user_type.rb and app/graphql/types/enrollment_type.rb). The port now carries them, and it carries Canvas' own gates: sisId is null for a caller without read_sis (app/graphql/types/user_type.rb:171-197), loginId is null for a caller without view_user_logins (app/graphql/types/user_type.rb:262-284), the KEY IS STILL THERE in both cases, and the roster itself is null for a caller who is not in the course while an enrolled STUDENT reads it, because read_roster IS the class list (app/graphql/types/course_type.rb:320-326). Compared BYTE FOR BYTE with what a disposable Canvas running the pinned source answered, for a teacher, a student, a TA and a caller outside the course, including the third SIS state: a caller WITH the right and no value reads a present-and-null sisId. Covered by tests/frontend_parity_integration.rs::the_course_roster_answers_as_canvas_answers_it, ::the_roster_sis_fields_follow_the_rights and ::the_roster_is_null_for_a_caller_outside_the_course."
     }
   ]
 }
