@@ -682,7 +682,7 @@ fn submission_status_for(submission: &Submission) -> &'static str {
     if submission.state == "unsubmitted" {
         return "unsubmitted";
     }
-    if submission.late.unwrap_or(false) {
+    if submission.late {
         return "late";
     }
     "submitted"

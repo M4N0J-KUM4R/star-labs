@@ -54,8 +54,16 @@ pub(crate) const SUBMISSION_COLUMNS: &str = "id, assignment_id, user_id, attempt
      score::float8 AS score, grade, submission_type, workflow_state, submitted_at, \
      graded_at, excused, late_policy_status, points_deducted::float8 AS points_deducted, \
      posted_at, grade_matches_current_submission, created_at, updated_at, \
-     graded_anonymously, media_comment_id, url, late, anonymous_id, \
-     student_entered_score::float8 AS student_entered_score";
+     graded_anonymously, media_comment_id, url, anonymous_id, \
+     student_entered_score::float8 AS student_entered_score, \
+     CASE \
+       WHEN excused IS TRUE THEN false \
+       WHEN late_policy_status IS NOT NULL THEN (late_policy_status = 'late') \
+       WHEN submitted_at IS NULL \
+         OR (SELECT a.due_at FROM assignments a WHERE a.id = assignment_id) IS NULL \
+         THEN false \
+       ELSE submitted_at > (SELECT a.due_at FROM assignments a WHERE a.id = assignment_id) \
+     END AS late";
 
 /// Row of the `submissions` table (migrations 0001 + 0060 + 0231).
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -97,9 +105,12 @@ pub(crate) struct SubmissionRow {
     /// Canvas' `submissions.url` (migration 0231) — the submission's own
     /// url.
     pub(crate) url: Option<String>,
-    /// Canvas' `submissions.late` (migration 0231) — the submission was
-    /// late.
-    pub(crate) late: Option<bool>,
+    /// Canvas' `Submission#late?` — whether the submission was late.
+    ///
+    /// Canvas computes it (`app/models/submission.rb:2816-2823`) and never
+    /// answers null, so the port computes the same value from the same
+    /// columns the REST submission shape uses.
+    pub(crate) late: bool,
     /// Canvas' `submissions.anonymous_id` (migration 0080) — the anonymous
     /// id an anonymous peer review addresses the submission by.
     pub(crate) anonymous_id: Option<String>,
@@ -161,8 +172,8 @@ pub struct Submission {
     pub media_comment_id: Option<String>,
     /// Canvas `submissions.url`.
     pub url: Option<String>,
-    /// Canvas `submissions.late`.
-    pub late: Option<bool>,
+    /// Canvas' `Submission#late?` — whether the submission was late.
+    pub late: bool,
     /// Canvas `submissions.anonymous_id`.
     pub anonymous_id: Option<String>,
     /// Canvas `submissions.student_entered_score` (migration 0248) — the
@@ -318,8 +329,10 @@ impl Submission {
     }
 
     /// Canvas `Submission.late` — whether the submission was late
-    /// (`app/graphql/interfaces/submission_interface.rb`).
-    async fn late(&self) -> Option<bool> {
+    /// (`app/graphql/interfaces/submission_interface.rb:384`,
+    /// `method: :late?`). Canvas computes it and never answers null, so
+    /// the field is not nullable either.
+    async fn late(&self) -> bool {
         self.late
     }
 
