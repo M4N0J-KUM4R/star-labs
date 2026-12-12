@@ -888,6 +888,21 @@ above still stands and is worth keeping: the green `seed-audit.yml` lint
 never was evidence about the oracle-side audit. What closed it was the
 oracle-side audit itself, re-run against a live oracle.
 
+**And the oracle-side audit itself is green on the current candidate.**
+Run **48998904321**, `workflow_dispatch`, `headSha` **`590abcdb`**: the step
+"Audit the replay seed against the oracle" is **success**, where it was
+**failure** on `6d5ca0ae`. Lane 7's `32f13467` "fix(parity): the two
+accounts rows are no longer exceptions - they are the same values" and
+lane 1's seed fix are what closed it — the two rows this section named
+(row 1 `name`, row 7 `parent_account_id`) are now the oracle's own values,
+not exceptions.
+
+So **every red this lane reported is now closed by another lane**: the
+oracle-side seed audit (lane 1 and lane 7), the dependency advisory (the
+candidate's lockfile bump), and the shard-1 race in another lane's test file
+(lane 3's `f7bde370`). This lane fixed none of them; it measured each one
+and reported it.
+
 ### 5.2 A red "Rust migration validation" on this branch that is NOT this lane's
 
 The PR run of "Rust migration validation" on this branch's head `b1455499`
