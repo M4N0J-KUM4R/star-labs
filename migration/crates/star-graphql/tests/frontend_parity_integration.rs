@@ -517,7 +517,11 @@ async fn seed_fixture(pool: &PgPool, prefix: &str) -> Fixture {
             &format!("Parity Assignment {i:02}"),
             i,
             "on_paper",
-            false,
+            // Canvas keeps `has_submitted_submissions` true for the
+            // assignments that carry a submission — the first two, which
+            // hold the graded and the ungraded submission — and false for
+            // the rest.
+            i <= 2,
             Some(7),
         )
         .await;
