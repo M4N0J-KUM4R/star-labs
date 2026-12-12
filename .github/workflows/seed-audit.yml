@@ -15,13 +15,26 @@ on:
   push:
     branches: [main]
     paths:
+      # The seed, the dump tool that WRITES it and the audit tool that READS
+      # it are named one by one, because the gate's whole job is to run when
+      # one of them changes. A path that does not exist guards nothing: the
+      # seed is `migration/tools/parity/replay-seed.json`, not one under
+      # `migration/rust/app-cases/`.
+      - 'migration/tools/parity/replay-seed.json'
+      - 'migration/tools/parity/dump_oracle_seed.py'
+      - 'migration/tools/parity/audit_seed.py'
+      - 'migration/tools/parity/oracle_tool.py'
+      # The directory they live in, so a file that joins them is covered too.
       - 'migration/tools/parity/**'
-      - 'migration/rust/app-cases/replay-seed.json'
+      # The oracle's own tooling: the seeding script and the probes.
       - 'tools/rails_oracle/**'
   pull_request:
     paths:
+      - 'migration/tools/parity/replay-seed.json'
+      - 'migration/tools/parity/dump_oracle_seed.py'
+      - 'migration/tools/parity/audit_seed.py'
+      - 'migration/tools/parity/oracle_tool.py'
       - 'migration/tools/parity/**'
-      - 'migration/rust/app-cases/replay-seed.json'
       - 'tools/rails_oracle/**'
   workflow_dispatch:
 
@@ -46,4 +59,21 @@ jobs:
 
       - name: The seed and the dump tool agree
         working-directory: migration
-        run: python3 tools/parity/audit_seed.py --lint
+        run: |
+          set -euo pipefail
+          # A path filter covers a directory, so a tool MOVED out of
+          # `migration/tools/parity/` would stop being guarded - silently,
+          # which is worse than not having the gate. The lint fails loudly
+          # instead: the audit, the dump tool and the seed have to be where
+          # the gate expects them, and a move has to fix the gate in the same
+          # change that moves the tool.
+          for artifact in tools/parity/replay-seed.json \
+                         tools/parity/dump_oracle_seed.py \
+                         tools/parity/audit_seed.py \
+                         tools/parity/oracle_tool.py; do
+            if [ ! -f "$artifact" ]; then
+              echo "::error::$artifact is not where the seed audit expects it; the gate's paths and this step have to move with it"
+              exit 1
+            fi
+          done
+          python3 tools/parity/audit_seed.py --lint
