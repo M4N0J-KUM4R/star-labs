@@ -3,15 +3,18 @@
 ## The receipt
 
 ```
-PILOT-01 | READY | coordinator/pilot-read | PR #361 | https://github.com/M4N0J-KUM4R/star-labs/actions/runs/48991656411 | GET /api/v1/courses on the live pinned Canvas (no query string): 200, every VALUE equal, every relevant header equal, and the BYTES identical once each answer's self-reported address is masked out | the same 200 on the candidate: VALUES equivalent / 0 mismatches, HEADERS all_same, BYTES identical (key_order MATCHED, difference_kind identical, first_difference null), and the replay case courses-get-courses PASSES (baseline 279/476 -> 310/476) | the other two key-order-only cases, in migration/crates/star-assignments/** (lane 6's crate - same class, same cause, still open) + HTML escaping and timestamp precision, both LATENT in this fixture
+PILOT-01 | READY | coordinator/pilot-read | PR #361 | https://github.com/M4N0J-KUM4R/star-labs/actions/runs/48991656411 | GET /api/v1/courses on the live pinned Canvas (no query string): 200, every VALUE equal, every relevant header equal, and the BYTES identical once each answer's self-reported address is masked out | the same 200 on the candidate: VALUES equivalent / 0 mismatches, HEADERS all_same, BYTES identical (key_order MATCHED, difference_kind identical, first_difference null), and the replay case courses-get-courses PASSES (baseline 279/476 -> 310/476) | NONE for this read. The key-order class is CLOSED corpus-wide (0 key-order differences among the 166 remaining failures, measured by migration/tools/parity/key_order_audit.py on the candidate's own baseline); the two submissions cases that used to carry it are now VALUE differences, which is a different defect; HTML escaping and timestamp precision remain LATENT in this fixture, so this comparison cannot observe them
 ```
 
 **READY for this pilot's read**, and the reason is one sentence: the
 **values**, the **headers** and the **bytes** all match on the candidate,
 and the **replay case this pilot is about now PASSES** — the baseline moved
 `279/476` → `310/476` and `courses-get-courses` is no longer among the
-failing cases. What remains open is the **other half of the same class**, in
-**another lane's crate**, and the two classes this fixture cannot exercise.
+failing cases. What remains open is nothing in this lane's class: the
+key-order divergence is closed end to end — `star-courses` by lane 3,
+`star-assignments` by lane 6, and the corpus-wide sweep finds **zero**
+key-order-only failures. What is left is the two classes this fixture cannot
+exercise, and, for the corpus as a whole, other lanes' defects.
 The branch head is named in the commit that carries this file; the file is
 the evidence, and it is written so that it does not need the commit to be
 read.
@@ -283,15 +286,36 @@ recorded body on the `-` side in Canvas' order and the port's body on the
 + [{"account_id":6,"apply_assignment_group_weights":false,"blueprint":false,"calendar":{…
 ```
 
-**What is left of the class.** The other **two** of lane 1's three
-key-order-only cases are served by `migration/crates/star-assignments/src/lib.rs`
-— **lane 6's** crate — and they **still fail** on the candidate, with the
-**same** divergence (recorded side `id, user_id, url, score, grade, excused,
-attempt, …`; port side `anonymous_id, assignment_id, attempt, body, …`).
-`star-assignments` still builds those bodies with `json!`; there is no
-ordered struct and no `serialize_entry` in it yet. So the class is **half
-closed**: the half this pilot's read lives in is closed, and the other half
-is open in another lane's crate.
+**And the class is now CLOSED CORPUS-WIDE — measured by the repo's own
+tool.** Lane 6 landed the other half
+(`migration/crates/star-assignments/src/submission_json.rs`) and added
+`migration/tools/parity/key_order_audit.py`, which answers exactly this
+section's question: *"Which of the replay's remaining failures are key-order
+differences? A key-order failure is one where the expected body and the
+actual body carry the SAME keys with the SAME values and differ only in the
+order the keys are written."*
+
+Run on the candidate's own baseline (`7038dd04`, **310/476**, 166 failing
+cases):
+
+```
+the report holds 166 failing cases
+
+key-ORDER differences (same keys, same values, other order): 0
+VALUE differences: 76
+other (headers, status, no single-line body): 90
+```
+
+**Zero.** There is not one key-order-only failure left in the corpus. The
+two `submissions-api-…-submissions` cases that used to carry the class are
+in the **VALUE** bucket now — their key order is right, and what remains
+there is a **different** defect, which is not this lane's class and not the
+pilot's read.
+
+So the class this section was written about is **closed**, and it is closed
+**end to end**: `star-courses` by lane 3, `star-assignments` by lane 6, and
+the corpus-wide sweep measured by a tool that reads the report the replay
+publishes.
 
 **The class is quantified across the whole corpus, not just this case.**
 Lane 1 measured it independently: after the runner wildcards the live
@@ -1239,11 +1263,15 @@ the second is the same defect in a different crate.
    and the two bodies are **byte-identical** once the port's self-reported
    address is masked out. This lane did not edit `migration/crates/**`; it
    reported the defect with the exact change required, and lane 3 made it.
-2. **OPEN — the same class in `migration/crates/star-assignments/**`, which
-   is lane 6's crate.** Two of lane 1's three key-order-only cases are
-   served by it, and they **still fail** with the same divergence: the port
-   still builds those bodies with `json!`, so the keys still come out
-   alphabetical. The fix is the same typed-struct treatment.
+2. **CLOSED — the same class in `migration/crates/star-assignments/**`,
+   which is lane 6's crate.** Lane 6 landed it
+   (`migration/crates/star-assignments/src/submission_json.rs`), and the
+   corpus-wide sweep on the candidate's own baseline finds **zero**
+   key-order-only failures among the 166 that remain — measured with the
+   repo's own `migration/tools/parity/key_order_audit.py`. The two
+   `submissions-api-…-submissions` cases that used to carry the class are in
+   the **VALUE** bucket now: their key order is right, and what is left
+   there is a **different** defect.
 2. **HTML escaping — latent in this fixture.** The fixture carries **zero**
    `<`, `>` or `&` (measured), so this comparison cannot observe the class.
    The class is real; the fixture does not exercise it. The same fix must
