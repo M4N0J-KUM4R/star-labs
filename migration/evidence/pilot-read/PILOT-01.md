@@ -814,6 +814,8 @@ owner credentials and nothing on shared staging.
 | `byte-order-parity.json` | **47805807211** | **`5aa57aca`** | the same three verdicts, re-verified — **byte-for-byte identical**, seventh time |
 | `byte-order-parity.json` | **47808066684** | **`966fc7fe`** | the verdict **MOVED**: `key_order` **matched**, `difference_kind` **identical**, bytes identical once the address is masked out |
 | `byte-order-parity.json` | **48991656411** | **`2784cff0`** | the same moved verdict on the candidate's tip — the pilot's own case now passes the replay |
+| `byte-order-parity.json` | **48993432217** | **`7038dd04`** | the moved verdict on the candidate's latest tip: bytes identical, `key_order` **matched** |
+| `key_order_audit.py` | — | **`de7913dd`** | the corpus-wide sweep on the candidate's own baseline: **0** key-order-only failures among the 154 that remain |
 | `compare.json` | 47772833004 | **`c1cd66f5`** | the same-path benchmark: both tiers 100% correct, `verdict: complete`, `comparison_published: true`, the deltas |
 | `parity.json` | 47772833004 | **`c1cd66f5`** | the live parity verdict that GATED the measurement |
 | `replay-report` | **47777039621** | **`6d5ca0ae`** | the regenerated replay baseline: **279/476**, **197** failing cases, `courses-get-courses` among them |
@@ -1180,8 +1182,10 @@ values comparison, and the bytes comparison — on `966fc7fe` (run
 **47808066684**), `5aa57aca` (run **47805807211**) and `2784cff0` (run
 **48991656411**).
 
-**On `2784cff0` — the tip that carries the key-order fix — the verdict has
-MOVED, and it moved in the direction this section predicted:**
+**On the tips that carry the key-order fix — `966fc7fe`, `2784cff0`,
+`7038dd04` — the verdict has MOVED, and it moved in the direction this
+section predicted** (run **48993432217** on `7038dd04`: success, all three
+steps green):
 
 | Fact | Before the fix | On `2784cff0` |
 | --- | --- | --- |
