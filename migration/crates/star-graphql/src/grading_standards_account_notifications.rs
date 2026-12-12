@@ -32,7 +32,7 @@
 //! returns the window-valid announcements (start_at <= now < end_at)
 //! like Canvas's user-facing resolver.
 
-use async_graphql::{Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Object, SimpleObject, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -66,9 +66,29 @@ struct SchemeEntryRow {
 /// (`app/graphql/types/grading_standard_item_type.rb`, subset): a
 /// scheme row. `value` is the minimum score fraction (0.0–1.0).
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct GradingStandardItem {
     pub name: String,
     pub value: f64,
+}
+
+/// Canvas' own field names on the scheme row.
+///
+/// Canvas GraphQL `GradingStandardItem`
+/// (`app/graphql/types/grading_standard_type.rb:25-40`) declares exactly
+/// `letterGrade` and `baseValue`; the port's row carries the letter grade in
+/// `name` and the scheme's minimum score in `value`.
+#[ComplexObject]
+impl GradingStandardItem {
+    /// Canvas `GradingStandardItem.letterGrade`.
+    async fn letter_grade(&self) -> &str {
+        &self.name
+    }
+
+    /// Canvas `GradingStandardItem.baseValue`.
+    async fn base_value(&self) -> f64 {
+        self.value
+    }
 }
 
 /// Canvas GraphQL `GradingStandard`
@@ -112,6 +132,15 @@ impl GradingStandard {
         &self.items
     }
 
+    /// Canvas `GradingStandard.data`
+    /// (`app/graphql/types/grading_standard_type.rb:57`).
+    ///
+    /// Canvas' `data` is the scheme rows — `letterGrade` and `baseValue`
+    /// per row — and the port's rows carry the same two values.
+    async fn data(&self) -> Option<Vec<GradingStandardItem>> {
+        Some(self.items.clone())
+    }
+
     async fn created_at(&self) -> DateTime<Utc> {
         self.created_at
     }
@@ -124,6 +153,61 @@ impl GradingStandard {
 // ---------------------------------------------------------------------------
 // Fetchers
 // ---------------------------------------------------------------------------
+
+/// One grading standard by its id, with its scheme rows.
+///
+/// Canvas' `Assignment.gradingStandard`
+/// (`app/graphql/types/assignment_type.rb:812-815`) is the assignment's own
+/// standard, so the port reads the row by id.
+pub(crate) async fn fetch_grading_standard(
+    pool: &PgPool,
+    id: i64,
+) -> Result<Option<GradingStandard>, async_graphql::Error> {
+    let row: Option<GradingStandardRow> = sqlx::query_as(
+        r#"
+        SELECT id, title, points_based, scaling_factor::float8 AS scaling_factor,
+               created_at, updated_at
+        FROM grading_standards
+        WHERE id = $1 AND workflow_state <> 'deleted'
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let entries: Vec<SchemeEntryRow> = sqlx::query_as(
+        r#"
+        SELECT name, min_score::float8 AS min_score
+        FROM grading_scheme_entries
+        WHERE grading_standard_id = $1
+        ORDER BY position, id
+        "#,
+    )
+    .bind(row.id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(Some(GradingStandard {
+        id: row.id,
+        title: row.title,
+        points_based: row.points_based,
+        scaling_factor: row.scaling_factor,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        items: entries
+            .into_iter()
+            .map(|e| GradingStandardItem {
+                name: e.name,
+                value: e.min_score,
+            })
+            .collect(),
+    }))
+}
 
 /// A course's active grading standards with their scheme rows
 /// (position-ordered). Account-level fallbacks (course_id NULL on the

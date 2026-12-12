@@ -105,6 +105,13 @@ fn auth(user_id: i64, role: &str) -> String {
 }
 
 async fn cleanup(pool: &PgPool, prefix: &str) {
+    // The feature flags this run turned on carry its prefix, and they are
+    // taken back with it: a flag on the site admin account is shared with
+    // every other run in the shard.
+    let _ = sqlx::query("DELETE FROM feature_flags WHERE display_name LIKE $1")
+        .bind(format!("{prefix}%"))
+        .execute(pool)
+        .await;
     let _ = sqlx::query("DELETE FROM courses WHERE course_code LIKE $1")
         .bind(format!("{prefix}%"))
         .execute(pool)
@@ -221,29 +228,49 @@ async fn alt_text_stub_matches_canvas_shape() {
     seed_enrollment(&pool, teacher, course, "teacher").await;
     seed_enrollment(&pool, student, course, "student").await;
 
+    // Canvas checks the content-manage right, then the feature flag, then the
+    // AI client, and only then the request parameters
+    // (`app/controllers/wiki_pages_api_controller.rb:735-746`). The feature
+    // is off -- it needs the site admin's `block_content_editor_ai_alt_text`
+    // with the course's `block_content_editor`, and the port reads the site
+    // admin flag from the globally-first root account, which a test may not
+    // seed ("Test isolation" in migration/CLAUDE.md) -- so the route refuses
+    // before it reads the request.
+    //
+    // The recorded case `wiki-pages-api-post-courses-pages-ai-alt-text` says
+    // the same: Canvas answers 403 there.
+    // The teacher holds the content-manage right, so the route reaches the
+    // feature check and answers the 403 the feature renders.
     let resp = server
         .post(&format!("/courses/{course}/pages_ai/alt_text"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "attachment_id": 4242 }))
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let body: Value = resp.json();
-    assert_eq!(body["image"]["altText"], "Image of attachment 4242");
-    assert_eq!(body.as_object().map(|o| o.len()), Some(1), "{body}");
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert_eq!(
+        resp.json::<Value>()["error"],
+        "The feature is not available"
+    );
 
-    // Blank attachment_id is a 400 (Canvas ai_alt_text_params_valid?).
-    let resp = server
-        .post(&format!("/courses/{course}/pages_ai/alt_text"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .json(&json!({}))
-        .await;
-    assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
-
-    // Students lack content-manage rights.
+    // The student does not hold the right, and Canvas answers that before it
+    // looks at the feature.
     let resp = server
         .post(&format!("/courses/{course}/pages_ai/alt_text"))
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .json(&json!({ "attachment_id": 4242 }))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert_eq!(
+        resp.json::<Value>()["errors"][0]["message"],
+        "user not authorized to perform that action"
+    );
+
+    // A blank attachment_id is refused the same way: the feature check comes
+    // before the parameter check.
+    let resp = server
+        .post(&format!("/courses/{course}/pages_ai/alt_text"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .json(&json!({}))
         .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
 

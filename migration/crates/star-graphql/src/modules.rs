@@ -37,7 +37,7 @@
 //! `AuthUser` extractor (HTTP 401), so every resolver here can assume an
 //! authenticated caller.
 
-use async_graphql::{ComplexObject, Context, Object, SimpleObject, ID};
+use async_graphql::{ComplexObject, Context, Object, SimpleObject, Union, ID};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -75,6 +75,11 @@ struct ModuleItemRow {
     workflow_state: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    /// Canvas `module_items.item_type` — the kind of content the item
+    /// points at (`Assignment`, `Page`, ...).
+    item_type: Option<String>,
+    /// Canvas `module_items.item_id` — the id of the content.
+    item_id: Option<i64>,
 }
 
 /// SQL fragment resolving a module item's display title: the explicit
@@ -236,12 +241,54 @@ pub struct ModuleItem {
     pub(crate) workflow_state: String,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) updated_at: DateTime<Utc>,
+    /// Canvas `module_items.item_type` — the kind of content the item
+    /// points at.
+    pub(crate) item_type: Option<String>,
+    /// Canvas `module_items.item_id` — the id of the content.
+    pub(crate) item_id: Option<i64>,
+}
+
+/// Canvas GraphQL `ModuleItemInterface` — what a module item can point at.
+///
+/// Canvas declares it as an INTERFACE
+/// (`app/graphql/interfaces/module_item_interface.rb`), and the pinned
+/// grade-summary document selects it with an inline fragment
+/// (`... on Assignment { _id name }`). The port models it as the union of
+/// the content kinds it stores.
+#[derive(Union)]
+#[graphql(name = "ModuleItemInterface")]
+pub enum ModuleItemInterface {
+    Assignment(crate::assignment::Assignment),
 }
 
 #[Object]
 impl ModuleItem {
     async fn id(&self) -> ID {
         ID(self.id.to_string())
+    }
+
+    /// Canvas `ModuleItem.content`
+    /// (`app/graphql/types/module_item_type.rb:149-159`).
+    ///
+    /// Canvas resolves the content from the module item's content tag; the
+    /// port reads `module_items.item_type`/`item_id` (migration 0002) and
+    /// resolves the assignment it points at.
+    async fn content(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<ModuleItemInterface>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let (Some(item_type), Some(item_id)) = (self.item_type.as_deref(), self.item_id) else {
+            return Ok(None);
+        };
+        if item_type != "Assignment" {
+            return Ok(None);
+        }
+        let Some(assignment) = crate::assignment::fetch_assignment(&gctx.pool, item_id).await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ModuleItemInterface::Assignment(assignment)))
     }
 
     /// Canvas `ModuleItem._id`: the legacy canvas id (module_item_type.rb:54).
@@ -444,6 +491,7 @@ async fn fetch_module_items(
         r#"
         SELECT mi.id, mi.module_id, mi.position,
                mi.indent, mi.workflow_state, mi.created_at, mi.updated_at,
+               mi.item_type, mi.item_id,
                {MODULE_ITEM_TITLE_SQL}
         {MODULE_ITEM_JOIN_SQL}
         WHERE mi.module_id = $1
@@ -475,6 +523,8 @@ async fn fetch_module_items(
                     workflow_state: row.workflow_state,
                     created_at: row.created_at,
                     updated_at: row.updated_at,
+                    item_type: row.item_type,
+                    item_id: row.item_id,
                 },
             }
         })
@@ -542,6 +592,7 @@ pub(crate) async fn fetch_module_item(
         r#"
         SELECT mi.id, mi.module_id, mi.position,
                mi.indent, mi.workflow_state, mi.created_at, mi.updated_at,
+               mi.item_type, mi.item_id,
                {MODULE_ITEM_TITLE_SQL}
         {MODULE_ITEM_JOIN_SQL}
         WHERE mi.id = $1 AND mi.workflow_state != 'deleted'
@@ -580,6 +631,8 @@ pub(crate) async fn fetch_module_item(
         workflow_state: row.workflow_state,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        item_type: row.item_type,
+        item_id: row.item_id,
     }))
 }
 
@@ -623,6 +676,7 @@ pub(crate) async fn fetch_module_item_unchecked(
         r#"
         SELECT mi.id, mi.module_id, mi.position,
                mi.indent, mi.workflow_state, mi.created_at, mi.updated_at,
+               mi.item_type, mi.item_id,
                {MODULE_ITEM_TITLE_SQL}
         {MODULE_ITEM_JOIN_SQL}
         WHERE mi.id = $1
@@ -642,5 +696,7 @@ pub(crate) async fn fetch_module_item_unchecked(
         workflow_state: row.workflow_state,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        item_type: row.item_type,
+        item_id: row.item_id,
     }))
 }

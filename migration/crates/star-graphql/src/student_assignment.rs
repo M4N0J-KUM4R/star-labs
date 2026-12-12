@@ -361,8 +361,27 @@ impl SubmissionInterfaceFields for Submission {
         &self,
         ctx: &Context<'_>,
     ) -> Result<Option<bool>, async_graphql::Error> {
+        // Canvas `Submission.hideGradeFromStudent`
+        // (`app/graphql/interfaces/submission_interface.rb:132-136`) is the
+        // SUBMISSION's own property — `method: :hide_grade_from_student?` —
+        // and it is the same for every reader: it says the grade is not
+        // released to the student yet. It is NOT the reader's own right to
+        // read the grade; that is `gradeHidden` (:312-315), which Canvas
+        // answers with `!submission.user_can_read_grade?(current_user,
+        // session)` and the port answers with `!viewer_may_read_grade`.
         let gctx = ctx.data::<GraphQLContext>()?;
-        Ok(Some(!self.viewer_may_read_grade(gctx).await?))
+        let facts = crate::submission::fetch_assignment_guard_facts(
+            &gctx.pool,
+            self.assignment_id_num()?,
+            gctx.auth_user.id,
+        )
+        .await?;
+        let Some(facts) = facts else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.canvas_hide_grade_from_student(facts.post_manually),
+        ))
     }
 
     async fn si_extra_attempts(
@@ -390,18 +409,28 @@ impl SubmissionInterfaceFields for Submission {
         &self,
         _ctx: &Context<'_>,
     ) -> Result<Option<SubmissionGradingStatus>, async_graphql::Error> {
-        // Canvas `Submission#grading_status` (`app/models/submission.rb:3546-3558`):
-        // excused, then needs review, then needs grading, then graded.
+        // Canvas `Submission#grading_status`
+        // (`app/models/submission.rb:3546-3558`): excused, then needs
+        // review, then needs grading, then graded.
+        //
+        // `needs_grading?` (`app/models/submission.rb:412-421`) is about
+        // the WORKFLOW, not the score: a submission that is submitted or
+        // graded and whose grade does not match the current submission
+        // still needs grading — so a submission that carries a score is
+        // `needs_grading` too, and the recorded corpus says so. The port
+        // already carries that rule.
         if self.excused.unwrap_or(false) {
             return Ok(Some(SubmissionGradingStatus::Excused));
         }
         if self.state == "pending_review" {
             return Ok(Some(SubmissionGradingStatus::NeedsReview));
         }
-        if self.score.is_none() && self.state != "unsubmitted" {
+        if self.needs_grading() {
             return Ok(Some(SubmissionGradingStatus::NeedsGrading));
         }
-        if self.score.is_some() {
+        // Canvas `graded?` (`app/models/submission.rb:2850-2852`):
+        // `excused || (!!score && workflow_state == "graded")`.
+        if self.score.is_some() && self.state == "graded" {
             return Ok(Some(SubmissionGradingStatus::Graded));
         }
         Ok(None)
@@ -411,8 +440,13 @@ impl SubmissionInterfaceFields for Submission {
         &self,
         _ctx: &Context<'_>,
     ) -> Result<Option<String>, async_graphql::Error> {
-        // Canvas `submissions.custom_grade_status` has no column in star-lms.
-        Ok(None)
+        // Canvas answers the custom grade status's NAME and never a null:
+        // `status&.name.to_s`
+        // (`app/graphql/interfaces/submission_interface.rb:439-444`) turns a
+        // submission with no custom grade status into the EMPTY STRING.
+        // star-lms carries no custom grade status at all, so the port
+        // answers the empty string too.
+        Ok(Some(String::new()))
     }
 
     async fn si_late_policy_status(
@@ -658,7 +692,7 @@ fn submission_status_for(submission: &Submission) -> &'static str {
     if submission.state == "unsubmitted" {
         return "unsubmitted";
     }
-    if submission.late.unwrap_or(false) {
+    if submission.late {
         return "late";
     }
     "submitted"

@@ -706,7 +706,7 @@ Canvas source: `app/controllers/courses_controller.rb`  ·  routes: 38  ·  impl
 |---|---|---|---|---|
 | DELETE | `/api/v1/courses/:id` | yes | - | - |
 | GET | `/api/v1/accounts/:account_id/courses/:id` | yes | - | - |
-| GET | `/api/v1/courses` | yes | `200` | **FAIL** |
+| GET | `/api/v1/courses` | yes | `200` | pass |
 | GET | `/api/v1/courses/:course_id/activity_stream` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/activity_stream/summary` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/bulk_user_progress` | yes | - | - |

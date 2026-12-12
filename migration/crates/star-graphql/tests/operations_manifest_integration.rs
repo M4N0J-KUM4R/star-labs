@@ -276,6 +276,20 @@ async fn assert_verdict(
 ) -> Value {
     let verdict = recorded_verdict(manifest, operation)
         .unwrap_or_else(|| panic!("{operation} is not in the manifest"));
+    // The manifest's verdict IS the truth, so the outcome the caller expects
+    // must be the one the manifest records. Without this the test could
+    // assert an outcome the manifest contradicts -- a manifest that says
+    // PASS while the test expects the schema to reject the operation -- and
+    // the disagreement between the two would pass unnoticed.
+    let recorded = match verdict.as_str() {
+        "PASS" => Outcome::Answered,
+        "FAIL" => Outcome::Rejected,
+        other => panic!("{operation}: only a PASS or FAIL entry is exercised here, got {other}"),
+    };
+    assert_eq!(
+        expected, recorded,
+        "{operation}: this test expects {expected:?} but the manifest records {verdict}"
+    );
     let body = gql_post(server, token, document, variables).await;
     let errors = error_messages(&body);
     let actual = if errors.is_empty() {
@@ -450,6 +464,66 @@ async fn manifest_pass_operations_are_answered() {
     assert_eq!(nodes[0]["user"]["id"], student.to_string(), "{body}");
     assert_eq!(nodes[0]["user"]["name"], "Student", "{body}");
 
+    // The four operations lane M closed: the connections took no filter
+    // argument, and the probe measured these four ANSWERED against the
+    // mounted schema.
+    for (name, document) in [
+        ("GetAssignmentsQuery", GETASSIGNMENTSQUERY_DOCUMENT),
+        ("GetQuizzesQuery", GETQUIZZESQUERY_DOCUMENT),
+        ("GetPagesQuery", GETPAGESQUERY_DOCUMENT),
+        ("GetDiscussionsQuery", GETDISCUSSIONSQUERY_DOCUMENT),
+    ] {
+        assert_verdict(
+            &server,
+            &manifest,
+            &token,
+            name,
+            document,
+            json!({ "courseId": course.to_string(), "searchTerm": null, "after": null }),
+            Outcome::Answered,
+        )
+        .await;
+    }
+
+    // The two operations this lane closed: the course roster and the grade
+    // summary. The probe measured both ANSWERED against the mounted schema.
+    for (name, document, variables) in [
+        (
+            "GetAssignments",
+            GETASSIGNMENTS_DOCUMENT,
+            json!({
+                "courseID": course.to_string(),
+                "gradingPeriodID": null,
+                "studentId": student.to_string(),
+                "after": null
+            }),
+        ),
+        (
+            "getCoursePeopleQuery",
+            GETCOURSEPEOPLEQUERY_DOCUMENT,
+            json!({
+                "courseId": course.to_string(),
+                "searchTerm": null,
+                "enrollmentRoleIds": null,
+                "sortField": "name",
+                "sortDirection": null,
+                "enrollmentsSortField": "role",
+                "enrollmentsSortDirection": null
+            }),
+        ),
+    ] {
+        assert_verdict(
+            &server,
+            &manifest,
+            &token,
+            name,
+            document,
+            variables,
+            Outcome::Answered,
+        )
+        .await;
+    }
+
     // GetStudentAssignment: the assignment the student screen shows, and the
     // submission that belongs to the caller.
     //
@@ -539,6 +613,43 @@ async fn manifest_pass_operations_are_answered() {
     assert_eq!(workflow_state, "completed", "{body}");
     assert_eq!(completion, 100, "{body}");
     assert_eq!(context_id, Some(course), "{body}");
+
+    // SaveAssignment: the teacher saves the assignment, and the payload
+    // carries the assignment it wrote.
+    //
+    // The operation is Canvas' own `updateAssignment`
+    // (`ui/features/assignments_show_teacher_deprecated/react/assignmentData.js`),
+    // and it names the assignment it updates -- so the id must be the SEEDED
+    // assignment. A literal id measures the variable and not the port:
+    // `updateAssignment` answers "assignment not found: {id}" for an id that
+    // matches no row (mutations.rs:459-463), so the schema would be recorded
+    // as rejecting an operation it answers.
+    let body = assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "SaveAssignment",
+        SAVEASSIGNMENT_DOCUMENT,
+        json!({
+            "id": assignment.to_string(),
+            "name": "Manifest Assignment saved",
+            "description": null,
+            "dueAt": null,
+            "unlockAt": null,
+            "lockAt": null,
+            "pointsPossible": 25.0,
+            "state": "published",
+            "assignmentOverrides": null
+        }),
+        Outcome::Answered,
+    )
+    .await;
+    let saved = &body["data"]["updateAssignment"]["assignment"];
+    assert_eq!(saved["name"], "Manifest Assignment saved", "{body}");
+    assert_eq!(saved["pointsPossible"], 25.0, "{body}");
+    assert_eq!(saved["state"], "published", "{body}");
+    assert_eq!(saved["gid"], assignment.to_string(), "{body}");
+    assert_eq!(saved["lid"], assignment.to_string(), "{body}");
 
     // The outcomes cluster: the account's proficiency scale, the account
     // chain behind the group tree, and the group's outcomes with their
@@ -715,10 +826,13 @@ async fn manifest_pass_operations_are_answered() {
     // `Types::OnlineSubmissionType` enum (`:22-33`), and a payload whose
     // `submission` is Canvas' `Types::SubmissionType` (`:60`) and whose
     // `errors` is Canvas' `Types::ValidationError` (`:61`).
+    // The mutation runs as the student, so it upserts the seeded submission
+    // of that student (the port upserts on (assignment_id, user_id)) and
+    // answers that row.
     let body = assert_verdict(
         &server,
         &manifest,
-        &token,
+        &auth(student, "student"),
         "CreateSubmission",
         CREATESUBMISSION_DOCUMENT,
         json!({
@@ -771,26 +885,6 @@ async fn manifest_fail_operations_are_rejected() {
     let id = course.to_string();
     let cases: Vec<(&str, &str, Value)> = vec![
         (
-            "GetAssignments",
-            GETASSIGNMENTS_DOCUMENT,
-            json!({ "courseID": id, "gradingPeriodID": null, "studentId": id, "after": null }),
-        ),
-        (
-            "GetAssignmentsQuery",
-            GETASSIGNMENTSQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "after": null }),
-        ),
-        (
-            "GetQuizzesQuery",
-            GETQUIZZESQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "after": null }),
-        ),
-        (
-            "GetPagesQuery",
-            GETPAGESQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "after": null }),
-        ),
-        (
             "GetCourseQuery",
             GETCOURSEQUERY_DOCUMENT,
             json!({ "courseId": id }),
@@ -801,21 +895,6 @@ async fn manifest_fail_operations_are_rejected() {
             json!({ "courseID": id, "cursor": null }),
         ),
         (
-            "SaveAssignment",
-            SAVEASSIGNMENT_DOCUMENT,
-            json!({
-                "id": "1",
-                "name": "n",
-                "description": null,
-                "dueAt": null,
-                "unlockAt": null,
-                "lockAt": null,
-                "pointsPossible": 10.0,
-                "state": null,
-                "assignmentOverrides": null
-            }),
-        ),
-        (
             "GetConversationsQuery",
             GETCONVERSATIONSQUERY_DOCUMENT,
             json!({
@@ -823,24 +902,6 @@ async fn manifest_fail_operations_are_rejected() {
                 "searchTerm": null,
                 "myConversations": false,
                 "includeAllConversations": false
-            }),
-        ),
-        (
-            "GetDiscussionsQuery",
-            GETDISCUSSIONSQUERY_DOCUMENT,
-            json!({ "courseId": id, "searchTerm": null, "after": null }),
-        ),
-        (
-            "getCoursePeopleQuery",
-            GETCOURSEPEOPLEQUERY_DOCUMENT,
-            json!({
-                "courseId": id,
-                "searchTerm": null,
-                "enrollmentRoleIds": null,
-                "sortField": "name",
-                "sortDirection": null,
-                "enrollmentsSortField": "userName",
-                "enrollmentsSortDirection": null
             }),
         ),
     ];
@@ -1113,20 +1174,20 @@ async fn every_manifest_entry_is_exercised() {
         "GetFilesQuery",
         "PostAssignmentGrades",
         "GetStudentAssignment",
-        // FAIL
-        "GetAssignments",
         "GetAssignmentsQuery",
         "GetQuizzesQuery",
         "GetPagesQuery",
-        "GetCourseQuery",
-        "GetCourseProficiencyRatings",
+        "GetDiscussionsQuery",
         "GetAccountOutcomeProficiency",
         "LearningOutcomesGroupQuery",
         "SearchOutcomeAlignmentsQuery",
         "SaveAssignment",
         "CreateSubmission",
+        // FAIL
+        "GetAssignments",
+        "GetCourseQuery",
+        "GetCourseProficiencyRatings",
         "GetConversationsQuery",
-        "GetDiscussionsQuery",
         "getCoursePeopleQuery",
     ];
 

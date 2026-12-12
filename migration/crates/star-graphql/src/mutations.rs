@@ -291,6 +291,13 @@ impl AssignRow {
             unlock_at: self.unlock_at.map(|naive| naive.and_utc()),
             submission_types: None,
             workflow_state: self.workflow_state,
+            position: None,
+            grading_period_id: None,
+            grading_standard_id: None,
+            has_submitted_submissions: None,
+            omit_from_final_grade: None,
+            moderated_grading: None,
+            grades_published_at: None,
         }
     }
 }

@@ -18,10 +18,13 @@ Two procedures keep them:
     replay is open, which is exactly why the freeze exists.
 
 The delta is the difference between the snapshot and the live table: the
-rows the snapshot does not have (the writes that added something) and the
-rows both have but hold differently (the writes that changed something).
-The rows the snapshot has and the live table does not are not part of the
-delta -- the restore brings those back.
+rows the snapshot does not have (the writes that added something), the
+rows both have but hold differently (the writes that changed something)
+and the rows the snapshot has and the live table does not (the writes
+that took something away). A removal is a write: the restore throws it
+away exactly as it throws away an insert, so the replay applies it again
+by deleting the row. A replay that leaves the removals out lets a revoked
+grant come back.
 
 The freeze here is a marker in the disposable database, not an enforced
 write barrier: nothing stops a write from arriving in the middle of the
@@ -62,8 +65,12 @@ def delta(table: str, snapshot_rows: dict[Any, dict[str, Any]],
     `added` are the rows the live table holds and the snapshot does not.
     `changed` are the rows both hold with different facts -- a changed
     grade is a write, and it is a write that has to be replayed. `removed`
-    are the rows the snapshot holds and the live table does not; the
-    restore brings those back, so they are not part of the delta.
+    are the rows the snapshot holds and the live table does not.
+
+    A removal is a write too: the row was deleted after the snapshot was
+    taken, so the restore throws that deletion away exactly as it throws
+    away an insert, and the replay has to apply it again. Leaving the
+    removals out of the delta is what let a revoked grant come back.
     """
     added = [live_rows[key] for key in sorted(set(live_rows) - set(snapshot_rows))]
     changed = []
@@ -79,7 +86,8 @@ def delta(table: str, snapshot_rows: dict[Any, dict[str, Any]],
 
 def delta_size(change: dict[str, list]) -> int:
     """How many writes the delta holds."""
-    return len(change["added"]) + len(change["changed"])
+    return (len(change["added"]) + len(change["changed"])
+            + len(change["removed"]))
 
 
 # ---------------------------------------------------------------------------
@@ -165,14 +173,22 @@ def replay_delta(conn, table: str, change: dict[str, list]) -> int:
     The rows are written with the same upsert the import uses, so a replay
     that is applied twice lands on the same rows instead of adding a second
     copy of a write.
+
+    The revocations are applied too: the rows the delta removed are deleted.
+    A replay that only adds and changes leaves the revoked rows in the
+    table, and the grant the revocation took away comes back.
     """
     written = 0
     rows = list(change["added"]) + list(change["changed"])
+    removed = list(change.get("removed") or [])
     with conn.transaction():
         with conn.cursor() as cur:
             for row in rows:
                 values = {"target_id": row["id"], **row}
                 cur.execute(writers.UPSERTS[table], writers.VALUES[table](values))
+                written += 1
+            for row in removed:
+                cur.execute(f"DELETE FROM {table} WHERE id = %s", (row["id"],))
                 written += 1
     return written
 

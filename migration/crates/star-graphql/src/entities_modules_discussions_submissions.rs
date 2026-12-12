@@ -546,6 +546,7 @@ pub struct ScheduledPost {
 /// Canvas `AssignmentScoreStatistic` (assignment_score_statistic_type.rb)
 /// — computed from submissions (mean/min/max + count).
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct AssignmentScoreStatistic {
     pub assignment_id: ID,
     pub mean: Option<f64>,
@@ -606,6 +607,7 @@ pub struct SubAssignmentSubmission {
 /// Canvas `RubricAssessmentRating` — one criterion's rating inside a
 /// RubricAssessment (data JSONB on 0023 rubric_assessments).
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct RubricAssessmentRating {
     pub criterion_id: String,
     pub points: Option<f64>,

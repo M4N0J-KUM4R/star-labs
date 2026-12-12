@@ -146,6 +146,7 @@ pub struct RubricAssessmentPayload {
 }
 
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct RubricAssessment {
     pub id: ID,
     pub rubric_id: ID,

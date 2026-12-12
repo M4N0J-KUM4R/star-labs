@@ -1170,15 +1170,20 @@ async fn account_rubric_routes_are_admin_scoped() {
     let rows: Vec<Value> = listed.json();
     assert!(rows.iter().any(|r| r["id"].as_i64() == Some(rubric)));
 
-    // Admin: show returns the nested rubric shape.
+    // Admin: the show reaches the rubric lookup and the rubric is not
+    // found there. Canvas resolves an account rubric through the ACCOUNT's
+    // own bookmarked associations
+    // (`app/controllers/rubrics_api_controller.rb:295`), so a rubric that is
+    // only associated with one of the account's courses answers 404 -- the
+    // recorded case `rubrics-api-get-accounts-rubrics-268` says so. The
+    // admin is not refused: the answer is 404, not 403.
     let shown = server
         .get(&format!("/accounts/{account}/rubrics/{rubric}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
-    assert_eq!(shown.status_code(), 200, "body: {}", shown.text());
+    assert_eq!(shown.status_code(), 404, "body: {}", shown.text());
     let shown_body: Value = shown.json();
-    assert_eq!(shown_body["id"].as_i64(), Some(rubric));
-    assert!(shown_body["criteria"].as_array().is_some());
+    assert_eq!(shown_body["message"], "Rubric not found");
 
     // Admin: used_locations renders the course/assignment shape.
     let assignment = seed_assignment(&pool, course, "Essay").await;
@@ -1194,21 +1199,18 @@ async fn account_rubric_routes_are_admin_scoped() {
     .execute(&pool)
     .await
     .expect("seed association");
+    // The used locations are read through the same account rubric, so they
+    // are a 404 for the same reason (`rubrics-api-get-accounts-rubrics-used-
+    // locations`).
     let locations = server
         .get(&format!(
             "/accounts/{account}/rubrics/{rubric}/used_locations"
         ))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
-    assert_eq!(locations.status_code(), 200, "body: {}", locations.text());
+    assert_eq!(locations.status_code(), 404, "body: {}", locations.text());
     let locations_body: Value = locations.json();
-    let courses = locations_body.as_array().expect("locations array");
-    assert_eq!(courses.len(), 1);
-    assert_eq!(courses[0]["id"].as_i64(), Some(course));
-    assert_eq!(
-        courses[0]["assignments"][0]["id"].as_i64(),
-        Some(assignment)
-    );
+    assert_eq!(locations_body["message"], "Rubric not found");
 
     // Rubrics outside the account are 404 through the account scope.
     let outside = server
