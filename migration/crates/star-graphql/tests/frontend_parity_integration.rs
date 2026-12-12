@@ -505,6 +505,7 @@ async fn seed_fixture(pool: &PgPool, prefix: &str) -> Fixture {
         1,
         "online_text_entry",
         true,
+        None,
     )
     .await;
     assignment_ids.push(plain_assignment_id);
@@ -517,6 +518,7 @@ async fn seed_fixture(pool: &PgPool, prefix: &str) -> Fixture {
             i,
             "on_paper",
             false,
+            Some(7),
         )
         .await;
         assignment_ids.push(id);
@@ -634,13 +636,21 @@ async fn seed_assignment(
     position: i32,
     submission_types: &str,
     has_submitted_submissions: bool,
+    due_in_days: Option<i64>,
 ) -> i64 {
+    // Canvas' fixture gives the numbered assignments a due date seven days
+    // out (`canvas-boot/graphql_seed.rb:108`) and the plain one none
+    // (`canvas-boot/seed.rb:433-437`); the recorded corpus carries that due
+    // date, so the port's fixture is the same shape — and the submissions
+    // are handed in before the due date, which is why Canvas answers
+    // `late: false`.
+    let due_at = due_in_days.map(|days| chrono::Utc::now() + chrono::Duration::days(days));
     sqlx::query_scalar(
         "INSERT INTO assignments (course_id, title, description, points_possible, \
                                  assignment_group_id, grading_type, submission_types, \
                                  position, has_submitted_submissions, workflow_state, \
-                                 omit_from_final_grade, moderated_grading) \
-         VALUES ($1, $2, NULL, 100, $3, 'points', $4, $5, $6, 'published', false, false) \
+                                 omit_from_final_grade, moderated_grading, due_at) \
+         VALUES ($1, $2, NULL, 100, $3, 'points', $4, $5, $6, 'published', false, false, $7) \
          RETURNING id",
     )
     .bind(course_id)
@@ -649,6 +659,7 @@ async fn seed_assignment(
     .bind(submission_types)
     .bind(position)
     .bind(has_submitted_submissions)
+    .bind(due_at)
     .fetch_one(pool)
     .await
     .expect("seed assignment")
@@ -1267,6 +1278,7 @@ async fn a_cursor_does_not_cross_the_tenant() {
         1,
         "on_paper",
         false,
+        None,
     )
     .await;
     // The teacher teaches the OTHER course too, so the other course's page is
