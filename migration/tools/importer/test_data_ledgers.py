@@ -189,6 +189,148 @@ class DeltaTest(unittest.TestCase):
             self.assertIn("not write rollback", joined)
             self.assertEqual(len(guarantees["the_two_ways_back"]), 2)
 
+    def test_a_revoked_row_does_not_come_back_after_the_replay(self):
+        # The resurrect: a row the after state does not hold was deleted
+        # after the snapshot, so the restore brings it back and the replay
+        # has to take it away again. A replay that only adds and changes
+        # leaves the revoked row in place -- and the grant comes back.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            before = root / "before"
+            after = root / "after"
+            before.mkdir()
+            after.mkdir()
+            (before / "source.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [],
+                "tables": {"enrollments": {"rows": [
+                    {"id": 1, "workflow_state": "active"},
+                    {"id": 2, "workflow_state": "active"}]}}}))
+            (before / "families.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [], "tables": {}}))
+            (after / "source.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [],
+                "tables": {"enrollments": {"rows": [
+                    {"id": 1, "workflow_state": "active"}]}}}))
+            (after / "families.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [], "tables": {}}))
+            report = delta_ledger.build_delta_ledger(before, after)
+            self.assertEqual(report["totals"]["removed"], 1)
+            restore = report["restore"]
+            table = restore["tables"]["enrollments"]
+            # the restore threw the revocation away, and the replay applied
+            # it: the end state is the uninterrupted end state.
+            self.assertEqual(table["lost_by_the_restore"], 1)
+            self.assertEqual(table["recovered_by_the_replay"], 1)
+            self.assertTrue(table["end_state_matches"])
+            self.assertEqual(table["after_replay_digest"],
+                             table["uninterrupted_digest"])
+            self.assertTrue(restore["end_state_matches"])
+
+    def test_the_recovered_writes_are_measured_not_asserted(self):
+        # The count of the writes the replay brought back is counted by
+        # looking at the replayed state. A delta that holds a write the
+        # replay did not make is not a recovered write.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            before = root / "before"
+            after = root / "after"
+            before.mkdir()
+            after.mkdir()
+            (before / "source.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [],
+                "tables": {"submissions": {"rows": [
+                    {"id": 1, "grade": "91"}]}}}))
+            (before / "families.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [], "tables": {}}))
+            (after / "source.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [],
+                "tables": {"submissions": {"rows": [
+                    {"id": 1, "grade": "80"}]}}}))
+            (after / "families.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [], "tables": {}}))
+            report = delta_ledger.build_delta_ledger(before, after)
+            restore = report["restore"]
+            table = restore["tables"]["submissions"]
+            self.assertEqual(table["lost_by_the_restore"], 1)
+            self.assertEqual(table["recovered_by_the_replay"], 1)
+            self.assertEqual(restore["recovered_writes"], 1)
+
+    def test_the_tool_fails_when_the_replay_does_not_reach_the_end_state(self):
+        # A measured fact that is only PRINTED is not a guarantee. The tool
+        # has to exit non-zero when the replay does not reach the
+        # uninterrupted end state, so the workflow that runs it fails too.
+        #
+        # The broken replay is injected rather than built from data: with
+        # the fix in place the removal case reaches the end state, and a
+        # gate that only fires on data nobody can produce is not a gate.
+        broken = {
+            "totals": {"added": 0, "changed": 0, "removed": 1},
+            "families": {"enrollments": {
+                "before_rows": 1, "after_rows": 0, "added": 0, "changed": 0,
+                "removed": 1, "added_ids": [], "changed_ids": [],
+                "removed_ids": [1], "newest_change_at": None,
+                "before_digest": "a", "after_digest": "c"}},
+            "restore": {
+                "tables": {"enrollments": {
+                    "lost_by_the_restore": 1,
+                    "removed_rows_the_restore_brings_back": 1,
+                    "recovered_by_the_replay": 0,
+                    "restored_digest": "a",
+                    "after_replay_digest": "b",
+                    "uninterrupted_digest": "c",
+                    "end_state_matches": False}},
+                "lost_writes": 1,
+                "recovered_writes": 0,
+                "end_state_matches": False},
+            "guarantees": {"a_restore_guarantees": [],
+                           "a_restore_does_not_guarantee": [],
+                           "the_two_ways_back": []},
+        }
+        original = delta_ledger.build_delta_ledger
+        delta_ledger.build_delta_ledger = lambda *args, **kwargs: broken
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                out_json = root / "delta.json"
+                out_md = root / "delta.md"
+                status = delta_ledger.main([
+                    "--before", str(root), "--after", str(root),
+                    "--out-json", str(out_json), "--out-md", str(out_md)])
+                # the reports are written either way, so the finding is on
+                # the record, and the exit status is the gate.
+                self.assertTrue(out_json.exists())
+                self.assertTrue(out_md.exists())
+                report = json.loads(out_json.read_text())
+                self.assertFalse(report["restore"]["end_state_matches"])
+                self.assertEqual(status, 1)
+        finally:
+            delta_ledger.build_delta_ledger = original
+
+    def test_the_tool_succeeds_when_the_replay_reaches_the_end_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            before = root / "before"
+            after = root / "after"
+            before.mkdir()
+            after.mkdir()
+            (before / "source.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [],
+                "tables": {"enrollments": {"rows": [
+                    {"id": 1, "workflow_state": "active"}]}}}))
+            (before / "families.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [], "tables": {}}))
+            (after / "source.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [],
+                "tables": {"enrollments": {"rows": [
+                    {"id": 1, "workflow_state": "inactive"}]}}}))
+            (after / "families.json").write_text(json.dumps({
+                "schema": "x", "name": "y", "tenants": [], "tables": {}}))
+            status = delta_ledger.main([
+                "--before", str(before), "--after", str(after),
+                "--out-json", str(root / "delta.json"),
+                "--out-md", str(root / "delta.md")])
+            self.assertEqual(status, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1177,7 +1177,7 @@ async fn delete_course_by_admin_is_soft_delete() {
         .unwrap();
 
     let resp = server
-        .delete(&format!("/courses/{course}"))
+        .delete(&format!("/courses/{course}?event=delete"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
 
@@ -1209,7 +1209,7 @@ async fn delete_course_by_admin_is_soft_delete() {
 
     // Deleting again is 404 (the WHERE excludes already-deleted rows).
     let again = server
-        .delete(&format!("/courses/{course}"))
+        .delete(&format!("/courses/{course}?event=delete"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
     assert_eq!(again.status_code(), 404, "body: {}", again.text());
@@ -1229,7 +1229,7 @@ async fn delete_course_by_teacher_is_403() {
     seed_course_teacher(&pool, teacher, course).await;
 
     let resp = server
-        .delete(&format!("/courses/{course}"))
+        .delete(&format!("/courses/{course}?event=delete"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
 
@@ -1240,6 +1240,44 @@ async fn delete_course_by_teacher_is_403() {
         .fetch_one(&pool)
         .await
         .unwrap();
+    assert_eq!(ws, "available", "course must be untouched");
+
+    cleanup(&pool, &prefix).await;
+}
+
+/// Canvas answers 400 for an API delete whose `event` is neither `delete` nor
+/// `conclude` — and it answers it BEFORE it looks the caller up
+/// (`app/controllers/courses_controller.rb:4084-4090`), so the refusal does
+/// not depend on the caller's rights.
+#[tokio::test]
+async fn delete_course_without_an_event_is_400() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
+    let course = seed_course(&pool, &prefix, "NoEvent").await;
+
+    let resp = server
+        .delete(&format!("/courses/{course}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
+        .await;
+
+    assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(
+        body["message"].as_str(),
+        Some("Only \"delete\" and \"conclude\" events are allowed."),
+        "body: {body}"
+    );
+
+    // The course is untouched: the refusal leaves no write behind.
+    let (ws,): (String,) = sqlx::query_as("SELECT workflow_state FROM courses WHERE id = $1")
+        .bind(course)
+        .fetch_one(&pool)
+        .await
+        .expect("course row");
     assert_eq!(ws, "available", "course must be untouched");
 
     cleanup(&pool, &prefix).await;
@@ -1957,8 +1995,10 @@ async fn full_lifecycle_create_update_enroll_unenroll_delete() {
         .any(|e| e["user"]["id"] == student));
 
     // 7. Admin soft-deletes the course; it vanishes from lists.
+    // Canvas requires the event: a delete whose `event` is neither `delete`
+    // nor `conclude` is a 400 (`app/controllers/courses_controller.rb:1544`).
     let resp = server
-        .delete(&format!("/courses/{course_id}"))
+        .delete(&format!("/courses/{course_id}?event=delete"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
         .await;
     assert_eq!(resp.status_code(), 204, "body: {}", resp.text());

@@ -353,22 +353,21 @@ async fn account_rubric_is_shown_with_its_used_locations() {
     let course = seed_course(&pool, &prefix, "Course", account).await;
     seed_account_user(&pool, account, admin).await;
     let rubric = seed_rubric(&pool, course, "Shown rubric").await;
-    let criterion = seed_criterion(&pool, rubric, "Criterion").await;
+    seed_criterion(&pool, rubric, "Criterion").await;
     let assignment = seed_assignment(&pool, course, "Rubric assignment").await;
     seed_association(&pool, rubric, assignment, course).await;
 
-    // The rubric is rendered with its nested criteria.
+    // Canvas resolves an account rubric through the ACCOUNT's own bookmarked
+    // associations (`app/controllers/rubrics_api_controller.rb:295`), so a
+    // rubric that is only associated with one of the account's courses is not
+    // found there and the route answers 404 -- the recorded case
+    // `rubrics-api-get-accounts-rubrics-268` says so.
     let resp = server
         .get(&format!("/accounts/{account}/rubrics/{rubric}"))
         .add_header(AUTHORIZATION, auth(admin, "student"))
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let body: Value = resp.json();
-    assert_eq!(body["id"].as_i64(), Some(rubric));
-    assert_eq!(body["title"], "Shown rubric");
-    let criteria = body["criteria"].as_array().expect("criteria");
-    assert_eq!(criteria.len(), 1);
-    assert_eq!(criteria[0]["id"].as_i64(), Some(criterion));
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+    assert_eq!(resp.json::<Value>()["message"], "Rubric not found");
 
     // An unknown rubric is a 404 with Canvas' message.
     let resp = server
@@ -404,23 +403,17 @@ async fn account_rubric_is_shown_with_its_used_locations() {
         .await;
     assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
 
-    // The used locations list the course and the assignment.
+    // The used locations are read through the same account rubric, so a
+    // rubric that is not bookmarked on the account has none: the recorded
+    // case `rubrics-api-get-accounts-rubrics-used-locations` answers 404.
     let resp = server
         .get(&format!(
             "/accounts/{account}/rubrics/{rubric}/used_locations"
         ))
         .add_header(AUTHORIZATION, auth(admin, "student"))
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let body: Value = resp.json();
-    let locations = body.as_array().expect("locations");
-    assert_eq!(locations.len(), 1, "body: {body}");
-    assert_eq!(locations[0]["id"].as_i64(), Some(course));
-    assert!(locations[0]["concluded?"].is_boolean());
-    let assignments = locations[0]["assignments"].as_array().expect("assignments");
-    assert_eq!(assignments.len(), 1);
-    assert_eq!(assignments[0]["id"].as_i64(), Some(assignment));
-    assert_eq!(assignments[0]["title"], "Rubric assignment");
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+    assert_eq!(resp.json::<Value>()["message"], "Rubric not found");
 
     // An unknown rubric has no used locations either.
     let resp = server
