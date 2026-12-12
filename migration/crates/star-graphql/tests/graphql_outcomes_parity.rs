@@ -434,26 +434,28 @@ async fn learning_outcomes_group_query_answers_the_account_chain() {
     );
 
     // `account.account_chain - [account]` — the ancestors, nearest parent
-    // first (`app/models/account.rb:1173-1197`).
+    // first (`app/models/account.rb:1173-1197`): the MID account, then the
+    // ROOT account.
     let parents = account["parentAccountsConnection"]["nodes"]
         .as_array()
         .expect("parent accounts");
     assert_eq!(parents.len(), 2, "{body}");
-    assert_eq!(
-        parents[0]["rootOutcomeGroup"]["_id"],
-        json!(root_group.to_string()),
-        "the nearest parent first: {body}"
+    // The nearest parent is the mid account, which has no root group of its
+    // own; the port answers null there instead of the group Canvas would
+    // create on first access.
+    assert!(
+        parents[0]["rootOutcomeGroup"].is_null(),
+        "an account without a root group row answers null: {body}"
     );
     assert_eq!(
-        parents[0]["rootOutcomeGroup"]["title"],
+        parents[1]["rootOutcomeGroup"]["_id"],
+        json!(root_group.to_string()),
+        "the root account comes second in the chain: {body}"
+    );
+    assert_eq!(
+        parents[1]["rootOutcomeGroup"]["title"],
         json!("Root Account Outcomes"),
         "{body}"
-    );
-    // The mid account has no root group of its own; the port answers null
-    // there instead of the group Canvas would create.
-    assert!(
-        parents[1]["rootOutcomeGroup"].is_null(),
-        "an account without a root group row answers null: {body}"
     );
     assert_eq!(
         account["parentAccountsConnection"]["pageInfo"]["hasNextPage"],
@@ -526,11 +528,12 @@ async fn search_outcome_alignments_query_answers_the_group_tree() {
     seed_outcome_link(&pool, unaligned, child_group, "Course", course).await;
 
     let assignment_id: i64 = sqlx::query_scalar(
-        "INSERT INTO assignments (name, course_id, workflow_state) \
-         VALUES ($1, $2, 'published') RETURNING id",
+        "INSERT INTO assignments (course_id, title, description, points_possible, \
+                                 due_at, anonymize_students) \
+         VALUES ($1, $2, NULL, 10, now() + interval '7 days', false) RETURNING id",
     )
-    .bind("Aligned Assignment")
     .bind(course)
+    .bind("Aligned Assignment")
     .fetch_one(&pool)
     .await
     .expect("seed assignment");

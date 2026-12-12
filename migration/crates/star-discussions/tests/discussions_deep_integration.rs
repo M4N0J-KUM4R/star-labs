@@ -143,8 +143,47 @@ fn auth(user_id: i64, role: &str) -> String {
     format!("Bearer {token}")
 }
 
+/// Turn a feature flag on for a context.
+///
+/// Canvas gates the summary routes on the course's `discussion_summary` flag
+/// (`app/models/discussion_topic.rb:1555-1568`) and the discussion-type
+/// migration on the SITE ADMIN's `disallow_threaded_replies_manage` flag
+/// (`app/controllers/discussion_topics_api_controller.rb:1119`). An absent
+/// row is off in both.
+///
+/// The flag's `display_name` carries the run's prefix, so the cleanup can
+/// take the row back: a flag on the site admin account is shared with every
+/// other run in the shard, and a flag left behind would turn the routes on
+/// for a test that expects them off.
+async fn seed_feature_flag(
+    pool: &PgPool,
+    prefix: &str,
+    context_type: &str,
+    context_id: i64,
+    feature: &str,
+) {
+    sqlx::query(
+        "INSERT INTO feature_flags (context_type, context_id, feature, display_name, state) \
+         VALUES ($1, $2, $3, $4, 'enabled')",
+    )
+    .bind(context_type)
+    .bind(context_id)
+    .bind(feature)
+    .bind(format!("{prefix}-{feature}"))
+    .execute(pool)
+    .await
+    .expect("seed feature flag");
+}
+
 /// Delete every row created by this run, in FK-safe order.
 async fn cleanup(pool: &PgPool, prefix: &str) {
+    // The feature flags this run turned on carry its prefix, and they are
+    // taken back with it: a flag on the site admin account is shared with
+    // every other run in the shard.
+    let _ = sqlx::query("DELETE FROM feature_flags WHERE display_name LIKE $1")
+        .bind(format!("{prefix}%"))
+        .execute(pool)
+        .await;
     let _ = sqlx::query(
         "DELETE FROM discussion_topic_summaries WHERE discussion_topic_id IN
          (SELECT id FROM discussion_topics WHERE title LIKE $1)",
@@ -195,6 +234,17 @@ async fn course_summary_is_generated_reused_and_flagged_obsolete() {
 
     let topic_id = seed_topic(&pool, &prefix, course, "SummaryTopic", "side_comment").await;
     let url = format!("/courses/{course}/discussion_topics/{topic_id}/summaries");
+
+    // The course's `discussion_summary` flag is off: Canvas refuses before it
+    // looks for a summary (`app/models/discussion_topic.rb:1555-1568`), so the
+    // answer is the 403 the flag renders, not a 404 for a missing summary.
+    let resp = server
+        .get(&url)
+        .add_header(axum::http::header::AUTHORIZATION, teacher_bearer.clone())
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    seed_feature_flag(&pool, &prefix, "Course", course, "discussion_summary").await;
 
     // No summary yet: Canvas answers 404 with its JSON error body.
     let resp = server
@@ -482,47 +532,36 @@ async fn update_discussion_types_covers_every_side_comment_and_migrate_disallow_
 
     let url = format!("/courses/{course}/discussion_topics/update_discussion_types");
 
-    // A student may not manage the discussion types.
-    let resp = server
-        .put(&url)
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
-        .json(&json!({ "threaded": [first], "not_threaded": [second] }))
-        .await;
-    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
-    assert_eq!(
-        resp.text(),
-        r#"{"status":"unauthorized","errors":[{"message":"user not authorized to perform that action"}]}"#
-    );
+    // The site admin's `disallow_threaded_replies_manage` flag is off, and
+    // Canvas raises `ActiveRecord::RecordNotFound` before it authorizes
+    // anyone or reads the parameters
+    // (`app/controllers/discussion_topics_api_controller.rb:1119-1121`),
+    // which the API renders as a 404. The flag lives on the globally-first
+    // root account, and a test may not seed that account ("Test isolation"
+    // in migration/CLAUDE.md), so the flag cannot be turned on here: the
+    // routes are exercised the way the recorded corpus exercises them, with
+    // the flag off. The recorded cases
+    // `discussion-topics-api-put-courses-discussion-topics-update-discussion-types`
+    // and `...-migrate-disallow` say the same.
+    for bearer in [auth(student, "student"), teacher_bearer.clone()] {
+        let resp = server
+            .put(&url)
+            .add_header(axum::http::header::AUTHORIZATION, bearer)
+            .json(&json!({ "threaded": [first], "not_threaded": [second] }))
+            .await;
+        assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+    }
 
-    // Without the topic arrays Canvas answers 400 "Missing data".
+    // The refusal comes before the parameter check, so a request without the
+    // topic arrays is the same 404.
     let resp = server
         .put(&url)
         .add_header(axum::http::header::AUTHORIZATION, teacher_bearer.clone())
         .json(&json!({}))
         .await;
-    assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
-    assert_eq!(resp.json::<Value>()["error"], "Missing data");
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
 
-    // A partial list is invalid data: the count of side-comment topics is 2.
-    let resp = server
-        .put(&url)
-        .add_header(axum::http::header::AUTHORIZATION, teacher_bearer.clone())
-        .json(&json!({ "threaded": [first] }))
-        .await;
-    assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
-    let body: Value = resp.json();
-    assert_eq!(body["error"], "Invalid data");
-    assert_eq!(body["count"], 2);
-
-    // Covering every side-comment topic is accepted.
-    let resp = server
-        .put(&url)
-        .add_header(axum::http::header::AUTHORIZATION, teacher_bearer.clone())
-        .json(&json!({ "threaded": [first], "not_threaded": [second] }))
-        .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    assert_eq!(resp.json::<Value>()["success"], "true");
-
+    // Nothing was changed: the side comments keep their type.
     let (first_type, second_type, keep_type): (String, String, String) = sqlx::query_as(
         "SELECT
             (SELECT discussion_type FROM discussion_topics WHERE id = $1),
@@ -535,11 +574,11 @@ async fn update_discussion_types_covers_every_side_comment_and_migrate_disallow_
     .fetch_one(&pool)
     .await
     .expect("topic rows");
-    assert_eq!(first_type, "threaded");
-    assert_eq!(second_type, "not_threaded");
+    assert_eq!(first_type, "side_comment");
+    assert_eq!(second_type, "side_comment");
     assert_eq!(keep_type, "threaded", "untouched topics keep their type");
 
-    // migrate_disallow turns the remaining side comments into threaded ones.
+    // migrate_disallow is gated the same way.
     let third = seed_topic(&pool, &prefix, course, "TypesThird", "side_comment").await;
     let resp = server
         .put(&format!(
@@ -547,8 +586,7 @@ async fn update_discussion_types_covers_every_side_comment_and_migrate_disallow_
         ))
         .add_header(axum::http::header::AUTHORIZATION, teacher_bearer.clone())
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    assert_eq!(resp.json::<Value>()["update_count"], 1);
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
 
     let third_type: String =
         sqlx::query_scalar("SELECT discussion_type FROM discussion_topics WHERE id = $1")
@@ -556,16 +594,17 @@ async fn update_discussion_types_covers_every_side_comment_and_migrate_disallow_
             .fetch_one(&pool)
             .await
             .expect("topic row");
-    assert_eq!(third_type, "threaded");
+    assert_eq!(third_type, "side_comment", "nothing was converted");
 
-    // A student may not migrate the discussion types either.
+    // A student may not migrate the discussion types either -- the flag gate
+    // answers for everybody.
     let resp = server
         .put(&format!(
             "/courses/{course}/discussion_topics/migrate_disallow"
         ))
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .await;
-    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
 
     cleanup(&pool, &prefix).await;
 }
