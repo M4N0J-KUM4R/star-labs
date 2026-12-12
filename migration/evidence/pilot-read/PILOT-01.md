@@ -39,7 +39,7 @@ run actually built — not as an inheritance:
 | --- | --- | --- |
 | Backend attribution — posture, systemd posture, posture controls | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039621, 47783342916, 47783342720 |
 | Rails delegation — identity | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039827, 47783342720 |
-| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`, `9401e1ad`, `29c241d1`, `8293301f` and `8e4661e4`** | 47760384299, 47765170176, re-runs 47780925798, 47784968147, 47789607130, 47793942602, 47798230851 |
+| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`, `9401e1ad`, `29c241d1`, `8293301f`, `8e4661e4`, `966fc7fe` and `2784cff0`** | 47760384299, 47765170176, re-runs 47780925798, 47784968147, 47789607130, 47793942602, 47798230851, 47808066684, 48991656411 |
 | Same-path benchmark | **`c1cd66f5`** — **seven commits behind** the candidate, see §4 | 47772833004 |
 
 **What changed in the parity path between `03df28a0` and `6d5ca0ae`, and why
@@ -124,7 +124,7 @@ edge, the shipped allowlist and this lane's workflow wiring are all
 | 4 | Rails delegation for non-pilot / stale / revoked callers | **10/10 PASS** | `pilot-identity-verdict.json`, runs 47758072034 and **47777039827** | `03df28a0`, **re-run on `6d5ca0ae`** |
 | 1 | Strict live parity — VALUES (field by field) | **equivalent, 0 mismatches** | `byte-order-parity.json`, runs 47765170176 and **47780925798** | `03df28a0` + this lane's tooling (`1e6b555c`); **re-verified on `6d5ca0ae`** — the two artifacts are byte-for-byte identical (§6.1) |
 | 1 | Strict live parity — HEADERS | **all same** | `byte-order-parity.json`, runs 47765170176 and **47780925798** | as above |
-| 1 | Strict live parity — BYTES | **3 named classes** | `byte-order-parity.json`, runs 47765170176 and **47780925798** | as above |
+| 1 | Strict live parity — BYTES | **3 named classes**; on the candidate `key_order` is **`matched`** and the bodies are **byte-identical** | `byte-order-parity.json`, runs 47765170176, **47780925798**, **47808066684**, **48991656411** | as above |
 | 2 | Same-path performance on both backends | **complete, published** | `compare.json`, run 47772833004 | **`c1cd66f5`** — five commits behind the candidate |
 
 None of these verdicts is inherited from an earlier SHA without a reason. The
@@ -783,7 +783,9 @@ owner credentials and nothing on shared staging.
 | `byte-order-parity.json` | **47789607130** | **`29c241d1`** | the same three verdicts, re-verified on the candidate's merge commit (§6.1) |
 | `byte-order-parity.json` | **47793942602** | **`8293301f`** | the same three verdicts, re-verified on the candidate's tip — **byte-for-byte identical**, fifth time |
 | `byte-order-parity.json` | **47798230851** | **`8e4661e4`** | the same three verdicts, re-verified on the candidate — **byte-for-byte identical**, sixth time |
-| `byte-order-parity.json` | **47805807211** | **`5aa57aca`** | the same three verdicts, re-verified on the candidate's latest tip — **byte-for-byte identical**, seventh time |
+| `byte-order-parity.json` | **47805807211** | **`5aa57aca`** | the same three verdicts, re-verified — **byte-for-byte identical**, seventh time |
+| `byte-order-parity.json` | **47808066684** | **`966fc7fe`** | the verdict **MOVED**: `key_order` **matched**, `difference_kind` **identical**, bytes identical once the address is masked out |
+| `byte-order-parity.json` | **48991656411** | **`2784cff0`** | the same moved verdict on the candidate's tip — the pilot's own case now passes the replay |
 | `compare.json` | 47772833004 | **`c1cd66f5`** | the same-path benchmark: both tiers 100% correct, `verdict: complete`, `comparison_published: true`, the deltas |
 | `parity.json` | 47772833004 | **`c1cd66f5`** | the live parity verdict that GATED the measurement |
 | `replay-report` | **47777039621** | **`6d5ca0ae`** | the regenerated replay baseline: **279/476**, **197** failing cases, `courses-get-courses` among them |
@@ -1144,10 +1146,32 @@ times over**. The two key orders, the first differing byte at
 offset 3, the same-key-set flag, the address artifact and the three class
 states all reproduce exactly on every revision.
 
-And on the candidate's latest tip, `5aa57aca`, run **47805807211** is
-**success** with **all three** steps green — "Audit the replay seed against
-the oracle", the values comparison, and the bytes comparison — and its
-`byte-order-parity.json` is byte-for-byte identical to the original too.
+And on the candidate's tips after the fix, the runs are **success** with
+**all three** steps green — "Audit the replay seed against the oracle", the
+values comparison, and the bytes comparison — on `966fc7fe` (run
+**47808066684**), `5aa57aca` (run **47805807211**) and `2784cff0` (run
+**48991656411**).
+
+**On `2784cff0` — the tip that carries the key-order fix — the verdict has
+MOVED, and it moved in the direction this section predicted:**
+
+| Fact | Before the fix | On `2784cff0` |
+| --- | --- | --- |
+| **VALUES** | `equivalent`, 0 mismatches | `equivalent`, **0 mismatches** |
+| **HEADERS** | `all_same: true` | `all_same: true` |
+| **BYTES, with the address masked out** | **NOT identical** | **IDENTICAL** |
+| **key order matches** | `false` | **`true`** |
+| **byte difference kind** | `key_order` | **`identical`** |
+| **first differing byte** | offset 3 | **`null`** |
+| the `key_order` class | `observed` | **`matched`** |
+| the replay case `courses-get-courses` | **failing** | **PASSING** |
+| the replay baseline | `279/476`, 197 failing | **`310/476`, 166 failing** |
+
+The bytes are still not identical **raw**, and that is the artifact, not a
+divergence: each live answer reports **its own** address
+(`address_artifact: {rails_authorities: 1, rust_authorities: 1}`), so the two
+bodies differ by that one string and by nothing else. It is reported
+separately and masked out of the comparison, exactly as §3.2 says.
 
 **The candidate moved three times while this lane was finishing** —
 `6d5ca0ae` → `29c241d1` → `8293301f` → `8e4661e4` — and the parity path was
