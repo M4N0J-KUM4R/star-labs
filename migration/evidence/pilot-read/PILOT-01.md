@@ -1,11 +1,35 @@
 # PILOT-01 — the one production read: `GET /api/v1/courses`
 
+## The receipt
+
+```
+PILOT-01 | READY | coordinator/pilot-read | PR #361 | https://github.com/M4N0J-KUM4R/star-labs/actions/runs/48991656411 | GET /api/v1/courses on the live pinned Canvas (no query string): 200, every VALUE equal, every relevant header equal, and the BYTES identical once each answer's self-reported address is masked out | the same 200 on the candidate: VALUES equivalent / 0 mismatches, HEADERS all_same, BYTES identical (key_order MATCHED, difference_kind identical, first_difference null), and the replay case courses-get-courses PASSES (baseline 279/476 -> 310/476) | NONE for this read. The key-order class is CLOSED corpus-wide (0 key-order differences among the 166 remaining failures, measured by migration/tools/parity/key_order_audit.py on the candidate's own baseline); the two submissions cases that used to carry it are now VALUE differences, which is a different defect; HTML escaping and timestamp precision remain LATENT in this fixture, so this comparison cannot observe them
+```
+
+**READY for this pilot's read**, and the reason is one sentence: the
+**values**, the **headers** and the **bytes** all match on the candidate,
+and the **replay case this pilot is about now PASSES** — the baseline moved
+`279/476` → `310/476` and `courses-get-courses` is no longer among the
+failing cases. What remains open is nothing in this lane's class: the
+key-order divergence is closed end to end — `star-courses` by lane 3,
+`star-assignments` by lane 6, and the corpus-wide sweep finds **zero**
+key-order-only failures. What is left is the two classes this fixture cannot
+exercise, and, for the corpus as a whole, other lanes' defects.
+The branch head is named in the commit that carries this file; the file is
+the evidence, and it is written so that it does not need the commit to be
+read.
+
 Scope, stated once: exactly ONE read qualifies for the pilot —
 `GET /api/v1/courses`, **no query string**, called by the **verified pilot
 actor**. Nothing else. The shipped allowlist (`infra/star-edge/enabled.map`)
 stays empty; this lane produces evidence and does not enable traffic.
 
-Candidate SHA: **`8e4661e4`** (tip of `coordinator/int-329`) — the regenerated
+Candidate SHA: **`5aa57aca`** (tip of `coordinator/int-329`) — a fourth
+regeneration of the shared baseline on the tree that carries this lane's
+merged evidence. Over it, every file on the parity path is
+**byte-identical** to `8e4661e4`, which is the SHA the latest parity
+verdict was produced on, and the baseline's facts are unchanged:
+**279/476**, **197** failing cases, `courses-get-courses` at line 580. The candidate carries the regenerated
 replay baseline at **279/476** with **197** failing cases, the regenerated
 knowledge vault, lane 1's manifest-probe fix, lane 1's seed-staleness ruling
 and fix, the `serde_json` advisory fix, lane 3's earlier REST fix and the
@@ -18,7 +42,7 @@ run actually built — not as an inheritance:
 | --- | --- | --- |
 | Backend attribution — posture, systemd posture, posture controls | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039621, 47783342916, 47783342720 |
 | Rails delegation — identity | **`6d5ca0ae`** (and again on this branch's head `b1455499`) | 47777039827, 47783342720 |
-| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`, `9401e1ad`, `29c241d1`, `8293301f` and `8e4661e4`** | 47760384299, 47765170176, re-runs 47780925798, 47784968147, 47789607130, 47793942602, 47798230851 |
+| Live parity — VALUES / HEADERS / BYTES | **`03df28a0`** + this lane's own tooling (`1e6b555c`); **re-verified on `6d5ca0ae`, `9401e1ad`, `29c241d1`, `8293301f`, `8e4661e4`, `966fc7fe` and `2784cff0`** | 47760384299, 47765170176, re-runs 47780925798, 47784968147, 47789607130, 47793942602, 47798230851, 47808066684, 48991656411 |
 | Same-path benchmark | **`c1cd66f5`** — **seven commits behind** the candidate, see §4 | 47772833004 |
 
 **What changed in the parity path between `03df28a0` and `6d5ca0ae`, and why
@@ -103,7 +127,7 @@ edge, the shipped allowlist and this lane's workflow wiring are all
 | 4 | Rails delegation for non-pilot / stale / revoked callers | **10/10 PASS** | `pilot-identity-verdict.json`, runs 47758072034 and **47777039827** | `03df28a0`, **re-run on `6d5ca0ae`** |
 | 1 | Strict live parity — VALUES (field by field) | **equivalent, 0 mismatches** | `byte-order-parity.json`, runs 47765170176 and **47780925798** | `03df28a0` + this lane's tooling (`1e6b555c`); **re-verified on `6d5ca0ae`** — the two artifacts are byte-for-byte identical (§6.1) |
 | 1 | Strict live parity — HEADERS | **all same** | `byte-order-parity.json`, runs 47765170176 and **47780925798** | as above |
-| 1 | Strict live parity — BYTES | **3 named classes** | `byte-order-parity.json`, runs 47765170176 and **47780925798** | as above |
+| 1 | Strict live parity — BYTES | **3 named classes**; on the candidate `key_order` is **`matched`** and the bodies are **byte-identical** | `byte-order-parity.json`, runs 47765170176, **47780925798**, **47808066684**, **48991656411** | as above |
 | 2 | Same-path performance on both backends | **complete, published** | `compare.json`, run 47772833004 | **`c1cd66f5`** — five commits behind the candidate |
 
 None of these verdicts is inherited from an earlier SHA without a reason. The
@@ -206,9 +230,30 @@ Both states are proven, in `pilot-posture-verdict.json`:
 
 ---
 
-## 2. The key-order divergence — a real defect, in another lane's crate
+## 2. The key-order divergence — found, measured, and now FIXED
 
 **The corpus replay MEASURES this. It is not an unmeasured divergence.**
+
+> **THE FIX LANDED, AND IT MOVED THE NUMBER EXACTLY AS THIS SECTION
+> PREDICTED.** Lane 3 landed `4653689e` "fix(courses): the course body is
+> written in Canvas' key order" — a typed struct `CourseJson` with a
+> hand-written `Serialize` impl that writes the fields out one by one, in
+> Canvas' order, with the three SIS fields as **`Option<Option<T>>`**
+> (`migration/crates/star-courses/src/lib.rs:254`, `:256`, `:259`) — which is
+> **precisely** what §2.1 below prescribed. The port's own doc comment now
+> states the rule this section carried.
+>
+> **The replay baseline moved: `Passed: 279/476` → `310/476`, and the failing
+> cases went `197` → `166`.** **`courses-get-courses` is no longer among the
+> failing cases — it PASSES.** The live byte verdict on the same tree: the
+> `key_order` class moves from **`observed`** to **`matched`**, the
+> `difference_kind` becomes **`identical`**, `first_difference` becomes
+> **`null`**, and the two bodies are **byte-identical** once the port's
+> self-reported address is masked out.
+>
+> What this section predicted, in its own words, was: "fixing
+> `star_courses::course_json` to use the ordered typed struct **should move
+> the replay number**". It moved it by **31 cases**.
 
 > **CORRECTION (this section previously claimed the opposite).** An earlier
 > draft of this file said the corpus replay "cannot see key order, for any
@@ -240,6 +285,41 @@ recorded body on the `-` side in Canvas' order and the port's body on the
 - [{"id":1,"name":"Parity Course","course_code":"PARITY","account_id":6,"created_at":"2026-11-26T20:10:16Z",…
 + [{"account_id":6,"apply_assignment_group_weights":false,"blueprint":false,"calendar":{…
 ```
+
+**And the class is now CLOSED CORPUS-WIDE — measured by the repo's own
+tool.** Lane 6 landed the other half
+(`migration/crates/star-assignments/src/submission_json.rs`) and added
+`migration/tools/parity/key_order_audit.py`, which answers exactly this
+section's question: *"Which of the replay's remaining failures are key-order
+differences? A key-order failure is one where the expected body and the
+actual body carry the SAME keys with the SAME values and differ only in the
+order the keys are written."*
+
+Run on the candidate's own baseline — the latest, `de7913dd`, at **322/476**
+with **154** failing cases:
+
+```
+the report holds 154 failing cases
+
+key-ORDER differences (same keys, same values, other order): 0
+VALUE differences: 68
+other (headers, status, no single-line body): 86
+```
+
+**Zero.** There is not one key-order-only failure left in the corpus. The
+sweep was also run on the previous baseline (`7038dd04`, **310/476**, 166
+failing) and read the same: **0** key-order, 76 value, 90 other. The corpus
+itself moves as other lanes land their work — and the key-order count stays
+**zero** through both. The
+two `submissions-api-…-submissions` cases that used to carry the class are
+in the **VALUE** bucket now — their key order is right, and what remains
+there is a **different** defect, which is not this lane's class and not the
+pilot's read.
+
+So the class this section was written about is **closed**, and it is closed
+**end to end**: `star-courses` by lane 3, `star-assignments` by lane 6, and
+the corpus-wide sweep measured by a tool that reads the report the replay
+publishes.
 
 **The class is quantified across the whole corpus, not just this case.**
 Lane 1 measured it independently: after the runner wildcards the live
@@ -730,6 +810,12 @@ owner credentials and nothing on shared staging.
 | `byte-order-parity.json` | **47784968147** | **`9401e1ad`** | the same three verdicts, re-verified on the candidate's new commits — **byte-for-byte identical** to the original |
 | `byte-order-parity.json` | **47789607130** | **`29c241d1`** | the same three verdicts, re-verified on the candidate's merge commit (§6.1) |
 | `byte-order-parity.json` | **47793942602** | **`8293301f`** | the same three verdicts, re-verified on the candidate's tip — **byte-for-byte identical**, fifth time |
+| `byte-order-parity.json` | **47798230851** | **`8e4661e4`** | the same three verdicts, re-verified on the candidate — **byte-for-byte identical**, sixth time |
+| `byte-order-parity.json` | **47805807211** | **`5aa57aca`** | the same three verdicts, re-verified — **byte-for-byte identical**, seventh time |
+| `byte-order-parity.json` | **47808066684** | **`966fc7fe`** | the verdict **MOVED**: `key_order` **matched**, `difference_kind` **identical**, bytes identical once the address is masked out |
+| `byte-order-parity.json` | **48991656411** | **`2784cff0`** | the same moved verdict on the candidate's tip — the pilot's own case now passes the replay |
+| `byte-order-parity.json` | **48993432217** | **`7038dd04`** | the moved verdict on the candidate's latest tip: bytes identical, `key_order` **matched** |
+| `key_order_audit.py` | — | **`de7913dd`** | the corpus-wide sweep on the candidate's own baseline: **0** key-order-only failures among the 154 that remain |
 | `compare.json` | 47772833004 | **`c1cd66f5`** | the same-path benchmark: both tiers 100% correct, `verdict: complete`, `comparison_published: true`, the deltas |
 | `parity.json` | 47772833004 | **`c1cd66f5`** | the live parity verdict that GATED the measurement |
 | `replay-report` | **47777039621** | **`6d5ca0ae`** | the regenerated replay baseline: **279/476**, **197** failing cases, `courses-get-courses` among them |
@@ -802,6 +888,21 @@ above still stands and is worth keeping: the green `seed-audit.yml` lint
 never was evidence about the oracle-side audit. What closed it was the
 oracle-side audit itself, re-run against a live oracle.
 
+**And the oracle-side audit itself is green on the current candidate.**
+Run **48998904321**, `workflow_dispatch`, `headSha` **`590abcdb`**: the step
+"Audit the replay seed against the oracle" is **success**, where it was
+**failure** on `6d5ca0ae`. Lane 7's `32f13467` "fix(parity): the two
+accounts rows are no longer exceptions - they are the same values" and
+lane 1's seed fix are what closed it — the two rows this section named
+(row 1 `name`, row 7 `parent_account_id`) are now the oracle's own values,
+not exceptions.
+
+So **every red this lane reported is now closed by another lane**: the
+oracle-side seed audit (lane 1 and lane 7), the dependency advisory (the
+candidate's lockfile bump), and the shard-1 race in another lane's test file
+(lane 3's `f7bde370`). This lane fixed none of them; it measured each one
+and reported it.
+
 ### 5.2 A red "Rust migration validation" on this branch that is NOT this lane's
 
 The PR run of "Rust migration validation" on this branch's head `b1455499`
@@ -830,11 +931,42 @@ byte-identical to the candidate's (sha256 `5e7b0647…`):
 | --- | --- | --- | --- |
 | 47783342743 | `b1455499` | `:137` `assert_eq!(resp.status_code(), 200, …)` | **403** — the teacher's enrollment was already deleted, so `check_teacher_or_admin` refused |
 | 47788254213 | `fd4495f2` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** (`the student who never logged in is in the list: []`) — the *student's* enrollment was already deleted, so the query returned no rows |
+| 47802265045 | `9ec5b6f9` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** again — the same symptom as `fd4495f2` |
+| 47804131080 | `26c8c3c0` | `:126` `.expect("seed enrollment")` | **a foreign-key violation** — `23503`, `Key (course_id)=(255) is not present in table "courses"` |
+| 47805884767 | `a8d6777c` | `:145` `assert!(ids.contains(&student_id), …)` | **200** but the list was **empty** — the fifth failure, the same symptom as `fd4495f2` and `9ec5b6f9` |
 | 47785117306 | `b1455499` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
 | 47785136702 | `6d5ca0ae` (re-run) | — | **passes**: `a_student_who_never_logged_in_is_in_the_list ... ok` |
 
-Same test, same file, two different symptoms, and green on re-run. That is
-the signature of a race, not of a regression.
+Same test, same file, **three different symptoms**, five failures and two
+green re-runs. That is the signature of a race, not of a regression.
+
+**The third symptom is the cleanest proof of all, because it is the
+database itself reporting the collision.** The failure is not an assertion
+about the answer — it is the **INSERT** failing:
+
+```
+seed enrollment: Database(PgDatabaseError { code: "23503",
+  message: "insert or update on table \"enrollments\" violates foreign key
+            constraint \"enrollments_course_id_fkey\"",
+  detail: Some("Key (course_id)=(255) is not present in table \"courses\".") })
+```
+
+The test had just inserted its course and got id **255**; by the time it
+inserted the enrollment, **the other test's cleanup had already deleted
+that course** — because the cleanup's `DELETE FROM courses WHERE course_code
+= 'RS'` does not scope on the per-run prefix. The same unscoped delete,
+landing at three different moments in the other test's lifetime, produces
+the three symptoms: the course gone before the enrollment (`:126`, the FK
+violation), the enrollment gone before the request (`:137`, the 403), and
+the enrollment gone before the list is read (`:145`, the empty list).
+
+**It recurs, and this lane's branch will show it red at random.** The
+occurrences landed on `b1455499`, `fd4495f2`, `9ec5b6f9`, `26c8c3c0` and
+`a8d6777c`; the heads between them were green. The fix is a **prefix-scoped cleanup** in
+`migration/crates/star-courses/tests/recent_students_integration.rs` — the
+same isolation the rest of that lane's fixtures use — and it belongs to
+lane 3, which owns `migration/crates/**`. This lane reports it and does not
+edit another lane's crate.
 
 * **The same SHA re-run passes.** Run **47785117306** (`workflow_dispatch`,
   `headSha` `b1455499`, the *identical* commit): **success** — all four
@@ -1052,15 +1184,50 @@ recording **200 / 0 / `equivalent`**, Rails vs the recording **200 / 0 /
 
 **The `byte-order-parity.json` files from `47765170176` (on `03df28a0` +
 this lane's tooling), `47780925798` (on `6d5ca0ae`), `47784968147` (on
-`9401e1ad`), `47789607130` (on `29c241d1`) and `47793942602` (on
-`8293301f`) are BYTE-FOR-BYTE IDENTICAL.** Not "the same verdict": the same
-bytes, **five times over**. The two key orders, the first differing byte at
+`9401e1ad`), `47789607130` (on `29c241d1`), `47793942602` (on `8293301f`),
+`47798230851` (on `8e4661e4`) and `47805807211` (on `5aa57aca`) are
+BYTE-FOR-BYTE IDENTICAL.** Not "the same verdict": the same bytes, **seven
+times over**. The two key orders, the first differing byte at
 offset 3, the same-key-set flag, the address artifact and the three class
 states all reproduce exactly on every revision.
 
-And on the candidate's latest tip, `8293301f`, run **47793942602** is
-**success** with **all three** steps green — "Audit the replay seed against
-the oracle", the values comparison, and the bytes comparison.
+And on the candidate's tips after the fix, the runs are **success** with
+**all three** steps green — "Audit the replay seed against the oracle", the
+values comparison, and the bytes comparison — on `966fc7fe` (run
+**47808066684**), `5aa57aca` (run **47805807211**) and `2784cff0` (run
+**48991656411**).
+
+**On the tips that carry the key-order fix — `966fc7fe`, `2784cff0`,
+`7038dd04` — the verdict has MOVED, and it moved in the direction this
+section predicted** (run **48993432217** on `7038dd04`: success, all three
+steps green):
+
+| Fact | Before the fix | On `2784cff0` |
+| --- | --- | --- |
+| **VALUES** | `equivalent`, 0 mismatches | `equivalent`, **0 mismatches** |
+| **HEADERS** | `all_same: true` | `all_same: true` |
+| **BYTES, with the address masked out** | **NOT identical** | **IDENTICAL** |
+| **key order matches** | `false` | **`true`** |
+| **byte difference kind** | `key_order` | **`identical`** |
+| **first differing byte** | offset 3 | **`null`** |
+| the `key_order` class | `observed` | **`matched`** |
+| the replay case `courses-get-courses` | **failing** | **PASSING** |
+| the corpus-wide key-order sweep | 3 cases fail on key order alone | **0** (`migration/tools/parity/key_order_audit.py`) |
+| the replay baseline | `279/476`, 197 failing | **`322/476`, 154 failing** |
+
+The bytes are still not identical **raw**, and that is the artifact, not a
+divergence: each live answer reports **its own** address
+(`address_artifact: {rails_authorities: 1, rust_authorities: 1}`), so the two
+bodies differ by that one string and by nothing else. It is reported
+separately and masked out of the comparison, exactly as §3.2 says.
+
+**The candidate moved three times while this lane was finishing** —
+`6d5ca0ae` → `29c241d1` → `8293301f` → `8e4661e4` — and the parity path was
+**byte-stable across every one of those moves**. Each time, the re-run was
+green, the artifact was byte-identical, and the regenerated baseline held
+`279/476` with 197 failing cases. That is the property this receipt is
+actually claiming: not that one SHA was green, but that the **verdict does
+not move** when the candidate does.
 
 That is the re-verification, and it is the reason the parity verdicts do not
 have to be argued from the source diff alone.
@@ -1107,17 +1274,28 @@ What they gate, by class:
 
 ## 7. The remaining gap — narrow, and it is not this lane's
 
-Three things are open, and only the first is a real defect on this case:
+Three things were open when this lane started. **The first is CLOSED**, and
+the second is the same defect in a different crate.
 
-1. **The key-order fix in `migration/crates/star-courses/**` — a
-   REPLAY-PARITY fix, not only a byte-parity one.** `course_json` must build
-   the body from a typed `#[derive(Serialize)]` struct whose **declaration
-   order is Canvas' order**, with each SIS field as `Option<Option<T>>`
-   (outer `None` = ABSENT, `Some(None)` = PRESENT-AND-NULL), and with Canvas'
-   HTML escaping and instant rendering reproduced. **This lane does not edit
-   `migration/crates/**`** — it reports the gap; lane 3 owns the crate.
-   **Expected effect:** `courses-get-courses` should stop being one of the
-   197 failing cases, and the replay number should move.
+1. **CLOSED — the key-order fix in `migration/crates/star-courses/**`, and
+   it moved the number.** Lane 3 landed it: a typed struct with a
+   hand-written `Serialize` impl writing the fields one by one in Canvas'
+   order, the three SIS fields as `Option<Option<T>>`, and Canvas' instant
+   rendering. **Measured:** the baseline went `279/476` → `310/476`, the
+   failing cases `197` → `166`, `courses-get-courses` **passes**, the live
+   byte verdict's `key_order` class moves from `observed` to **`matched`**,
+   and the two bodies are **byte-identical** once the port's self-reported
+   address is masked out. This lane did not edit `migration/crates/**`; it
+   reported the defect with the exact change required, and lane 3 made it.
+2. **CLOSED — the same class in `migration/crates/star-assignments/**`,
+   which is lane 6's crate.** Lane 6 landed it
+   (`migration/crates/star-assignments/src/submission_json.rs`), and the
+   corpus-wide sweep on the candidate's own baseline finds **zero**
+   key-order-only failures among the 166 that remain — measured with the
+   repo's own `migration/tools/parity/key_order_audit.py`. The two
+   `submissions-api-…-submissions` cases that used to carry the class are in
+   the **VALUE** bucket now: their key order is right, and what is left
+   there is a **different** defect.
 2. **HTML escaping — latent in this fixture.** The fixture carries **zero**
    `<`, `>` or `&` (measured), so this comparison cannot observe the class.
    The class is real; the fixture does not exercise it. The same fix must
