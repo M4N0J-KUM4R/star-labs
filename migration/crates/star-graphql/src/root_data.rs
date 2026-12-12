@@ -454,6 +454,7 @@ pub(crate) async fn fetch_institutional_tag_users(
                 sortable_name: row.sortable_name,
                 avatar_url: row.avatar_url,
                 created_at: row.created_at,
+                course_id: None,
             },
         })
         .collect();
@@ -1412,7 +1413,9 @@ pub(crate) async fn fetch_enrollment_invitations(
 ) -> Result<Vec<Enrollment>, async_graphql::Error> {
     let rows: Vec<crate::EnrollmentRow> = sqlx::query_as(
         r#"
-        SELECT id, user_id, course_id, role, workflow_state, created_at, updated_at
+        SELECT id, user_id, course_id, role, workflow_state, created_at, updated_at,
+               "type" AS enrollment_type, last_activity_at, total_activity_time,
+               associated_user_id, course_section_id, sis_source_id
         FROM enrollments
         WHERE user_id = $1
           AND workflow_state = 'invited'

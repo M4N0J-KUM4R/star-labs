@@ -427,6 +427,14 @@ pub struct SubmissionCommentFilterInput {
 pub struct SubmissionSearchFilterInput {
     pub text: Option<String>,
     pub states: Option<Vec<SubmissionState>>,
+    /// Canvas `SubmissionSearchFilterInput.userId`
+    /// (`app/graphql/types/submission_search_filter_input_type.rb:67-70`) —
+    /// "only return submissions for the given user".
+    pub user_id: Option<ID>,
+    /// Canvas `SubmissionSearchFilterInput.includeUnsubmitted`
+    /// (`app/graphql/types/submission_search_filter_input_type.rb:35`) —
+    /// "include unsubmitted submissions".
+    pub include_unsubmitted: Option<bool>,
 }
 
 /// Canvas `SubmissionSearchOrderField`.
@@ -624,9 +632,39 @@ pub enum GradeState {
     Deleted,
 }
 
+/// Canvas' external-tool placement enum
+/// (`app/graphql/types/external_tool_placement_type.rb:22-30`).
+///
+/// Canvas names this enum `ExternalToolPlacement`; the port's
+/// `external_tools::ExternalToolPlacement` already carries that GraphQL
+/// name for the CONFIGURED placement (a different shape), so the enum is
+/// named `ExternalToolPlacementType` here. The members are Canvas' own, so
+/// the pinned document's `labelFor(placement: ActivityAssetProcessor)` is
+/// accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+pub enum ExternalToolPlacementType {
+    #[graphql(name = "homework_submission")]
+    HomeworkSubmission,
+    #[graphql(name = "ActivityAssetProcessor")]
+    ActivityAssetProcessor,
+    #[graphql(name = "link_selection")]
+    LinkSelection,
+    #[graphql(name = "resource_selection")]
+    ResourceSelection,
+}
+
 /// Canvas `EnrollmentType` enum (Canvas Enrollment::Type).
+///
+/// Canvas declares the enum's members in SCREAMING SNAKE (`STUDENT_ENROLLMENT`)
+/// but its VALUE is the CamelCase name
+/// (`app/graphql/types/enrollment_type_type.rb`: `value "STUDENT_ENROLLMENT",
+/// value: "StudentEnrollment"`), and the VALUE is what a GraphQL answer
+/// carries. async-graphql writes the member's NAME, so the member names are
+/// the CamelCase ones — which is what the recorded corpus carries
+/// (`"type": "StudentEnrollment"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
 #[allow(clippy::enum_variant_names)]
+#[graphql(rename_items = "PascalCase")]
 pub enum EnrollmentType {
     StudentEnrollment,
     TeacherEnrollment,
@@ -634,6 +672,23 @@ pub enum EnrollmentType {
     DesignerEnrollment,
     ObserverEnrollment,
     StudentViewEnrollment,
+}
+
+/// Canvas' enrollment type for a stored type name.
+///
+/// Canvas' `Types::EnrollmentTypeType`
+/// (`app/graphql/types/enrollment_type.rb:36-42`) declares exactly these
+/// six members; a stored `enrollments.type` outside them is a student
+/// enrollment, the way Canvas' own loader treats an unknown type.
+pub(crate) fn enrollment_type_from_str(value: Option<&str>) -> EnrollmentType {
+    match value {
+        Some("TeacherEnrollment") => EnrollmentType::TeacherEnrollment,
+        Some("TaEnrollment") => EnrollmentType::TaEnrollment,
+        Some("DesignerEnrollment") => EnrollmentType::DesignerEnrollment,
+        Some("ObserverEnrollment") => EnrollmentType::ObserverEnrollment,
+        Some("StudentViewEnrollment") => EnrollmentType::StudentViewEnrollment,
+        _ => EnrollmentType::StudentEnrollment,
+    }
 }
 
 /// Canvas `EnrollmentWorkflowState` enum.

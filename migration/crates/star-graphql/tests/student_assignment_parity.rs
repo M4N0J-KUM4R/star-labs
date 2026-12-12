@@ -366,7 +366,15 @@ async fn the_student_gets_the_assignment_and_their_own_submission() {
     assert_eq!(s["state"], "graded", "{body}");
     assert_eq!(s["submissionType"], "online_text_entry", "{body}");
     assert_eq!(s["submissionStatus"], "submitted", "{body}");
-    assert_eq!(s["gradingStatus"], "graded", "{body}");
+    // Canvas asks `needs_grading?` BEFORE `graded?`
+    // (`app/models/submission.rb:3546-3558`) and `needs_grading?`
+    // (`:412-421`) is about the WORKFLOW, not the score: a submission that
+    // is graded and whose grade does not match the current submission still
+    // needs grading. This fixture sets the score directly, so
+    // `grade_matches_current_submission` holds no value and the submission
+    // needs grading — which is what the recorded corpus carries for the
+    // same fixture.
+    assert_eq!(s["gradingStatus"], "needs_grading", "{body}");
     assert_eq!(s["gradeHidden"], false, "the grade is posted: {body}");
     assert_eq!(s["hideGradeFromStudent"], false, "{body}");
     assert_eq!(s["enteredGrade"], "88", "{body}");
