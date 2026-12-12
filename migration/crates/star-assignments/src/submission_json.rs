@@ -460,13 +460,23 @@ mod tests {
     use super::*;
 
     /// The positions of `keys` in `text`, in the order they appear.
+    ///
+    /// The scan goes FORWARD: every key is looked for after the one before
+    /// it, so a key that also appears inside a nested object (the
+    /// `anonymous_id` of the `user` include, say) cannot be mistaken for the
+    /// top-level one.
     fn key_positions(text: &str, keys: &[&str]) -> Vec<usize> {
-        keys.iter()
-            .map(|key| {
-                text.find(key)
-                    .unwrap_or_else(|| panic!("{key} is not in the body: {text}"))
-            })
-            .collect()
+        let mut positions = Vec::with_capacity(keys.len());
+        let mut from = 0usize;
+        for key in keys {
+            let at = text[from..]
+                .find(key)
+                .unwrap_or_else(|| panic!("{key} is not in the body after {from}: {text}"))
+                + from;
+            positions.push(at);
+            from = at + key.len();
+        }
+        positions
     }
 
     /// Canvas' key order for a submission, as the recorded body has it
