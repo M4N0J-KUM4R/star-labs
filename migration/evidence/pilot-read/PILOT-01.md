@@ -295,18 +295,22 @@ differences? A key-order failure is one where the expected body and the
 actual body carry the SAME keys with the SAME values and differ only in the
 order the keys are written."*
 
-Run on the candidate's own baseline (`7038dd04`, **310/476**, 166 failing
-cases):
+Run on the candidate's own baseline — the latest, `de7913dd`, at **322/476**
+with **154** failing cases:
 
 ```
-the report holds 166 failing cases
+the report holds 154 failing cases
 
 key-ORDER differences (same keys, same values, other order): 0
-VALUE differences: 76
-other (headers, status, no single-line body): 90
+VALUE differences: 68
+other (headers, status, no single-line body): 86
 ```
 
 **Zero.** There is not one key-order-only failure left in the corpus. The
+sweep was also run on the previous baseline (`7038dd04`, **310/476**, 166
+failing) and read the same: **0** key-order, 76 value, 90 other. The corpus
+itself moves as other lanes land their work — and the key-order count stays
+**zero** through both. The
 two `submissions-api-…-submissions` cases that used to carry the class are
 in the **VALUE** bucket now — their key order is right, and what remains
 there is a **different** defect, which is not this lane's class and not the
@@ -1189,7 +1193,8 @@ MOVED, and it moved in the direction this section predicted:**
 | **first differing byte** | offset 3 | **`null`** |
 | the `key_order` class | `observed` | **`matched`** |
 | the replay case `courses-get-courses` | **failing** | **PASSING** |
-| the replay baseline | `279/476`, 197 failing | **`310/476`, 166 failing** |
+| the corpus-wide key-order sweep | 3 cases fail on key order alone | **0** (`migration/tools/parity/key_order_audit.py`) |
+| the replay baseline | `279/476`, 197 failing | **`322/476`, 154 failing** |
 
 The bytes are still not identical **raw**, and that is the artifact, not a
 divergence: each live answer reports **its own** address
