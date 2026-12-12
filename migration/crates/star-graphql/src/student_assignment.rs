@@ -409,18 +409,28 @@ impl SubmissionInterfaceFields for Submission {
         &self,
         _ctx: &Context<'_>,
     ) -> Result<Option<SubmissionGradingStatus>, async_graphql::Error> {
-        // Canvas `Submission#grading_status` (`app/models/submission.rb:3546-3558`):
-        // excused, then needs review, then needs grading, then graded.
+        // Canvas `Submission#grading_status`
+        // (`app/models/submission.rb:3546-3558`): excused, then needs
+        // review, then needs grading, then graded.
+        //
+        // `needs_grading?` (`app/models/submission.rb:412-421`) is about
+        // the WORKFLOW, not the score: a submission that is submitted or
+        // graded and whose grade does not match the current submission
+        // still needs grading — so a submission that carries a score is
+        // `needs_grading` too, and the recorded corpus says so. The port
+        // already carries that rule.
         if self.excused.unwrap_or(false) {
             return Ok(Some(SubmissionGradingStatus::Excused));
         }
         if self.state == "pending_review" {
             return Ok(Some(SubmissionGradingStatus::NeedsReview));
         }
-        if self.score.is_none() && self.state != "unsubmitted" {
+        if self.needs_grading() {
             return Ok(Some(SubmissionGradingStatus::NeedsGrading));
         }
-        if self.score.is_some() {
+        // Canvas `graded?` (`app/models/submission.rb:2850-2852`):
+        // `excused || (!!score && workflow_state == "graded")`.
+        if self.score.is_some() && self.state == "graded" {
             return Ok(Some(SubmissionGradingStatus::Graded));
         }
         Ok(None)
