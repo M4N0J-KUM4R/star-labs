@@ -19,10 +19,10 @@ Canvas something.
 | Permissions declared | 160 | 160 | **0** |
 | Models with a table | 351 | 32 | **319** |
 | Columns missing (models with a table) | — | — | **438** |
-| GraphQL types | 621 | 252 | **427** |
+| GraphQL types | 621 | 256 | **422** |
 | GraphQL query fields | 28 | 32 | **0** |
 | GraphQL mutations | 100 | 103 | **0** |
-| Behavioural cases passing | 476 recorded | 276 pass / 200 fail | **200** |
+| Behavioural cases passing | 476 recorded | 310 pass / 166 fail | **166** |
 
 ## Routes Canvas mounts that the port does not
 
@@ -634,7 +634,7 @@ started_at
 
 ## GraphQL
 
-- **types**: 194/621 (31.2%) — 427 missing
+- **types**: 199/621 (32.0%) — 422 missing
 - **queries**: 28/28 (100.0%) — 0 missing
 - **mutations**: 100/100 (100.0%) — 0 missing
 
