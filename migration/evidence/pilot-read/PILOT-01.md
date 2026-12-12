@@ -3,15 +3,18 @@
 ## The receipt
 
 ```
-PILOT-01 | PARTIAL | coordinator/pilot-read | PR #361 | https://github.com/M4N0J-KUM4R/star-labs/actions/runs/47798230851 | GET /api/v1/courses on the live pinned Canvas (no query string): 200, every VALUE equal, every relevant header equal, BYTES differ in key order only (first differing byte at offset 3, same key SET) | the same 200 on the candidate: VALUES equivalent / 0 mismatches, HEADERS all_same, BYTES still differ in key order (same offset 3, same key SET) | the key-order fix in migration/crates/star-courses/** (lane 3's crate; also a REPLAY-parity fix) + the same pattern in star-assignments (lane 6's crate - it carries 2 of the 3 key-order-only cases) + HTML escaping and timestamp precision, both LATENT in this fixture
+PILOT-01 | READY | coordinator/pilot-read | PR #361 | https://github.com/M4N0J-KUM4R/star-labs/actions/runs/48991656411 | GET /api/v1/courses on the live pinned Canvas (no query string): 200, every VALUE equal, every relevant header equal, and the BYTES identical once each answer's self-reported address is masked out | the same 200 on the candidate: VALUES equivalent / 0 mismatches, HEADERS all_same, BYTES identical (key_order MATCHED, difference_kind identical, first_difference null), and the replay case courses-get-courses PASSES (baseline 279/476 -> 310/476) | the other two key-order-only cases, in migration/crates/star-assignments/** (lane 6's crate - same class, same cause, still open) + HTML escaping and timestamp precision, both LATENT in this fixture
 ```
 
-**PARTIAL, not READY**, and the reason is one sentence: the **values**
-parity holds and is re-verified on the candidate, but the **bytes** still
-differ on this very case and the corpus replay **measures** that —
-`courses-get-courses` is one of the 197 failing cases. The branch head is
-named in the commit that carries this file; the file is the evidence, and it
-is written so that it does not need the commit to be read.
+**READY for this pilot's read**, and the reason is one sentence: the
+**values**, the **headers** and the **bytes** all match on the candidate,
+and the **replay case this pilot is about now PASSES** — the baseline moved
+`279/476` → `310/476` and `courses-get-courses` is no longer among the
+failing cases. What remains open is the **other half of the same class**, in
+**another lane's crate**, and the two classes this fixture cannot exercise.
+The branch head is named in the commit that carries this file; the file is
+the evidence, and it is written so that it does not need the commit to be
+read.
 
 Scope, stated once: exactly ONE read qualifies for the pilot —
 `GET /api/v1/courses`, **no query string**, called by the **verified pilot
@@ -224,9 +227,30 @@ Both states are proven, in `pilot-posture-verdict.json`:
 
 ---
 
-## 2. The key-order divergence — a real defect, in another lane's crate
+## 2. The key-order divergence — found, measured, and now FIXED
 
 **The corpus replay MEASURES this. It is not an unmeasured divergence.**
+
+> **THE FIX LANDED, AND IT MOVED THE NUMBER EXACTLY AS THIS SECTION
+> PREDICTED.** Lane 3 landed `4653689e` "fix(courses): the course body is
+> written in Canvas' key order" — a typed struct `CourseJson` with a
+> hand-written `Serialize` impl that writes the fields out one by one, in
+> Canvas' order, with the three SIS fields as **`Option<Option<T>>`**
+> (`migration/crates/star-courses/src/lib.rs:254`, `:256`, `:259`) — which is
+> **precisely** what §2.1 below prescribed. The port's own doc comment now
+> states the rule this section carried.
+>
+> **The replay baseline moved: `Passed: 279/476` → `310/476`, and the failing
+> cases went `197` → `166`.** **`courses-get-courses` is no longer among the
+> failing cases — it PASSES.** The live byte verdict on the same tree: the
+> `key_order` class moves from **`observed`** to **`matched`**, the
+> `difference_kind` becomes **`identical`**, `first_difference` becomes
+> **`null`**, and the two bodies are **byte-identical** once the port's
+> self-reported address is masked out.
+>
+> What this section predicted, in its own words, was: "fixing
+> `star_courses::course_json` to use the ordered typed struct **should move
+> the replay number**". It moved it by **31 cases**.
 
 > **CORRECTION (this section previously claimed the opposite).** An earlier
 > draft of this file said the corpus replay "cannot see key order, for any
@@ -258,6 +282,16 @@ recorded body on the `-` side in Canvas' order and the port's body on the
 - [{"id":1,"name":"Parity Course","course_code":"PARITY","account_id":6,"created_at":"2026-11-26T20:10:16Z",…
 + [{"account_id":6,"apply_assignment_group_weights":false,"blueprint":false,"calendar":{…
 ```
+
+**What is left of the class.** The other **two** of lane 1's three
+key-order-only cases are served by `migration/crates/star-assignments/src/lib.rs`
+— **lane 6's** crate — and they **still fail** on the candidate, with the
+**same** divergence (recorded side `id, user_id, url, score, grade, excused,
+attempt, …`; port side `anonymous_id, assignment_id, attempt, body, …`).
+`star-assignments` still builds those bodies with `json!`; there is no
+ordered struct and no `serialize_entry` in it yet. So the class is **half
+closed**: the half this pilot's read lives in is closed, and the other half
+is open in another lane's crate.
 
 **The class is quantified across the whole corpus, not just this case.**
 Lane 1 measured it independently: after the runner wildcards the live
@@ -1168,17 +1202,24 @@ What they gate, by class:
 
 ## 7. The remaining gap — narrow, and it is not this lane's
 
-Three things are open, and only the first is a real defect on this case:
+Three things were open when this lane started. **The first is CLOSED**, and
+the second is the same defect in a different crate.
 
-1. **The key-order fix in `migration/crates/star-courses/**` — a
-   REPLAY-PARITY fix, not only a byte-parity one.** `course_json` must build
-   the body from a typed `#[derive(Serialize)]` struct whose **declaration
-   order is Canvas' order**, with each SIS field as `Option<Option<T>>`
-   (outer `None` = ABSENT, `Some(None)` = PRESENT-AND-NULL), and with Canvas'
-   HTML escaping and instant rendering reproduced. **This lane does not edit
-   `migration/crates/**`** — it reports the gap; lane 3 owns the crate.
-   **Expected effect:** `courses-get-courses` should stop being one of the
-   197 failing cases, and the replay number should move.
+1. **CLOSED — the key-order fix in `migration/crates/star-courses/**`, and
+   it moved the number.** Lane 3 landed it: a typed struct with a
+   hand-written `Serialize` impl writing the fields one by one in Canvas'
+   order, the three SIS fields as `Option<Option<T>>`, and Canvas' instant
+   rendering. **Measured:** the baseline went `279/476` → `310/476`, the
+   failing cases `197` → `166`, `courses-get-courses` **passes**, the live
+   byte verdict's `key_order` class moves from `observed` to **`matched`**,
+   and the two bodies are **byte-identical** once the port's self-reported
+   address is masked out. This lane did not edit `migration/crates/**`; it
+   reported the defect with the exact change required, and lane 3 made it.
+2. **OPEN — the same class in `migration/crates/star-assignments/**`, which
+   is lane 6's crate.** Two of lane 1's three key-order-only cases are
+   served by it, and they **still fail** with the same divergence: the port
+   still builds those bodies with `json!`, so the keys still come out
+   alphabetical. The fix is the same typed-struct treatment.
 2. **HTML escaping — latent in this fixture.** The fixture carries **zero**
    `<`, `>` or `&` (measured), so this comparison cannot observe the class.
    The class is real; the fixture does not exercise it. The same fix must
