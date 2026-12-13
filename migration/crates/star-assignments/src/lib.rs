@@ -205,6 +205,21 @@ impl SubmissionJson {
             "/courses/{course_id}/assignments/{}/submissions/{}",
             row.assignment_id, row.user_id
         );
+        // Canvas' `Submission#submitted_at`
+        // (`canvas-src/app/models/submission.rb:1591-1600`): a submission with
+        // no `submission_type` has NO submitted_at at all, and one whose
+        // column is empty takes its `updated_at`.
+        //
+        // The time is rendered with seconds and no fraction
+        // (`canvas-src/config/initializers/json.rb:24`), so the body carries
+        // the rendered string.
+        let submitted_at = match &row.submission_type {
+            Some(_) => row
+                .submitted_at
+                .or(Some(row.updated_at))
+                .map(submission_json::canvas_time),
+            None => None,
+        };
         Self {
             id: Some(row.id),
             user_id: row.user_id,
@@ -217,21 +232,7 @@ impl SubmissionJson {
             excused: row.excused,
             attempt: row.attempt,
             submission_type: row.submission_type,
-            // Canvas' `Submission#submitted_at`
-            // (`canvas-src/app/models/submission.rb:1591-1600`): a submission
-            // with no `submission_type` has NO submitted_at at all, and one
-            // whose column is empty takes its `updated_at`.
-            //
-            // The time is rendered with seconds and no fraction
-            // (`canvas-src/config/initializers/json.rb:24`), so the body
-            // carries the rendered string.
-            submitted_at: match &row.submission_type {
-                Some(_) => row
-                    .submitted_at
-                    .or(Some(row.updated_at))
-                    .map(submission_json::canvas_time),
-                None => None,
-            },
+            submitted_at,
             body: row.body,
             assignment_id: row.assignment_id,
             graded_at: row.graded_at.map(submission_json::canvas_time),
