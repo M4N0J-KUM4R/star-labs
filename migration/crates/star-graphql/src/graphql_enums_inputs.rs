@@ -359,11 +359,17 @@ pub struct EnrollmentFilterInput {
     pub roles: Option<Vec<EnrollmentType>>,
 }
 
-/// Canvas `CourseSectionsFilter`.
+/// Canvas `CourseSectionsFilter`
+/// (`app/graphql/types/course_type.rb:133-141`).
+///
+/// Canvas declares exactly ONE argument, `assignment_id`
+/// (`schema.graphql:3018-3023`), and the input is the filter of
+/// `Course.sectionsConnection` (`course_type.rb:246-261`).
 #[derive(Debug, Clone, InputObject)]
 pub struct CourseSectionsFilter {
-    pub include_inactive: Option<bool>,
-    pub search_term: Option<String>,
+    /// Only include sections associated with users assigned to this
+    /// assignment.
+    pub assignment_id: Option<ID>,
 }
 
 /// Canvas `InstitutionalTagUsersSortField`.
