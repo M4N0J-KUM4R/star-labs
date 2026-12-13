@@ -404,14 +404,33 @@ pub(crate) async fn fetch_course_sections(
     })
 }
 
-/// The sections of the students an assignment's overrides assign — Canvas'
+/// The sections of the students an assignment assigns — Canvas'
 /// `assignment.sections_for_assigned_students`
 /// (`app/models/abstract_assignment.rb:132-133`).
 ///
+/// Canvas spells that name out as a chain of three `has_many :through`
+/// scopes:
+///
+/// * `assigned_students` — the users with a SUBMISSION on the assignment
+///   (`app/models/abstract_assignment.rb:131`), not the users an override
+///   names;
+/// * `enrollments_for_assigned_students` — those users' enrollments that
+///   are `active` (Canvas' `Enrollment.active` is
+///   `workflow_state <> 'deleted'`, `app/models/enrollment.rb:293`),
+///   `not_fake` (`type <> 'StudentViewEnrollment'`, `:353`) and in the
+///   submission's course (`:132`);
+/// * `sections_for_assigned_students` — the `active` (`<>'deleted'`,
+///   `app/models/course_section.rb:429`) course sections of those
+///   enrollments, distinct (`:133`).
+///
+/// The port's enrollments carry no `type` column, so there is no
+/// `StudentViewEnrollment` to exclude and Canvas' `not_fake` is vacuous
+/// here.
+///
 /// Returns `None` when the assignment is not in this course: Canvas raises
 /// `assignment not found` there (`app/graphql/types/course_type.rb:259-261`).
-/// Returns `Some(vec![])` — no narrowing — when the assignment is visible
-/// to more than its overrides, which is Canvas'
+/// Returns `None` — no narrowing — when the assignment is visible to more
+/// than its overrides, which is Canvas'
 /// `if assignment.only_visible_to_overrides?` guard.
 async fn sections_for_assignment(
     pool: &PgPool,
@@ -440,22 +459,21 @@ async fn sections_for_assignment(
         return Ok(None);
     }
 
-    // The students the assignment's active overrides assign, and the
-    // active sections they are enrolled in.
+    // The students the assignment assigns — the ones with a SUBMISSION on
+    // it — and the ACTIVE sections they are enrolled in.
     let section_ids: Vec<i64> = sqlx::query_scalar(
         r#"
         SELECT DISTINCT cs.id
-        FROM course_sections cs
-        JOIN enrollments e ON e.course_section_id = cs.id
-        WHERE cs.course_id = $1
-          AND cs.workflow_state = 'active'
-          AND e.workflow_state <> 'deleted'
-          AND e.user_id IN (
-              SELECT unnest(o.student_ids)
-              FROM assignment_overrides o
-              WHERE o.assignment_id = $2
-                AND o.workflow_state <> 'deleted'
-          )
+        FROM submissions s
+        JOIN enrollments e
+          ON e.user_id = s.user_id
+         AND e.course_id = $1
+         AND e.workflow_state <> 'deleted'
+        JOIN course_sections cs
+          ON cs.id = e.course_section_id
+         AND cs.course_id = $1
+         AND cs.workflow_state <> 'deleted'
+        WHERE s.assignment_id = $2
         "#,
     )
     .bind(course_id)
