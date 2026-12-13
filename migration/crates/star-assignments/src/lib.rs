@@ -225,7 +225,7 @@ impl SubmissionJson {
             // The time is rendered with seconds and no fraction
             // (`canvas-src/config/initializers/json.rb:24`), so the body
             // carries the rendered string.
-            submitted_at: match row.submission_type {
+            submitted_at: match &row.submission_type {
                 Some(_) => row
                     .submitted_at
                     .or(Some(row.updated_at))
