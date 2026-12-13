@@ -355,7 +355,7 @@ pub(crate) async fn fetch_course_sections(
         }
     };
 
-    let rows: Vec<CourseSectionRow> = sqlx::query_as(
+    let mut rows: Vec<CourseSectionRow> = sqlx::query_as(
         r#"
         SELECT id, course_id, name, start_at, end_at,
                workflow_state, created_at, updated_at
