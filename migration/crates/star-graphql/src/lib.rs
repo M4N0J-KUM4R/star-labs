@@ -46,6 +46,9 @@ use star_common::{ApiError, AppState};
 mod assignment;
 mod assignment_group;
 mod conversations;
+// Canvas' course-content LIST forms (`assignmentGroups`, `groupSets`,
+// `sectionsConnection`) and the `CourseSectionsFilter`.
+mod course_content;
 mod course_user_fields;
 mod discussion_entries;
 mod discussion_topic;
@@ -190,6 +193,12 @@ pub(crate) struct UserRow {
     name: String,
     email: String,
     sortable_name: String,
+    /// Canvas `users.short_name` — the name the user picked for less formal
+    /// places. Canvas' `User#short_name` is `super || name`
+    /// (`app/models/user.rb:1213-1215`), so the column falls back to the
+    /// user's name; the port's `users.short_name` carries the same column
+    /// (`0269_users_folders_canvas_parity.sql`), backfilled to the name.
+    short_name: Option<String>,
     avatar_url: Option<String>,
     created_at: DateTime<Utc>,
 }
@@ -455,6 +464,23 @@ impl Course {
         ))
     }
 
+    /// Canvas `Course.assignmentGroups`
+    /// (`app/graphql/types/course_type.rb:174-181`).
+    ///
+    /// The LIST form of the same collection the connection form answers:
+    /// Canvas resolves both from `object.assignment_groups` with
+    /// `workflow_state: "available"` (`:166-181`), so the port reads the
+    /// same rows and hands them back without a page.
+    async fn assignment_groups(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<Vec<Option<AssignmentGroup>>>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let assignment_groups =
+            course_content::fetch_course_assignment_groups(&gctx.pool, self.id).await?;
+        Ok(Some(assignment_groups.into_iter().map(Some).collect()))
+    }
+
     async fn grading_periods(
         &self,
         ctx: &Context<'_>,
@@ -658,16 +684,97 @@ impl Course {
         ))
     }
 
+    /// Canvas `Course.groupSetsConnection`
+    /// (`app/graphql/types/course_type.rb:530-535`).
+    ///
+    /// Canvas resolves the connection through the same `get_group_sets`
+    /// (`:509-528`) as the list form: a caller with no `manage_groups_*`
+    /// right gets an EMPTY connection, and a course manager gets the
+    /// collaborative group sets.
     async fn group_sets_connection(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
         after: Option<String>,
+        include_non_collaborative: Option<bool>,
     ) -> Result<Option<GroupSetConnection>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
-        Ok(Some(
-            groups::fetch_group_set_page(&gctx.pool, self.id, first, after.as_deref()).await?,
-        ))
+        if !course_content::caller_may_manage_groups(ctx, self.id).await? {
+            return Ok(Some(course_content::empty_group_set_connection(
+                after.is_some(),
+            )));
+        }
+        let connection =
+            groups::fetch_group_set_page(&gctx.pool, self.id, first, after.as_deref()).await?;
+        Ok(Some(course_content::keep_collaborative_group_sets(
+            connection,
+            include_non_collaborative.unwrap_or(false),
+        )))
+    }
+
+    /// Canvas `Course.groupSets`
+    /// (`app/graphql/types/course_type.rb:537-543`).
+    ///
+    /// Canvas resolves it through `get_group_sets`
+    /// (`app/graphql/types/course_type.rb:509-528`): a caller with no
+    /// `manage_groups_*` / `manage_tags_*` right gets an EMPTY list — the
+    /// field is not null — and a caller who may manage groups gets the
+    /// course's collaborative group sets.
+    async fn group_sets(
+        &self,
+        ctx: &Context<'_>,
+        include_non_collaborative: Option<bool>,
+    ) -> Result<Option<Vec<Option<GroupSet>>>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        if !course_content::caller_may_manage_groups(ctx, self.id).await? {
+            return Ok(Some(Vec::new()));
+        }
+        let sets = course_content::fetch_course_group_sets(
+            &gctx.pool,
+            self.id,
+            include_non_collaborative.unwrap_or(false),
+        )
+        .await?;
+        Ok(Some(sets.into_iter().map(Some).collect()))
+    }
+
+    /// Canvas `Course.sectionsConnection`
+    /// (`app/graphql/types/course_type.rb:246-261`).
+    ///
+    /// The connection over the course's ACTIVE sections, narrowed by
+    /// Canvas' `CourseSectionsFilter` (`course_type.rb:133-141`) when the
+    /// caller passes one.
+    async fn sections_connection(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<i32>,
+        after: Option<String>,
+        filter: Option<graphql_enums_inputs::CourseSectionsFilter>,
+    ) -> Result<course_content::SectionConnection, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        course_content::fetch_course_sections(
+            &gctx.pool,
+            self.id,
+            filter.as_ref(),
+            first,
+            after.as_deref(),
+        )
+        .await
+    }
+
+    /// Canvas `Course.outcomeProficiency`
+    /// (`app/graphql/types/course_type.rb:218-223`).
+    ///
+    /// Canvas answers it from `course.resolved_outcome_proficiency`
+    /// (`app/models/course.rb:4864-4866`), which walks the account chain
+    /// for the first account that has proficiency ratings. The resolver
+    /// body is in `outcomes_media.rs`.
+    async fn outcome_proficiency(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<OutcomeProficiency>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        outcomes_media::fetch_course_outcome_proficiency(&gctx.pool, self.id).await
     }
 }
 
@@ -690,9 +797,10 @@ pub struct User {
     /// (migration 0051); users without a profile row resolve null.
     pub(crate) avatar_url: Option<String>,
     /// Canvas `User.shortName` — the name the user picked for less formal
-    /// places (`app/graphql/types/user_type.rb:91-94`). Canvas falls back
-    /// to the user's name (`app/models/user.rb:1213-1215`), which is what
-    /// the port answers: star-lms has no preferred-name column.
+    /// places (`app/graphql/types/user_type.rb:91-94`). Canvas answers
+    /// `users.short_name` and falls back to the user's name
+    /// (`app/models/user.rb:1213-1215`); the port reads the same column
+    /// (`users.short_name`, migration 0269) and falls back the same way.
     pub(crate) short_name: Option<String>,
     pub(crate) created_at: DateTime<Utc>,
     /// The course the user was reached through, when there is one.
@@ -752,8 +860,10 @@ impl User {
     /// (`app/graphql/types/user_type.rb:91-94`).
     ///
     /// Canvas answers the user's preferred name and falls back to the
-    /// user's name (`app/models/user.rb:1213-1215`); star-lms has no
-    /// preferred-name column, so the port answers the user's name.
+    /// user's name (`app/models/user.rb:1213-1215`, `super || name`); the
+    /// port reads the same `users.short_name` column (migration 0269) and
+    /// falls back the same way, so a user who picked a preferred name is
+    /// answered with it.
     async fn short_name(&self) -> Option<&str> {
         self.short_name.as_deref()
     }
@@ -849,20 +959,37 @@ impl User {
         ))
     }
 
+    /// Canvas `User.conversationsConnection`
+    /// (`app/graphql/types/user_type.rb:431-435`).
+    ///
+    /// Canvas declares the `scope`, `filter` and `showHorizonConversations`
+    /// arguments (`user_type.rb:431-435`, resolved at `:437-490`), and the
+    /// pinned frontend document passes all three
+    /// (`ui/features/inbox/graphql/Queries.js`, `GetConversationsQuery`).
+    /// The port's resolver body is in `conversations.rs`.
+    ///
+    /// Canvas answers `nil` to a caller who is not the user the field
+    /// hangs off (`user_type.rb:441-443`), which is the port's own rule.
     async fn conversations_connection(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
         after: Option<String>,
+        scope: Option<String>,
+        filter: Option<Vec<String>>,
+        show_horizon_conversations: Option<bool>,
     ) -> Result<Option<ConversationParticipantConnection>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
         if gctx.auth_user.id != self.id {
             return Ok(None);
         }
         Ok(Some(
-            conversations::fetch_user_conversations_page(
+            conversations::fetch_user_conversations_page_scoped(
                 &gctx.pool,
                 self.id,
+                scope.as_deref(),
+                filter.as_deref(),
+                show_horizon_conversations,
                 first,
                 after.as_deref(),
             )
@@ -1266,6 +1393,7 @@ pub(crate) async fn fetch_user(
         r#"
         SELECT u.id, u.name, u.email,
                COALESCE(u.sortable_name, u.name) AS sortable_name,
+               COALESCE(u.short_name, u.name) AS short_name,
                up.avatar_url,
                u.created_at
         FROM users u
@@ -1280,9 +1408,7 @@ pub(crate) async fn fetch_user(
 
     Ok(row.map(|row| User {
         id: row.id,
-        // The clone comes first: `short_name` needs the name, and the name
-        // is moved into `name` below.
-        short_name: Some(row.name.clone()),
+        short_name: row.short_name,
         name: row.name,
         email: row.email,
         sis_user_id: None,
