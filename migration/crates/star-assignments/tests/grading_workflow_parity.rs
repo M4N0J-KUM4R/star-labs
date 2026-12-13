@@ -558,14 +558,26 @@ async fn a_caller_who_does_not_own_the_submission_may_not_mark_an_item_read() {
         resp.text()
     );
 
-    // The owner still gets the item check: a bogus item is a 400.
+    // The owner still gets the item check: an item outside Canvas'
+    // `ContentParticipation::CONTENT_ITEMS`
+    // (`canvas-src/app/models/content_participation.rb:25`) is not a 400 but
+    // a 422 — the inclusion validation on the participation raises
+    // `ActiveRecord::RecordInvalid` (`:34`), which Rails answers with the
+    // generic handler's `Api::Errors::Reporter.to_hash` body
+    // (`canvas-src/app/controllers/application_controller.rb:2196-2198`).
     let resp = server
         .put(&format!(
             "/courses/{course}/assignments/{assignment}/submissions/{student}/read/nonsense"
         ))
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .await;
-    assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 422, "body: {}", resp.text());
+    assert_eq!(
+        resp.text(),
+        r#"{"errors":[{"field":"content_item","message":"is not included in the list","error_code":"inclusion"}]}"#,
+        "the body is not Canvas' validation shape: {}",
+        resp.text()
+    );
 
     // And a good item is a 204.
     let resp = server
