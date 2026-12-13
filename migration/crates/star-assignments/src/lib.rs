@@ -189,6 +189,9 @@ struct SubmissionRow {
     /// `value != false` (`lib/api/v1/submission.rb:288-290`), so a NULL
     /// column reads true.
     grade_matches_current_submission: Option<bool>,
+    /// The row's `updated_at`, which is what Canvas' `submitted_at` falls
+    /// back to (`canvas-src/app/models/submission.rb:1594-1595`).
+    updated_at: DateTime<Utc>,
 }
 
 impl SubmissionJson {
@@ -202,6 +205,21 @@ impl SubmissionJson {
             "/courses/{course_id}/assignments/{}/submissions/{}",
             row.assignment_id, row.user_id
         );
+        // Canvas' `Submission#submitted_at`
+        // (`canvas-src/app/models/submission.rb:1591-1600`): a submission with
+        // no `submission_type` has NO submitted_at at all, and one whose
+        // column is empty takes its `updated_at`.
+        //
+        // The time is rendered with seconds and no fraction
+        // (`canvas-src/config/initializers/json.rb:24`), so the body carries
+        // the rendered string.
+        let submitted_at = match &row.submission_type {
+            Some(_) => row
+                .submitted_at
+                .or(Some(row.updated_at))
+                .map(submission_json::canvas_time),
+            None => None,
+        };
         Self {
             id: Some(row.id),
             user_id: row.user_id,
@@ -214,10 +232,7 @@ impl SubmissionJson {
             excused: row.excused,
             attempt: row.attempt,
             submission_type: row.submission_type,
-            // Canvas renders a time with seconds and no fraction
-            // (`canvas-src/config/initializers/json.rb:24`), so the body
-            // carries the rendered string.
-            submitted_at: row.submitted_at.map(submission_json::canvas_time),
+            submitted_at,
             body: row.body,
             assignment_id: row.assignment_id,
             graded_at: row.graded_at.map(submission_json::canvas_time),
@@ -344,6 +359,7 @@ const SUBMISSION_SELECT: &str = r#"
            COALESCE(s.redo_request, false) AS redo_request,
            s.anonymous_id,
            s.grade_matches_current_submission,
+           s.updated_at,
            CASE
                WHEN s.submitted_at IS NULL OR a.due_at IS NULL THEN 0
                WHEN s.submitted_at <= a.due_at THEN 0
@@ -8593,19 +8609,48 @@ async fn mark_submission_item_read_for(
     let submission_id = find_submission(&state.db, assignment_id, user_id).await?;
 
     // Canvas authorizes the submission before it looks at the item
-    // (`canvas-src/app/controllers/submissions_api_controller.rb:1493-1502`):
-    // the submission's policy grants `:mark_item_read` to the submission's own
-    // user (`canvas-src/app/models/submission.rb:584-590`) and nobody else —
-    // a teacher included — so any other caller is refused before the item is
-    // validated. The port answers in the same order: a caller who does not own
-    // the submission is refused first, and only the owner reaches the item
-    // check.
-    if auth.id != user_id {
+    // (`canvas-src/app/controllers/submissions_api_controller.rb:1493-1502`).
+    //
+    // The `mark_item_read` policy has TWO conditions
+    // (`canvas-src/app/models/submission.rb:584-590`):
+    //
+    //     given do |user|
+    //       user &&
+    //         user.id == user_id &&
+    //         assignment.published?
+    //     end
+    //     can :read and can :make_group_comment and can :submit and
+    //         can :mark_item_read and can :read_comments
+    //
+    // `:mark_item_read` appears ONLY in that block — the later blocks grant
+    // `:read`, `:comment`, `:read_grade`, `:download` and `:grade` to
+    // teachers, observers and managers, but there is no teacher or admin
+    // exception here — and the `assignment.published?` condition is PART of
+    // it. So the owner of an UNPUBLISHED assignment is refused exactly as any
+    // other caller is, and the port answers in the same order: the
+    // authorization runs first, and only a caller who owns the submission of a
+    // published assignment reaches the item check.
+    if auth.id != user_id || !assignment_is_published(&state.db, assignment_id).await? {
         return Err(ApiError::Forbidden);
     }
 
+    // Canvas' `ContentParticipation::CONTENT_ITEMS`
+    // (`canvas-src/app/models/content_participation.rb:25`) is exactly
+    // `grade`, `comment` and `rubric`, and the model validates the item
+    // against it (`:34`).
+    //
+    // An item outside that set is not a 400 in Canvas: `participate` builds
+    // the participation and `save!`s it, and the validation raises
+    // `ActiveRecord::RecordInvalid` — which Rails answers 422
+    // (`canvas-src/app/controllers/application_controller.rb:2196-2198` maps
+    // the exception to its rescue response, and `RecordInvalid` is
+    // `:unprocessable_entity`). The body is the generic handler's
+    // `Api::Errors::Reporter.to_hash` shape (`:2293-2294`):
+    // `{"errors":[{"field":...,"message":...,"error_code":...}]}` — the same
+    // shape the recorded 422 answers carry
+    // (`migration/rust/app-cases/http/lti-registrations-post-accounts-lti-registrations-install-from-template.body`).
     if !matches!(item, "grade" | "comment" | "rubric") {
-        return Err(ApiError::BadRequest(format!("unknown item: {item}")));
+        return Err(canvas_content_item_invalid());
     }
 
     sqlx::query(
@@ -8626,6 +8671,57 @@ async fn mark_submission_item_read_for(
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Canvas' `assignment.published?` — the assignment's workflow state is
+/// "published".
+///
+/// The assignment's workflow state is "published" or "unpublished"
+/// (`canvas-src/app/models/abstract_assignment.rb:305` writes
+/// "unpublished", and `:2212-2214` reads both `unpublished?` and
+/// `published?`), and the port's column carries the same three states
+/// (`migration/crates/star-db/migrations/0110_assignment_workflow_state.sql`).
+async fn assignment_is_published(pool: &PgPool, assignment_id: i64) -> Result<bool, ApiError> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT workflow_state FROM assignments WHERE id = $1")
+            .bind(assignment_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(state,)| state == "published").unwrap_or(false))
+}
+
+/// Canvas' answer for a `content_item` outside `ContentParticipation::CONTENT_ITEMS`.
+///
+/// The generic handler renders a `RecordInvalid` through
+/// `Api::Errors::Reporter.to_hash` (`canvas-src/app/controllers/application_controller.rb:2293-2294`),
+/// which is `{"errors":[{"field":...,"message":...,"error_code":...}]}` — the
+/// shape the recorded 422 answers carry. The body is a typed struct, because a
+/// `serde_json::Value` sorts its keys.
+fn canvas_content_item_invalid() -> ApiError {
+    ApiError::canvas_json(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        CanvasValidationErrors {
+            errors: vec![CanvasValidationError {
+                field: "content_item",
+                message: "is not included in the list",
+                error_code: "inclusion",
+            }],
+        },
+    )
+}
+
+/// One entry of Canvas' `Api::Errors::Reporter.to_hash` shape.
+#[derive(Debug, Serialize)]
+struct CanvasValidationError {
+    field: &'static str,
+    message: &'static str,
+    error_code: &'static str,
+}
+
+/// Canvas' `Api::Errors::Reporter.to_hash` shape.
+#[derive(Debug, Serialize)]
+struct CanvasValidationErrors {
+    errors: Vec<CanvasValidationError>,
 }
 
 async fn course_mark_submission_item_read(

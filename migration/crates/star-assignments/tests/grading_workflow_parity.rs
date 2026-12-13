@@ -558,14 +558,26 @@ async fn a_caller_who_does_not_own_the_submission_may_not_mark_an_item_read() {
         resp.text()
     );
 
-    // The owner still gets the item check: a bogus item is a 400.
+    // The owner still gets the item check: an item outside Canvas'
+    // `ContentParticipation::CONTENT_ITEMS`
+    // (`canvas-src/app/models/content_participation.rb:25`) is not a 400 but
+    // a 422 — the inclusion validation on the participation raises
+    // `ActiveRecord::RecordInvalid` (`:34`), which Rails answers with the
+    // generic handler's `Api::Errors::Reporter.to_hash` body
+    // (`canvas-src/app/controllers/application_controller.rb:2196-2198`).
     let resp = server
         .put(&format!(
             "/courses/{course}/assignments/{assignment}/submissions/{student}/read/nonsense"
         ))
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .await;
-    assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 422, "body: {}", resp.text());
+    assert_eq!(
+        resp.text(),
+        r#"{"errors":[{"field":"content_item","message":"is not included in the list","error_code":"inclusion"}]}"#,
+        "the body is not Canvas' validation shape: {}",
+        resp.text()
+    );
 
     // And a good item is a 204.
     let resp = server
@@ -755,6 +767,150 @@ async fn a_grade_is_stored_with_its_text_and_its_status() {
         row.late_policy_status.as_deref(),
         Some("late"),
         "the late policy status was not stored"
+    );
+
+    cleanup(&pool, &prefix).await;
+}
+
+// ---------------------------------------------------------------------------
+// Reading an item: the two conditions of Canvas' policy
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_owner_of_a_published_assignment_may_mark_an_item_read() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let course = seed_course(&pool, &prefix, "Course").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Homework", 100.0).await;
+    seed_submission(&pool, assignment, student, None).await;
+
+    // The assignment is published (the seeded default), so the submission's
+    // own user holds `mark_item_read`
+    // (`canvas-src/app/models/submission.rb:584-590`).
+    for item in ["grade", "comment", "rubric"] {
+        let resp = server
+            .put(&format!(
+                "/courses/{course}/assignments/{assignment}/submissions/{student}/read/{item}"
+            ))
+            .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+            .await;
+        assert_eq!(resp.status_code(), 204, "the {item} item: {}", resp.text());
+    }
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn the_owner_of_an_unpublished_assignment_may_not_mark_an_item_read() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let course = seed_course(&pool, &prefix, "Course").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Homework", 100.0).await;
+    seed_submission(&pool, assignment, student, None).await;
+
+    // Canvas' `mark_item_read` policy has TWO conditions
+    // (`canvas-src/app/models/submission.rb:584-590`):
+    //
+    //     given do |user|
+    //       user && user.id == user_id && assignment.published?
+    //     end
+    //
+    // so the submission's OWN user is refused when the assignment is not
+    // published — there is no teacher or admin exception for
+    // `:mark_item_read`, and the `published?` condition is part of the same
+    // `given` block.
+    //
+    // The recorded corpus cannot see this: its only `read/:item` case is
+    // called by the ADMIN, who is not the owner, so both rules answer 403.
+    sqlx::query("UPDATE assignments SET workflow_state = 'unpublished' WHERE id = $1")
+        .bind(assignment)
+        .execute(&pool)
+        .await
+        .expect("unpublish the assignment");
+
+    let resp = server
+        .put(&format!(
+            "/courses/{course}/assignments/{assignment}/submissions/{student}/read/grade"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .await;
+    assert_eq!(
+        resp.status_code(),
+        403,
+        "the owner of an unpublished assignment was not refused: {}",
+        resp.text()
+    );
+    assert_eq!(
+        resp.text(),
+        r#"{"status":"unauthorized","errors":[{"message":"user not authorized to perform that action"}]}"#,
+        "the refusal is not Canvas' answer: {}",
+        resp.text()
+    );
+
+    // The teacher is refused too, with the same answer.
+    let resp = server
+        .put(&format!(
+            "/courses/{course}/assignments/{assignment}/submissions/{student}/read/grade"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn an_item_outside_canvass_set_is_canvass_validation_answer() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let course = seed_course(&pool, &prefix, "Course").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Homework", 100.0).await;
+    seed_submission(&pool, assignment, student, None).await;
+
+    // Canvas' `ContentParticipation::CONTENT_ITEMS`
+    // (`canvas-src/app/models/content_participation.rb:25`) is exactly
+    // `grade`, `comment` and `rubric`. An item outside that set is not a 400:
+    // `participate` builds the participation and `save!`s it, and the model's
+    // inclusion validation raises `ActiveRecord::RecordInvalid`
+    // (`:34`), which Rails answers 422 with the generic handler's
+    // `Api::Errors::Reporter.to_hash` body
+    // (`canvas-src/app/controllers/application_controller.rb:2196-2198`,
+    // `:2293-2294`).
+    let resp = server
+        .put(&format!(
+            "/courses/{course}/assignments/{assignment}/submissions/{student}/read/nonsense"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .await;
+    assert_eq!(
+        resp.status_code(),
+        422,
+        "the answer is not Canvas' validation error: {}",
+        resp.text()
+    );
+    assert_eq!(
+        resp.text(),
+        r#"{"errors":[{"field":"content_item","message":"is not included in the list","error_code":"inclusion"}]}"#,
+        "the body is not Canvas' validation shape: {}",
+        resp.text()
     );
 
     cleanup(&pool, &prefix).await;

@@ -497,14 +497,25 @@ async fn a_submission_item_can_be_marked_read() {
         .await;
     assert_eq!(resp.status_code(), 204, "body: {}", resp.text());
 
-    // An unknown item is a 400.
+    // An item outside Canvas' `ContentParticipation::CONTENT_ITEMS`
+    // (`canvas-src/app/models/content_participation.rb:25`) is not a 400: the
+    // inclusion validation on the participation raises
+    // `ActiveRecord::RecordInvalid` (`:34`), which Rails answers 422 with the
+    // generic handler's `Api::Errors::Reporter.to_hash` body
+    // (`canvas-src/app/controllers/application_controller.rb:2196-2198`).
     let resp = server
         .put(&format!(
             "/courses/{course}/assignments/{assignment}/submissions/{student}/read/nonsense"
         ))
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .await;
-    assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 422, "body: {}", resp.text());
+    assert_eq!(
+        resp.text(),
+        r#"{"errors":[{"field":"content_item","message":"is not included in the list","error_code":"inclusion"}]}"#,
+        "the body is not Canvas' validation shape: {}",
+        resp.text()
+    );
 
     cleanup(&pool, &prefix).await;
 }
