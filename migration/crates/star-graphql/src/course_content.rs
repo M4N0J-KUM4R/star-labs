@@ -44,7 +44,7 @@
 //! `ucs_basic` collation to spell Canvas'
 //! `AssignmentGroup.best_unicode_collation_key` with.
 
-use async_graphql::{ComplexObject, Context, Error, SimpleObject};
+use async_graphql::{ComplexObject, Context, Error, Object, SimpleObject};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -509,4 +509,318 @@ pub(crate) async fn caller_may_manage_groups(
         return Ok(true);
     }
     crate::user_teaches_course(&gctx.pool, gctx.auth_user.id, course_id).await
+}
+
+// ---------------------------------------------------------------------------
+// The course settings
+// ---------------------------------------------------------------------------
+
+/// Canvas `CourseSettings` (`app/graphql/types/course_settings_type.rb`).
+///
+/// Canvas' type is 33 nullable typed fields, and each one answers ONE
+/// course setting. The settings themselves live in the course's
+/// `course_settings_json` — the port keeps that hash in the
+/// `course_settings` table (migration 0055) — while the grading standard,
+/// the passback setting and the course image are the course's own columns.
+///
+/// The boolean settings are stored as the STRINGS `"true"` and `"false"`
+/// (Canvas' `add_setting ..., boolean: true`, `app/models/course.rb:4114`),
+/// and a setting with no value answers Canvas' default.
+#[derive(Debug, Clone)]
+pub struct CourseSettings {
+    pub(crate) settings: serde_json::Value,
+    pub(crate) grading_standard_id: Option<i64>,
+    pub(crate) grade_passback_setting: Option<String>,
+    pub(crate) image_id: Option<i64>,
+    pub(crate) homeroom_course: Option<bool>,
+}
+
+impl CourseSettings {
+    /// A boolean setting, with Canvas' default when the course carries no
+    /// value for it.
+    fn flag(&self, key: &str, default: bool) -> bool {
+        match self.settings.get(key) {
+            Some(serde_json::Value::Bool(value)) => *value,
+            Some(serde_json::Value::String(value)) => value == "true",
+            _ => default,
+        }
+    }
+
+    /// A boolean setting Canvas leaves NIL when the course carries no value
+    /// for it (`add_setting` with no default).
+    fn flag_or_nil(&self, key: &str) -> Option<bool> {
+        match self.settings.get(key) {
+            Some(serde_json::Value::Bool(value)) => Some(*value),
+            Some(serde_json::Value::String(value)) => Some(value == "true"),
+            _ => None,
+        }
+    }
+
+    /// A string setting.
+    fn text(&self, key: &str) -> Option<String> {
+        match self.settings.get(key) {
+            Some(serde_json::Value::String(value)) => Some(value.clone()),
+            Some(serde_json::Value::Number(value)) => Some(value.to_string()),
+            _ => None,
+        }
+    }
+
+    /// An id setting — a module id, a file id.
+    fn id_of(&self, key: &str) -> Option<async_graphql::ID> {
+        match self.settings.get(key) {
+            Some(serde_json::Value::Number(value)) => Some(async_graphql::ID(value.to_string())),
+            Some(serde_json::Value::String(value)) => Some(async_graphql::ID(value.clone())),
+            _ => None,
+        }
+    }
+}
+
+#[Object]
+impl CourseSettings {
+    /// Canvas `CourseSettings.allowFinalGradeOverride`
+    /// (`course_settings_type.rb:28-31`).
+    ///
+    /// Canvas' reader is `feature_enabled?(:final_grades_override) &&
+    /// allow_final_grade_override == "true"` (`app/models/course.rb:4742-4744`);
+    /// the port has no account feature flags, so it answers the stored value.
+    async fn allow_final_grade_override(&self) -> bool {
+        self.flag("allow_final_grade_override", false)
+    }
+
+    /// Canvas `CourseSettings.allowStudentDiscussionTopics` (`:33-36`).
+    async fn allow_student_discussion_topics(&self) -> bool {
+        self.flag("allow_student_discussion_topics", true)
+    }
+
+    /// Canvas `CourseSettings.allowStudentForumAttachments` (`:38-41`).
+    async fn allow_student_forum_attachments(&self) -> bool {
+        self.flag("allow_student_forum_attachments", true)
+    }
+
+    /// Canvas `CourseSettings.allowStudentDiscussionEditing` (`:43-46`).
+    async fn allow_student_discussion_editing(&self) -> bool {
+        self.flag("allow_student_discussion_editing", true)
+    }
+
+    /// Canvas `CourseSettings.allowStudentDiscussionReporting` (`:48-51`).
+    async fn allow_student_discussion_reporting(&self) -> bool {
+        self.flag("allow_student_discussion_reporting", true)
+    }
+
+    /// Canvas `CourseSettings.allowStudentAnonymousDiscussionTopics`
+    /// (`:53-56`).
+    async fn allow_student_anonymous_discussion_topics(&self) -> bool {
+        self.flag("allow_student_anonymous_discussion_topics", false)
+    }
+
+    /// Canvas `CourseSettings.filterSpeedGraderByStudentGroup` (`:58-61`).
+    ///
+    /// Canvas' reader is feature-gated (`app/models/course.rb:4746-4750`);
+    /// the port has no account feature flags, so it answers the stored value.
+    async fn filter_speed_grader_by_student_group(&self) -> bool {
+        self.flag("filter_speed_grader_by_student_group", false)
+    }
+
+    /// Canvas `CourseSettings.gradingStandardEnabled` (`:63-66`).
+    ///
+    /// Canvas answers `!!grading_standard_id || account.grading_standard_enabled?`
+    /// (`app/models/course.rb:3038-3039`); the port has no account-level
+    /// standard, so it answers the course's own.
+    async fn grading_standard_enabled(&self) -> bool {
+        self.grading_standard_id.is_some()
+    }
+
+    /// Canvas `CourseSettings.gradingStandardId` (`:68-69`).
+    async fn grading_standard_id(&self) -> Option<async_graphql::ID> {
+        self.grading_standard_id
+            .map(|id| async_graphql::ID(id.to_string()))
+    }
+
+    /// Canvas `CourseSettings.gradePassbackSetting` (`:71-72`).
+    async fn grade_passback_setting(&self) -> Option<&str> {
+        self.grade_passback_setting.as_deref()
+    }
+
+    /// Canvas `CourseSettings.allowStudentOrganizedGroups` (`:74-77`).
+    async fn allow_student_organized_groups(&self) -> bool {
+        self.flag("allow_student_organized_groups", false)
+    }
+
+    /// Canvas `CourseSettings.hideFinalGrades` (`:79-82`).
+    ///
+    /// The settings hash keeps the SINGULAR name — Canvas pluralizes it
+    /// everywhere else (`app/models/course.rb:4114`) — so the port reads
+    /// `hide_final_grade` and falls back to the plural spelling.
+    async fn hide_final_grades(&self) -> bool {
+        match self.settings.get("hide_final_grade") {
+            Some(value) => match value {
+                serde_json::Value::Bool(value) => *value,
+                serde_json::Value::String(value) => value == "true",
+                _ => false,
+            },
+            None => self.flag("hide_final_grades", false),
+        }
+    }
+
+    /// Canvas `CourseSettings.hideDistributionGraphs` (`:84-87`).
+    ///
+    /// Canvas' `add_setting` gives this one no default, so it is NIL when
+    /// the course carries no value for it.
+    async fn hide_distribution_graphs(&self) -> Option<bool> {
+        self.flag_or_nil("hide_distribution_graphs")
+    }
+
+    /// Canvas `CourseSettings.hideSectionsOnCourseUsersPage` (`:89-92`).
+    async fn hide_sections_on_course_users_page(&self) -> bool {
+        self.flag("hide_sections_on_course_users_page", false)
+    }
+
+    /// Canvas `CourseSettings.lockAllAnnouncements` (`:94-97`).
+    async fn lock_all_announcements(&self) -> bool {
+        self.flag("lock_all_announcements", false)
+    }
+
+    /// Canvas `CourseSettings.usageRightsRequired` (`:99-102`).
+    async fn usage_rights_required(&self) -> bool {
+        self.flag("usage_rights_required", false)
+    }
+
+    /// Canvas `CourseSettings.restrictStudentPastView` (`:104-107`).
+    ///
+    /// Canvas' setting is INHERITED (`add_setting ... inherited: true`),
+    /// so a course with no value of its own inherits the account's; the
+    /// port has no account settings to inherit, so it answers NIL.
+    async fn restrict_student_past_view(&self) -> Option<bool> {
+        self.flag_or_nil("restrict_student_past_view")
+    }
+
+    /// Canvas `CourseSettings.restrictStudentFutureView` (`:109-112`).
+    async fn restrict_student_future_view(&self) -> Option<bool> {
+        self.flag_or_nil("restrict_student_future_view")
+    }
+
+    /// Canvas `CourseSettings.restrictQuantitativeData` (`:114-125`).
+    async fn restrict_quantitative_data(&self) -> Option<bool> {
+        self.flag_or_nil("restrict_quantitative_data")
+    }
+
+    /// Canvas `CourseSettings.showAnnouncementsOnHomePage` (`:127-130`).
+    async fn show_announcements_on_home_page(&self) -> bool {
+        self.flag("show_announcements_on_home_page", false)
+    }
+
+    /// Canvas `CourseSettings.homePageAnnouncementLimit` (`:132-133`).
+    async fn home_page_announcement_limit(&self) -> Option<i32> {
+        self.settings
+            .get("home_page_announcement_limit")
+            .and_then(|value| value.as_i64())
+            .map(|value| value as i32)
+    }
+
+    /// Canvas `CourseSettings.syllabusCourseSummary` (`:135-138`).
+    async fn syllabus_course_summary(&self) -> bool {
+        self.flag("syllabus_course_summary", true)
+    }
+
+    /// Canvas `CourseSettings.homeroomCourse` (`:140-143`).
+    async fn homeroom_course(&self) -> Option<bool> {
+        self.homeroom_course
+    }
+
+    /// Canvas `CourseSettings.imageUrl` (`:145-146`).
+    async fn image_url(&self) -> Option<String> {
+        self.text("image_url")
+    }
+
+    /// Canvas `CourseSettings.imageId` (`:148-149`).
+    async fn image_id(&self) -> Option<async_graphql::ID> {
+        self.image_id.map(|id| async_graphql::ID(id.to_string()))
+    }
+
+    /// Canvas `CourseSettings.bannerImageUrl` (`:151-152`).
+    async fn banner_image_url(&self) -> Option<String> {
+        self.text("banner_image_url")
+    }
+
+    /// Canvas `CourseSettings.bannerImageId` (`:154-155`).
+    async fn banner_image_id(&self) -> Option<async_graphql::ID> {
+        self.id_of("banner_image_id")
+    }
+
+    /// Canvas `CourseSettings.courseColor` (`:157-158`).
+    async fn course_color(&self) -> Option<String> {
+        self.text("course_color")
+    }
+
+    /// Canvas `CourseSettings.friendlyName` (`:160-164`).
+    ///
+    /// Canvas answers `course.alt_name`.
+    async fn friendly_name(&self) -> Option<String> {
+        self.text("alt_name")
+    }
+
+    /// Canvas `CourseSettings.defaultDueTime` (`:166-169`).
+    ///
+    /// Canvas answers `course.default_due_time || "23:59:59"`.
+    async fn default_due_time(&self) -> String {
+        self.text("default_due_time")
+            .unwrap_or_else(|| "23:59:59".to_string())
+    }
+
+    /// Canvas `CourseSettings.conditionalRelease` (`:171-174`).
+    async fn conditional_release(&self) -> bool {
+        self.flag("conditional_release", false)
+    }
+
+    /// Canvas `CourseSettings.showTeacherOnlyModuleId` (`:176-179`).
+    async fn show_teacher_only_module_id(&self) -> Option<async_graphql::ID> {
+        self.id_of("show_teacher_only_module_id")
+    }
+
+    /// Canvas `CourseSettings.showStudentOnlyModuleId` (`:181-184`).
+    async fn show_student_only_module_id(&self) -> Option<async_graphql::ID> {
+        self.id_of("show_student_only_module_id")
+    }
+}
+
+/// Read the course's settings — the course's own columns and the
+/// `course_settings` hash.
+pub(crate) async fn fetch_course_settings(
+    pool: &PgPool,
+    course_id: i64,
+) -> Result<CourseSettings, Error> {
+    let row: Option<(
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+        Option<bool>,
+        Option<String>,
+    )> = sqlx::query_as(
+        r#"
+            SELECT c.grading_standard_id, c.grade_passback_setting, c.image_id,
+                   c.homeroom_course, s.settings
+            FROM courses c
+            LEFT JOIN course_settings s ON s.course_id = c.id
+            WHERE c.id = $1
+            "#,
+    )
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    let (grading_standard_id, grade_passback_setting, image_id, homeroom_course, settings) =
+        row.unwrap_or((None, None, None, None, None));
+
+    let settings = settings
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or(serde_json::Value::Null);
+
+    Ok(CourseSettings {
+        settings,
+        grading_standard_id,
+        grade_passback_setting,
+        image_id,
+        homeroom_course,
+    })
 }

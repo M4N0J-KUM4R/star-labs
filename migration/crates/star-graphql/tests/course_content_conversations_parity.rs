@@ -858,3 +858,105 @@ async fn a_sections_filter_narrows_to_the_assignments_assigned_students() {
         "{body}"
     );
 }
+
+/// The course's teacher settings — Canvas' `GetCourseTeacherQuery`.
+///
+/// The pinned document
+/// (`ui/features/context_modules_v2/react/hooks/queriesTeacher/useCourseTeacher.ts:25-36`)
+/// asks the course for its NAME and its settings:
+///
+/// ```graphql
+/// query GetCourseTeacherQuery($courseId: ID!) {
+///   legacyNode(_id: $courseId, type: Course) {
+///     ... on Course {
+///       name
+///       settings {
+///         showStudentOnlyModuleId
+///         showTeacherOnlyModuleId
+///       }
+///     }
+///   }
+/// }
+/// ```
+///
+/// The two module ids are the course's own settings
+/// (`app/graphql/types/course_settings_type.rb:176-184`), and the port
+/// reads them from the `course_settings` hash.
+#[tokio::test]
+async fn the_course_teacher_query_answers_the_course_settings() {
+    let Some((server, pool, prefix)) = setup().await else {
+        eprintln!("DATABASE_URL is not set; skipping the course teacher settings test");
+        return;
+    };
+    let teacher = seed_user(
+        &pool,
+        &prefix,
+        "TeacherTeacher",
+        "TeacherTeacher",
+        "teacher",
+    )
+    .await;
+    let course = seed_course(&pool, &prefix, "TeacherCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+
+    sqlx::query("INSERT INTO course_settings (course_id, settings) VALUES ($1, $2)")
+        .bind(course)
+        .bind(
+            r#"{"show_student_only_module_id":42,"show_teacher_only_module_id":43,"allow_student_discussion_topics":false}"#,
+        )
+        .execute(&pool)
+        .await
+        .expect("seed course settings");
+
+    const GETCOURSETEACHERQUERY_DOCUMENT: &str = r#"query GetCourseTeacherQuery($courseId: ID!) {
+    legacyNode(_id: $courseId, type: Course) {
+      ... on Course {
+        name
+        settings {
+          showStudentOnlyModuleId
+          showTeacherOnlyModuleId
+        }
+      }
+    }
+  }"#;
+
+    let (body, value) = gql(
+        &server,
+        &auth(teacher, "teacher"),
+        GETCOURSETEACHERQUERY_DOCUMENT,
+        json!({ "courseId": course.to_string() }),
+    )
+    .await;
+
+    assert!(
+        value.get("errors").is_none(),
+        "the port must ANSWER the course teacher query, not reject it: {body}"
+    );
+    let course_value = &value["data"]["legacyNode"];
+    assert_eq!(
+        course_value["name"],
+        json!(format!("{prefix}-TeacherCourse")),
+        "{body}"
+    );
+    assert_eq!(
+        course_value["settings"]["showStudentOnlyModuleId"],
+        json!("42"),
+        "{body}"
+    );
+    assert_eq!(
+        course_value["settings"]["showTeacherOnlyModuleId"],
+        json!("43"),
+        "{body}"
+    );
+    // The key order is the document's selection order.
+    assert_key_order(
+        &body,
+        &[
+            "legacyNode",
+            "name",
+            "settings",
+            "showStudentOnlyModuleId",
+            "showTeacherOnlyModuleId",
+        ],
+    );
+}

@@ -294,6 +294,21 @@ impl Course {
         self.syllabus_body.as_deref()
     }
 
+    /// Canvas `Course.settings` — "Settings for the course"
+    /// (`app/graphql/types/course_type.rb:703-710`).
+    ///
+    /// Canvas' field is NULLABLE and answers the course itself, so the
+    /// port answers the course's settings.
+    async fn settings(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<course_content::CourseSettings>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        Ok(Some(
+            course_content::fetch_course_settings(&gctx.pool, self.id).await?,
+        ))
+    }
+
     async fn state(&self) -> &str {
         &self.workflow_state
     }
