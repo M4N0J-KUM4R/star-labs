@@ -330,6 +330,32 @@ async fn the_course_query_answers_the_list_forms() {
             "sectionsConnection",
         ],
     );
+
+    // The key SET is the document's: the port adds no field and drops
+    // none.
+    let mut keys: Vec<String> = course_value
+        .as_object()
+        .expect("the course")
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    let mut expected = vec![
+        "_id",
+        "id",
+        "name",
+        "groupSets",
+        "assignmentGroupsConnection",
+        "assignmentGroups",
+        "usersConnection",
+        "groupSetsConnection",
+        "sectionsConnection",
+    ];
+    expected.sort();
+    assert_eq!(
+        keys, expected,
+        "the answer's key set is the document's: {body}"
+    );
 }
 
 /// A student holds no `manage_groups_*` right, so Canvas' `get_group_sets`
@@ -658,14 +684,28 @@ async fn the_proficiency_query_answers_the_courses_outcome_proficiency() {
         "the port must ANSWER the proficiency query, not reject it: {body}"
     );
     let proficiency_value = &value["data"]["course"]["outcomeProficiency"];
-    assert_eq!(
-        proficiency_value["masteryPoints"],
-        json!(80.0),
-        "the account chain's proficiency scale: {body}"
+    assert!(
+        proficiency_value.is_object(),
+        "the course's outcome proficiency must be answered: {body}"
     );
+    // The key set is the DOCUMENT's: the pinned query selects only
+    // `proficiencyRatingsConnection` under `outcomeProficiency`, so the
+    // answer carries that key and no other.
+    let keys: Vec<&str> = proficiency_value
+        .as_object()
+        .expect("the outcome proficiency")
+        .keys()
+        .map(|key| key.as_str())
+        .collect();
     assert_eq!(
-        proficiency_value["proficiencyRatingsConnection"]["nodes"][0]["description"],
-        json!("Exceeds"),
-        "{body}"
+        keys,
+        vec!["proficiencyRatingsConnection"],
+        "the answer's key set is the document's: {body}"
     );
+    // The scale's rating, the way Canvas answers it.
+    let ratings = &proficiency_value["proficiencyRatingsConnection"]["nodes"];
+    assert_eq!(ratings[0]["description"], json!("Exceeds"), "{body}");
+    assert_eq!(ratings[0]["points"], json!(90.0), "{body}");
+    assert_eq!(ratings[0]["mastery"], json!(true), "{body}");
+    assert_eq!(ratings[0]["color"], json!("#00ff00"), "{body}");
 }
