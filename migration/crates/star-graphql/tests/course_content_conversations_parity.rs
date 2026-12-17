@@ -933,11 +933,9 @@ async fn the_course_teacher_query_answers_the_course_settings() {
         "the port must ANSWER the course teacher query, not reject it: {body}"
     );
     let course_value = &value["data"]["legacyNode"];
-    assert_eq!(
-        course_value["name"],
-        json!(format!("{prefix}-TeacherCourse")),
-        "{body}"
-    );
+    // The course's NAME — `seed_course` writes the name as given and the
+    // code as `{prefix}-{name}`.
+    assert_eq!(course_value["name"], json!("TeacherCourse"), "{body}");
     assert_eq!(
         course_value["settings"]["showStudentOnlyModuleId"],
         json!("42"),
