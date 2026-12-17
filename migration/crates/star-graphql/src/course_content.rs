@@ -352,7 +352,8 @@ pub(crate) async fn fetch_course_sections(
             // (`app/graphql/types/course_type.rb:137-139`), so the filter
             // carries a relay id or a legacy id and both name the same
             // assignment.
-            let assignment_id = crate::parse_relay_or_legacy_id(&assignment_id.0, "Assignment")?;
+            let assignment_id =
+                crate::node::parse_relay_or_legacy_id(&assignment_id.0, "Assignment")?;
             sections_for_assignment(pool, course_id, assignment_id).await?
         }
     };
