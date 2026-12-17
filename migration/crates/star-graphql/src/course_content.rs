@@ -783,19 +783,24 @@ impl CourseSettings {
     }
 }
 
+/// The course's own columns the settings answer from, plus the
+/// `course_settings` hash.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct CourseSettingsRow {
+    grading_standard_id: Option<i64>,
+    grade_passback_setting: Option<String>,
+    image_id: Option<i64>,
+    homeroom_course: Option<bool>,
+    settings: Option<String>,
+}
+
 /// Read the course's settings — the course's own columns and the
 /// `course_settings` hash.
 pub(crate) async fn fetch_course_settings(
     pool: &PgPool,
     course_id: i64,
 ) -> Result<CourseSettings, Error> {
-    let row: Option<(
-        Option<i64>,
-        Option<String>,
-        Option<i64>,
-        Option<bool>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let row: Option<CourseSettingsRow> = sqlx::query_as(
         r#"
             SELECT c.grading_standard_id, c.grade_passback_setting, c.image_id,
                    c.homeroom_course, s.settings
@@ -809,18 +814,24 @@ pub(crate) async fn fetch_course_settings(
     .await
     .map_err(db_err)?;
 
-    let (grading_standard_id, grade_passback_setting, image_id, homeroom_course, settings) =
-        row.unwrap_or((None, None, None, None, None));
+    let row = row.unwrap_or(CourseSettingsRow {
+        grading_standard_id: None,
+        grade_passback_setting: None,
+        image_id: None,
+        homeroom_course: None,
+        settings: None,
+    });
 
-    let settings = settings
+    let settings = row
+        .settings
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .unwrap_or(serde_json::Value::Null);
 
     Ok(CourseSettings {
         settings,
-        grading_standard_id,
-        grade_passback_setting,
-        image_id,
-        homeroom_course,
+        grading_standard_id: row.grading_standard_id,
+        grade_passback_setting: row.grade_passback_setting,
+        image_id: row.image_id,
+        homeroom_course: row.homeroom_course,
     })
 }
