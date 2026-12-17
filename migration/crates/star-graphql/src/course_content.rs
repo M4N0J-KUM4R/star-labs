@@ -347,10 +347,12 @@ pub(crate) async fn fetch_course_sections(
     let narrowed_to: Option<Vec<i64>> = match filter.and_then(|f| f.assignment_id.as_ref()) {
         None => None,
         Some(assignment_id) => {
-            let assignment_id: i64 = assignment_id
-                .0
-                .parse::<i64>()
-                .map_err(|_| Error::new(format!("assignment not found: {}", assignment_id.0)))?;
+            // Canvas prepares the argument with
+            // `GraphQLHelpers.relay_or_legacy_id_prepare_func("Assignment")`
+            // (`app/graphql/types/course_type.rb:137-139`), so the filter
+            // carries a relay id or a legacy id and both name the same
+            // assignment.
+            let assignment_id = crate::parse_relay_or_legacy_id(&assignment_id.0, "Assignment")?;
             sections_for_assignment(pool, course_id, assignment_id).await?
         }
     };

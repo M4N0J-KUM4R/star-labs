@@ -550,6 +550,21 @@ async fn the_conversations_query_answers_the_callers_own_conversations() {
         .as_array()
         .expect("the messages' nodes");
     assert_eq!(messages[0]["author"]["shortName"], json!("Them"), "{body}");
+    // The key order is the document's selection order — the corpus compares
+    // the answer byte for byte.
+    assert_key_order(
+        &body,
+        &[
+            "conversationsConnection",
+            "nodes",
+            "conversation",
+            "subject",
+            "canReply",
+            "conversationParticipantsConnection",
+            "conversationMessagesConnection",
+            "pageInfo",
+        ],
+    );
 }
 
 /// Another user's conversations are NULL — Canvas answers nil to a caller
@@ -708,4 +723,138 @@ async fn the_proficiency_query_answers_the_courses_outcome_proficiency() {
     assert_eq!(ratings[0]["points"], json!(90.0), "{body}");
     assert_eq!(ratings[0]["mastery"], json!(true), "{body}");
     assert_eq!(ratings[0]["color"], json!("#00ff00"), "{body}");
+    // The key order is the document's selection order: the corpus compares
+    // the answer byte for byte.
+    assert_key_order(
+        &body,
+        &[
+            "course",
+            "outcomeProficiency",
+            "proficiencyRatingsConnection",
+            "pageInfo",
+            "nodes",
+        ],
+    );
+}
+
+/// Canvas' `Course.sectionsConnection(filter:)` narrows the sections to the
+/// students an assignment ASSIGNS — the ones with a SUBMISSION on it
+/// (`app/models/abstract_assignment.rb:131-133`) — and it narrows only when
+/// the assignment is visible to its overrides
+/// (`app/graphql/types/course_type.rb:246-261`).
+///
+/// The pinned `GetCourseQuery` selects `sectionsConnection` with NO filter,
+/// so this case carries the filter the way Canvas' own schema accepts it
+/// (`schema.graphql:3018-3023`).
+#[tokio::test]
+async fn a_sections_filter_narrows_to_the_assignments_assigned_students() {
+    let Some((server, pool, prefix)) = setup().await else {
+        eprintln!("DATABASE_URL is not set; skipping the sections filter test");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "FilterTeacher", "FilterTeacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "FilterStudent", "FilterStudent", "student").await;
+    let other = seed_user(&pool, &prefix, "FilterOther", "FilterOther", "student").await;
+    let course = seed_course(&pool, &prefix, "FilterCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    let student_enrollment = seed_enrollment(&pool, student, course, "student").await;
+    let other_enrollment = seed_enrollment(&pool, other, course, "student").await;
+
+    // Two sections: the student is enrolled in the first, the other user in
+    // the second.
+    let section_a: i64 = sqlx::query_scalar(
+        "INSERT INTO course_sections (course_id, name, workflow_state) \
+         VALUES ($1, $2, 'active') RETURNING id",
+    )
+    .bind(course)
+    .bind(format!("{prefix}-SectionA"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed section a");
+    let section_b: i64 = sqlx::query_scalar(
+        "INSERT INTO course_sections (course_id, name, workflow_state) \
+         VALUES ($1, $2, 'active') RETURNING id",
+    )
+    .bind(course)
+    .bind(format!("{prefix}-SectionB"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed section b");
+
+    sqlx::query("UPDATE enrollments SET course_section_id = $1 WHERE id = $2")
+        .bind(section_a)
+        .bind(student_enrollment)
+        .execute(&pool)
+        .await
+        .expect("enrol the student in section a");
+    sqlx::query("UPDATE enrollments SET course_section_id = $1 WHERE id = $2")
+        .bind(section_b)
+        .bind(other_enrollment)
+        .execute(&pool)
+        .await
+        .expect("enrol the other user in section b");
+
+    // An assignment only its overrides can see.
+    let assignment: i64 = sqlx::query_scalar(
+        "INSERT INTO assignments (course_id, title, only_visible_to_overrides) \
+         VALUES ($1, $2, true) RETURNING id",
+    )
+    .bind(course)
+    .bind(format!("{prefix}-Restricted"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed assignment");
+
+    // The student has a SUBMISSION on the assignment — that is what makes
+    // them an assigned student; the other user has none, so their section
+    // is not one of the assignment's.
+    sqlx::query("INSERT INTO submissions (assignment_id, user_id, body) VALUES ($1, $2, $3)")
+        .bind(assignment)
+        .bind(student)
+        .bind(format!("{prefix}-work"))
+        .execute(&pool)
+        .await
+        .expect("seed submission");
+
+    const SECTIONS_WITH_FILTER: &str = r#"query SectionsWithFilter($courseId: ID!, $assignmentId: ID!) {
+      legacyNode(_id: $courseId, type: Course) {
+        ... on Course {
+          sectionsConnection(filter: {assignmentId: $assignmentId}) {
+            nodes {
+              _id
+              name
+            }
+          }
+        }
+      }
+    }"#;
+
+    let (body, value) = gql(
+        &server,
+        &auth(teacher, "teacher"),
+        SECTIONS_WITH_FILTER,
+        json!({
+            "courseId": course.to_string(),
+            "assignmentId": assignment.to_string(),
+        }),
+    )
+    .await;
+
+    assert!(
+        value.get("errors").is_none(),
+        "the port must accept Canvas' sections filter: {body}"
+    );
+    let nodes = value["data"]["legacyNode"]["sectionsConnection"]["nodes"]
+        .as_array()
+        .expect("the sections' nodes");
+    assert_eq!(
+        nodes.len(),
+        1,
+        "only the assigned student's section is in the answer: {body}"
+    );
+    assert_eq!(
+        nodes[0]["name"],
+        json!(format!("{prefix}-SectionA")),
+        "{body}"
+    );
 }
