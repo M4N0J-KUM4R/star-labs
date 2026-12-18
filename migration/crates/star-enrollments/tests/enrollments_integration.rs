@@ -490,10 +490,10 @@ async fn list_as_admin_sees_the_whole_section_roster() {
         .all(|e| e["course_id"] == c1 && e["course_section_id"] == sec1));
     assert!(arr
         .iter()
-        .any(|e| e["user_id"] == t1 && e["role"] == "teacher"));
+        .any(|e| e["user_id"] == t1 && e["role"] == "TeacherEnrollment"));
     assert!(arr
         .iter()
-        .any(|e| e["user_id"] == s1 && e["role"] == "student"));
+        .any(|e| e["user_id"] == s1 && e["role"] == "StudentEnrollment"));
 
     // The other course's section is a separate roster.
     let other = list_section_enrollments(&server, &auth(admin, "admin"), sec2).await;
@@ -599,7 +599,14 @@ async fn full_lifecycle_create_then_list_in_section() {
     let listed = list_section_enrollments(&server, &auth(teacher, "teacher"), section).await;
     let arr = listed.as_array().unwrap();
     assert_eq!(arr.len(), 2, "two student enrollments: {arr:?}");
-    assert_eq!(arr.iter().filter(|e| e["role"] == "student").count(), 2);
+    // Canvas renders the role of an enrollment with the name of its role
+    // (`lib/api/v1/user.rb:304`).
+    assert_eq!(
+        arr.iter()
+            .filter(|e| e["role"] == "StudentEnrollment")
+            .count(),
+        2
+    );
     assert!(arr
         .iter()
         .all(|e| e["course_id"] == course && e["course_section_id"] == section));

@@ -110,6 +110,10 @@ impl EnrollmentTerm {
 /// Canvas GraphQL `Section` (subset of `app/graphql/types/section_type.rb`).
 /// Method names are camelCased by the Object derive: `id`, `name`, `courseId`,
 /// `startAt`, `endAt`, `state`, `createdAt`, `updatedAt`.
+///
+/// `Debug` and `Clone` because the Section travels in the
+/// `PostAssignmentGrades` payload (`app/graphql/mutations/post_assignment_grades.rb:32`).
+#[derive(Debug, Clone)]
 pub struct CourseSection {
     pub(crate) id: i64,
     pub(crate) course_id: i64,
@@ -124,6 +128,18 @@ pub struct CourseSection {
 #[Object(name = "Section")]
 impl CourseSection {
     async fn id(&self) -> ID {
+        ID(self.id.to_string())
+    }
+
+    /// Canvas `Section._id` — the legacy canvas id.
+    ///
+    /// Canvas declares it on `Types::SectionType` through
+    /// `Interfaces::LegacyIDInterface`
+    /// (`app/graphql/interfaces/legacy_id_interface.rb:22`). The port
+    /// renders the plain local id, the documented id deviation
+    /// (`src/node.rs`).
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
         ID(self.id.to_string())
     }
 

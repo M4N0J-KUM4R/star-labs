@@ -96,10 +96,14 @@ async fn seed_user(pool: &PgPool, prefix: &str, name: &str, role: &str) -> i64 {
 }
 
 async fn seed_account(pool: &PgPool, name: &str, parent: Option<i64>) -> i64 {
+    // Canvas' `accounts.root_account_id` is 0 for a root account and the
+    // root's id for every other account
+    // (`app/models/account.rb:854-862`); the fixture carries it so the port
+    // resolves the same root account Canvas would.
     sqlx::query_scalar(
         r#"
-        INSERT INTO accounts (name, parent_account_id, workflow_state)
-        VALUES ($1, $2, 'active')
+        INSERT INTO accounts (name, parent_account_id, workflow_state, root_account_id)
+        VALUES ($1, $2, 'active', COALESCE($2, 0))
         RETURNING id
         "#,
     )
@@ -188,15 +192,29 @@ async fn terms_of_service_shape_and_unknown_account() {
     let bare = seed_account(&pool, &format!("{prefix}-Bare"), None).await;
     let token = auth(admin, "admin");
 
-    // Canvas reads the root account's policy.
+    // Canvas reads the root account's policy
+    // (`app/controllers/accounts_controller.rb:676-685`), and the policy is
+    // the Canvas-shaped `terms_of_services` row with its content.
+    let content_id: i64 = sqlx::query_scalar(
+        r#"
+        INSERT INTO terms_of_service_contents (content, workflow_state)
+        VALUES ('Be kind to your classmates', 'active')
+        RETURNING id
+        "#,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let tos_id: i64 = sqlx::query_scalar(
         r#"
-        INSERT INTO account_terms_of_service (account_id, terms_type, content)
-        VALUES ($1, 'custom', 'Be kind to your classmates')
+        INSERT INTO terms_of_services
+            (account_id, terms_type, passive, terms_of_service_content_id, workflow_state)
+        VALUES ($1, 'custom', false, $2, 'active')
         RETURNING id
         "#,
     )
     .bind(root)
+    .bind(content_id)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -212,7 +230,9 @@ async fn terms_of_service_shape_and_unknown_account() {
     assert_eq!(tos["content"], "Be kind to your classmates");
     assert_eq!(tos["passive"], false);
     assert_eq!(tos["account_id"].as_i64(), Some(root));
-    assert!(tos["self_registration_type"].is_null(), "body: {tos}");
+    // A root account's self registration type is "none"
+    // (`app/models/account.rb`).
+    assert_eq!(tos["self_registration_type"], "none", "body: {tos}");
 
     // A sub-account resolves to the root account's policy.
     let resp = server
@@ -231,10 +251,11 @@ async fn terms_of_service_shape_and_unknown_account() {
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let default: Value = resp.json();
-    assert_eq!(default["id"].as_i64(), Some(0));
+    assert_eq!(default["id"].as_i64(), Some(bare));
     assert_eq!(default["terms_type"], "default");
     assert!(default["content"].is_null(), "body: {default}");
-    assert_eq!(default["passive"], false);
+    assert_eq!(default["passive"], true);
+    assert_eq!(default["account_id"].as_i64(), Some(bare));
 
     // Non-admins are rejected; unknown accounts 404 for admins.
     let resp = server
@@ -268,8 +289,29 @@ async fn help_links_shape() {
     let account = seed_account(&pool, &format!("{prefix}-Account"), None).await;
     let token = auth(admin, "admin");
 
+    // Canvas answers an empty object for every account but the domain root
+    // account (`app/controllers/accounts_controller.rb:692-693`).
     let resp = server
         .get(&format!("/accounts/{account}/help_links"))
+        .add_header(axum::http::header::AUTHORIZATION, token.clone())
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let links: Value = resp.json();
+    assert_eq!(
+        links,
+        json!({}),
+        "an account that is not the domain root: {links}"
+    );
+
+    // The domain root account carries the links.
+    let domain_root: i64 = sqlx::query_scalar(
+        "SELECT id FROM accounts WHERE parent_account_id IS NULL ORDER BY id ASC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let resp = server
+        .get(&format!("/accounts/{domain_root}/help_links"))
         .add_header(axum::http::header::AUTHORIZATION, token.clone())
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());

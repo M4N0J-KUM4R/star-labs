@@ -188,6 +188,73 @@ Two rules the extraction follows, both visible in its report:
   ("seeded rows: the import replaced 1 row(s) the schema seeds in accounts
   (1)") and compares the replaced row instead of ignoring it.
 
+## The incremental import, and the recovery lane
+
+`import_two_tenants.py` is a rehearsal: it imports a whole dataset into a
+database it creates and drops again, in one process. The **incremental**
+import is the other half of the data path — it applies an extraction to a
+database that outlives the process, and it may be run again with a newer
+extraction. The second run applies the difference and nothing else.
+
+```sh
+DATABASE_URL=postgres://canvas:canvas@localhost:5432/canvas_replay \
+MIG16_IMPORT_DISPOSABLE=1 \
+  python3 tools/importer/incremental_import.py \
+    --state-dir /tmp/recovery/port \
+    --source /tmp/recovery/extract/source.json \
+    --families /tmp/recovery/extract/families.json \
+    --attachment-source /tmp/recovery/extract/objects \
+    --imported-objects /tmp/recovery/imported-objects \
+    --id-base root-1=0 --id-base root-2=0
+```
+
+It reuses this directory's own modules: the same id mapping, the same
+canonical facts, the same byte digest, the same upserts. Three properties are
+the point of it:
+
+- **A family is written in one transaction**, together with its progress
+  marker and its application record. A process that is killed leaves the
+  database either before the family or after it, never in the middle.
+- **A family that is already applied for the same source is skipped.** The
+  fingerprint of a family is the digest of what the source says it should be,
+  so a restart finishes the work that was not done instead of doing it twice,
+  and a family whose source changed is applied again — against the rows that
+  are already there, so only the difference is written.
+- **A row the source no longer holds is deleted.** An enrollment Canvas
+  revoked (the row is gone) does not stay in the port as an active grant, and
+  an enrollment Canvas deactivated (the row is still there, with another
+  workflow state) is updated to that state rather than kept as it was. A row
+  the source *refused* to place (a quarantine) is kept: the source still
+  holds it. The imported object side follows the rows: an object the source
+  no longer names is removed.
+
+`--force` applies every family again even when it is applied already, which
+is how a replay proves that the difference it computes is empty.
+
+### The recovery lane
+
+`.github/workflows/data-recovery.yml` boots the pinned public Canvas
+(`1c9f0bb`, verified by SHA and by `tools/rails_oracle/pin.sha256`) in a
+container against a disposable PostgreSQL and Redis on the runner's loopback,
+seeds **two tenants with real attachment bytes**, extracts that Canvas with
+`extract_canvas.py`, imports it, changes the live Canvas (an enrollment
+deactivated, an enrollment destroyed, a grade changed, a submission uploaded
+with new bytes), extracts it again, and imports the difference.
+
+The interruption is a **real kill**: `tools/importer/interrupt_import.py`
+holds a `SHARE` lock on one table of the port's database, starts the import,
+waits until PostgreSQL itself reports the importer waiting for that lock, and
+sends **SIGKILL** — the signal that gives the process no chance to finish or
+to roll back. The server rolls its transaction back; the resume is the same
+command, run again. No test hook is added to the importer for this.
+
+`tools/parity/recovery_check.py` asserts the outcome: no lost write, no
+duplicated write, the revoked grant stays revoked, the grades and the file
+digests match, the resumed port is the port a never-interrupted run produces,
+and a second replay changes nothing. Its own claims are exercised offline by
+`tools/parity/test_recovery_check.py`, with a case that holds and a case that
+must be found.
+
 ## The sources
 
 | input | what it is |

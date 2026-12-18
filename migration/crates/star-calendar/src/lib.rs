@@ -274,6 +274,102 @@ async fn check_teacher_or_admin(
     Ok(row.is_some())
 }
 
+/// The accounts a user belongs to: the accounts it is a member of and the
+/// accounts of the courses it is enrolled in.
+///
+/// Canvas' `User#associated_accounts` (`app/models/user.rb:153`) is what
+/// `check_accounts_right?` walks (`app/models/user.rb:1417-1432`), and the
+/// enrollment counts: a student is associated with the account of the course
+/// they are enrolled in.
+async fn user_account_ids(db: &PgPool, user_id: i64) -> Result<Vec<i64>, ApiError> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        r#"
+        WITH RECURSIVE member_accounts AS (
+            SELECT au.account_id FROM account_users au WHERE au.user_id = $1
+            UNION
+            SELECT c.account_id
+            FROM enrollments e
+            JOIN courses c ON c.id = e.course_id
+            WHERE e.user_id = $1
+        )
+        SELECT DISTINCT account_id FROM member_accounts WHERE account_id IS NOT NULL
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+    Ok(ids)
+}
+
+/// Canvas `Account#grants_right?(user, :manage_user_logins)`.
+///
+/// star-lms has no per-right account permission table; the stand-in is the
+/// global admin role or an `account_users` admin row for the account — the
+/// same stand-in `star-users` uses for `:read` and `:api_show_user`.
+async fn grants_manage_user_logins(
+    db: &PgPool,
+    auth: &AuthUser,
+    account_id: i64,
+) -> Result<bool, ApiError> {
+    if is_admin(auth) {
+        return Ok(true);
+    }
+    let row: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM account_users WHERE account_id = $1 AND user_id = $2 AND role = 'admin'",
+    )
+    .bind(account_id)
+    .bind(auth.id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
+/// Whether the actor may read the target user.
+///
+/// Canvas grants `:read` on a user to the user themself
+/// (`app/models/user.rb:1470-1497`) and to everybody who holds
+/// `manage_user_logins` on one of the user's accounts
+/// (`app/models/user.rb:1528-1529`).
+async fn can_read_user(
+    db: &PgPool,
+    auth: &AuthUser,
+    target_user_id: i64,
+) -> Result<bool, ApiError> {
+    if target_user_id == auth.id || is_admin(auth) {
+        return Ok(true);
+    }
+    for account_id in user_account_ids(db, target_user_id).await? {
+        if grants_manage_user_logins(db, auth, account_id).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The base URL of the request, used for the absolute URLs Canvas puts in an
+/// event body (`lib/api/v1/calendar_event.rb:194-196`).
+///
+/// The same shape `star-courses` derives (`crates/star-courses/src/lib.rs:137-149`).
+fn request_base_url(headers: &axum::http::HeaderMap) -> String {
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(',').next().unwrap_or("http").trim().to_string())
+        .unwrap_or_else(|| "http".to_string());
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "localhost".to_string());
+    format!("{scheme}://{host}")
+}
+
+/// A synthetic id for the `error_report_id` Canvas puts on its generic 500
+/// (`app/controllers/application_controller.rb:2284-2286`).
+fn error_report_id() -> String {
+    chrono::Utc::now().timestamp().to_string()
+}
+
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
@@ -407,12 +503,59 @@ async fn list_user_calendar_events(
     Ok(Json(rows))
 }
 
+/// Canvas' calendar event body (`lib/api/v1/calendar_event.rb:42-210`).
+///
+/// The field order is Canvas' own: the `only:` list of `api_json` first
+/// (`lib/api/v1/calendar_event.rb:55-68`), then the keys the serializer adds
+/// in the order it adds them. A struct keeps that order — a
+/// `serde_json::Value` map does not, because it sorts its keys.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CanvasEventJson {
+    pub id: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub start_at: DateTime<Utc>,
+    pub end_at: Option<DateTime<Utc>>,
+    pub all_day: bool,
+    pub all_day_date: Option<String>,
+    pub title: String,
+    pub workflow_state: String,
+    pub comments: Option<String>,
+    pub series_uuid: Option<String>,
+    pub rrule: Option<String>,
+    pub blackout_date: bool,
+    pub location_address: Option<String>,
+    pub location_name: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub description: Option<String>,
+    pub child_events_count: i64,
+    pub all_context_codes: String,
+    pub context_code: String,
+    pub context_name: Option<String>,
+    pub context_color: Option<String>,
+    pub parent_event_id: Option<i64>,
+    pub hidden: bool,
+    pub child_events: Vec<serde_json::Value>,
+    pub url: String,
+    pub html_url: String,
+    pub duplicates: Vec<serde_json::Value>,
+    pub important_dates: bool,
+}
+
 /// GET /calendar_events/{id} — get a single calendar event.
+///
+/// Canvas `show` (`app/controllers/calendar_events_api_controller.rb:651-677`)
+/// finds the event with `CalendarEvent.find` — no workflow-state filter — and
+/// asks the event for `:read`, which the *CalendarEvent* policy grants when
+/// the caller may read the event's context
+/// (`app/models/calendar_event.rb:691-692`).
 async fn get_calendar_event(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<CalendarEvent>, ApiError> {
+    headers: axum::http::HeaderMap,
+) -> Result<Json<CanvasEventJson>, ApiError> {
     let row: Option<CalendarEvent> = sqlx::query_as(
         r#"
         SELECT id, course_id, user_id, title, description, start_at, end_at,
@@ -450,7 +593,69 @@ async fn get_calendar_event(
         }
     }
 
-    Ok(Json(event))
+    // The context of the event: a course when it has one, otherwise the user.
+    let (context_code, context_name) = match (event.course_id, event.user_id) {
+        (Some(course_id), _) => {
+            let name: Option<(String,)> = sqlx::query_as("SELECT name FROM courses WHERE id = $1")
+                .bind(course_id)
+                .fetch_optional(&state.db)
+                .await?;
+            (format!("course_{course_id}"), name.map(|(name,)| name))
+        }
+        (None, Some(user_id)) => {
+            let name: Option<(String,)> = sqlx::query_as("SELECT name FROM users WHERE id = $1")
+                .bind(user_id)
+                .fetch_optional(&state.db)
+                .await?;
+            (format!("user_{user_id}"), name.map(|(name,)| name))
+        }
+        (None, None) => (String::new(), None),
+    };
+
+    // The child events of the event (`lib/api/v1/calendar_event.rb:158-184`).
+    let child_events_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM calendar_events WHERE parent_event_id = $1")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+
+    let base = request_base_url(&headers);
+    Ok(Json(CanvasEventJson {
+        id: event.id,
+        created_at: event.created_at,
+        updated_at: event.updated_at,
+        start_at: event.start_at,
+        end_at: event.end_at,
+        // The port's `calendar_events` table carries no all-day column; a
+        // Canvas event is not an all-day one unless the column says so.
+        all_day: false,
+        all_day_date: None,
+        title: event.title,
+        workflow_state: event.workflow_state,
+        comments: None,
+        series_uuid: None,
+        rrule: None,
+        blackout_date: false,
+        location_address: None,
+        location_name: event.location_name,
+        kind: "event",
+        description: event.description,
+        child_events_count,
+        all_context_codes: context_code.clone(),
+        context_code: context_code.clone(),
+        context_name,
+        context_color: None,
+        parent_event_id: None,
+        hidden: false,
+        child_events: Vec::new(),
+        url: format!("{base}/api/v1/calendar_events/{}", event.id),
+        html_url: format!(
+            "{base}/calendar?event_id={}&include_contexts={context_code}",
+            event.id
+        ),
+        duplicates: Vec::new(),
+        important_dates: false,
+    }))
 }
 
 /// PUT /calendar_events/{id} — update a calendar event (teacher/admin).
@@ -474,6 +679,13 @@ async fn update_calendar_event(
     .await?;
 
     let existing = existing.ok_or(ApiError::NotFound)?;
+
+    // Canvas `CalendarEvent`'s policy (`app/models/calendar_event.rb:726-735`)
+    // grants `:update` only to an event that is not deleted, so a deleted
+    // event is a 403 — not a 404 and not a 500.
+    if existing.workflow_state == "deleted" {
+        return Err(ApiError::Forbidden);
+    }
 
     // Require course teacher/admin or admin
     if let Some(course_id) = existing.course_id {
@@ -2819,12 +3031,18 @@ async fn reserve_appointment(
     let slot = fetch_appointment_slot(&state.db, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    if slot.workflow_state == "deleted" {
-        return Err(ApiError::NotFound);
-    }
+    // Canvas `reserve` (`app/controllers/calendar_events_api_controller.rb:679-683`)
+    // asks the event for `:reserve`, and the *CalendarEvent* policy grants that
+    // right to appointment groups only
+    // (`app/models/calendar_event.rb:709-715`). An ordinary event is a 403 —
+    // Canvas finds it with `CalendarEvent.find` and does not filter on the
+    // workflow state (`app/controllers/calendar_events_api_controller.rb:1590-1598`).
     let Some(group_id) = slot.appointment_group_id else {
         return Err(ApiError::Forbidden);
     };
+    if slot.workflow_state == "deleted" {
+        return Err(ApiError::NotFound);
+    }
     if slot.parent_event_id.is_some() {
         return Err(ApiError::Forbidden);
     }
@@ -3250,9 +3468,12 @@ fn split_context_code(context_code: &str) -> Option<(&str, i64)> {
 
 /// GET /users/{userId}/calendar_events — Canvas `user_index`.
 ///
-/// Self or admin only (Canvas additionally allows observers; the crate has no
-/// observer role). Returns the user's personal events plus events of the
-/// courses they are enrolled in, within the requested date range.
+/// Canvas `require_user_or_observer`
+/// (`app/controllers/calendar_events_api_controller.rb:2089-2102`) resolves
+/// the observee first — a missing user is a 404 — and then asks whether the
+/// observee grants the caller `:read`. A caller without that right is a 403.
+/// Returns the user's personal events plus events of the courses they are
+/// enrolled in, within the requested date range.
 async fn list_calendar_events_for_user(
     State(state): State<AppState>,
     Path(user_id): Path<String>,
@@ -3268,16 +3489,16 @@ async fn list_calendar_events_for_user(
             .map_err(|_| ApiError::NotFound)?
     };
 
-    if target_id != auth.id && !is_admin(&auth) {
-        return Err(ApiError::Forbidden);
-    }
-
     let existing: Option<(i64,)> = sqlx::query_as("SELECT id FROM users WHERE id = $1")
         .bind(target_id)
         .fetch_optional(&state.db)
         .await?;
     if existing.is_none() {
         return Err(ApiError::NotFound);
+    }
+
+    if !can_read_user(&state.db, &auth, target_id).await? {
+        return Err(ApiError::Forbidden);
     }
 
     let (start_date, end_date) = parse_calendar_range(&params);

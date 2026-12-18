@@ -25,7 +25,10 @@
 //! ran successfully is kept with `workflow_state = 'completed'`, the state
 //! `0033_jobs.sql:28-31` allows and nothing else writes.
 
+pub mod account_report;
+pub mod course_copy;
 pub mod course_export;
+pub mod course_report;
 pub mod handlers;
 pub mod zip;
 

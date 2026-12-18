@@ -3,8 +3,8 @@
 //! - `outcome_groups_api`: the account-context root redirect and the account
 //!   subgroup create (`OutcomeGroupsApiController#redirect` / `#create`).
 //!   The course-context and global siblings already live in `lib.rs`; these
-//!   reuse the same helpers (`ensure_root_outcome_group`,
-//!   `fetch_account_outcome_group`, `group_json`).
+//!   reuse the same helpers (`fetch_or_create_context_root_outcome_group`,
+//!   `fetch_account_outcome_group`, `outcome_group_json`).
 //! - `outcomes_academic_benchmark_import_api`
 //!   (`OutcomesAcademicBenchmarkImportApiController`): the Academic
 //!   Benchmarks import family. Canvas fronts AB migrations; the sync stance
@@ -13,7 +13,7 @@
 
 use axum::extract::{Path, State};
 use axum::http::{header::LOCATION, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -22,8 +22,9 @@ use star_auth::AuthUser;
 use star_common::{ApiError, AppState};
 
 use crate::{
-    account_exists, can_access_account, ensure_root_outcome_group, fetch_account_outcome_group,
-    group_json, is_admin, CreateOutcomeGroup, LearningOutcomeGroup,
+    account_exists, can_access_account, fetch_account_outcome_group,
+    fetch_or_create_context_root_outcome_group, is_admin, outcome_group_json, CreateOutcomeGroup,
+    LearningOutcomeGroup, OutcomeGroupJson,
 };
 
 // ---------------------------------------------------------------------------
@@ -34,13 +35,15 @@ use crate::{
 /// outcome_groups_api_controller#redirect —
 /// GET /api/v1/accounts/:account_id/root_outcome_group.
 ///
-/// 302 to the account root group's canonical URL (the group JSON rides in
-/// the body for clients that do not follow redirects). Like the course and
-/// global redirects in `lib.rs`, the root group is created on first access,
-/// titled after the account (Canvas `context.root_outcome_group`).
+/// 302 to the account root group's canonical URL, with an EMPTY body and an
+/// absolute location — that is what Rails' `redirect_to` answers
+/// (`app/controllers/outcome_groups_api_controller.rb:154-163`). Like the
+/// course and global redirects in `lib.rs`, the root group is created on first
+/// access, titled after the account (Canvas `context.root_outcome_group`).
 async fn account_root_outcome_group(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
+    headers: axum::http::HeaderMap,
     auth: AuthUser,
 ) -> Result<Response, ApiError> {
     if !account_exists(&state.db, account_id).await? {
@@ -56,16 +59,24 @@ async fn account_root_outcome_group(
         .await?;
     let name = name.ok_or(ApiError::NotFound)?;
 
-    let group = ensure_root_outcome_group(&state.db, "Account", account_id, &name).await?;
-    let can_edit = can_access_account(&state.db, auth.id, account_id, &auth).await?;
-    let location = format!("/api/v1/accounts/{account_id}/outcome_groups/{}", group.id);
+    let group =
+        fetch_or_create_context_root_outcome_group(&state.db, "Account", Some(account_id), &name)
+            .await?;
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    let location = format!(
+        "http://{host}/api/v1/accounts/{account_id}/outcome_groups/{}",
+        group.id
+    );
 
-    Ok((
-        StatusCode::FOUND,
-        [(LOCATION, location)],
-        Json(group_json(&group, can_edit)),
-    )
-        .into_response())
+    Ok(Response::builder()
+        .status(StatusCode::FOUND)
+        .header(LOCATION, location)
+        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(axum::body::Body::empty())
+        .expect("the redirect response is well formed"))
 }
 
 // ---------------------------------------------------------------------------
@@ -85,7 +96,7 @@ pub(crate) async fn create_account_outcome_subgroup(
     Path((account_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
     Json(payload): Json<CreateOutcomeGroup>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<(StatusCode, Json<OutcomeGroupJson>), ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
     }
@@ -116,7 +127,10 @@ pub(crate) async fn create_account_outcome_subgroup(
     .bind(&payload.vendor_guid)
     .fetch_one(&state.db)
     .await?;
-    Ok((StatusCode::CREATED, Json(group_json(&row, can_manage))))
+    Ok((
+        StatusCode::CREATED,
+        Json(outcome_group_json(&state.db, &row, can_manage).await?),
+    ))
 }
 
 // ---------------------------------------------------------------------------

@@ -498,9 +498,13 @@ async fn gradeable_students_requires_grades_permission_and_hides_names_when_anon
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     let anonymous: Vec<Value> = anonymous.json();
+    // Canvas' `anonymous_user_display_json`
+    // (`canvas-src/lib/api/v1/user.rb:247-252`): the pseudonym, the default
+    // fallback avatar and the display name — no `id`, no `html_url`, no
+    // `pronouns`.
     let ids: Vec<&str> = anonymous
         .iter()
-        .map(|s| s["id"].as_str().unwrap_or_default())
+        .map(|s| s["anonymous_id"].as_str().unwrap_or_default())
         .collect();
     assert_eq!(ids, vec!["anon-alpha", "anon-beta"], "{anonymous:?}");
     assert_eq!(anonymous[0]["display_name"], "Student");

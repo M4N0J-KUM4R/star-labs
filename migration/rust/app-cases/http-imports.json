@@ -1,0 +1,16 @@
+{
+ "imports": [
+  {
+   "batch": "2026-12-04T07:40:58Z",
+   "cases": [
+    "gradebook-history-api-get-courses-gradebook-history-days-observer",
+    "gradebook-history-api-get-courses-gradebook-history-days-student",
+    "gradebook-history-api-get-courses-gradebook-history-days-teacher-expired",
+    "gradebook-history-api-get-courses-gradebook-history-days-teacher-revoked",
+    "gradebook-history-api-get-courses-gradebook-history-days-unrelated"
+   ],
+   "corpus_before": 471
+  }
+ ],
+ "schema": "star-labs/http-imports@1"
+}

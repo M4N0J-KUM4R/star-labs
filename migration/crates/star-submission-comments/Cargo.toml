@@ -6,6 +6,15 @@ edition.workspace = true
 [dependencies]
 star-common = { path = "../star-common" }
 star-auth = { path = "../star-auth" }
+# Canvas' `manage_grades` check (`SubmissionComment#can_grader_modify_comment?`)
+# goes through the shared permission evaluator, like every other course right.
+star-permissions = { path = "../star-permissions" }
+# The bytes of a comment upload live in the object store every other upload
+# uses, and Canvas records their MD5 on the attachment.
+star-storage = { path = "../star-storage" }
+# The upload extractor reads the multipart, form-encoded and JSON bodies the
+# port accepts, with the bytes of the file.
+star-files = { path = "../star-files" }
 axum = { workspace = true }
 sqlx = { workspace = true }
 serde = { workspace = true }
@@ -16,4 +25,7 @@ chrono = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 tokio = { workspace = true }
 star-db = { path = "../star-db" }
+# The Canvas response middleware: the cache headers and the session cookies
+# live there, so the parity suite needs it in the stack.
+star-canvas-response = { path = "../star-canvas-response" }
 axum-test = { workspace = true }

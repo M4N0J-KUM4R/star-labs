@@ -81,12 +81,16 @@ cause, fix.
 | [[traps/front-door-delegation]] | the front door delegates on axum's fallback **and** its method-not-allowed fallback; Canvas answers 404, never 405 |
 | [[traps/front-door-original-path]] | `nest("/api/v1")` strips the prefix before the fallback runs — forward `OriginalUri`, not `parts.uri` |
 | [[traps/replay-gate-reads-git]] | the replay overwrites the committed report; the gate must read the baseline out of git |
+| [[traps/replay-order-dependent-verdicts]] | a case's verdict can move with the order the corpus ran in — the order proof measures it, the exemption list bounds it |
 | [[traps/role-model-vs-canvas-role-overrides]] | the port's role model is stricter than Canvas' role-override defaults (students, `read_roster`) |
 | [[traps/api-resources-draw-put-not-patch]] | Canvas' API `resources` draws PUT only — the port registers 9 API PATCH routes Canvas does not serve |
 | [[traps/account-gated-permissions]] | 45 permissions hang on an account feature flag the port never grants — always denied |
 | [[traps/uploader-is-not-authorization]] | Canvas grants file delete by the attachment's *context*, never by who uploaded it — a Folder context denies everyone |
 | [[traps/submission-shape-is-computed]] | `late`, `missing` and `seconds_late` are computed methods, not columns; `excused` is nullable |
 | [[traps/nginx-add-header-success-codes]] | nginx `add_header` stamps only 2xx/3xx — identification headers need `always`, or the 401/404/500 answers say nothing |
+| [[traps/canvas-enrollment-role-record]] | Canvas renders an enrollment's role from the ROLE RECORD — a student view carries the StudentEnrollment role, not an observer's |
+| [[traps/recording-compared-only-with-itself]] | a recording compared only with a stand-in that replays it proves nothing — compare the port's own copy too |
+| [[traps/canvas-url-scalar-not-object]] | Canvas' `Url` is a SCALAR — a wrapper object makes every document that selects a url fail validation |
 | [[traps/nginx-compiled-temp-paths]] | nginx creates every temp directory it was compiled with at startup — name all five, or an unprivileged edge dies on `/var/lib/nginx/fastcgi` |
 
 ## Decisions — why things are the way they are

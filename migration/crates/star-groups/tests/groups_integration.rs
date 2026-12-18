@@ -562,7 +562,12 @@ async fn group_users_add_list_remove_and_bulk_delete() {
     let users = users.as_array().expect("users array");
     assert_eq!(users.len(), 1);
     assert_eq!(users[0]["id"].as_i64(), Some(student));
-    assert_eq!(users[0]["workflow_state"], "invited");
+    // Canvas renders the user json (`lib/api/v1/user.rb:26-29`): the
+    // attributes, the methods and the SIS keys -- and no membership state.
+    assert!(users[0]["name"].is_string(), "users: {users:?}");
+    assert!(users[0]["created_at"].is_string(), "users: {users:?}");
+    assert!(users[0]["sortable_name"].is_string(), "users: {users:?}");
+    assert!(users[0].get("workflow_state").is_none(), "users: {users:?}");
 
     // DELETE /groups/{groupId}/users/{userId} responds {"ok": true}.
     let resp = server

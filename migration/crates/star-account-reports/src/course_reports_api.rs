@@ -201,9 +201,11 @@ async fn create_report(
 
     // Canvas enqueues a `course_report` progress job on the report's strand
     // (`course_report:{course_id}`); star-lms queues it in the `jobs` table.
+    // The tag is `CourseReport#run_report` — the class name, the way delayed
+    // job writes it (`canvas-src/app/controllers/course_reports_controller.rb:134`).
     sqlx::query(
         "INSERT INTO jobs (tag, workflow_state, progress, user_id, context_type, context_id) \
-         VALUES ('course_report#run_report', 'queued', 0, $1, 'CourseReport', $2)",
+         VALUES ('CourseReport#run_report', 'queued', 0, $1, 'CourseReport', $2)",
     )
     .bind(auth.id)
     .bind(row.id)

@@ -40,6 +40,11 @@ struct RubricRow {
     title: String,
     points_possible: f64,
     workflow_state: String,
+    /// Canvas `rubrics.free_form_criterion_comments` (migration 0231).
+    free_form_criterion_comments: bool,
+    /// Canvas `rubrics.hide_score_total` (migration 0231) — Canvas reads it off
+    /// the rubric (`app/graphql/types/rubric_type.rb:47-49`).
+    hide_score_total: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -181,7 +186,9 @@ pub(crate) async fn fetch_rubric_page(
     let mut rows: Vec<RubricRow> = sqlx::query_as(
         r#"
         SELECT id, course_id, title, points_possible::float8 AS points_possible,
-               workflow_state, created_at, updated_at
+               workflow_state, created_at, updated_at,
+               COALESCE(free_form_criterion_comments, false) AS free_form_criterion_comments,
+               COALESCE(hide_score_total, false) AS hide_score_total
         FROM rubrics
         WHERE course_id = $1
           AND workflow_state <> 'deleted'
@@ -213,6 +220,8 @@ pub(crate) async fn fetch_rubric_page(
                 points_possible: row.points_possible,
                 workflow_state: row.workflow_state,
                 criteria,
+                free_form_criterion_comments: row.free_form_criterion_comments,
+                hide_score_total: row.hide_score_total,
                 created_at: row.created_at,
                 updated_at: row.updated_at,
             },

@@ -223,6 +223,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             std::sync::Arc::new(star_proxy::edge::AlwaysFresh)
         };
     let edge_policy = edge_policy.with_probe(freshness_probe);
+    // The identity probe: who may be answered from the port's copy. The
+    // pilot credential is an access token issued under ONE dedicated
+    // developer key, and the environment names that key's id. The id is not
+    // a secret; the key's secret stays in the protected EnvironmentFile and
+    // never reaches the port.
+    //
+    // Unset means NO GATE: the port answers as it did before the gate
+    // existed and says so in the identity header. The historical posture
+    // installs no edge at all, and the sibling checks start the binary
+    // without it — but the DEPLOYMENT must not be able to start without it,
+    // which is the unit's own guard, not this binary's.
+    let pilot_developer_key_id = pilot_developer_key_from_env().map_err(
+        |message| -> Box<dyn std::error::Error + Send + Sync> {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, message).into()
+        },
+    )?;
+    let identity_probe: Option<std::sync::Arc<dyn star_proxy::edge::IdentityProbe>> =
+        if edge_policy.mode() == star_proxy::edge::EdgeMode::RailsDefault {
+            match pilot_developer_key_id {
+                Some(key_id) => {
+                    info!(
+                        developer_key_id = key_id,
+                        "the pilot edge gates the port's copy on the caller's identity"
+                    );
+                    Some(std::sync::Arc::new(PilotKeyProbe {
+                        pool: state.db.clone(),
+                        secret: state.jwt_secret.clone(),
+                        key_id,
+                    }))
+                }
+                None => {
+                    tracing::warn!(
+                        "the pilot edge has no identity gate: {} is not set, so every \
+                         caller reaches the port's copy",
+                        star_proxy::edge::PILOT_DEVELOPER_KEY_ENV
+                    );
+                    None
+                }
+            }
+        } else {
+            // The other postures never answer from the port's copy, so the
+            // gate cannot change an answer there.
+            None
+        };
+    let edge_policy = match identity_probe {
+        Some(probe) => edge_policy.with_identity_probe(probe),
+        None => edge_policy,
+    };
     // In a pilot mode the inner front door must not delegate too: a
     // request the edge hands to Rust is answered by Rust — a 404 included
     // — or a mis-enabled pair would be answered by Canvas without anyone
@@ -287,6 +335,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // (disable_post_to_sis_api_controller) — root-mounted like the sets
         // above; the route strings carry their full paths.
         .merge(star_courses::root_routes())
+        // Canvas' upload step lives at the top level: `post "files_api" =>
+        // "files#api_create"` (config/routes.rb:3085). The upload preflight
+        // answers that URL, so the port serves it at the same place.
+        .merge(star_files::root_routes())
         // Canvas' browser code authenticates the web session, not an API token:
         // `AnnouncementsApiController < ApplicationController`
         // (app/controllers/announcements_api_controller.rb:26) and `window.ENV`
@@ -461,6 +513,96 @@ async fn observe_generation(
 }
 
 // ---------------------------------------------------------------------------
+// The identity probe
+// ---------------------------------------------------------------------------
+
+/// The pilot credential's developer key id, from
+/// `STAR_EDGE_PILOT_DEVELOPER_KEY_ID`.
+///
+/// Unset or empty is `None`: no gate is installed, so the port answers as
+/// it did before the gate existed and says so in the identity header. A
+/// value that is not a whole number is a startup error: the gate decides
+/// who may be answered from the port's copy, and a gate nobody can state
+/// is worse than a refusal to start.
+fn pilot_developer_key_from_env() -> Result<Option<i64>, String> {
+    match env::var(star_proxy::edge::PILOT_DEVELOPER_KEY_ENV) {
+        Ok(value) => pilot_developer_key_from_value(Some(value.as_str())),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(format!(
+            "{} is not valid UTF-8",
+            star_proxy::edge::PILOT_DEVELOPER_KEY_ENV
+        )),
+    }
+}
+
+/// The pilot credential's developer key id, from a raw value.
+fn pilot_developer_key_from_value(value: Option<&str>) -> Result<Option<i64>, String> {
+    let Some(trimmed) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    trimmed.parse::<i64>().map(Some).map_err(|_| {
+        format!(
+            "{} must be a whole number, got `{trimmed}`",
+            star_proxy::edge::PILOT_DEVELOPER_KEY_ENV
+        )
+    })
+}
+
+/// The probe that tells the pilot actor from every other caller.
+///
+/// The pilot credential is an access token issued under one dedicated
+/// developer key. The bearer is resolved the way the port resolves every
+/// other bearer — `star_auth::access_token::authenticate`, the same
+/// resolver the route handlers use — and the row's developer key is
+/// compared with the one the environment names.
+///
+/// A bearer that resolves to no row, to a row under another key, to a
+/// revoked row or to a revoked key is not the pilot actor, and neither is a
+/// bearer at all. A credential table that cannot be read is not a pilot
+/// credential either: the gate fails closed.
+struct PilotKeyProbe {
+    /// The pool the port already has.
+    pool: sqlx::PgPool,
+    /// The secret the port keys the access-token hash with.
+    secret: String,
+    /// The developer key the pilot credential is issued under.
+    key_id: i64,
+}
+
+impl star_proxy::edge::IdentityProbe for PilotKeyProbe {
+    fn verdict(
+        &self,
+        token: Option<&str>,
+    ) -> star_proxy::edge::BoxFuture<'_, star_proxy::edge::IdentityVerdict> {
+        // The bearer is copied into the future: the future borrows the
+        // probe, and a borrowed token would tie it to a shorter lifetime
+        // than the probe's own.
+        let bearer = token.map(str::to_owned);
+        Box::pin(async move {
+            let Some(token) = bearer else {
+                return star_proxy::edge::IdentityVerdict::Delegated;
+            };
+            match star_auth::access_token::authenticate(&self.pool, &self.secret, &token).await {
+                Ok(Some(auth)) if auth.developer_key_id == Some(self.key_id) => {
+                    star_proxy::edge::IdentityVerdict::Pilot
+                }
+                Ok(_) => star_proxy::edge::IdentityVerdict::Delegated,
+                Err(error) => {
+                    // A credential table that cannot be read cannot vouch for
+                    // anybody: the gate fails closed and the request goes to
+                    // Rails.
+                    tracing::warn!(
+                        error = %error,
+                        "the credential table could not be read; the identity gate fails closed"
+                    );
+                    star_proxy::edge::IdentityVerdict::Delegated
+                }
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Assemble all domain routers under /api/v1
 // ---------------------------------------------------------------------------
 
@@ -587,5 +729,29 @@ mod tests {
     fn the_scope_is_read_from_the_environment() {
         assert_eq!(freshness_scope_from_value(Some("pilot-a")), "pilot-a");
         assert_eq!(freshness_scope_from_value(Some(" pilot-a ")), "pilot-a");
+    }
+
+    #[test]
+    fn an_unset_pilot_key_means_no_gate() {
+        assert_eq!(pilot_developer_key_from_value(None), Ok(None));
+        assert_eq!(pilot_developer_key_from_value(Some("")), Ok(None));
+        assert_eq!(pilot_developer_key_from_value(Some("   ")), Ok(None));
+    }
+
+    #[test]
+    fn a_pilot_key_is_read_as_a_number() {
+        assert_eq!(pilot_developer_key_from_value(Some("7")), Ok(Some(7)));
+        assert_eq!(pilot_developer_key_from_value(Some(" 42 ")), Ok(Some(42)));
+    }
+
+    #[test]
+    fn a_pilot_key_that_is_not_a_number_is_a_startup_error() {
+        for broken in ["pilot", "7.5", "7s", "1e3"] {
+            let error = pilot_developer_key_from_value(Some(broken)).unwrap_err();
+            assert!(
+                error.contains(star_proxy::edge::PILOT_DEVELOPER_KEY_ENV),
+                "the error must name the variable, got: {error}"
+            );
+        }
     }
 }

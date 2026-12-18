@@ -44,6 +44,13 @@ from pathlib import Path
 # :421 (user_index) delegate to a helper at :451.
 # The `activity_stream` actions call `api_render_stream`
 # (canvas-src/lib/api/v1/stream_item.rb:131), which paginates internally.
+#
+# The gradebook history actions page their collection through
+# `Api::V1::ApiContext#paginate` (canvas-src/lib/api/v1/api_context.rb:34),
+# which `submissions_set` calls
+# (canvas-src/lib/api/v1/gradebook_history.rb:164); the `feed` action calls
+# `Api.paginate` itself
+# (canvas-src/app/controllers/gradebook_history_api_controller.rb:307).
 # ---------------------------------------------------------------------------
 EXTRA_PAGINATED_ACTIONS = {
     ("courses", "index"),
@@ -53,6 +60,9 @@ EXTRA_PAGINATED_ACTIONS = {
     ("courses", "activity_stream"),
     ("groups", "activity_stream"),
     ("users", "activity_stream"),
+    ("gradebook_history_api", "days"),
+    ("gradebook_history_api", "day_details"),
+    ("gradebook_history_api", "submissions"),
 }
 
 # ---------------------------------------------------------------------------

@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0279",
- "next_available": "0280",
+ "max_merged": "0289",
+ "next_available": "0290",
  "reservations": {
   "0001": {
    "issue": null,
@@ -979,6 +979,41 @@
   "0279": {
    "issue": null,
    "note": "submission_files carries the bytes of a submission upload (storage_key, md5, file_state), the way Canvas' attachments do",
+   "status": "merged"
+  },
+  "0281": {
+   "issue": 32,
+   "note": "the gradebook history's version index: the writer that turns a submission create or a re-grade into a versions row and a submission_versions index row, the way Canvas' Submission model callbacks do",
+   "status": "merged"
+  },
+  "0282": {
+   "issue": 33,
+   "note": "lane C (OUT-01), outcome_groups_api deep parity: the number is reserved for the slice, and the slice has LANDED -- it changes the port's behaviour, not the schema, so it carries no migration file and the number stays 'open' (issue 33). A 'merged' entry without a file is refused by this ledger's own rule",
+   "status": "open"
+  },
+  "0283": {
+   "issue": 55,
+   "note": "lane E (COMM-01), submission_comments_api parity: the comment rows Canvas' model carries and the port's table did not (draft, attempt, author_name, anonymous), the upload's bytes and MD5, and the delete that removes the row the way Canvas' destroy! does",
+   "status": "merged"
+  },
+  "0284": {
+   "issue": null,
+   "note": "lane F (JOB-01/JOB-02), the jobs lane: the queue's strand and singleton rules -- Canvas' own delayed-job triggers, on the port's two queue tables",
+   "status": "merged"
+  },
+  "0285": {
+   "issue": null,
+   "note": "lane F (JOB-02), the jobs lane: attachments.storage_key, where an attachment's bytes live, the way Canvas' file store keys them",
+   "status": "merged"
+  },
+  "0286": {
+   "issue": null,
+   "note": "lane G (the files lane): files carries the replacement history of an overwritten attachment (replacement_attachment_id)",
+   "status": "merged"
+  },
+  "0289": {
+   "issue": null,
+   "note": "lane H (the accounts and groups lane): the groups and group categories with the SIS fields Canvas carries",
    "status": "merged"
   }
  }

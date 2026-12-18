@@ -166,13 +166,17 @@ async fn text_editor_preference_roundtrip_and_clear() {
     let body: Value = clear.json();
     assert_eq!(body["text_editor_preference"], Value::Null);
 
-    // Invalid value: Canvas raises ActiveRecord::RecordInvalid -> 500.
+    // Invalid value: Canvas raises ActiveRecord::RecordInvalid, which is an
+    // *expected* error type
+    // (`app/controllers/application_controller.rb:2143`), so it is a 422 with
+    // an empty body -- not a 500.
     let invalid = server
         .put(&format!("/users/{user}/text_editor_preference"))
         .add_header(axum::http::header::AUTHORIZATION, auth(user, "teacher"))
         .json(&json!({ "text_editor_preference": "ms_word" }))
         .await;
-    assert_eq!(invalid.status_code(), 500);
+    assert_eq!(invalid.status_code(), 422);
+    assert_eq!(invalid.text(), "");
 
     cleanup(&pool, &prefix).await;
 }

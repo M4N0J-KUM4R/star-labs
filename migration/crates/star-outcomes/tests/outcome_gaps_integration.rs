@@ -137,7 +137,9 @@ async fn account_root_outcome_group_redirects_to_the_root_group() {
     assert_eq!(resp.status_code(), 403);
 
     // An account admin gets the 302 redirect to the lazily created root
-    // group's canonical URL, with the group JSON in the body.
+    // group's canonical URL. Rails' `redirect_to` makes the location absolute
+    // with the host the request arrived on, and the body is empty
+    // (`app/controllers/outcome_groups_api_controller.rb:154-163`).
     let admin = seed_user(&pool, &prefix, "AcctAdmin", "teacher").await;
     sqlx::query("INSERT INTO account_users (account_id, user_id, role) VALUES ($1, $2, 'admin')")
         .bind(account)
@@ -157,12 +159,30 @@ async fn account_root_outcome_group_redirects_to_the_root_group() {
         .and_then(|value| value.to_str().ok())
         .expect("location header")
         .to_string();
-    assert!(location.starts_with(&format!("/api/v1/accounts/{account}/outcome_groups/")));
-    let body: Value = resp.json();
-    assert_eq!(body["context_type"], json!("Account"));
-    assert_eq!(body["context_id"], json!(account));
-    let group_id = body["id"].as_i64().expect("group id");
-    assert!(location.ends_with(&group_id.to_string()));
+    assert!(
+        location.contains(&format!("/api/v1/accounts/{account}/outcome_groups/")),
+        "location: {location}"
+    );
+    assert!(
+        resp.text().is_empty(),
+        "Canvas' redirect carries no body: {}",
+        resp.text()
+    );
+    let group_id: i64 = location
+        .rsplit('/')
+        .next()
+        .and_then(|id| id.parse().ok())
+        .expect("group id in the location");
+
+    // The root group belongs to the account.
+    let (context_type, context_id): (String, i64) =
+        sqlx::query_as("SELECT context_type, context_id FROM outcome_groups WHERE id = $1")
+            .bind(group_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the root group row");
+    assert_eq!(context_type, "Account");
+    assert_eq!(context_id, account);
 
     // The root group is created once — the second redirect lands on it too.
     let resp = server
@@ -170,8 +190,17 @@ async fn account_root_outcome_group_redirects_to_the_root_group() {
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "teacher"))
         .await;
     assert_eq!(resp.status_code(), 302);
+    let second = resp
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .expect("location header")
+        .to_string();
     assert_eq!(
-        resp.json::<Value>()["id"].as_i64(),
+        second
+            .rsplit('/')
+            .next()
+            .and_then(|id| id.parse::<i64>().ok()),
         Some(group_id),
         "root group is stable"
     );
@@ -247,7 +276,7 @@ async fn account_subgroup_create_mirrors_the_course_create() {
     assert_eq!(body["title"], json!(format!("{prefix} Child")));
     assert_eq!(body["context_type"], json!("Account"));
     assert_eq!(body["context_id"], json!(account));
-    assert_eq!(body["parent_outcome_group_id"], json!(root));
+    assert_eq!(body["parent_outcome_group"]["id"], json!(root));
     assert_eq!(body["can_edit"], json!(true));
     assert_eq!(
         body["subgroups_url"],

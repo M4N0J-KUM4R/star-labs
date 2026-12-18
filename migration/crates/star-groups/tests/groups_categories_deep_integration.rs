@@ -145,6 +145,15 @@ async fn account_group_categories_require_admin_and_reject_bad_collaboration_sta
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let account = seed_account(&pool, &prefix).await;
+    // The account-scoped routes ask the *account* for the right
+    // (`app/controllers/group_categories_controller.rb:134`), so the caller
+    // has to be an admin of the account.
+    sqlx::query("INSERT INTO account_users (account_id, user_id, role) VALUES ($1, $2, 'admin')")
+        .bind(account)
+        .bind(admin)
+        .execute(&pool)
+        .await
+        .expect("grant account admin");
 
     let forbidden = server
         .get(&format!("/accounts/{account}/group_categories"))
@@ -193,6 +202,15 @@ async fn create_account_group_category_returns_account_context() {
     let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let account = seed_account(&pool, &prefix).await;
+    // The account-scoped routes ask the *account* for the right
+    // (`app/controllers/group_categories_controller.rb:134`), so the caller
+    // has to be an admin of the account.
+    sqlx::query("INSERT INTO account_users (account_id, user_id, role) VALUES ($1, $2, 'admin')")
+        .bind(account)
+        .bind(admin)
+        .execute(&pool)
+        .await
+        .expect("grant account admin");
 
     let forbidden = server
         .post(&format!("/accounts/{account}/group_categories"))

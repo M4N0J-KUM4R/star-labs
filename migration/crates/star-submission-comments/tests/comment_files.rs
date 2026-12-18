@@ -3,11 +3,25 @@
 //! Exercises the real router against a real Postgres:
 //! - POST   /courses/{courseId}/assignments/{assignmentId}/submissions/{userId}/comments/files
 //! - PUT    .../comments/{commentId}
-//! - DELETE .../comments/{commentId} (existing) and the detail 404 afterwards
+//! - DELETE .../comments/{commentId}
+//!
+//! The contract is Canvas' own:
+//!
+//! - the upload reads `params[:filename]`
+//!   (`lib/api/v1/attachment.rb:244-248`), so a request without one is not
+//!   an upload at all — Canvas' preflight raises
+//!   (`app/models/attachment.rb:474-480` — `assert_attachment` throws
+//!   `:abort` without a file name) and the generic handler answers the
+//!   500 this suite expects;
+//! - only the author may edit a comment, and only when the author may
+//!   modify grader comments (`app/models/submission_comment.rb:217-221`);
+//! - a grader may delete anyone's feedback, and the delete **removes** the
+//!   row (`app/controllers/submission_comments_api_controller.rb:64-81`).
 //!
 //! Skipped cleanly when DATABASE_URL is not set. Run with:
 //! DATABASE_URL=postgres://... cargo test -p star-submission-comments
 
+use axum_test::multipart::{MultipartForm, Part};
 use axum_test::TestServer;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -28,6 +42,11 @@ fn run_prefix() -> String {
 
 async fn setup() -> Option<(TestServer, PgPool, String)> {
     let db_url = std::env::var("DATABASE_URL").ok()?;
+
+    std::env::set_var(
+        "STAR_STORAGE_DIR",
+        std::env::temp_dir().join(format!("star-sc-comment-files-{}", std::process::id())),
+    );
 
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(5)
@@ -121,41 +140,71 @@ fn files_path(course: i64, assignment: i64, user: i64) -> String {
 /// Seed a comment the way Canvas writes the thread: through the submission
 /// update (`PUT /courses/:course_id/assignments/:assignment_id/submissions/:user_id`,
 /// canvas-src/config/routes.rb:1578). There is no comments collection route.
-async fn seed_comment(pool: &PgPool, submission_id: i64, author_id: i64, text: &str) -> i64 {
+async fn seed_comment(
+    pool: &PgPool,
+    submission_id: i64,
+    author_id: i64,
+    author_name: &str,
+    text: &str,
+) -> i64 {
     sqlx::query_scalar(
-        "INSERT INTO submission_comments (submission_id, author_id, comment) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO submission_comments (submission_id, author_id, author_name, comment) \
+         VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(submission_id)
     .bind(author_id)
+    .bind(author_name)
     .bind(text)
     .fetch_one(pool)
     .await
     .expect("seed comment")
 }
 
-/// `(workflow_state, comment, edited_at is set)` of a stored comment — the
-/// shape the removed flat list used to return, read from its source table.
-async fn comment_state(pool: &PgPool, comment_id: i64) -> (String, String, bool) {
-    let row: (String, String, bool) = sqlx::query_as(
+/// A draft comment — the only comment whose author may delete it
+/// (`app/models/submission_comment.rb:217-218`).
+async fn seed_draft_comment(
+    pool: &PgPool,
+    submission_id: i64,
+    author_id: i64,
+    author_name: &str,
+    text: &str,
+) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO submission_comments (submission_id, author_id, author_name, comment, draft) \
+         VALUES ($1, $2, $3, $4, true) RETURNING id",
+    )
+    .bind(submission_id)
+    .bind(author_id)
+    .bind(author_name)
+    .bind(text)
+    .fetch_one(pool)
+    .await
+    .expect("seed draft comment")
+}
+
+/// `(workflow_state, comment, edited_at is set)` of a stored comment — read
+/// from its source table.
+async fn comment_state(pool: &PgPool, comment_id: i64) -> Option<(String, String, bool)> {
+    sqlx::query_as(
         "SELECT workflow_state, comment, edited_at IS NOT NULL FROM submission_comments WHERE id = $1",
     )
     .bind(comment_id)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
-    .expect("comment row");
-    row
+    .expect("comment row")
 }
 
-/// Attachment ids linked to a comment, oldest first.
-async fn attached_ids(pool: &PgPool, comment_id: i64) -> Vec<i64> {
-    let rows: Vec<(i64,)> = sqlx::query_as(
-        "SELECT id FROM submission_comment_attachments WHERE comment_id = $1 ORDER BY id",
-    )
-    .bind(comment_id)
-    .fetch_all(pool)
-    .await
-    .expect("attachment rows");
-    rows.into_iter().map(|(id,)| id).collect()
+/// The stored bytes of an attachment, read back out of the object store.
+async fn stored_bytes(pool: &PgPool, attachment_id: i64) -> Option<Vec<u8>> {
+    let key: Option<(String,)> =
+        sqlx::query_as("SELECT storage_key FROM submission_comment_attachments WHERE id = $1")
+            .bind(attachment_id)
+            .fetch_optional(pool)
+            .await
+            .expect("attachment row");
+    let key = key?.0;
+    let store = star_storage::global_store().ok()?;
+    store.get(&key).await.ok()
 }
 
 async fn cleanup(pool: &PgPool, prefix: &str) {
@@ -202,8 +251,178 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
         .await;
 }
 
+// ---------------------------------------------------------------------------
+// The upload
+// ---------------------------------------------------------------------------
+
 #[tokio::test]
-async fn comment_file_upload_records_metadata_and_is_scoped() {
+async fn a_multipart_upload_stores_the_real_bytes_and_their_checksum() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let course = seed_course(&pool, &prefix, "Course").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Essay").await;
+    seed_submission(&pool, assignment, student).await;
+
+    // The bytes Canvas would receive. `this is a test doc` — the same bytes
+    // the upstream PR's own spec uploaded
+    // (instructure/canvas-lms#1571, "should upload (local files)").
+    let bytes = b"this is a test doc".to_vec();
+    let md5 = star_storage::md5_hex(&bytes);
+
+    let form = MultipartForm::new()
+        // Canvas reads `params[:filename]`; the file part's own name is not
+        // what Canvas looks at.
+        .add_text("filename", "sample.txt")
+        .add_part(
+            "file",
+            Part::bytes(bytes.clone())
+                .file_name("sample.txt")
+                .mime_type("text/plain"),
+        );
+
+    let resp = server
+        .post(&files_path(course, assignment, student))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .multipart(form)
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let created: Value = resp.json();
+    assert_eq!(created["filename"].as_str(), Some("sample.txt"));
+    assert_eq!(
+        created["display_name"].as_str(),
+        Some("sample.txt"),
+        "display_name defaults to filename"
+    );
+    assert_eq!(created["content_type"].as_str(), Some("text/plain"));
+    assert_eq!(
+        created["size"].as_i64(),
+        Some(bytes.len() as i64),
+        "the size is the size of the bytes that were sent"
+    );
+    assert_eq!(
+        created["md5"].as_str(),
+        Some(md5.as_str()),
+        "the attachment carries the MD5 of the bytes, like Canvas' attachment"
+    );
+    assert_eq!(created["file_state"].as_str(), Some("available"));
+    assert!(created["comment_id"].is_null(), "upload starts unattached");
+    let attachment_id = created["id"].as_i64().expect("attachment id");
+
+    // The bytes are really there, and they are the bytes that were sent.
+    let stored = stored_bytes(&pool, attachment_id)
+        .await
+        .expect("the bytes are stored");
+    assert_eq!(stored, bytes, "the stored bytes are the uploaded bytes");
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn an_upload_without_a_filename_is_canvases_own_500() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let course = seed_course(&pool, &prefix, "Course").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Essay").await;
+    seed_submission(&pool, assignment, student).await;
+
+    // A body with no `filename` parameter at all — the recorded corpus case
+    // `submission-comments-api-post-courses-assignments-submissions-comments-files`
+    // sends exactly this. Canvas' preflight builds an attachment with no file
+    // name and raises on it (`app/models/attachment.rb:474-480` —
+    // `assert_attachment`), and the generic
+    // handler answers:
+    //   {"errors":[{"message":"An error occurred.","error_code":"internal_server_error"}],
+    //    "error_report_id":…}
+    let resp = server
+        .post(&files_path(course, assignment, student))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .await;
+    assert_eq!(resp.status_code(), 500, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(
+        body["errors"][0]["message"].as_str(),
+        Some("An error occurred.")
+    );
+    assert_eq!(
+        body["errors"][0]["error_code"].as_str(),
+        Some("internal_server_error")
+    );
+    assert!(
+        body["error_report_id"].is_string(),
+        "Canvas names the error report it wrote: {}",
+        body
+    );
+
+    // Nothing was written: the refusal happens before the attachment row.
+    let rows: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*)::BIGINT FROM submission_comment_attachments WHERE submission_id IN (
+             SELECT s.id FROM submissions s
+             JOIN assignments a ON a.id = s.assignment_id
+             WHERE a.course_id = $1)",
+    )
+    .bind(course)
+    .fetch_one(&pool)
+    .await
+    .expect("attachment count");
+    assert_eq!(rows.0, 0, "a refused upload writes no row");
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn a_multipart_upload_with_only_a_file_part_is_canvases_own_500() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let course = seed_course(&pool, &prefix, "Course").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Essay").await;
+    seed_submission(&pool, assignment, student).await;
+
+    // The file part alone is not enough: Canvas reads `params[:filename]`,
+    // not the name of the uploaded part
+    // (`lib/api/v1/attachment.rb:244-248`). Measured against the pinned
+    // Canvas: this request answers 500 there too.
+    let form = MultipartForm::new().add_part(
+        "file",
+        Part::bytes(b"this is a test doc".to_vec())
+            .file_name("sample.txt")
+            .mime_type("text/plain"),
+    );
+
+    let resp = server
+        .post(&files_path(course, assignment, student))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .multipart(form)
+        .await;
+    assert_eq!(resp.status_code(), 500, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(
+        body["errors"][0]["error_code"].as_str(),
+        Some("internal_server_error")
+    );
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn the_upload_is_scoped_to_the_courses_own_callers() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -217,11 +436,10 @@ async fn comment_file_upload_records_metadata_and_is_scoped() {
     seed_enrollment(&pool, student, course, "student").await;
     let assignment = seed_assignment(&pool, course, "Essay").await;
     let submission = seed_submission(&pool, assignment, student).await;
-    let files = files_path(course, assignment, student);
 
-    // Teacher uploads metadata only: no binary, no URL.
+    // Metadata only: no binary, no URL.
     let resp = server
-        .post(&files)
+        .post(&files_path(course, assignment, student))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({
             "filename": "draft.pdf",
@@ -229,28 +447,26 @@ async fn comment_file_upload_records_metadata_and_is_scoped() {
             "size": 1234
         }))
         .await;
-    assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let created: Value = resp.json();
     assert_eq!(created["submission_id"].as_i64(), Some(submission));
     assert_eq!(created["filename"].as_str(), Some("draft.pdf"));
-    assert_eq!(
-        created["display_name"].as_str(),
-        Some("draft.pdf"),
-        "display_name defaults to filename"
-    );
     assert_eq!(created["content_type"].as_str(), Some("application/pdf"));
     assert_eq!(created["size"].as_i64(), Some(1234));
-    assert!(created["comment_id"].is_null(), "upload starts unattached");
-    assert!(created["created_at"].is_string());
+    assert_eq!(
+        created["file_state"].as_str(),
+        Some("errored"),
+        "an upload without bytes has no file data"
+    );
 
     // The submission's own student may upload too; size is clamped >= 0 and
     // display_name is honored when provided.
     let resp = server
-        .post(&files)
+        .post(&files_path(course, assignment, student))
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .json(&json!({ "filename": "x.png", "display_name": "Image.png", "size": -5 }))
         .await;
-    assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let created: Value = resp.json();
     assert_eq!(created["display_name"].as_str(), Some("Image.png"));
     assert_eq!(created["size"].as_i64(), Some(0));
@@ -262,7 +478,7 @@ async fn comment_file_upload_records_metadata_and_is_scoped() {
 
     // Outsiders and wrong course/assignment/user contexts are rejected.
     let resp = server
-        .post(&files)
+        .post(&files_path(course, assignment, student))
         .add_header(axum::http::header::AUTHORIZATION, auth(outsider, "student"))
         .json(&json!({ "filename": "nope.txt" }))
         .await;
@@ -276,92 +492,15 @@ async fn comment_file_upload_records_metadata_and_is_scoped() {
         .await;
     assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
 
-    // Empty filename is a validation error.
-    let resp = server
-        .post(&files)
-        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .json(&json!({ "filename": "   " }))
-        .await;
-    assert_eq!(resp.status_code(), 422, "body: {}", resp.text());
-
     cleanup(&pool, &prefix).await;
 }
 
-#[tokio::test]
-async fn comment_files_link_to_comments_and_appear_in_detail() {
-    let Some((server, pool, prefix)) = setup().await else {
-        println!("SKIP: DATABASE_URL not set");
-        return;
-    };
-    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
-    let student = seed_user(&pool, &prefix, "Student", "student").await;
-    let course = seed_course(&pool, &prefix, "Course").await;
-    seed_enrollment(&pool, teacher, course, "teacher").await;
-    seed_enrollment(&pool, student, course, "student").await;
-    let assignment = seed_assignment(&pool, course, "Essay").await;
-    let submission = seed_submission(&pool, assignment, student).await;
-
-    // Canvas declares no comments create route, so the thread row is seeded
-    // the way the submission write makes it and the upload links to it through
-    // its own `comment_id` field.
-    let comment_id = seed_comment(&pool, submission, student, "see attached").await;
-
-    let resp = server
-        .post(&files_path(course, assignment, student))
-        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .json(&json!({
-            "filename": "rubric.pdf",
-            "content_type": "application/pdf",
-            "comment_id": comment_id
-        }))
-        .await;
-    assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
-    let file_id = resp.json::<Value>()["id"].as_i64().unwrap();
-
-    // Canvas declares no single-comment GET (routes.rb:1582-1583 is PUT +
-    // DELETE only), so the comment shape is read from its table.
-    let (state, text, was_edited) = comment_state(&pool, comment_id).await;
-    assert_eq!(state, "active");
-    assert_eq!(text, "see attached");
-    assert!(!was_edited, "new comment is not edited");
-
-    let attached: Vec<(i64, Option<i64>)> = sqlx::query_as(
-        "SELECT id, comment_id FROM submission_comment_attachments \
-         WHERE submission_id = $1 ORDER BY id",
-    )
-    .bind(submission)
-    .fetch_all(&pool)
-    .await
-    .expect("attachment rows");
-    assert_eq!(attached, vec![(file_id, Some(comment_id))]);
-
-    // Uploading straight onto an existing comment links immediately.
-    let resp = server
-        .post(&files_path(course, assignment, student))
-        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .json(&json!({ "filename": "late.pdf", "comment_id": comment_id }))
-        .await;
-    assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
-    let late_id = resp.json::<Value>()["id"].as_i64().unwrap();
-    let ids: Vec<i64> = attached_ids(&pool, comment_id).await;
-    assert_eq!(ids, vec![file_id, late_id]);
-
-    // Without `comment_id` the record stays unattached — nothing else attaches
-    // it, because Canvas' link happens on the submission write in
-    // star-assignments, not on a comments collection route.
-    let resp = server
-        .post(&files_path(course, assignment, student))
-        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .json(&json!({ "filename": "loose.pdf" }))
-        .await;
-    assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
-    assert!(resp.json::<Value>()["comment_id"].is_null());
-
-    cleanup(&pool, &prefix).await;
-}
+// ---------------------------------------------------------------------------
+// The edit
+// ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn comment_update_edits_text_and_sets_edited_at() {
+async fn only_the_author_who_may_modify_grader_comments_may_edit() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -375,12 +514,12 @@ async fn comment_update_edits_text_and_sets_edited_at() {
     let submission = seed_submission(&pool, assignment, student).await;
     let nested = nested_path(course, assignment, student);
 
-    let comment_id = seed_comment(&pool, submission, student, "first draft").await;
-
-    // The author edits the text; edited_at is stamped.
+    // The teacher's own feedback: the teacher may edit it, because the
+    // teacher holds `manage_grades` on the course.
+    let teacher_comment = seed_comment(&pool, submission, teacher, "Teacher", "first draft").await;
     let resp = server
-        .put(&format!("{nested}/{comment_id}"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .put(&format!("{nested}/{teacher_comment}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "comment": "final draft" }))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
@@ -391,8 +530,8 @@ async fn comment_update_edits_text_and_sets_edited_at() {
     // Same text again keeps the original edited_at.
     let edited_at = updated["edited_at"].as_str().unwrap().to_string();
     let resp = server
-        .put(&format!("{nested}/{comment_id}"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .put(&format!("{nested}/{teacher_comment}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "comment": "final draft" }))
         .await;
     assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
@@ -402,22 +541,42 @@ async fn comment_update_edits_text_and_sets_edited_at() {
         "unchanged text must not restamp edited_at"
     );
 
-    // The stored thread reflects the edit; only the author (or admin) may edit.
-    let (state, text, _) = comment_state(&pool, comment_id).await;
-    assert_eq!(state, "active");
-    assert_eq!(text, "final draft");
-
+    // A grader may NOT edit feedback they did not write.
+    let student_comment = seed_comment(&pool, submission, student, "Student", "student text").await;
     let resp = server
-        .put(&format!("{nested}/{comment_id}"))
+        .put(&format!("{nested}/{student_comment}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "comment": "teacher rewrite" }))
         .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
 
+    // The author of a published comment may NOT edit it either: the author
+    // must also be allowed to modify grader comments, and a student is not
+    // (`app/models/submission_comment.rb:220-221`).
+    let resp = server
+        .put(&format!("{nested}/{student_comment}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .json(&json!({ "comment": "student rewrite" }))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    // The author of a DRAFT may edit it (`app/models/submission_comment.rb:217-218`).
+    let draft = seed_draft_comment(&pool, submission, student, "Student", "draft text").await;
+    let resp = server
+        .put(&format!("{nested}/{draft}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .json(&json!({ "comment": "draft edited" }))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    assert_eq!(
+        resp.json::<Value>()["comment"].as_str(),
+        Some("draft edited")
+    );
+
     // Empty comments are rejected.
     let resp = server
-        .put(&format!("{nested}/{comment_id}"))
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .put(&format!("{nested}/{teacher_comment}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "comment": "  " }))
         .await;
     assert_eq!(resp.status_code(), 422, "body: {}", resp.text());
@@ -425,8 +584,12 @@ async fn comment_update_edits_text_and_sets_edited_at() {
     cleanup(&pool, &prefix).await;
 }
 
+// ---------------------------------------------------------------------------
+// The delete
+// ---------------------------------------------------------------------------
+
 #[tokio::test]
-async fn comment_delete_soft_deletes_and_detail_is_404() {
+async fn a_grader_may_delete_any_feedback_and_the_row_is_removed() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -442,13 +605,10 @@ async fn comment_delete_soft_deletes_and_detail_is_404() {
     let submission = seed_submission(&pool, assignment, student).await;
     let nested = nested_path(course, assignment, student);
 
-    let comment_id = seed_comment(&pool, submission, teacher, "to be deleted").await;
+    let comment_id = seed_comment(&pool, submission, teacher, "Teacher", "to be deleted").await;
+    assert_eq!(comment_state(&pool, comment_id).await.unwrap().0, "active");
 
-    // The comment is active before the delete (Canvas reads the thread through
-    // the submission, there is no single-comment GET route).
-    assert_eq!(comment_state(&pool, comment_id).await.0, "active");
-
-    // Only the author (or admin) may delete; unchanged via the alias.
+    // A classmate may not delete it.
     let resp = server
         .delete(&format!("{nested}/{comment_id}"))
         .add_header(
@@ -457,25 +617,89 @@ async fn comment_delete_soft_deletes_and_detail_is_404() {
         )
         .await;
     assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert!(
+        comment_state(&pool, comment_id).await.is_some(),
+        "a refused delete leaves the row"
+    );
 
+    // The grader may — Canvas answers 200 with the moderated comment
+    // (`app/controllers/submission_comments_api_controller.rb:67-79`).
     let resp = server
         .delete(&format!("{nested}/{comment_id}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
-    assert_eq!(resp.status_code(), 204, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(body["id"].as_i64(), Some(comment_id));
+    assert_eq!(body["author_id"].as_i64(), Some(teacher));
+    assert_eq!(body["author_name"].as_str(), Some("Teacher"));
+    assert_eq!(body["comment"].as_str(), Some("to be deleted"));
+    assert_eq!(body["draft"].as_bool(), Some(false));
+    assert_eq!(body["publishable"].as_bool(), Some(false));
+    assert!(body["attempt"].is_null());
+    assert!(body["created_at"].is_string());
 
-    // Soft-deleted comments leave the active feed and are not editable.
-    assert_eq!(
-        comment_state(&pool, comment_id).await.0,
-        "deleted",
-        "deleted comment must leave the active feed"
+    // Canvas removes the row: `destroy!` is a real delete
+    // (`app/models/submission_comment.rb` has no soft-delete).
+    assert!(
+        comment_state(&pool, comment_id).await.is_none(),
+        "the delete removes the row"
     );
+
+    // A second delete is a 404, the way Canvas answers it.
     let resp = server
-        .put(&format!("{nested}/{comment_id}"))
+        .delete(&format!("{nested}/{comment_id}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
-        .json(&json!({ "comment": "resurrect" }))
         .await;
     assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn the_author_of_a_draft_may_delete_it_and_a_student_may_not() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+    let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "Student", "student").await;
+    let course = seed_course(&pool, &prefix, "Course").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Essay").await;
+    let submission = seed_submission(&pool, assignment, student).await;
+    let nested = nested_path(course, assignment, student);
+
+    // The student's own published comment: the student may not delete it
+    // (`app/models/submission_comment.rb:217-224` — the author may delete a
+    // DRAFT, and a student holds no `manage_grades`).
+    let published = seed_comment(&pool, submission, student, "Student", "published").await;
+    let resp = server
+        .delete(&format!("{nested}/{published}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert!(
+        comment_state(&pool, published).await.is_some(),
+        "a refused delete leaves the row"
+    );
+
+    // The student's own draft: the author may delete it.
+    let draft = seed_draft_comment(&pool, submission, student, "Student", "draft").await;
+    let resp = server
+        .delete(&format!("{nested}/{draft}"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(body["draft"].as_bool(), Some(true));
+    assert_eq!(
+        body["publishable"].as_bool(),
+        Some(true),
+        "a draft of the caller's own is publishable"
+    );
+    assert!(comment_state(&pool, draft).await.is_none());
 
     cleanup(&pool, &prefix).await;
 }

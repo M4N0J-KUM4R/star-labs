@@ -706,6 +706,43 @@ pub struct UpdatePreferenceRequest {
 /// User-level preference lists use the same Canvas envelope as channel ones.
 pub type UserNotificationPreferencesResponse = CommunicationChannelPreferencesResponse;
 
+/// Write a notification for a user.
+///
+/// Canvas sends a notification through `Notification#create_message`
+/// (`canvas-src/app/models/notification.rb:151-175`): the row carries the
+/// user, the subject and the body of the notification type, and the workflow
+/// state starts at `unread`.
+///
+/// A job that produces something a user waits for uses this: the account
+/// report job sends "Report Generated" when the report produced a file and
+/// "Report Generation Failed" when it did not
+/// (`canvas-src/gems/plugins/account_reports/lib/account_reports.rb:282-287`).
+///
+/// * `subject` — the notification's subject, e.g. "Report Generated".
+/// * `body` — the notification's message.
+/// * `link` — where the notification points, when it points somewhere.
+pub async fn create_notification(
+    db: &sqlx::PgPool,
+    user_id: i64,
+    subject: &str,
+    body: &str,
+    link: Option<&str>,
+) -> Result<i64, sqlx::Error> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO notifications (user_id, subject, body, category, workflow_state, link,
+                                   created_at, updated_at)
+         VALUES ($1, $2, $3, 'other', 'unread', $4, now(), now())
+         RETURNING id",
+    )
+    .bind(user_id)
+    .bind(subject)
+    .bind(body)
+    .bind(link)
+    .fetch_one(db)
+    .await?;
+    Ok(id)
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         // Notification feed

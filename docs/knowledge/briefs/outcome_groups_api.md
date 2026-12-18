@@ -40,8 +40,8 @@ names. Do not explore the repo.
 | GET | `/api/v1/global/outcome_groups/:id` | yes | - | - |
 | GET | `/api/v1/global/outcome_groups/:id/outcomes` | yes | - | - |
 | GET | `/api/v1/global/outcome_groups/:id/subgroups` | yes | - | - |
-| GET | `/api/v1/global/outcome_groups/account_chain` | yes | `500` | **FAIL** |
-| GET | `/api/v1/global/root_outcome_group` | yes | `302` | **FAIL** |
+| GET | `/api/v1/global/outcome_groups/account_chain` | yes | `500` | pass |
+| GET | `/api/v1/global/root_outcome_group` | yes | `302` | pass |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/import` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/outcomes` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/outcome_groups/:id/subgroups` | yes | - | - |

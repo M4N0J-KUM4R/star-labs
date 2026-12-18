@@ -14,7 +14,7 @@
 //! DATABASE_URL=postgres://... cargo test -p star-submission-comments
 
 use axum_test::TestServer;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use star_common::AppState;
 
@@ -237,16 +237,23 @@ async fn nested_member_edit_delete_matches_stored_thread() {
         "nested edit stamps edited_at on comment {created_id}"
     );
 
-    // Delete via the nested member route soft-deletes the row, so it drops out
-    // of the active thread.
+    // Delete via the nested member route removes the row, the way Canvas'
+    // `destroy!` does (`app/models/submission_comment.rb` has no soft-delete),
+    // so it drops out of the active thread.
     let resp = server
         .delete(&format!("{nested}/{created_id}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
-    assert_eq!(resp.status_code(), 204, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let deleted: Value = resp.json();
+    assert_eq!(
+        deleted["id"].as_i64(),
+        Some(created_id),
+        "Canvas answers the delete with the comment it removed"
+    );
     assert!(
         active_comment_ids(&pool, submission).await.is_empty(),
-        "soft-deleted: {created_id}"
+        "removed: {created_id}"
     );
 
     cleanup(&pool, &prefix).await;

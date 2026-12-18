@@ -1,0 +1,79 @@
+name: The replay seed is the oracle's
+
+# The replay seed is what the port is measured against. If it holds a value
+# the oracle does not hold, the replay measures the seed instead of the
+# port - and a value that was rewritten to work around a port defect is
+# worse than a stale dump, because it looks right.
+#
+# This workflow runs the checks that need no oracle: the seed and the dump
+# tool must agree, and the dump must not rewrite a row by its id. The
+# oracle-side audit - the seed against the live oracle, field by field -
+# runs where an oracle exists: the "Rails oracle bootstrap" workflow, which
+# boots the pinned Canvas and seeds it.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      # The seed, the dump tool that WRITES it and the audit tool that READS
+      # it are named one by one, because the gate's whole job is to run when
+      # one of them changes. A path that does not exist guards nothing: the
+      # seed is `migration/tools/parity/replay-seed.json`, not one under
+      # `migration/rust/app-cases/`.
+      - 'migration/tools/parity/replay-seed.json'
+      - 'migration/tools/parity/dump_oracle_seed.py'
+      - 'migration/tools/parity/audit_seed.py'
+      - 'migration/tools/parity/oracle_tool.py'
+      # The directory they live in, so a file that joins them is covered too.
+      - 'migration/tools/parity/**'
+      # The oracle's own tooling: the seeding script and the probes.
+      - 'tools/rails_oracle/**'
+  pull_request:
+    paths:
+      - 'migration/tools/parity/replay-seed.json'
+      - 'migration/tools/parity/dump_oracle_seed.py'
+      - 'migration/tools/parity/audit_seed.py'
+      - 'migration/tools/parity/oracle_tool.py'
+      - 'migration/tools/parity/**'
+      - 'tools/rails_oracle/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seed-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: The seed and the dump tool agree
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: The seed and the dump tool agree
+        working-directory: migration
+        run: |
+          set -euo pipefail
+          # A path filter covers a directory, so a tool MOVED out of
+          # `migration/tools/parity/` would stop being guarded - silently,
+          # which is worse than not having the gate. The lint fails loudly
+          # instead: the audit, the dump tool and the seed have to be where
+          # the gate expects them, and a move has to fix the gate in the same
+          # change that moves the tool.
+          for artifact in tools/parity/replay-seed.json \
+                         tools/parity/dump_oracle_seed.py \
+                         tools/parity/audit_seed.py \
+                         tools/parity/oracle_tool.py; do
+            if [ ! -f "$artifact" ]; then
+              echo "::error::$artifact is not where the seed audit expects it; the gate's paths and this step have to move with it"
+              exit 1
+            fi
+          done
+          python3 tools/parity/audit_seed.py --lint

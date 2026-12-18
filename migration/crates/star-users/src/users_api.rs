@@ -440,7 +440,7 @@ fn random_hex(bytes: usize) -> String {
 // ---------------------------------------------------------------------------
 
 /// star-lms models a Canvas site admin as `users.role = 'admin'`.
-fn is_site_admin(auth: &AuthUser) -> bool {
+pub(crate) fn is_site_admin(auth: &AuthUser) -> bool {
     auth.role == "admin"
 }
 
@@ -448,7 +448,7 @@ fn is_site_admin(auth: &AuthUser) -> bool {
 ///
 /// star-lms has no per-right account permission table; the stand-in is the
 /// global admin role or an `account_users` admin row for the account.
-async fn grants_manage_user_logins(
+pub(crate) async fn grants_manage_user_logins(
     pool: &PgPool,
     auth: &AuthUser,
     account_id: i64,
@@ -480,7 +480,7 @@ async fn grants_sis_rights(
 
 /// The accounts the given user belongs to (account membership and the
 /// accounts of the courses the user is enrolled in).
-async fn user_account_ids(pool: &PgPool, user_id: i64) -> Result<Vec<i64>, ApiError> {
+pub(crate) async fn user_account_ids(pool: &PgPool, user_id: i64) -> Result<Vec<i64>, ApiError> {
     let ids: Vec<i64> = sqlx::query_scalar(
         r#"
         WITH RECURSIVE member_accounts AS (
@@ -504,7 +504,7 @@ async fn user_account_ids(pool: &PgPool, user_id: i64) -> Result<Vec<i64>, ApiEr
 ///
 /// Canvas grants `:read` on a user to the user themself and to everybody
 /// with `manage_user_logins` on one of the user's accounts.
-async fn can_read_user(
+pub(crate) async fn can_read_user(
     pool: &PgPool,
     auth: &AuthUser,
     target_user_id: i64,
@@ -524,7 +524,7 @@ async fn can_read_user(
 ///
 /// The stand-in: the target user may not be an admin of the account unless
 /// the caller is one as well.
-async fn has_subset_of_account_permissions(
+pub(crate) async fn has_subset_of_account_permissions(
     pool: &PgPool,
     auth: &AuthUser,
     target_user_id: i64,

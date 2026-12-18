@@ -27,7 +27,7 @@ names. Do not explore the repo.
 | POST | `/api/v1/calendar_events` | yes | `200` | pass |
 | POST | `/api/v1/calendar_events/:id/reservations` | yes | - | - |
 | POST | `/api/v1/calendar_events/:id/reservations/:participant_id` | yes | - | - |
-| POST | `/api/v1/calendar_events/save_enabled_account_calendars` | yes | `200` | **FAIL** |
+| POST | `/api/v1/calendar_events/save_enabled_account_calendars` | yes | `200` | pass |
 | POST | `/api/v1/calendar_events/save_selected_contexts` | yes | `200` | pass |
 | POST | `/api/v1/courses/:course_id/calendar_events/timetable` | yes | - | - |
 | POST | `/api/v1/courses/:course_id/calendar_events/timetable_events` | yes | - | - |

@@ -71,13 +71,15 @@ class DeltaTests(unittest.TestCase):
         change = recovery.delta(TABLE, snapshot, live)
         self.assertTrue(change["changed"])
 
-    def test_a_row_the_snapshot_has_and_the_live_table_lost_is_not_a_write(self):
-        # the restore brings it back; it is not part of the delta
+    def test_a_row_the_snapshot_has_and_the_live_table_lost_is_a_write(self):
+        # A revocation is a write. The restore brings the row back, so the
+        # delta has to carry the removal and the replay has to apply it --
+        # otherwise the grant the revocation took away comes back.
         snapshot = {1: row(1), 2: row(2)}
         live = {1: row(1)}
         change = recovery.delta(TABLE, snapshot, live)
         self.assertEqual([item["id"] for item in change["removed"]], [2])
-        self.assertEqual(recovery.delta_size(change), 0)
+        self.assertEqual(recovery.delta_size(change), 1)
 
     def test_an_unchanged_table_has_an_empty_delta(self):
         snapshot = {1: row(1), 2: row(2)}

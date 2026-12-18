@@ -88,6 +88,7 @@ import families  # noqa: E402
 import object_bytes  # noqa: E402
 import recovery  # noqa: E402
 import writers  # noqa: E402
+import writer_switch  # noqa: E402
 
 MIGRATION_DIR = TOOL_DIR.parent.parent / "crates" / "star-db" / "migrations"
 DEFAULT_SOURCE = TOOL_DIR.parent / "reconcile" / "fixtures" / "source_two_tenants.json"
@@ -1160,6 +1161,9 @@ def run(args) -> int:
             # ---- the write freeze and the delta replay --------------------
             report.extend(_check_recovery(conn))
 
+            # ---- the writer switch and its rollback ----------------------
+            report.extend(_check_writer_switch(conn))
+
             # ---- the quarantine -------------------------------------------
             report.append(
                 f"quarantine: {len(quarantined)} row(s) refused, each with a "
@@ -1193,8 +1197,17 @@ def run(args) -> int:
 def _check_recovery(conn) -> list[str]:
     """Show what an old snapshot does, and what the procedure keeps.
 
-    The later write is a real row: the id sequence hands it out, exactly as
-    it would for a write that arrived after the snapshot was taken.
+    The later write is a real row: the id sequence hands it out, exactly as it
+    would for a write that arrived after the snapshot was taken.
+
+    Two kinds of write are proved, because they fail in opposite ways:
+
+      * an INSERT, which the restore throws away and the replay has to
+        bring back, and
+      * a REMOVAL -- a revoked grant -- which the restore BRINGS BACK and
+        the replay has to take away again. A replay that only adds and
+        changes lets the revoked enrollment come back: the grant the
+        revocation took away is alive again.
     """
     lines: list[str] = []
     table = "enrollments"
@@ -1248,6 +1261,174 @@ def _check_recovery(conn) -> list[str]:
         f"replay wrote {outcome['replayed']} row(s) back")
     lines.append(
         f"delta replay: the later write ({later_id}) survived the restore")
+
+    lines.extend(_check_revocation(conn, table))
+    return lines
+
+
+def _check_revocation(conn, table: str) -> list[str]:
+    """Prove a revoked grant does not come back.
+
+    A revocation is a write: the enrollment is deleted after the snapshot
+    was taken. The restore of the old snapshot BRINGS THE ROW BACK -- that
+    is what a restore does -- so the replay has to delete it again. A replay
+    that leaves the removals out ends with the revoked enrollment in the
+    table, and the grant is alive again.
+
+    The end state is compared with the state the uninterrupted run reached,
+    which is the state the table held before the restore.
+    """
+    lines: list[str] = []
+    snapshot_rows = recovery.live_rows(conn, table)
+    if not snapshot_rows:
+        raise ImportFailure("the revocation check needs an enrollment to "
+                            "revoke")
+
+    # the enrollment that is revoked: the first one the table holds, so
+    # the check does not depend on which id the sequence handed out.
+    revoked_id = sorted(snapshot_rows)[0]
+
+    # the revocation: the row is deleted after the snapshot was taken
+    with conn.cursor() as cur:
+        cur.execute(f"DELETE FROM {table} WHERE id = %s", (revoked_id,))
+
+    # the state the uninterrupted run reached: the table without the row
+    uninterrupted = recovery.live_rows(conn, table)
+    if revoked_id in uninterrupted:
+        raise ImportFailure("the revocation did not delete the enrollment")
+
+    # the negative control: the restore of the old snapshot brings the
+    # revoked row BACK. That is what a restore does, and it is exactly why
+    # the delta has to carry the revocation.
+    try:
+        with conn.transaction():
+            recovery.restore_snapshot(conn, table, snapshot_rows)
+            after_restore = recovery.live_rows(conn, table)
+            if revoked_id not in after_restore:
+                raise ImportFailure(
+                    "the old snapshot did not bring the revoked enrollment "
+                    "back, so the rehearsal would prove nothing")
+            raise _Rollback
+    except _Rollback:
+        pass
+    lines.append(
+        f"revocation: enrollment {revoked_id} was deleted after the snapshot; "
+        f"the old snapshot brings it back, so the delta has to carry the "
+        f"revocation")
+
+    # the procedure: freeze, capture, restore, replay, unfreeze
+    outcome = recovery.freeze_capture_restore_replay(conn, table, snapshot_rows)
+    final = recovery.live_rows(conn, table)
+    if revoked_id in final:
+        raise ImportFailure(
+            f"the delta replay brought the revoked enrollment {revoked_id} "
+            f"back: the grant the revocation took away is alive again")
+    if recovery.is_frozen(conn):
+        raise ImportFailure("the writes were left frozen")
+    lines.append(
+        f"freeze: the delta held {outcome['delta_size']} write(s) and the "
+        f"replay applied {outcome['replayed']} of them")
+
+    # the end state has to be the state the uninterrupted run reached: the
+    # same rows, with the same facts.
+    if set(final) != set(uninterrupted):
+        raise ImportFailure(
+            "the end state after the replay is not the state the "
+            "uninterrupted run reached")
+    for key, row in uninterrupted.items():
+        held = final.get(key)
+        if held is None:
+            raise ImportFailure(
+                f"the end state after the replay does not hold the row {key} "
+                f"the uninterrupted run reached")
+        if families.canonical_facts(table, held) != families.canonical_facts(
+                table, row):
+            raise ImportFailure(
+                f"the end state after the replay holds different facts for "
+                f"the row {key} than the uninterrupted run reached")
+    lines.append(
+        f"delta replay: the revoked enrollment ({revoked_id}) stayed revoked, "
+        f"and the end state equals the state the uninterrupted run reached")
+    return lines
+
+
+def _check_writer_switch(conn) -> list[str]:
+    """Rehearse the writer switch and the rollback.
+
+    The switch is the moment the writer of an entity changes. The write
+    that happens DURING the switch is the one a cutover loses, so it is
+    made on purpose and the rollback has to keep it. The control is what a
+    restore of the old backup would have cost: a restored old backup is
+    not write rollback.
+    """
+    lines: list[str] = []
+    table = "enrollments"
+    entity = "enrollments"
+
+    # a job the old writer queued for the entity, and a second one that is
+    # already finished: only the queued one is translated
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO jobs (tag, workflow_state, strand, context_type, "
+            "context_id) VALUES (%s, 'queued', %s, 'Course', 1) RETURNING id",
+            (writer_switch.RAILS, f"{writer_switch.RAILS}:{entity}"))
+        queued_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO jobs (tag, workflow_state, strand, context_type, "
+            "context_id) VALUES (%s, 'completed', %s, 'Course', 1) "
+            "RETURNING id", (writer_switch.RAILS, f"{writer_switch.RAILS}:{entity}"))
+        finished_id = cur.fetchone()[0]
+    conn.commit()
+
+    def write_during_the_switch(connection):
+        """A write that lands while the writer is being switched."""
+        pair = _free_enrollment_pair(connection)
+        if pair is None:
+            raise ImportFailure(
+                "the writer switch needs a user and a course that hold no "
+                "enrollment")
+        with connection.cursor() as cur:
+            cur.execute(
+                "INSERT INTO enrollments (user_id, course_id, role, type, "
+                "workflow_state, root_account_id) "
+                "VALUES (%s, %s, 'student', 'StudentEnrollment', 'active', 1) "
+                "RETURNING id", (pair[0], pair[1]))
+            new_id = cur.fetchone()[0]
+        connection.commit()
+        return {"table": table, "id": new_id}
+
+    switch_lines = writer_switch.rehearse_switch(
+        conn, entity, (table,),
+        old_writer=writer_switch.RAILS, new_writer=writer_switch.RUST,
+        write_after=write_during_the_switch)
+    lines.extend(switch_lines)
+    # the queued job was translated to the new writer, the finished one was
+    # left alone: a job nobody runs is a lost effect.
+    with conn.cursor() as cur:
+        cur.execute("SELECT tag, strand FROM jobs WHERE id = %s", (queued_id,))
+        tag, strand = cur.fetchone()
+        cur.execute("SELECT tag FROM jobs WHERE id = %s", (finished_id,))
+        finished_tag = cur.fetchone()[0]
+    if tag != writer_switch.RUST:
+        raise ImportFailure(
+            f"the queued job still names {tag!r}: the new worker only runs the "
+            f"jobs that name its own tag, so the job nobody runs")
+    if strand != f"{writer_switch.RUST}:{entity}":
+        raise ImportFailure(
+            f"the queued job still holds the strand {strand!r}: it competes "
+            f"with the old writer's jobs for the same slot")
+    if finished_tag != writer_switch.RAILS:
+        raise ImportFailure(
+            "a finished job was translated: it is history, not pending work")
+    lines.append(
+        f"jobs: the queued job was translated to {writer_switch.RUST} and the "
+        f"finished one was left alone")
+
+    # the switch state is left as it was: the rehearsal is a rehearsal.
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM jobs WHERE id = ANY(%s)",
+                    ([queued_id, finished_id],))
+    conn.commit()
     return lines
 
 

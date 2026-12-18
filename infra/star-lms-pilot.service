@@ -49,8 +49,16 @@ Environment=STAR_PORT=8080
 # (migration/crates/star-proxy/src/edge.rs, EnabledRoute::matches) — so a
 # query string on this path is kept off the port by the EDGE's narrower
 # rule, not by this variable.
+#
+# THE QUOTES ARE PART OF THE VALUE. systemd splits an UNQUOTED
+# `Environment=` assignment at whitespace: `Environment=NAME=value with
+# spaces` is TWO words — `NAME=value` and a second word that is not an
+# assignment at all, which systemd ignores — so the service would receive
+# `GET` as the pair and the port would answer nothing it was asked to
+# answer. Quoted, the value stays whole:
+# `Environment="NAME=value with spaces"`.
 Environment=STAR_EDGE_MODE=rails-default
-Environment=STAR_EDGE_RUST_ROUTES=GET /api/v1/courses
+Environment="STAR_EDGE_RUST_ROUTES=GET /api/v1/courses"
 
 # STAR_CANVAS_ORIGIN MUST be the SAME Rails instance the edge's
 # `star_edge_rails` upstream names — the shipped edge routes to
@@ -71,6 +79,15 @@ Environment=STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS=30
 
 # DATABASE_URL and STAR_JWT_SECRET come from the protected EnvironmentFile
 # provisioned by lab-deploy.sh; they never appear in the unit or the repo.
+#
+# STAR_EDGE_PILOT_DEVELOPER_KEY_ID joins them in that file: it is the id of
+# the developer key the pilot credential is issued under, in the port's own
+# `developer_keys` table. The id is not a secret, but it is provisioned with
+# the key itself, so it is deployment-specific. It names the ONE caller the
+# port may answer from its own copy: the edge's rule says which request
+# SHAPE may reach the port and says nothing about WHO is asking, so without
+# this gate an ordinary caller with a valid Canvas token reaches the Rust
+# tier exactly as the pilot actor does.
 EnvironmentFile=/etc/star-lms/star-lms.env
 
 # ---------------------------------------------------------------------------
@@ -87,6 +104,12 @@ ExecStartPre=/bin/sh -c 'test -n "$$STAR_EDGE_RUST_ROUTES" || { echo "star-lms-p
 ExecStartPre=/bin/sh -c 'test -n "$$STAR_CANVAS_ORIGIN" || { echo "star-lms-pilot: STAR_CANVAS_ORIGIN must name the Rails instance the edge routes to; without it a request decided for Rails is answered with a 503" >&2; exit 1; }'
 ExecStartPre=/bin/sh -c 'test -n "$$STAR_EDGE_FRESHNESS_SCOPE" || { echo "star-lms-pilot: STAR_EDGE_FRESHNESS_SCOPE must be set; without it the binary silently reads the built-in scope instead of the scope this deployment states" >&2; exit 1; }'
 ExecStartPre=/bin/sh -c 'test -n "$$STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS" || { echo "star-lms-pilot: STAR_EDGE_FRESHNESS_MAX_AGE_SECONDS must be set; without it the binary silently enforces the built-in bound instead of the bound this deployment states" >&2; exit 1; }'
+# The identity gate is not optional either. Without it the port installs no
+# gate at all: it answers from its own copy whoever asks, and says so in
+# the x-star-edge-identity header. The deployment must not be able to come
+# up in that state, so the unit refuses to start without the pilot key.
+ExecStartPre=/bin/sh -c 'test -n "$$STAR_EDGE_PILOT_DEVELOPER_KEY_ID" || { echo "star-lms-pilot: STAR_EDGE_PILOT_DEVELOPER_KEY_ID must name the developer key the pilot credential is issued under; without it the port installs no identity gate and answers every caller from its own copy" >&2; exit 1; }'
+ExecStartPre=/bin/sh -c 'case "$$STAR_EDGE_PILOT_DEVELOPER_KEY_ID" in (*[!0-9]*|"") echo "star-lms-pilot: STAR_EDGE_PILOT_DEVELOPER_KEY_ID must be the id of the pilot developer key, a number" >&2; exit 1;; esac'
 
 Restart=on-failure
 RestartSec=3

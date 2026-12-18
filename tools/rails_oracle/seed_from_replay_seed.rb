@@ -71,6 +71,25 @@ OUTSIDER_USER_ID = 2
 OUTSIDER_DEVELOPER_KEY_ID = 2
 OUTSIDER_ACCESS_TOKEN_ID = 8
 
+# The pilot's OTHER identities: the student and the observer.
+#
+# The pilot answers one teacher today. Widening it to a student and to an
+# observer is the next step, and before that happens their live Canvas
+# cases have to be recorded -- otherwise "the student stays on Rails" would
+# be a claim about a shape nobody has seen Canvas answer.
+#
+# Both are in the fixture (the port is seeded from it), so the oracle holds
+# the same callers the port holds: user 3 is enrolled in the parity course
+# as a student, user 8 as a read-only observer. The seed creates their
+# enrollments with the fixture's rows; what it was missing was a CREDENTIAL
+# for each, because a Canvas answer is per identity.
+STUDENT_USER_ID = 3
+OBSERVER_USER_ID = 8
+STUDENT_DEVELOPER_KEY_ID = 3
+STUDENT_ACCESS_TOKEN_ID = 9
+OBSERVER_DEVELOPER_KEY_ID = 4
+OBSERVER_ACCESS_TOKEN_ID = 10
+
 # The summary grows as the seed runs: the helpers below add to the
 # nested lists, and the fixture ids are added at the end. The hash itself
 # is NOT frozen -- a frozen hash cannot take the fixture ids at the end,
@@ -132,36 +151,59 @@ end
 # Accounts
 # ----------------------------------------------------------------------
 
-# Canvas' own bootstrap creates the default account and the site admin
-# account, and it does not create them with the ids the fixture names: the
-# fixture's ids came from the recording environment, which had three more
-# accounts before them. The account the recorded body pins is the parity
-# account, so that one gets an explicit id; the two special accounts keep the
-# ids Canvas gave them and the difference is recorded as a deviation.
+# The fixture's accounts, at the fixture's ids, with the fixture's names and
+# parents.
+#
+# `Account.default` and `Account.site_admin` do NOT resolve by name and they
+# do NOT take the lowest id. `get_special_account`
+# (`app/models/account.rb:2122-2153`) reads the SETTING that names the
+# account - `Setting.get("default_account_id")` - and mints a new account
+# only when that setting names nothing. What the oracle's DOMAIN root
+# account IS therefore decided by that setting, not by any account's name.
+#
+# In the recording environment the setting named 4 and 5
+# (`default_account_id=4`, `site_admin_account_id=5`) - the fixture's
+# `Default Account` and `Site Admin` - and the pseudonyms live in account 4,
+# because a bearer token only authenticates when its user owns a pseudonym in
+# the domain root account. An oracle whose setting names a different account
+# authenticates in a different account than the recording did, and its ids
+# are the ids of a different world.
+#
+# So the seed creates the FIXTURE's accounts at the FIXTURE's ids and points
+# the settings at the fixture's `Default Account` and `Site Admin` BEFORE
+# either is asked for. Asking first is what minted Canvas' own accounts at
+# ids 1 and 2 and left the fixture's ids 4 and 5 empty.
 def ensure_account(id:, name:, root_account_id: 0, parent_account_id: nil)
   account = Account.find_by(id: id)
   if account.nil?
     account = Account.new(id: id, name: name)
     account.root_account_id = root_account_id
-    account.parent_account_id = parent_account_id
     account.workflow_state = "registered"
     account.save!
     set_sequence("accounts", account.id)
-    return account
+  else
+    account.name = name
+    account.root_account_id = root_account_id
+    account.workflow_state = "registered"
+    account.save!
   end
 
-  account.name = name
-  account.root_account_id = root_account_id
-  account.parent_account_id = parent_account_id
-  account.workflow_state = "registered"
-  account.save!
+  # The parent is written with `update_column`, never through the model.
+  # Canvas refuses a parent that would put the account in its own chain
+  # (`account_chain_loop`, `app/models/account.rb:217` and `:1340-1348`), and
+  # the recording environment HELD such a row: account 7 hung under itself,
+  # and it was written a fraction of a second after the row was created
+  # (created 2026-11-26 20:21:17.234783, updated 20:21:17.514774). The
+  # fixture carries that parent, so the seed writes it the way the recording
+  # wrote it - around the validation - and the row it wrote is named.
+  if account.parent_account_id != parent_account_id
+    account.update_column(:parent_account_id, parent_account_id)
+    puts "[seed] account #{id} parent_account_id=#{parent_account_id} written " \
+         "around Canvas' account_chain_loop validation"
+  end
+
   account
 end
-
-default_account = Account.default(force_create: true)
-site_admin_account = Account.site_admin(force_create: true)
-raise "the default account is missing" unless default_account
-raise "the site admin account is missing" unless site_admin_account
 
 fixture_accounts = rows_of("accounts")
 fixture_by_id = fixture_accounts.each_with_object({}) { |row, out| out[row["id"]] = row }
@@ -169,19 +211,23 @@ fixture_by_id = fixture_accounts.each_with_object({}) { |row, out| out[row["id"]
 default_row = fixture_accounts.find { |row| row["name"] == "Default Account" }
 site_admin_row = fixture_accounts.find { |row| row["name"] == "Site Admin" }
 parity_row = fixture_by_id[PINNED["account_id"]]
+raise "the replay seed has no Default Account row" unless default_row
+raise "the replay seed has no Site Admin row" unless site_admin_row
 raise "the replay seed has no Parity Account row" unless parity_row
 
-if default_row && default_row["id"] != default_account.id
-  note_deviation("account Default Account",
-                 "Canvas created the default account as id #{default_account.id}; " \
-                 "the fixture names id #{default_row['id']}. The recorded body " \
-                 "does not carry the default account's id.")
-end
-if site_admin_row && site_admin_row["id"] != site_admin_account.id
-  note_deviation("account Site Admin",
-                 "Canvas created the site admin account as id #{site_admin_account.id}; " \
-                 "the fixture names id #{site_admin_row['id']}. The recorded body " \
-                 "does not carry the site admin account's id.")
+# The accounts come up in the order the recording environment held them, and
+# the ones that come AFTER the parity account are created after the roles are
+# pinned: every account that comes up creates a built-in role set, and the
+# two role ids the recording pins (43 and 44) have to stay free.
+ordered_accounts = fixture_accounts.sort_by { |row| row["id"] }
+parity_index = ordered_accounts.index { |row| row["id"] == PINNED["account_id"] }
+raise "the replay seed has no Parity Account row" if parity_index.nil?
+accounts_before_parity = ordered_accounts[0...parity_index]
+accounts_after_parity = ordered_accounts[(parity_index + 1)..] || []
+
+accounts_before_parity.each do |row|
+  ensure_account(id: row["id"], name: row["name"],
+                 parent_account_id: row["parent_account_id"])
 end
 
 # The parity account is its own root account: Canvas' root convention is
@@ -189,7 +235,21 @@ end
 # for the course, which only happens when account 6 resolves to itself. It
 # also has to be its own root for the account's AccountAdmin role to carry
 # the `:manage_sis` right the recorded body shows.
-parity_account = ensure_account(id: PINNED["account_id"], name: parity_row["name"])
+parity_account = ensure_account(id: PINNED["account_id"], name: parity_row["name"],
+                                parent_account_id: parity_row["parent_account_id"])
+
+# The two settings name the two special accounts, and they are pointed at the
+# FIXTURE's accounts before `Account.default` or `Account.site_admin` is
+# asked for. Neither is asked with `force_create: true`: a setting that
+# names nothing must FAIL the seed loudly rather than mint a second account
+# and leave the oracle answering a different world.
+Setting.set("default_account_id", default_row["id"])
+Setting.set("site_admin_account_id", site_admin_row["id"])
+
+default_account = Account.default
+site_admin_account = Account.site_admin
+raise "the default account is missing" unless default_account
+raise "the site admin account is missing" unless site_admin_account
 
 note_seed("default_account_id", default_account.id)
 note_seed("site_admin_account_id", site_admin_account.id)
@@ -247,23 +307,12 @@ raise "the parity account has no built-in TeacherEnrollment role" unless roles["
 note_seed("teacher_role_id", roles["TeacherEnrollment"].id)
 note_seed("student_role_id", roles["StudentEnrollment"].id)
 
-# The remaining fixture accounts are the recording environment's leftovers.
-# They carry no id the recorded case pins, so they are created best effort.
-# They are created after the role pinning on purpose: every account that
-# comes up creates a built-in role set, and the two role ids the recording
-# pins have to stay free.
-fixture_accounts.each do |row|
-  next if [default_row, site_admin_row, parity_row].include?(row)
-
-  if Account.find_by(id: row["id"])
-    note_deviation("account #{row['name']}",
-                   "id #{row['id']} is already taken by another account in this " \
-                   "database; the account is left as it is because no recorded " \
-                   "case pins it.")
-    next
-  end
-
-  ensure_account(id: row["id"], name: row["name"])
+# The accounts that come AFTER the parity account. They are created after
+# the role pinning on purpose: every account that comes up creates a built-in
+# role set, and the two role ids the recording pins have to stay free.
+accounts_after_parity.each do |row|
+  ensure_account(id: row["id"], name: row["name"],
+                 parent_account_id: row["parent_account_id"])
 end
 
 # ----------------------------------------------------------------------
@@ -488,6 +537,103 @@ end
 note_seed("enrollments", rows_of("enrollments").map { |row| row["id"] }.sort)
 
 # ----------------------------------------------------------------------
+# Outcomes, outcome groups and their links
+# ----------------------------------------------------------------------
+
+# The outcome-group routes read the course's outcome groups and the links
+# from a group to an outcome. Canvas keeps a group in
+# `learning_outcome_groups` and a link in `content_tags`
+# (`app/models/learning_outcome_group.rb:82-95`: the link's
+# `associated_asset` is the group), so the seed creates both.
+#
+# The order is the references': the outcomes first, then the groups (a
+# group's parent is another group), then the links (a link points at a group
+# and at an outcome).
+
+def ensure_outcome(id:, title:, short_description:, description:, context:, workflow_state:)
+  outcome = LearningOutcome.find_by(id: id)
+  outcome ||= LearningOutcome.new(id: id)
+  outcome.title = title
+  outcome.short_description = short_description
+  outcome.description = description
+  outcome.context = context if context
+  outcome.workflow_state = workflow_state
+  outcome.save!
+  set_sequence("learning_outcomes", outcome.id)
+  outcome
+end
+
+outcomes = {}
+rows_of("learning_outcomes").each do |row|
+  context = row["context_type"] == "Course" ? courses[row["context_id"]] : nil
+  if context.nil?
+    note_skip("learning_outcomes", "row #{row['id']} points at a context the fixture does not have")
+    next
+  end
+  outcomes[row["id"]] = ensure_outcome(
+    id: row["id"], title: row["title"], short_description: row["short_description"],
+    description: row["description"], context: context,
+    workflow_state: row["workflow_state"] || "active"
+  )
+end
+note_seed("learning_outcomes", outcomes.keys.sort)
+
+def ensure_outcome_group(id:, title:, description:, context:, parent:, workflow_state:)
+  group = LearningOutcomeGroup.find_by(id: id)
+  group ||= LearningOutcomeGroup.new(id: id)
+  group.title = title
+  group.description = description
+  # The global root group has no context at all; the port calls that scope
+  # `Global` with context id 0.
+  group.context = context if context
+  group.learning_outcome_group_id = parent&.id
+  group.workflow_state = workflow_state
+  group.save!
+  set_sequence("learning_outcome_groups", group.id)
+  group
+end
+
+outcome_groups = {}
+rows_of("outcome_groups").each do |row|
+  context = case row["context_type"]
+            when "Course" then courses[row["context_id"]]
+            when "Account"
+              row["context_id"] == parity_account.id ? parity_account : nil
+            end
+  if context.nil? && row["context_type"] != "Global"
+    note_skip("outcome_groups", "row #{row['id']} points at a context the fixture does not have")
+    next
+  end
+  parent = outcome_groups[row["parent_outcome_group_id"]]
+  outcome_groups[row["id"]] = ensure_outcome_group(
+    id: row["id"], title: row["title"], description: row["description"],
+    context: context, parent: parent, workflow_state: row["workflow_state"] || "active"
+  )
+end
+note_seed("outcome_groups", outcome_groups.keys.sort)
+
+rows_of("outcome_links").each do |row|
+  outcome = outcomes[row["outcome_id"]]
+  group = outcome_groups[row["outcome_group_id"]]
+  if outcome.nil? || group.nil?
+    note_skip("outcome_links", "row #{row['id']} points at an outcome or a group the fixture does not have")
+    next
+  end
+  link = ContentTag.find_by(tag_type: "learning_outcome_association",
+                            content_type: "LearningOutcome",
+                            content_id: outcome.id,
+                            associated_asset_id: group.id)
+  link ||= ContentTag.new(tag_type: "learning_outcome_association",
+                          content_type: "LearningOutcome",
+                          content: outcome,
+                          associated_asset: group)
+  link.context = group.context || group
+  link.workflow_state = row["workflow_state"] || "active"
+  link.save!
+end
+note_seed("outcome_links", rows_of("outcome_links").map { |row| row["id"] }.sort)
+
+# ----------------------------------------------------------------------
 # Account membership
 # ----------------------------------------------------------------------
 
@@ -628,14 +774,20 @@ def free_the_pinned_ids(key_ids, token_ids)
 end
 
 free_the_pinned_ids(
-  [PINNED["developer_key_id"], OUTSIDER_DEVELOPER_KEY_ID],
-  [PINNED["access_token_id"], OUTSIDER_ACCESS_TOKEN_ID]
+  [PINNED["developer_key_id"], OUTSIDER_DEVELOPER_KEY_ID,
+   STUDENT_DEVELOPER_KEY_ID, OBSERVER_DEVELOPER_KEY_ID],
+  [PINNED["access_token_id"], OUTSIDER_ACCESS_TOKEN_ID,
+   STUDENT_ACCESS_TOKEN_ID, OBSERVER_ACCESS_TOKEN_ID]
 )
 raise_sequences_above_the_pinned_ids
 
 actor = users[PINNED["user_id"]]
 outsider = users[OUTSIDER_USER_ID]
 raise "the replay seed has no denied actor (user #{OUTSIDER_USER_ID})" unless outsider
+student = users[STUDENT_USER_ID]
+raise "the replay seed has no student (user #{STUDENT_USER_ID})" unless student
+observer = users[OBSERVER_USER_ID]
+raise "the replay seed has no observer (user #{OBSERVER_USER_ID})" unless observer
 
 actor_token, actor_key_id = mint_token(
   user: actor, key_id: PINNED["developer_key_id"], token_id: PINNED["access_token_id"],
@@ -644,6 +796,17 @@ actor_token, actor_key_id = mint_token(
 outsider_token, outsider_key_id = mint_token(
   user: outsider, key_id: OUTSIDER_DEVELOPER_KEY_ID, token_id: OUTSIDER_ACCESS_TOKEN_ID,
   account: site_admin_account, email: "user2@example.com", purpose: "Parity oracle denied"
+)
+# The pilot's other identities. Their answers are per identity, so each one
+# needs its OWN credential: a bearer is what says who is asking.
+student_token, student_key_id = mint_token(
+  user: student, key_id: STUDENT_DEVELOPER_KEY_ID, token_id: STUDENT_ACCESS_TOKEN_ID,
+  account: site_admin_account, email: "student@example.com", purpose: "Pilot oracle student"
+)
+observer_token, observer_key_id = mint_token(
+  user: observer, key_id: OBSERVER_DEVELOPER_KEY_ID, token_id: OBSERVER_ACCESS_TOKEN_ID,
+  account: site_admin_account, email: observer.email,
+  purpose: "Pilot oracle observer"
 )
 
 note_seed("developer_key_id", actor_key_id)
@@ -658,6 +821,7 @@ note_seed("access_token_id", PINNED["access_token_id"])
 # between "not needed" and "forgotten".
 CREATED_TABLES = %w[
   accounts users courses course_sections enrollments account_users
+  learning_outcomes outcome_groups outcome_links
 ].freeze
 
 FIXTURE.each_key do |table|
@@ -693,17 +857,28 @@ File.write(File.join(ORACLE_DIR, "token_actor"), actor_token)
 File.chmod(0o600, File.join(ORACLE_DIR, "token_actor"))
 File.write(File.join(ORACLE_DIR, "token_outsider"), outsider_token)
 File.chmod(0o600, File.join(ORACLE_DIR, "token_outsider"))
+# The pilot's other identities get their own credentials, in their own
+# files. A Canvas answer is per identity, so a recording of the student or
+# of the observer needs that caller's own bearer.
+File.write(File.join(ORACLE_DIR, "token_student"), student_token)
+File.chmod(0o600, File.join(ORACLE_DIR, "token_student"))
+File.write(File.join(ORACLE_DIR, "token_observer"), observer_token)
+File.chmod(0o600, File.join(ORACLE_DIR, "token_observer"))
 
 fixture = {
   "parity_account_id" => parity_account.id,
   "parity_user_id" => actor.id,
   "denied_user_id" => outsider.id,
+  "student_user_id" => student.id,
+  "observer_user_id" => observer.id,
   "course_id" => courses[PINNED["course_id"]]&.id,
   "course_section_id" => sections[PINNED["course_section_id"]]&.id,
   "enrollment_term_id" => term.id,
   "teacher_role_id" => roles["TeacherEnrollment"].id,
   "developer_key_id" => actor_key_id,
   "access_token_id" => PINNED["access_token_id"],
+  "student_developer_key_id" => student_key_id,
+  "observer_developer_key_id" => observer_key_id,
 }
 File.write(File.join(ORACLE_DIR, "fixture.json"), JSON.generate(fixture))
 SUMMARY["fixture_ids"] = fixture

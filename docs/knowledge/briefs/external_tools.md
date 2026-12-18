@@ -30,7 +30,7 @@ names. Do not explore the repo.
 | GET | `/api/v1/courses/:course_id/external_tools/:external_tool_id/migration_info` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/external_tools/sessionless_launch` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/external_tools/visible_course_nav_tools` | yes | - | - |
-| GET | `/api/v1/external_tools/visible_course_nav_tools` | yes | `404` | **FAIL** |
+| GET | `/api/v1/external_tools/visible_course_nav_tools` | yes | `404` | pass |
 | GET | `/api/v1/groups/:group_id/external_tools` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/create_tool_with_verification` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/external_tools` | yes | - | - |

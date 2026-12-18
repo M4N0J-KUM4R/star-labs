@@ -83,12 +83,23 @@ def passing_cases(report: str, cases: Path) -> list[str]:
     return sorted(p.stem for p in cases.glob("*.toml") if p.stem not in failing)
 
 
-def rewrite_report(text: str, *, passed: int | None = None, drop: str | None = None,
-                   add: str | None = None, skipped: int | None = None) -> str:
-    """A copy of a report with one controlled change."""
+def rewrite_report(text: str, *, passed: int | None = None, total: int | None = None,
+                   drop: str | None = None, add: str | None = None,
+                   skipped: int | None = None,
+                   differences: str = "at status (200→404)") -> str:
+    """A copy of a report with one controlled change.
+
+    The pass count follows the change, so the copy is still a well-formed
+    report: a control has to fail for the reason it names, not because
+    the report does not add up. `total` names the corpus size when the
+    corpus grew and the baseline has to be normalized to it.
+    """
     out = text
-    if passed is not None:
-        out = PASSED.sub(f"Passed: {passed}/{PASSED.search(text).group(2)}", out, count=1)
+    if passed is not None or total is not None:
+        found = PASSED.search(text)
+        p = found.group(1) if passed is None else str(passed)
+        t = found.group(2) if total is None else str(total)
+        out = PASSED.sub(f"Passed: {p}/{t}", out, count=1)
     if skipped is not None:
         out = out.replace("Passed: ", f"Skipped: {skipped}\nPassed: ", 1)
     if drop is not None:
@@ -99,9 +110,45 @@ def rewrite_report(text: str, *, passed: int | None = None, drop: str | None = N
             out,
             flags=re.MULTILINE,
         )
+        if passed is None:
+            out = PASSED.sub(
+                f"Passed: {int(PASSED.search(out).group(1)) + 1}/{PASSED.search(out).group(2)}",
+                out,
+                count=1,
+            )
     if add is not None:
-        out += f"\n### {add}\n\nArguments: `GET /api/v1/synthetic/probe`\n\nat status (200→404)\n"
+        out += f"\n### {add}\n\nArguments: `GET /api/v1/synthetic/probe`\n\n{differences}\n"
+        if passed is None:
+            out = PASSED.sub(
+                f"Passed: {int(PASSED.search(out).group(1)) - 1}/{PASSED.search(out).group(2)}",
+                out,
+                count=1,
+            )
     return out
+
+
+def add_difference(text: str, case: str, difference: str) -> str:
+    """A copy of a report with one more difference in one failing case."""
+    pattern = re.compile(rf"^(### {re.escape(case)}\n[\s\S]*?)(?=^### |\Z)", re.MULTILINE)
+    return pattern.sub(lambda match: match.group(1) + difference + "\n", text, count=1)
+
+
+COOKIE_DIFFERENCE = (
+    "\nArguments: `GET /api/v1/synthetic/probe`\n\n"
+    "at header set-cookie, line 1, column 4, char 3: "
+    "expected \"no-store\", got \"no-cache\"\n"
+)
+
+
+def cookie_only_difference(text: str, case: str) -> str:
+    """A copy of a report where that case's only difference is the cookie.
+
+    The control builds its own case: the baseline is a snapshot of one
+    run, and whether it happens to hold a case whose only difference is
+    the volatile cookie is not something a control may depend on.
+    """
+    pattern = re.compile(rf"^(### {re.escape(case)}\n)([\s\S]*?)(?=^### |\Z)", re.MULTILINE)
+    return pattern.sub(lambda match: match.group(1) + COOKIE_DIFFERENCE, text, count=1)
 
 
 def main() -> int:
@@ -119,9 +166,19 @@ def main() -> int:
         print("gate_negative_controls: the baseline has no failing or no passing case")
         return 2
     m = PASSED.search(baseline_text)
-    if not m or int(m.group(2)) != total:
+    if not m or int(m.group(2)) > total:
+        # A baseline that covers more cases than the corpus means a recorded
+        # case was deleted: that is refused. A baseline that covers fewer
+        # means the corpus grew, and the final gate catches that difference.
         print(f"gate_negative_controls: the baseline covers {m and m.group(2)}, corpus has {total}")
         return 2
+    if int(m.group(2)) < total:
+        # The corpus grew. The controls below compare the baseline with
+        # itself, so they need a baseline that covers the corpus the same
+        # way the fresh report does.
+        baseline_text = rewrite_report(
+            baseline_text, passed=total - len(failing), total=total
+        )
 
     controls = [
         Control("reproduced baseline is accepted", True,
@@ -142,6 +199,11 @@ def main() -> int:
                 "the baseline has to be updated when a case starts passing"),
         Control("an all-pass run is accepted", True,
                 "a genuinely clean run must be able to go green"),
+        Control("a case that differs only in the volatile cookie is accepted", True,
+                "the CSRF cookie is random per response, so a case whose only "
+                "difference is that header did not lose behaviour"),
+        Control("a case that differs in the cookie and in the status is rejected", False,
+                "a volatile field must not hide a real difference"),
     ]
 
     failures: list[str] = []
@@ -155,8 +217,11 @@ def main() -> int:
         def write_fresh(text: str) -> None:
             fresh.write_text(text, encoding="utf-8")
 
-        def run(text: str, exit_code: int, corpus_dir: Path = corpus) -> int:
-            baseline.write_text(baseline_text, encoding="utf-8")
+        def run(text: str, exit_code: int, corpus_dir: Path = corpus,
+                base: str | None = None) -> int:
+            baseline.write_text(
+                baseline_text if base is None else base, encoding="utf-8"
+            )
             write_fresh(text)
             return run_gate(baseline, fresh, corpus_dir, exit_code)
 
@@ -202,6 +267,43 @@ def main() -> int:
         write_fresh(clean)
         verdict = run_gate(baseline, fresh, corpus, 0)
         record(failures, controls[8], verdict)
+
+        # 10 and 11 — the volatile cookie: a case that differs only there
+        # moved without losing behaviour, and a case that differs there
+        # AND in the status did lose behaviour.
+        if not failing:
+            failures.append(
+                "a case that differs only in the volatile cookie is accepted: "
+                "the baseline has no failing case to build one from"
+            )
+        else:
+            subject = failing[0]
+            baseline.write_text(baseline_text, encoding="utf-8")
+            cookie_only = cookie_only_difference(baseline_text, subject)
+            passed_now = int(PASSED.search(baseline_text).group(1)) + 1
+
+            # The case fails in the baseline with only the cookie
+            # differing, and passes now: it moved without losing
+            # behaviour, so the gate must not fail on it.
+            verdict = run(
+                rewrite_report(cookie_only, drop=subject, passed=passed_now),
+                1,
+                base=cookie_only,
+            )
+            record(failures, controls[9], verdict)
+
+            # The same move, but the case now also differs in the status:
+            # a volatile field must not hide a real difference.
+            verdict = run(
+                rewrite_report(
+                    baseline_text,
+                    add=passing[0],
+                    differences="at header set-cookie, line 1, column 4, char 3: "
+                    "expected \"no-store\", got \"no-cache\"\n\nat status (200→403)",
+                ),
+                1,
+            )
+            record(failures, controls[10], verdict)
 
     for control in controls:
         state = "ok" if control.name not in " ".join(failures) else "FAILED"

@@ -101,8 +101,72 @@ fn auth(user_id: i64, role: &str) -> String {
     format!("Bearer {token}")
 }
 
+/// Turn a feature flag on for a context.
+///
+/// Canvas gates the accessibility checker on the account's `a11y_checker_ga1`
+/// or on the account's `a11y_checker` with the course's `a11y_checker_eap`
+/// (`app/models/course.rb:4170-4172`), and the alt-text route on the site
+/// admin's `block_content_editor_ai_alt_text` with the course's
+/// `block_content_editor` (`app/controllers/wiki_pages_api_controller.rb:735`).
+/// An absent row is off in all of them.
+async fn seed_feature_flag(
+    pool: &PgPool,
+    prefix: &str,
+    context_type: &str,
+    context_id: i64,
+    feature: &str,
+) {
+    sqlx::query(
+        "INSERT INTO feature_flags (context_type, context_id, feature, display_name, state) \
+         VALUES ($1, $2, $3, $4, 'enabled')",
+    )
+    .bind(context_type)
+    .bind(context_id)
+    .bind(feature)
+    .bind(format!("{prefix}-{feature}"))
+    .execute(pool)
+    .await
+    .expect("seed feature flag");
+}
+
+/// A dedicated account for this run.
+///
+/// A feature flag on the shared account 1 would be this run's flag in every
+/// other run in the shard as well, and the accessibility checker is read off
+/// the course's account. The flag therefore belongs to an account this run
+/// owns ("Test isolation" in migration/CLAUDE.md).
+async fn seed_account(pool: &PgPool, prefix: &str, name: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO accounts (name) VALUES ($1) RETURNING id")
+        .bind(format!("{prefix}-{name}"))
+        .fetch_one(pool)
+        .await
+        .expect("seed account")
+}
+
+/// Put the course under an account this run owns.
+async fn move_course_under_account(pool: &PgPool, course_id: i64, account_id: i64) {
+    sqlx::query("UPDATE courses SET account_id = $1 WHERE id = $2")
+        .bind(account_id)
+        .bind(course_id)
+        .execute(pool)
+        .await
+        .expect("move course under the run's account");
+}
+
 async fn cleanup(pool: &PgPool, prefix: &str) {
+    // The feature flags this run turned on carry its prefix, and they are
+    // taken back with it: a flag on the site admin account is shared with
+    // every other run in the shard.
+    let _ = sqlx::query("DELETE FROM feature_flags WHERE display_name LIKE $1")
+        .bind(format!("{prefix}%"))
+        .execute(pool)
+        .await;
     let _ = sqlx::query("DELETE FROM courses WHERE course_code LIKE $1")
+        .bind(format!("{prefix}%"))
+        .execute(pool)
+        .await;
+    // The account this run owns goes with its course.
+    let _ = sqlx::query("DELETE FROM accounts WHERE name LIKE $1")
         .bind(format!("{prefix}%"))
         .execute(pool)
         .await;
@@ -642,14 +706,20 @@ async fn group_alt_text_happy_path() {
             .expect("seed group");
     let bearer = auth(teacher, "teacher");
 
+    // The alt-text feature is off, so Canvas refuses before it looks at the
+    // request (`app/controllers/wiki_pages_api_controller.rb:735-746`): the
+    // answer is the 403 the feature check renders, for a group as much as for
+    // a course.
     let resp = server
         .post(&format!("/groups/{group}/pages_ai/alt_text"))
         .add_header(axum::http::header::AUTHORIZATION, bearer)
         .json(&json!({ "attachment_id": 999 }))
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let body: Value = resp.json();
-    assert_eq!(body["image"]["altText"], "Image of attachment 999");
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+    assert_eq!(
+        resp.json::<Value>()["error"],
+        "The feature is not available"
+    );
 
     cleanup(&pool, &prefix).await;
 }
@@ -697,6 +767,20 @@ async fn accessibility_scan_happy_path() {
     let page = seed_page(&pool, course, "A11y Page", "a11y-page", "body").await;
     let bearer = auth(teacher, "teacher");
 
+    // The accessibility checker is off unless the account enables it
+    // (`app/models/course.rb:4170-4172`), so the route refuses first.
+    let resp = server
+        .post(&format!(
+            "/courses/{course}/pages/{page}/accessibility/scan"
+        ))
+        .add_header(axum::http::header::AUTHORIZATION, bearer.clone())
+        .await;
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    let account = seed_account(&pool, &prefix, "A11yAccount").await;
+    move_course_under_account(&pool, course, account).await;
+    seed_feature_flag(&pool, &prefix, "Account", account, "a11y_checker_ga1").await;
+
     let resp = server
         .post(&format!(
             "/courses/{course}/pages/{page}/accessibility/scan"
@@ -724,6 +808,10 @@ async fn accessibility_scan_by_url_slug() {
     seed_enrollment(&pool, teacher, course, "teacher").await;
     seed_page(&pool, course, "Slug Page", "slug-page", "body").await;
     let bearer = auth(teacher, "teacher");
+
+    let account = seed_account(&pool, &prefix, "A11yAccount").await;
+    move_course_under_account(&pool, course, account).await;
+    seed_feature_flag(&pool, &prefix, "Account", account, "a11y_checker_ga1").await;
 
     let resp = server
         .post(&format!(
@@ -796,6 +884,10 @@ async fn accessibility_queue_scan_happy_path() {
     seed_enrollment(&pool, teacher, course, "teacher").await;
     let page = seed_page(&pool, course, "Queue Page", "queue-page", "body").await;
     let bearer = auth(teacher, "teacher");
+
+    let account = seed_account(&pool, &prefix, "A11yAccount").await;
+    move_course_under_account(&pool, course, account).await;
+    seed_feature_flag(&pool, &prefix, "Account", account, "a11y_checker_ga1").await;
 
     let resp = server
         .post(&format!(

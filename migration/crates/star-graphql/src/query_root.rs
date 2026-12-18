@@ -156,6 +156,24 @@ impl Query {
             (Some(id), None) => {
                 let assignment_id = parse_relay_or_legacy_id(&id.0, "Assignment")?;
                 let types = include_types.unwrap_or_else(|| vec![AssignmentTypeEnum::Assignment]);
+                // Canvas resolves `Query.assignment` through the same
+                // `GraphQLNodeLoader` arm as `legacyNode(type: Assignment)`
+                // — `Loaders::IDLoader.for(AbstractAssignment).load(id)`
+                // then the read check
+                // (`app/graphql/graphql_node_loader.rb:41-42`, and
+                // `app/graphql/types/query_type.rb:91-104`) — so a caller
+                // outside the course gets null here too.
+                let authz = crate::node_authz::NodeAuthz::new(
+                    &gctx.pool,
+                    gctx.auth_user.id,
+                    gctx.is_admin(),
+                );
+                if !authz
+                    .can_read(crate::node::NodeType::Assignment, assignment_id)
+                    .await?
+                {
+                    return Ok(None);
+                }
                 root_data::fetch_assignment_by_id(&gctx.pool, assignment_id, &types).await
             }
             (None, Some(_sis_id)) => {
@@ -871,7 +889,9 @@ mod tests {
 
     /// The schema the HTTP handler serves.
     fn schema() -> Schema<Query, crate::Mutation, EmptySubscription> {
-        Schema::build(Query, crate::Mutation::new(), EmptySubscription).finish()
+        Schema::build(Query, crate::Mutation::new(), EmptySubscription)
+            .register_output_type::<crate::student_assignment::SubmissionInterface>()
+            .finish()
     }
 
     /// The `type Query { ... }` block of the schema, one field per entry.
@@ -1024,7 +1044,9 @@ mod mutation_tests {
     ];
 
     fn schema() -> Schema<crate::Query, Mutation, EmptySubscription> {
-        Schema::build(crate::Query, Mutation::new(), EmptySubscription).finish()
+        Schema::build(crate::Query, Mutation::new(), EmptySubscription)
+            .register_output_type::<crate::student_assignment::SubmissionInterface>()
+            .finish()
     }
 
     /// The field names of the `type Mutation { ... }` block.

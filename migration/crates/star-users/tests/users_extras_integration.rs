@@ -603,8 +603,14 @@ async fn graded_submissions_requires_self() {
     let teacher = seed_user(&pool, &prefix, "Xena Teacher", "teacher").await;
     let admin = seed_user(&pool, &prefix, "Yuri Admin", "admin").await;
 
-    // Only the user themself may read their graded submissions.
-    for (actor, role) in [(other, "student"), (teacher, "teacher"), (admin, "admin")] {
+    // Only the user themself and an account admin may read their graded
+    // submissions: Canvas asks for `:read_grades` on the resolved user
+    // (`app/controllers/users_controller.rb:2995`), and the *User* policy
+    // grants that to the user themself
+    // (`app/models/user.rb:1472-1473`), to a teacher of a course the user is
+    // enrolled in (`app/models/user.rb:1524-1526`) and to an account admin
+    // holding `view_all_grades` (`app/models/user.rb:1534-1535`).
+    for (actor, role) in [(other, "student"), (teacher, "teacher")] {
         let resp = server
             .get(&format!("/users/{student}/graded_submissions"))
             .add_header(axum::http::header::AUTHORIZATION, auth(actor, role))
@@ -616,6 +622,12 @@ async fn graded_submissions_requires_self() {
             resp.text()
         );
     }
+
+    let resp = server
+        .get(&format!("/users/{student}/graded_submissions"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
 
     let resp = server
         .get(&format!("/users/{student}/graded_submissions"))

@@ -1,0 +1,125 @@
+name: course-copy
+
+# The course copy must do real work: a teacher imports the archive the course
+# export delivered into a second course, the content and the file bytes are
+# there, a worker that is killed half way through leaves no duplicate behind
+# when the job is retried, and an unrelated tenant sees none of it.
+#
+# The lane runs the copy's suite against a real PostgreSQL and a real byte
+# store, and it then measures the same thing through the binaries the release
+# ships — the kill is a real SIGKILL of the real worker process there.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: course-copy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  copy:
+    name: Course copy effects
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: star
+          POSTGRES_PASSWORD: star-test-only
+          POSTGRES_DB: star_lms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U star -d star_lms_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://star:star-test-only@localhost:5432/star_lms_test
+      STAR_JWT_SECRET: github-actions-test-secret
+      STAR_STORAGE_BACKEND: local
+    defaults:
+      run:
+        working-directory: migration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --locked -p star-worker -p star-content --all-targets -- -D warnings
+
+      - name: The copy suite
+        # The suite proves the properties inside the process. It SKIPS ITSELF
+        # when DATABASE_URL is unset, so a grep for a test name alone would
+        # pass on a run where no test executed. The step asserts the number of
+        # tests that RAN, so a skipped suite fails the job instead of passing
+        # it.
+        env:
+          STAR_STORAGE_DIR: ${{ runner.temp }}/star-course-copy
+        run: |
+          set -o pipefail
+          cargo test --locked -p star-worker --test course_copy_integration \
+            -- --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/copy-effects.log"
+          # Every property, named: the producer and the worker name the same
+          # job; a teacher imports the delivered archive into a second course
+          # and the content and the bytes are there; the same job delivered
+          # twice applies every effect once; a copy that is interrupted is
+          # retried without a second page or file.
+          for test_name in \
+            the_producer_and_the_worker_name_the_same_job \
+            a_teacher_imports_the_delivered_archive_into_a_second_course \
+            a_repeated_delivery_of_the_copy_does_not_duplicate_anything \
+            an_interrupted_copy_is_retried_without_a_second_page_or_file
+          do
+            grep -q "test ${test_name} ... ok" "$RUNNER_TEMP/copy-effects.log" \
+              || { echo "::error::the copy suite did not run ${test_name}"; exit 1; }
+          done
+          # Four tests RAN -- not "the suite did not skip".
+          grep -q "test result: ok. 4 passed" "$RUNNER_TEMP/copy-effects.log" \
+            || { echo "::error::the copy suite did not run all four tests"; \
+                 grep -E "test result" "$RUNNER_TEMP/copy-effects.log"; exit 1; }
+
+      - name: The check's own unit tests
+        run: python3 -m unittest discover -s tools/parity -p 'test_course_copy_check.py' -v
+
+      - name: Build the binaries the release ships
+        # The same build the release makes (`production-build.yml`), from the
+        # same workspace manifest, so the binaries measured below are the
+        # binaries that ship.
+        run: cargo build --locked --release --bin star-http --bin star-worker --bin mint_token
+
+      - name: The shipped binaries copy the course
+        # The suite above proves the copy inside the process. This proves it
+        # through the shipped binaries: `star-http` takes the requests and
+        # serves the downloads, `star-worker` does the work, the bytes land in
+        # the real byte store, and the worker is killed with a real SIGKILL
+        # in the middle of a second copy.
+        env:
+          STAR_STORAGE_DIR: ${{ runner.temp }}/star-course-copy
+          HTTP_BIN: target/release/star-http
+          WORKER_BIN: target/release/star-worker
+          MINT_BIN: target/release/mint_token
+          STAR_PORT: "18081"
+        run: |
+          set -euo pipefail
+          # PostgreSQL through psycopg, which the runner does not have
+          # (`.github/workflows/worker-effects.yml` does the same).
+          python3 -m pip install --quiet "psycopg[binary]"
+          python3 tools/parity/course_copy_check.py

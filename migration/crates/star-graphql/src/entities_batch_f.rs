@@ -279,13 +279,31 @@ pub struct SpeedGraderSettings {
 // Media source (0098 media_objects)
 // ---------------------------------------------------------------------------
 
-/// Canvas `MediaSource` (media_source_type.rb) — the playable media
-/// URL set; star-db stores the object row without CDN URLs, so the
-/// source resolves to the object's identifiers (documented subset).
+/// Canvas `MediaSource` (media_source_type.rb) — the playable media URL set.
+///
+/// Canvas declares it in `schema.graphql` as
+/// `type MediaSource { bitrate: String, contentType: String, fileExt: String,
+/// height: String, isOriginal: String, size: String, url: URL, width: String }`.
+/// star-lms' `media_objects` table stores the object row without CDN URLs,
+/// so the port answers the fields it has and null for the rest.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct MediaSource {
-    pub media_id: String,
-    pub media_type: Option<leaf::MediaType>,
+    /// Canvas `MediaSource.bitrate`.
+    pub bitrate: Option<String>,
+    /// Canvas `MediaSource.contentType`.
+    pub content_type: Option<String>,
+    /// Canvas `MediaSource.fileExt`.
+    pub file_ext: Option<String>,
+    /// Canvas `MediaSource.height`.
+    pub height: Option<String>,
+    /// Canvas `MediaSource.isOriginal`.
+    pub is_original: Option<String>,
+    /// Canvas `MediaSource.size`.
+    pub size: Option<String>,
+    /// Canvas `MediaSource.url`.
+    pub url: Option<crate::graphql_enums_inputs::URL>,
+    /// Canvas `MediaSource.width`.
+    pub width: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -334,14 +352,27 @@ pub struct NotificationPreferences {
 // Plagiarism contexts (derived; Canvas turnitin_data_type.rb etc.)
 // ---------------------------------------------------------------------------
 
-/// Canvas `TurnitinData` — Turnitin similarity payload on a submission
-/// (submissions JSONB when present; nulls otherwise).
+/// Canvas `TurnitinData` — the Turnitin similarity report on a submission.
+///
+/// Canvas declares it in `schema.graphql` as
+/// `type TurnitinData { assetString: String!, reportUrl: String, score: Float,
+/// state: String, status: String, target: TurnitinContext! }`. Canvas reads
+/// the report out of `submissions.originality_data`, which star-lms' port
+/// database does not carry, so the port answers null for the whole list.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct TurnitinData {
+    /// Canvas `TurnitinData.assetString`.
+    pub asset_string: String,
+    /// Canvas `TurnitinData.reportUrl`.
+    pub report_url: Option<String>,
+    /// Canvas `TurnitinData.score`.
+    pub score: Option<f64>,
+    /// Canvas `TurnitinData.state`.
+    pub state: Option<String>,
+    /// Canvas `TurnitinData.status`.
     pub status: Option<String>,
-    pub similarity_score: Option<f64>,
-    pub webct_score: Option<f64>,
-    pub publication_match_score: Option<f64>,
+    /// Canvas `TurnitinData.target`.
+    pub target: TurnitinContext,
 }
 
 /// Canvas `TurnitinContext` — the launch context for a Turnitin report

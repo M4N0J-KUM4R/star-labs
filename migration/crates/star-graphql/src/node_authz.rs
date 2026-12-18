@@ -188,9 +188,13 @@ impl<'a> NodeAuthz<'a> {
             // `:read_global_outcomes` for an account context
             // (`app/graphql/graphql_node_loader.rb:266-275`).
             NodeType::LearningOutcomeGroup => {
+                // The group is read out of `outcome_groups` (migration 0044)
+                // — the Canvas-shaped table the Canvas→port import writes;
+                // the 0022 `learning_outcome_groups` table is empty in a
+                // migrated deployment.
                 let course_id = self
                     .course_id_of(
-                        "SELECT course_id FROM learning_outcome_groups \
+                        "SELECT course_id FROM outcome_groups \
                          WHERE id = $1 AND workflow_state <> 'deleted'",
                         id,
                     )

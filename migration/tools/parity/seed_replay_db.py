@@ -46,11 +46,18 @@ import json
 import os
 import pathlib
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import actor_tool  # noqa: E402
 
 try:
     import psycopg
 except ImportError:  # pragma: no cover
     psycopg = None
+
+import cookie_tool
 
 
 # The bearer token the replay injects, and the secret the port keys the
@@ -160,12 +167,6 @@ PROFILE_DEFAULT = "default"
 PROFILE_ROOT_ACCOUNT_SIS = "root-account-sis"
 SEED_PROFILES = (PROFILE_DEFAULT, PROFILE_ROOT_ACCOUNT_SIS)
 
-# The account the corpus was recorded against. Canvas' boot seed creates
-# it without a parent (`canvas-src/tmp/seed.rb:77-87`) and makes every
-# live account its own root (`root_account_id: 0`), so account 6 was its
-# own root account there.
-PARITY_ACCOUNT_ID = 6
-
 # The only database the read-only variant may touch: this workflow's own
 # synthetic job database, byte for byte. Another host, role, port or
 # database is refused outright, and so is any query or fragment -- a
@@ -212,30 +213,28 @@ def apply_profile(seed: dict, profile: str) -> dict:
         return seed
     if profile != PROFILE_ROOT_ACCOUNT_SIS:
         raise ValueError(f"unknown seed profile {profile!r}")
-    accounts = seed.get("accounts")
-    if not accounts:
-        return seed
-    columns = accounts["columns"]
-    if "parent_account_id" not in columns:
-        raise ValueError("the accounts seed has no parent_account_id column")
-    rows = []
-    for row in accounts["rows"]:
-        row = dict(row)
-        if row.get("id") == PARITY_ACCOUNT_ID:
-            row["parent_account_id"] = None
-        rows.append(row)
-    overlay = dict(seed)
-    overlay["accounts"] = dict(accounts, rows=rows)
-    return overlay
+    # The variant is the shared seed now: the parity account hangs under no
+    # parent in the fixture itself, the way Canvas' boot seed created it and
+    # the way the recording saw it, so the port resolves the same
+    # `:manage_sis` right either way. The profile stays - the CI's freshness
+    # guard asks for it by name - and it no longer rewrites a row.
+    return seed
 
 
 def oracle_rows(profile: str = PROFILE_DEFAULT) -> list[tuple[str, str, tuple]]:
-    """The rows the Canvas oracle had, as `tools/parity/replay-seed.json`.
+    """The rows the recording was made against, as `tools/parity/replay-seed.json`.
 
     The dump comes from the oracle itself (`dump_oracle_seed.py`), so the
     replay seeds the same rows the recording was made against. Without them
     the port answers 404 where Canvas answered 200 and the replay measures
     the seed instead of the port.
+
+    The rows are the recording's, not the oracle's current ones: the oracle
+    has moved on since (the probes deleted outcomes, moved memberships),
+    and the seed keeps what the recording saw. `tools/parity/audit_seed.py`
+    compares the two, field by field, and names every value the seed holds
+    that the oracle does not - the port's own vocabulary, a stale row, or a
+    value that was rewritten.
     """
     path = pathlib.Path(__file__).resolve().parent / "replay-seed.json"
     if not path.is_file():
@@ -261,6 +260,13 @@ def oracle_rows(profile: str = PROFILE_DEFAULT) -> list[tuple[str, str, tuple]]:
         "discussion_topics",
         "discussion_entries",
         "discussion_topic_summaries",
+        # The version rows come before the submissions they belong to: the
+        # port's `0281` trigger versions a submission as it is inserted, and
+        # a submission that already has a version keeps it. Load them the
+        # other way round and the trigger adds a second index row for a
+        # submission that already has one.
+        "versions",
+        "submission_versions",
         "submissions",
         "calendar_events",
         "external_tools",
@@ -294,11 +300,11 @@ def oracle_rows(profile: str = PROFILE_DEFAULT) -> list[tuple[str, str, tuple]]:
 
 
 def access_token_rows() -> list[tuple[str, str, tuple]]:
-    """The rows the replay's access token needs.
+    """The rows the replay's access tokens need.
 
     Canvas answers the recorded requests with an access token, and the
-    `x-canvas-meta` header carries its global id (`at`) and the global id of
-    its developer key (`dk`):
+    `x-canvas-meta` header carries the token's global id (`at`) and the global id
+    of its developer key (`dk`):
 
         at=10000000000007;dk=10000000000001;o=accounts;n=show;...
 
@@ -306,34 +312,34 @@ def access_token_rows() -> list[tuple[str, str, tuple]]:
     recorded corpus carries are access token 7 and developer key 1. The token
     row is what the port resolves the caller from
     (lib/authentication_methods.rb:144-177), so the replay has to seed it.
+
+    The corpus can name more than one actor, so there is one row per actor
+    the corpus uses: the teacher (token 7), a student, a user with no access
+    to the course, an observer, and the revoked or expired credentials. The
+    rows come from `tools/parity/actors.json`, and their ids are the ids the
+    corpus recorded, so the port reproduces the recorded header.
     """
     if not REPLAY_TOKEN or not TOKEN_SECRET:
         return []
 
-    return [
-        (
-            "developer_keys",
-            "INSERT INTO developer_keys (id, name, workflow_state, api_key, scopes) "
-            "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
-            (1, "Parity Developer Key", "active", "parity-developer-key", []),
-        ),
-        (
-            "access_tokens",
-            "INSERT INTO access_tokens (id, user_id, developer_key_id, token, "
-            "crypted_token, token_hint, purpose, workflow_state) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
-            (
-                7,
-                1,
-                1,
-                REPLAY_TOKEN,
-                hmac_sha1(REPLAY_TOKEN, TOKEN_SECRET),
-                REPLAY_TOKEN[:5],
-                "Parity replay",
-                "active",
-            ),
-        ),
-    ]
+    aliases = corpus_aliases()
+    if not aliases:
+        # No corpus in reach: seed the parity teacher, which is what the
+        # corpus carried before it could name an actor.
+        aliases = [actor_tool.default_actor()]
+
+    return actor_tool.token_rows(REPLAY_TOKEN, TOKEN_SECRET, aliases)
+
+
+def corpus_aliases(case_dir: pathlib.Path | None = None) -> list[str]:
+    """The actors the committed corpus names."""
+    if case_dir is None:
+        case_dir = (
+            pathlib.Path(__file__).resolve().parents[2] / "rust" / "app-cases" / "http"
+        )
+    if not case_dir.is_dir():
+        return []
+    return sorted(actor_tool.aliases_in_corpus(case_dir))
 
 
 def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
@@ -347,9 +353,11 @@ def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
         return 2
 
     if profile != PROFILE_DEFAULT:
-        # The variant rewrites the account hierarchy, so it only runs on a
-        # throwaway database on this machine. The guard runs before the
-        # script connects to anything.
+        # The variant used to rewrite the account hierarchy. It does not any
+        # more: the parity account hangs under no parent, the way Canvas'
+        # boot seed created it (`canvas-src/tmp/seed.rb:77-87`) and the way
+        # the recording saw it. The guard still runs before the script
+        # connects to anything.
         refusal = read_only_variant_refusal(url)
         if refusal:
             print(
@@ -416,7 +424,79 @@ def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
     print(f"seed_replay_db: seeded {ok}/{len(rows)} tables")
     for f in failed:
         print(f"  skipped {f}")
-    return 0 if not failed else 1
+    if failed:
+        return 1
+    return identity_control(url)
+
+
+def identity_control(url: str) -> int:
+    """The per-actor identity control, run against the seeded database.
+
+    The corpus names an actor per case, and the port resolves the caller
+    from an `access_tokens` row. If the row does not answer for that actor,
+    a case that must be refused would be answered as somebody else - and it
+    would pass for the wrong reason. So the seed does not stop at "the rows
+    are in": it checks that each actor's credential resolves to that actor,
+    and that the wrong actor's credential resolves to somebody else.
+    """
+    import actor_negative_control
+
+    failures: list[str] = []
+    case_dir = pathlib.Path(
+        pathlib.Path(__file__).resolve().parents[2] / "rust" / "app-cases" / "http"
+    )
+    if not case_dir.is_dir():
+        print("seed_replay_db: no corpus in reach; the identity control is skipped")
+        return 0
+    actor_negative_control.check_cases(case_dir, failures)
+    actor_negative_control.check_distinct(failures)
+    checked = actor_negative_control.check_seeded(
+        case_dir, url, TOKEN_SECRET, REPLAY_TOKEN, failures
+    )
+    if failures:
+        print(
+            f"seed_replay_db: {len(failures)} identity control failure(s):",
+            file=sys.stderr,
+        )
+        for failure in failures:
+            print(f"  {failure}", file=sys.stderr)
+        return 1
+    print(f"seed_replay_db: identity control passed ({checked} seeded actor rows)")
+    return 0
+
+
+def corpus_dir() -> pathlib.Path:
+    """The recorded cases the replay reads."""
+    return pathlib.Path(__file__).resolve().parents[2] / "rust" / "app-cases" / "http"
+
+
+def normalise_volatile_cookie() -> int:
+    """Open the volatile-cookie window for the replay.
+
+    Canvas' masked CSRF token is random per response and the recorder
+    kept its *shape* (the literal `%`, `=`, `_`, `-` and `.` between
+    wildcarded runs), so the recorded value is a sample of a random shape
+    and the port's token is another one. Comparing shape against shape
+    makes the verdict of a case whose only difference is that header a
+    coin flip -- the two cases the parity gate used to exempt "flipped
+    between runs on the same binary and the same corpus" for exactly
+    that reason.
+
+    The header is therefore wildcarded while the replay runs, the same
+    way the `x-canvas-meta` header is (`tools/parity/meta_tool.py`), and
+    the recorded value stays on disk in the side file the tool keeps. The
+    gate puts it back when the run is over
+    (`tools/parity/compare_replay.py`).
+
+    The workflow's own normalize/restore steps would be the natural home
+    for this, but they are shared infrastructure; this script is the step
+    the replay is prepared in, and the gate is the step the replay is
+    finished in.
+    """
+    cases = corpus_dir()
+    if not cases.is_dir():
+        return 0
+    return cookie_tool.normalise(cases)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -428,6 +508,9 @@ def main(argv: list[str] | None = None) -> int:
         help="the seed profile (default: the shared seed every replay uses)",
     )
     args = parser.parse_args(argv)
+    # The replay reads the recorded cases; the volatile cookie header is
+    # wildcarded before it does.
+    normalise_volatile_cookie()
     return seed(args.profile)
 
 

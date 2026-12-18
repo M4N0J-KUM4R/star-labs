@@ -29,8 +29,8 @@ use axum::{
 };
 use serde_json::{json, Value};
 use star_proxy::edge::{
-    AlwaysFresh, BoxFuture, EdgeMode, EdgePolicy, FreshnessProbe, FreshnessVerdict, BACKEND_HEADER,
-    FRESHNESS_HEADER,
+    AlwaysFresh, BoxFuture, EdgeMode, EdgePolicy, FreshnessProbe, FreshnessVerdict, IdentityProbe,
+    IdentityVerdict, BACKEND_HEADER, FRESHNESS_HEADER, IDENTITY_HEADER,
 };
 use star_proxy::CanvasOrigin;
 use tokio::net::TcpListener;
@@ -48,6 +48,10 @@ async fn answer_rails(State(seen): State<Arc<AtomicUsize>>, req: Request) -> Res
         "path": parts.uri.path(),
         "query": parts.uri.query(),
         "body": String::from_utf8_lossy(&bytes),
+        "authorization": parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
     });
     let mut response = (StatusCode::OK, seen_upstream.to_string()).into_response();
     response.headers_mut().insert(
@@ -562,4 +566,165 @@ async fn health_is_never_gated_by_the_freshness_rule() {
         0,
         "the liveness probe must not depend on the upstream"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The identity rule
+// ---------------------------------------------------------------------------
+
+/// A probe that answers one fixed identity verdict.
+struct FixedIdentity(IdentityVerdict);
+
+impl IdentityProbe for FixedIdentity {
+    fn verdict(&self, _token: Option<&str>) -> BoxFuture<'_, IdentityVerdict> {
+        Box::pin(async move { self.0 })
+    }
+}
+
+/// A pilot policy with an identity verdict and a fresh copy.
+fn policy_with_identity(
+    mode: EdgeMode,
+    origin: Option<CanvasOrigin>,
+    entries: &[&str],
+    identity: IdentityVerdict,
+) -> EdgePolicy {
+    EdgePolicy::new(mode, origin.map(Arc::new), entries)
+        .unwrap()
+        .with_probe(Arc::new(AlwaysFresh))
+        .with_identity_probe(Arc::new(FixedIdentity(identity)))
+}
+
+/// The identity verdict the edge stamped on an answer.
+fn identity_of(response: &reqwest::Response) -> &str {
+    response
+        .headers()
+        .get(IDENTITY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("(none)")
+}
+
+#[tokio::test]
+async fn the_pilot_actor_is_answered_by_rust_and_says_so() {
+    let (rails, seen) = start_rails().await;
+    let origin = CanvasOrigin::new(&format!("http://{rails}")).unwrap();
+    let edge = serve(edge_app(
+        None,
+        Some(policy_with_identity(
+            EdgeMode::RailsDefault,
+            Some(origin),
+            &["GET /api/v1/owned"],
+            IdentityVerdict::Pilot,
+        )),
+    ))
+    .await;
+
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("http://{edge}/api/v1/owned"))
+        .bearer_auth("the-pilot-bearer")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(backend_of(&response), "rust");
+    assert_eq!(identity_of(&response), "pilot");
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        0,
+        "the pilot actor is answered by the port's copy; Rails is never consulted"
+    );
+}
+
+#[tokio::test]
+async fn an_ordinary_caller_is_delegated_to_rails_with_its_own_bearer() {
+    let (rails, seen) = start_rails().await;
+    let origin = CanvasOrigin::new(&format!("http://{rails}")).unwrap();
+    let edge = serve(edge_app(
+        None,
+        Some(policy_with_identity(
+            EdgeMode::RailsDefault,
+            Some(origin),
+            &["GET /api/v1/owned"],
+            IdentityVerdict::Delegated,
+        )),
+    ))
+    .await;
+
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("http://{edge}/api/v1/owned"))
+        .bearer_auth("the-ordinary-bearer")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(backend_of(&response), "canvas");
+    assert_eq!(identity_of(&response), "delegated");
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        1,
+        "an ordinary caller must reach Rails, exactly once"
+    );
+    let answered: Value = response.json().await.unwrap();
+    assert_eq!(
+        answered["authorization"], "Bearer the-ordinary-bearer",
+        "the caller must keep its own credential on the way to Rails, so Canvas \
+         decides what it sees"
+    );
+}
+
+#[tokio::test]
+async fn a_caller_with_no_bearer_is_delegated_to_rails() {
+    let (rails, seen) = start_rails().await;
+    let origin = CanvasOrigin::new(&format!("http://{rails}")).unwrap();
+    let edge = serve(edge_app(
+        None,
+        Some(policy_with_identity(
+            EdgeMode::RailsDefault,
+            Some(origin),
+            &["GET /api/v1/owned"],
+            IdentityVerdict::Delegated,
+        )),
+    ))
+    .await;
+
+    let response = reqwest::get(format!("http://{edge}/api/v1/owned"))
+        .await
+        .unwrap();
+
+    assert_eq!(backend_of(&response), "canvas");
+    assert_eq!(identity_of(&response), "delegated");
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_pilot_without_a_gate_says_so_and_answers_as_it_did_before() {
+    let (rails, seen) = start_rails().await;
+    let origin = CanvasOrigin::new(&format!("http://{rails}")).unwrap();
+    // No identity probe: the deployment did not name a pilot credential, so
+    // the edge cannot tell the pilot actor from anybody else. The port
+    // answers as it did before the gate existed — and says so.
+    let edge = serve(edge_app(
+        None,
+        Some(policy(
+            EdgeMode::RailsDefault,
+            Some(origin),
+            &["GET /api/v1/owned"],
+        )),
+    ))
+    .await;
+
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("http://{edge}/api/v1/owned"))
+        .bearer_auth("any-bearer")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(backend_of(&response), "rust");
+    assert_eq!(identity_of(&response), "open");
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
 }

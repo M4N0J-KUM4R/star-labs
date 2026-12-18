@@ -34,6 +34,7 @@ from gen_knowledge import (  # noqa: E402
 )
 
 ID_SEGMENT = re.compile(r"^\d+$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+DATE_SEGMENT = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def case_shape(path: str) -> str:
@@ -42,10 +43,20 @@ def case_shape(path: str) -> str:
     The manifest's routes name their parameters (`:id`, `{}`); a recorded
     request carries the concrete id (6, a uuid), so the id segments have to
     be collapsed the same way.
+
+    A date is a parameter too: the manifest's
+    `/api/v1/courses/:course_id/gradebook_history/:date` carries the
+    concrete `2026-11-27` in the recorded request, so a date-shaped
+    segment is collapsed as well. Without it a recorded date case
+    matched no route at all and the controller that owns the route was
+    reported as "not covered by the corpus".
     """
     if path.startswith("/api/v1"):
         path = path[len("/api/v1"):]
-    parts = [("{}" if ID_SEGMENT.match(seg) else seg) for seg in path.split("/")]
+    parts = [
+        ("{}" if ID_SEGMENT.match(seg) or DATE_SEGMENT.match(seg) else seg)
+        for seg in path.split("/")
+    ]
     return "/".join(parts) or "/"
 
 MANIFEST = REPO / "migration" / "parity" / "canvas_manifest.json"
@@ -117,6 +128,7 @@ def main() -> int:
     recorded_capabilities = 0
     all_passed: set[str] = set()
     all_failed: set[str] = set()
+    all_pending: set[str] = set()
 
     rows: list[tuple] = []
     for controller, controller_routes in sorted(by_controller.items()):
@@ -127,13 +139,17 @@ def main() -> int:
         case_names = [name for name, shape in case_shapes.items() if shape in shapes]
         passed = [name for name in case_names if verdict.get(name) == "pass"]
         failed = [name for name in case_names if verdict.get(name) == "fail"]
+        pending = [name for name in case_names if verdict.get(name) == "unmeasured"]
         all_passed.update(passed)
         all_failed.update(failed)
+        all_pending.update(pending)
         if case_names:
             recorded_capabilities += 1
 
         if not case_names:
             state = "not covered by the corpus"
+        elif pending and not failed:
+            state = "not measured by the committed report"
         elif not failed:
             state = "matches the recorded answers"
         else:
@@ -164,7 +180,11 @@ def main() -> int:
     lines.append(f"| Capabilities with no recorded answer | {total_capabilities - recorded_capabilities} |")
     lines.append(f"| Recorded cases the port reproduces | {len(all_passed)} |")
     lines.append(f"| Recorded cases the port does not reproduce | {len(all_failed)} |")
-    unattributed = len(cases) - len(all_passed) - len(all_failed)
+    if all_pending:
+        lines.append(
+            f"| Recorded cases the committed report has not measured | {len(all_pending)} |"
+        )
+    unattributed = len(cases) - len(all_passed) - len(all_failed) - len(all_pending)
     if unattributed:
         lines.append(f"| Recorded cases not attributed to a capability | {unattributed} |")
     lines.append("")

@@ -502,12 +502,17 @@ async fn account_batch_update_and_scoped_show() {
     assert_eq!(status, 404, "unknown account must 404");
 
     // Admin batch update → completed progress + persisted rename.
+    // Canvas reads `course_ids[]` before it reads the courses, and answers 400
+    // when the parameter is missing (`app/controllers/courses_controller.rb:3833`).
     let (status, progress) = req(
         &server,
         "PUT",
         &format!("/accounts/{account}/courses"),
         Some(&auth(admin, "admin")),
-        Some(json!({ "courses": [{ "id": course, "name": "Renamed Course" }] })),
+        Some(json!({
+            "course_ids": [course],
+            "courses": [{ "id": course, "name": "Renamed Course" }],
+        })),
     )
     .await;
     assert_eq!(status, 200, "batch update should succeed");
