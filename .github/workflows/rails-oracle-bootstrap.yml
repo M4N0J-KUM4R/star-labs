@@ -469,6 +469,10 @@ jobs:
           # the bytes verdict each have to be provable to fail, and the
           # self-reported address has to be provably unable to decide either.
           python3 -m unittest discover -s tools/parity -p 'test_byte_order_parity.py'
+          # The stale-authorization probe's own controls: each of Canvas'
+          # three credential envelopes has to be provable to fail, and a
+          # token that is merely old has to be provable to be refused.
+          python3 -m unittest discover -s tools/parity -p 'test_stale_authz.py'
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -590,13 +594,16 @@ jobs:
         # here and is its value the same". It cannot see KEY ORDER, because
         # a structural walk never asks where in the text a field sits.
         #
-        # That blindness matters for the pilot: the port builds the course
-        # body with the `json!` macro into a `serde_json::Value`, and
+        # That blindness matters for the pilot. Canvas emits its own
+        # canonical key order (canvas-src/lib/api/v1/course_json.rb:22-35
+        # and the writes in `to_hash`), and a body built with the `json!`
+        # macro into a `serde_json::Value` would be ALPHABETICAL, because
         # `serde_json::Map` is a `BTreeMap` without the `preserve_order`
-        # feature, so the port emits its keys ALPHABETICALLY. Canvas emits
-        # its own canonical order (canvas-src/lib/api/v1/course_json.rb:22-35
-        # and the writes in `to_hash`). Two clients comparing the bytes see
-        # two different documents that a JSON walk calls equal.
+        # feature. The port does NOT build it that way: on `8ae4a6cc` the
+        # course body is a typed `CourseJson` with a hand-written
+        # `Serialize` impl that writes the keys in Canvas' order
+        # (migration/crates/star-courses/src/lib.rs:272-348), and the body
+        # is escaped and rendered with Canvas' precision too.
         #
         # This step therefore reports the two facts SEPARATELY and never
         # merges them: the VALUES verdict (every field, the same value) and
@@ -610,8 +617,8 @@ jobs:
         # pass nor a failure: it is what a server reports about itself.
         #
         # A value difference fails this step. A key-order difference does
-        # NOT fail it — it is a real divergence from Canvas' bytes, but it is
-        # a defect in another lane's crate, and the pilot needs the value
+        # NOT fail it -- it is a real divergence from Canvas' bytes, but it
+        # is a defect in another lane's crate, and the pilot needs the value
         # parity to hold, not the bytes to be identical. The byte verdict is
         # published either way, so the divergence is visible rather than
         # silent.
@@ -628,6 +635,121 @@ jobs:
             --rails-url "$ORACLE_BASE_URL" \
             --rails-token-file "$RUNNER_TEMP/oracle.token" \
             --timeout 30 --out perf/byte-order-parity.json
+
+      - name: Exercise the three byte-level classes separately
+        # The comparison above measured the three byte classes on the
+        # fixture the corpus carries, and TWO of them came out LATENT: no
+        # compared value carries an escapable character, and no compared
+        # instant carries a fractional second. A class the fixture never
+        # reaches cannot be `matched` -- it can only be `latent`, which
+        # means the divergence was never exercised.
+        #
+        # So this step makes the fixture reach them, on BOTH sides, with the
+        # SAME statements: the course gets a name that carries `&`, `<` and
+        # `>` and an instant that carries a fractional second. The two live
+        # answers are then compared again.
+        #
+        # The recorded case is NOT the answer here. Both answers are live,
+        # and the two are compared with EACH OTHER -- the same way the
+        # comparison above works. The two rows are the SAME rows the
+        # comparison above used, so the fixture is the corpus' own, and the
+        # recorded body is untouched.
+        #
+        # The mutation runs AFTER the recorded comparison, on purpose: the
+        # recorded body describes the unmutated fixture, and a comparison
+        # that had already changed the fixture would no longer be a
+        # comparison against the corpus.
+        env:
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          ORACLE_CASE: ${{ inputs.case }}
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+        working-directory: migration
+        run: |
+          set -euo pipefail
+          case_file="rust/app-cases/http/$ORACLE_CASE"
+          # The same statement on both sides: the name gains the three
+          # characters Canvas escapes and serde_json does not, and the
+          # instant gains a fractional second, which Canvas renders away and
+          # a microsecond renderer would not.
+          name="Parity & <Course>"
+          rails_sql="UPDATE courses SET name = '${name}', created_at = created_at + interval '0.5 seconds' WHERE id = 1"
+          docker exec postgres psql -U "$PG_USER" -d "$PG_DATABASE" -At \
+            -c "$rails_sql" >/dev/null
+          DATABASE_URL="$DATABASE_URL" RAILS_NAME="$name" python3 - <<'PY'
+          import os
+          import psycopg
+
+          with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
+              with connection.cursor() as cursor:
+                  cursor.execute(
+                      "UPDATE courses SET name = %s, "
+                      "created_at = created_at + interval '0.5 seconds' "
+                      "WHERE id = 1", (os.environ["RAILS_NAME"],))
+              connection.commit()
+          PY
+          python3 tools/parity/byte_order_parity.py \
+            --case "$case_file" \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+            --rails-url "$ORACLE_BASE_URL" \
+            --rails-token-file "$RUNNER_TEMP/oracle.token" \
+            --source-fractional '$[0].created_at' \
+            --timeout 30 --out perf/byte-classes.json
+
+      - name: Prove the stale-authorization fallback, live on both sides
+        # Canvas resolves the caller from an `access_tokens` ROW, not from a
+        # token's contents. Three states of that row have their own
+        # answers and their own envelopes, and this measures the port
+        # against the live pinned Canvas for each of them:
+        #
+        #   expired  -> 401 {"errors":[{"message":"Expired access token.",
+        #               "expired_at":"<iso8601>"}]}
+        #   revoked  -> 401 {"errors":[{"message":"Revoked access token."}]}
+        #   missing  -> 401 {"errors":[{"message":"Invalid access token."}]}
+        #
+        # and a fourth state as the CONTROL: a token whose row is OLD but
+        # still active must still answer 200. A stale token is not a refused
+        # token.
+        #
+        # The rows are written with plain SQL on both sides, each with its
+        # OWN key -- Canvas with `Canvas::Security.encryption_key`, the port
+        # with its app secret -- so the same bearer string names a row on
+        # both sides and neither key ever leaves the side that owns it.
+        env:
+          STAR_REPLAY_TOKEN: ci-replay-access-token-not-a-real-token
+          STAR_JWT_SECRET: ci-replay-secret-not-a-real-key
+          ORACLE_CASE: ${{ inputs.case }}
+          DATABASE_URL: postgres://canvas:canvas@localhost:5432/canvas_replay
+        working-directory: migration
+        run: |
+          set -euo pipefail
+          case_file="rust/app-cases/http/$ORACLE_CASE"
+          # The bearers are per-run disposable strings. They are written to
+          # a 0600 file under the runner's temp, which is never archived.
+          bearer_prefix="stale-authz-$(head -c 12 /dev/urandom | base64 | tr -dc 'a-z0-9')"
+          # Canvas' encryption key, read out of the disposable oracle. It
+          # stays on the runner and never reaches an artifact.
+          docker exec canvas-oracle sh -c \
+            "sed -n 's/^  encryption_key: //p' /usr/src/app/config/security.yml" \
+            > "$RUNNER_TEMP/oracle.encryption.key"
+          chmod 600 "$RUNNER_TEMP/oracle.encryption.key"
+          test -s "$RUNNER_TEMP/oracle.encryption.key"
+          # The `{sql}` placeholder sits inside its own quotes, so the
+          # statement is ONE argument and is never word-split.
+          rails_psql='docker exec postgres psql -U '"$PG_USER"' -d '"$PG_DATABASE"' -At -c "{sql}"'
+          python3 tools/parity/stale_authz.py seed \
+            --rails-psql-command "$rails_psql" \
+            --rails-encryption-key-file "$RUNNER_TEMP/oracle.encryption.key" \
+            --port-dsn "$DATABASE_URL" \
+            --bearer-prefix "$bearer_prefix" \
+            --bearers-out "$RUNNER_TEMP/stale-authz-bearers.json" \
+            --out perf/stale-authz-seed.json
+          python3 tools/parity/stale_authz.py compare \
+            --case "$case_file" \
+            --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN" \
+            --rails-url "$ORACLE_BASE_URL" \
+            --rails-token-file "$RUNNER_TEMP/oracle.token" \
+            --bearers-file "$RUNNER_TEMP/stale-authz-bearers.json" \
+            --timeout 30 --out perf/stale-authz.json
 
       - name: Stop the candidate
         if: always()
@@ -686,6 +808,50 @@ jobs:
           PY
             else
               echo "- no byte/order verdict file: the run failed before that comparison"
+            fi
+            if [ -f perf/byte-classes.json ]; then
+                echo
+                echo "### The three byte-level classes, exercised"
+                echo
+                python3 - <<'PY'
+          import json
+          import pathlib
+
+          report = json.loads(pathlib.Path("perf/byte-classes.json").read_text())
+          byte = report.get("byte", {})
+          print(f"- values: {report.get('values', {}).get('result')} "
+                f"({report.get('values', {}).get('mismatches')} differences)")
+          print(f"- bytes, with the self-reported address masked out: "
+                f"{byte.get('identical_with_address_masked')}")
+          for divergence in byte.get("divergences", []):
+              print(f"- byte divergence, {divergence['class']}: "
+                    f"{divergence['state']}")
+          PY
+            else
+                echo "- no byte-classes verdict file: the run failed before that comparison"
+            fi
+            if [ -f perf/stale-authz.json ]; then
+                echo
+                echo "### The stale-authorization fallback"
+                echo
+                python3 - <<'PY'
+          import json
+          import pathlib
+
+          report = json.loads(pathlib.Path("perf/stale-authz.json").read_text())
+          print(f"result: {report.get('result')}")
+          print()
+          print("| state | Rails | Rust | Canvas expects | result |")
+          print("| --- | --- | --- | --- | --- |")
+          for verdict in report.get("verdicts", []):
+              rails = verdict.get("rails") or {}
+              rust = verdict.get("rust") or {}
+              print(f"| {verdict.get('state')} | {rails.get('status')} "
+                    f"| {rust.get('status')} | {rails.get('expected_status')} "
+                    f"| {verdict.get('result')} |")
+          PY
+            else
+                echo "- no stale-authorization verdict file: the run failed before that probe"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
