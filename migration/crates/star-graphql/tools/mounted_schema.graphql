@@ -1,0 +1,7255 @@
+# 184181 bytes
+"""
+Canvas `AcceptEnrollmentInvitationInput`.
+"""
+input AcceptEnrollmentInvitationInput {
+	enrollmentUuid: String!
+}
+
+"""
+Canvas `AcceptEnrollmentInvitationPayload`.
+"""
+type AcceptEnrollmentInvitationPayload {
+	enrollment: Enrollment
+	success: Boolean!
+	errors: [ValidationError!]
+}
+
+type Account implements Node {
+	id: ID!
+	"""
+	Canvas `Account._id` — the legacy canvas id.
+	
+	Canvas declares it on `Types::AccountType` through
+	`Interfaces::LegacyIDInterface` (`app/graphql/types/account_type.rb:24`),
+	which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+	(`app/graphql/interfaces/legacy_id_interface.rb:22`) — the plain local
+	id, non-null (`schema.graphql`: `type Account implements ...
+	LegacyIDInterface ... { _id: ID! }`). The port renders the plain local
+	id on `Account.id` as well (the documented id deviation, `src/node.rs`).
+	"""
+	_id: ID!
+	name: String!
+	state: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	"""
+	Canvas `Account.outcomeProficiency`
+	(`app/graphql/types/account_type.rb:33-38`).
+	
+	Canvas answers `account.resolved_outcome_proficiency`
+	(`app/models/account.rb:256-267`): the account's own active
+	proficiency scale, or — when it has none — the nearest ancestor
+	account's, walking up `accounts.parent_account_id`.
+	"""
+	outcomeProficiency: OutcomeProficiency
+	"""
+	Canvas `Account.rootOutcomeGroup`
+	(`app/graphql/types/account_type.rb:106`).
+	
+	Canvas answers `LearningOutcomeGroup.find_or_create_root(account,
+	true)` (`app/models/learning_outcome_group.rb:306-325`): the first
+	ACTIVE group of the account's scope whose parent is nil
+	(`scope :active`, `:294`; `scope :root`, `:300`;
+	`for_context`, `:302-304`).
+	
+	Deviation: Canvas CREATES that group on first access (`:311-322`).
+	The port's GraphQL layer is read-only, so an account with no root
+	group row resolves null here instead of a newly created group.
+	"""
+	rootOutcomeGroup: LearningOutcomeGroup
+	"""
+	Canvas `Account.parentAccountsConnection`
+	(`app/graphql/types/account_type.rb:108-112`).
+	
+	Canvas answers `account.account_chain - [account]`
+	(`app/models/account.rb:1306-1324`): the account's ancestors, nearest
+	parent first, walked up `accounts.parent_account_id`
+	(`Account.account_chain`, `:1173-1197`).
+	"""
+	parentAccountsConnection(after: String): AccountConnection!
+}
+
+"""
+Canvas `AccountConnection` — `edges: [AccountEdge]`, `nodes: [Account]`,
+`pageInfo: PageInfo!`.
+
+Canvas' `AccountType.connection_type` is the default relay connection
+(`app/graphql/types/account_type.rb:108`), so the port answers the
+relay shape.
+"""
+type AccountConnection {
+	edges: [AccountEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `AccountConnection.nodes` — `nodes: [Account]`.
+	
+	Canvas declares `nodes` on every relay connection, and its `nodes`
+	is the same list as `edges`, so the port derives it from the edges.
+	"""
+	nodes: [Account]
+}
+
+"""
+Relay edge of the account chain: `edges { cursor node }`.
+"""
+type AccountEdge {
+	cursor: String!
+	node: Account!
+}
+
+type AccountNotification {
+	id: ID!
+	"""
+	Canvas `AccountNotification._id` — the legacy canvas id.
+	"""
+	_id: ID!
+	accountId: ID!
+	"""
+	Canvas `AccountNotification.accountName` — the name of the account the
+	notification belongs to.
+	"""
+	accountName: String
+	message: String!
+	subject: String!
+	icon: String
+	"""
+	Canvas `AccountNotification.notificationType` — the workflow state of
+	the notification row (`active` / `deleted`).
+	"""
+	notificationType: String
+	"""
+	Canvas `AccountNotification.siteAdmin` — whether the notification is
+	scoped to site admins. The port has no per-notification flag, so this
+	is false unless the row's account is the root account.
+	"""
+	siteAdmin: Boolean!
+	startAt: DateTime!
+	endAt: DateTime!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+input AddConversationMessageInput {
+	conversationId: ID!
+	body: String!
+}
+
+"""
+Canvas `AdhocStudents` (`schema.graphql`: `type AdhocStudents { students:
+[User!] }`).
+"""
+type AdhocStudents {
+	students: [User!]!
+}
+
+"""
+Canvas `AIGradeCriterionResult` — one criterion's result.
+"""
+type AigradeCriterionResult {
+	criterionId: String
+	score: Float
+	rating: AigradeRating
+}
+
+"""
+Canvas `AIGradeRating` — one rubric rating chosen by the AI grader
+(from the auto_grade_results JSONB).
+"""
+type AigradeRating {
+	ratingId: String
+	points: Float
+}
+
+"""
+Canvas `AIGradeResult` (ai_grade_result_type.rb; 0225
+auto_grade_results).
+"""
+type AigradeResult {
+	id: ID!
+	submissionId: ID
+	score: Float
+	criterionResults: [AigradeCriterionResult!]!
+}
+
+"""
+Canvas `AllocationRule` (allocation_rule_type.rb; 0224
+allocation_rules).
+"""
+type AllocationRule {
+	id: ID!
+	assignmentId: ID
+	workflowState: String
+}
+
+type AllocationRulePayload {
+	allocationRule: AllocationRule
+	errors: [G3Error!]!
+}
+
+input ApplyInstitutionalTagInput {
+	institutionalTagId: ID!
+	userId: ID!
+	courseId: ID!
+}
+
+"""
+Canvas `AssessmentRequest` (assessment_request_type.rb; 0104
+assessment_requests — Canvas's peer review assignment rows).
+
+Canvas declares the type in `schema.graphql` as
+`type AssessmentRequest implements LegacyIDInterface & Timestamped`.
+"""
+type AssessmentRequest {
+	"""
+	Canvas `AssessmentRequest._id` — the legacy canvas id.
+	"""
+	_id: ID!
+	"""
+	Canvas `AssessmentRequest.user` — the assessor.
+	"""
+	user: User!
+	"""
+	Canvas `AssessmentRequest.anonymizedUser` — the student whose
+	submission is under review. Canvas answers null when the assignment
+	runs anonymous peer reviews; star-lms has no
+	`assignments.anonymous_peer_reviews` column, so the port always
+	answers the student.
+	"""
+	anonymizedUser: User
+	"""
+	Canvas `AssessmentRequest.anonymousId` — the submission's anonymous
+	id, which Canvas only answers for anonymous peer reviews. The port
+	has no anonymous-peer-review column, so it answers null.
+	"""
+	anonymousId: String
+	"""
+	Canvas `AssessmentRequest.assetId` — the reviewed submission.
+	"""
+	assetId: String!
+	"""
+	Canvas `AssessmentRequest.assetSubmissionType` — the reviewed
+	submission's submission type.
+	"""
+	assetSubmissionType: String
+	"""
+	Canvas `AssessmentRequest.workflowState`.
+	"""
+	workflowState: String!
+}
+
+type Assignment implements Node {
+	id: ID!
+	"""
+	Canvas `Assignment._id` — the legacy canvas id.
+	
+	Canvas declares it on `Types::AssignmentType` through
+	`Interfaces::LegacyIDInterface` (`app/graphql/types/assignment_type.rb:32`),
+	which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+	(`app/graphql/interfaces/legacy_id_interface.rb:22`) — the plain local
+	id, non-null (`schema.graphql`: `type Assignment implements ...
+	LegacyIDInterface ... { _id: ID! }`). The port renders the plain local
+	id on `Assignment.id` as well (the documented id deviation,
+	`src/node.rs`).
+	"""
+	_id: ID!
+	courseId: ID!
+	name: String!
+	description: String
+	pointsPossible: Float!
+	dueAt: DateTime
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	"""
+	Canvas `Assignment.allowedAttempts`
+	(`app/graphql/types/assignment_type.rb:572-581`).
+	"""
+	allowedAttempts: Int
+	"""
+	Canvas `Assignment.allowedExtensions`
+	(`app/graphql/types/assignment_type.rb:583-590`) — the extensions the
+	assignment accepts. Canvas stores them comma-separated in
+	`assignments.allowed_extensions`.
+	"""
+	allowedExtensions: [String!]
+	"""
+	Canvas `Assignment.assignmentGroupId` — the id of the group the
+	assignment is in (`app/graphql/types/assignment_type.rb`).
+	"""
+	assignmentGroupId: ID
+	"""
+	Canvas `Assignment.assignmentGroup`
+	(`app/graphql/types/assignment_type.rb:721`).
+	"""
+	assignmentGroup: AssignmentGroup
+	"""
+	Canvas `Assignment.expectsSubmission`
+	(`app/graphql/types/assignment_type.rb:496`) — Canvas derives it from
+	the assignment's submission types
+	(`app/models/abstract_assignment.rb:3646-3654`).
+	"""
+	expectsSubmission: Boolean
+	"""
+	Canvas `Assignment.gradeGroupStudentsIndividually`
+	(`app/graphql/types/assignment_type.rb:487-490`).
+	
+	Canvas reads `assignments.grade_group_students_individually`, and
+	that column is `boolean NOT NULL DEFAULT false`
+	(`db/migrate/20101210192618_init_canvas_db.rb:820`), so Canvas
+	answers FALSE for every assignment that has not been set to grade
+	its students one by one. The port's `assignments` table carries no
+	such column, so no assignment it holds can have it set: the
+	faithful answer is false, not null.
+	"""
+	gradeGroupStudentsIndividually: Boolean
+	"""
+	Canvas `Assignment.gradingType`
+	(`app/graphql/types/assignment_type.rb:658`).
+	"""
+	gradingType: GradingType
+	"""
+	Canvas `Assignment.groupCategoryId`
+	(`app/graphql/types/assignment_type.rb:491`).
+	"""
+	groupCategoryId: Int
+	"""
+	Canvas `Assignment.groupSet`
+	(`app/graphql/types/assignment_type.rb:777`).
+	"""
+	groupSet: GroupSet
+	"""
+	Canvas `Assignment.lockAt`
+	(`app/graphql/types/assignment_type.rb:392-393`).
+	"""
+	lockAt: DateTime
+	"""
+	Canvas `Assignment.lockInfo`
+	(`app/graphql/types/assignment_type.rb:395`).
+	"""
+	lockInfo: LockInfo
+	"""
+	Canvas `Assignment.modules`
+	(`app/graphql/types/assignment_type.rb`) — the course modules that
+	carry this assignment.
+	"""
+	modules: [Module]
+	"""
+	Canvas `Assignment.nonDigitalSubmission`
+	(`app/graphql/types/assignment_type.rb:501`) — Canvas derives it from
+	the assignment's submission types
+	(`app/models/abstract_assignment.rb:3656-3658`).
+	"""
+	nonDigitalSubmission: Boolean
+	"""
+	Canvas `Assignment.originalityReportVisibility`
+	(`app/graphql/types/assignment_type.rb:531`).
+	
+	Canvas reads it out of the assignment's Turnitin settings; the port's
+	`assignments` table has no `turnitin_settings` column, so the port
+	answers null.
+	"""
+	originalityReportVisibility: String
+	"""
+	Canvas `Assignment.rubric`
+	(`app/graphql/types/assignment_type.rb:538`) — the rubric the
+	assignment is associated with.
+	"""
+	rubric: Rubric
+	"""
+	Canvas `Assignment.rubricAssociation`
+	(`app/graphql/types/assignment_type.rb:543`).
+	"""
+	rubricAssociation: RubricAssociation
+	"""
+	Canvas `Assignment.rubricSelfAssessmentEnabled`
+	(`app/graphql/types/assignment_type.rb:764-766`).
+	
+	Canvas reads `assignments.rubric_self_assessment_enabled`; the port's
+	`assignments` table has no such column, so the port answers null.
+	"""
+	rubricSelfAssessmentEnabled: Boolean
+	"""
+	Canvas `Assignment.assignmentOverrides`
+	(`app/graphql/types/assignment_type.rb:741-750`) — the overrides of
+	the assignment, each with the student set it applies to.
+	"""
+	assignmentOverrides: AssignmentOverrideConnection
+	"""
+	Canvas `Assignment.published`
+	(`app/graphql/types/assignment_type.rb:716-719`) — `assignment.published?`.
+	
+	Canvas' `published?` is the workflow state check the `workflow` gem
+	derives from the state machine (`gems/workflow/lib/workflow.rb:143-150`):
+	it is true when `workflow_state` is `published`. The port reads the same
+	column (`assignments.workflow_state`, 0110).
+	"""
+	published: Boolean
+	"""
+	Canvas `Assignment.state`
+	(`app/graphql/types/assignment_type.rb:588`) — `method: :workflow_state`,
+	non-null, typed as Canvas' `AssignmentStateType`.
+	"""
+	state: AssignmentState!
+	"""
+	Canvas `Assignment.submissionTypes`
+	(`app/graphql/types/assignment_type.rb:672-680`) — the submission
+	types the assignment accepts.
+	"""
+	submissionTypes: [SubmissionType]
+	"""
+	Canvas `Assignment.unlockAt`
+	(`app/graphql/types/assignment_type.rb:393`).
+	"""
+	unlockAt: DateTime
+	"""
+	Paginated submissions for this assignment (LIMIT first+1, ORDER BY
+	id). Roster parity with `Course.enrollmentsConnection`: admins and
+	course teachers see every submission, anyone else sees only their own.
+	A student with no submission gets empty edges — star-lms stores no
+	unsubmitted placeholder rows.
+	Canvas `Assignment.submissionsConnection`
+	(`app/graphql/types/assignment_type.rb:782-800`).
+	
+	Canvas takes a `SubmissionSearchFilterInput` and an `order_by`
+	(`:784-785`); the port takes the filter and applies its `userId`
+	(`:67-70` of `submission_search_filter_input_type.rb`).
+	"""
+	submissionsConnection(first: Int, after: String, filter: SubmissionSearchFilterInput): SubmissionConnection
+	"""
+	Canvas `Assignment.htmlUrl`
+	(`app/graphql/types/assignment_type.rb:614-626`).
+	
+	Canvas renders an absolute URL from the REQUEST's host
+	(`context[:request].host_with_port`); the port's GraphQL context
+	carries no request host, so it answers null — a documented
+	deviation, not a silent difference.
+	"""
+	htmlUrl: String
+	"""
+	Canvas `Assignment.gradesPublished`
+	(`app/graphql/types/assignment_type.rb:691-694`).
+	
+	Canvas reads `assignment.grades_published?`
+	(`app/models/abstract_assignment.rb:2901-2903`): true unless the
+	assignment is moderated and its grades have not been published yet.
+	"""
+	gradesPublished: Boolean
+	"""
+	Canvas `Assignment.gradingPeriodId`
+	(`app/graphql/types/assignment_type.rb:665-669`).
+	"""
+	gradingPeriodId: ID
+	"""
+	Canvas `Assignment.gradingStandard`
+	(`app/graphql/types/assignment_type.rb:812-815`).
+	"""
+	gradingStandard: GradingStandard
+	"""
+	Canvas `Assignment.hasSubmittedSubmissions`
+	(`app/graphql/types/assignment_type.rb:470-481`).
+	"""
+	hasSubmittedSubmissions: Boolean
+	"""
+	Canvas `Assignment.omitFromFinalGrade`
+	(`app/graphql/types/assignment_type.rb:482-485`).
+	"""
+	omitFromFinalGrade: Boolean
+	"""
+	Canvas `Assignment.position`
+	(`app/graphql/types/assignment_type.rb:337-340`).
+	"""
+	position: Int
+	"""
+	Canvas `Assignment.scoreStatistic`
+	(`app/graphql/types/assignment_type.rb:862-876`).
+	
+	Canvas answers the statistics only to a caller who may read the
+	course as an admin or whose own submission is eligible
+	(`:863-876`). The port stores no score statistics, so it answers
+	null — a documented deviation.
+	"""
+	scoreStatistic: AssignmentScoreStatistic
+	"""
+	Canvas `Assignment.ltiAssetProcessorsConnection`
+	(`app/graphql/types/assignment_type.rb:835-842`).
+	
+	Canvas answers null unless the account has the `lti_asset_processor`
+	feature (`:838`); the port has no asset processors, so it answers
+	null.
+	"""
+	ltiAssetProcessorsConnection(first: Int, after: String): LtiAssetProcessorConnection
+	"""
+	Canvas `Assignment.suppressAssignment`
+	(`app/graphql/types/assignment_type.rb:398-401`) — non-null.
+	
+	Canvas reads the assignment's own `suppress_assignment` column, which
+	defaults to false; the port's `assignments` table has no such column
+	(migration 0231 brought in the other Canvas assignment columns), so
+	it answers false.
+	"""
+	suppressAssignment: Boolean!
+}
+
+"""
+Relay connection for assignments.
+"""
+type AssignmentConnection {
+	edges: [AssignmentEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `AssignmentConnection.nodes` — `nodes: [Assignment]`
+	(`schema.graphql`: `edges: [AssignmentEdge]`, `nodes: [Assignment]`,
+	`pageInfo: PageInfo!`). Canvas' `nodes` is the same list as `edges`,
+	so the port derives it from the edges and the two can never disagree.
+	"""
+	nodes: [Assignment]
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type AssignmentEdge {
+	cursor: String!
+	node: Assignment!
+}
+
+"""
+Canvas `AssignmentFilter`
+(`app/graphql/interfaces/assignments_connection_interface.rb:9-25`,
+`graphql_name "AssignmentFilter"`).
+
+Canvas declares the filter on `Course.assignmentsConnection`
+(`app/graphql/interfaces/assignments_connection_interface.rb:80-88`).
+The argument names and their nullability are Canvas' own: every argument
+is optional.
+"""
+input AssignmentFilter {
+	"""
+	Canvas `AssignmentFilter.userId` — "only return assignments for the
+	given user. Defaults to the current user."
+	"""
+	userId: ID
+	"""
+	Canvas `AssignmentFilter.gradingPeriodId` — "only return assignments
+	for the given grading period. Defaults to the current grading period.
+	Pass `null` to return all assignments (irrespective of the
+	assignment's grading period)".
+	"""
+	gradingPeriodId: ID
+	"""
+	Canvas `AssignmentFilter.searchTerm` — "only return assignments whose
+	title matches this search term".
+	"""
+	searchTerm: String
+	"""
+	Canvas `AssignmentFilter.submissionTypes` — "only return assignments
+	for the given submission types. Defaults to all."
+	"""
+	submissionTypes: [SubmissionType!]
+}
+
+type AssignmentGroup implements Node {
+	id: ID!
+	_id: ID!
+	courseId: ID!
+	name: String
+	position: Int
+	"""
+	Canvas `AssignmentGroup.groupWeight`.
+	"""
+	groupWeight: Float
+	"""
+	Canvas `AssignmentGroup.rules` — an `AssignmentGroupRules` object,
+	null when the group has no `assignment_group_rules` row (Canvas's nil
+	`AssignmentGroup#rules`).
+	"""
+	rules: AssignmentGroupRules
+	"""
+	Canvas `AssignmentGroup.state` — the `AssignmentGroupState` enum
+	(`available` / `deleted`).
+	"""
+	state: AssignmentGroupState!
+	"""
+	Canvas `AssignmentGroup.sisId` — star-db's `assignment_groups` table
+	has no SIS column (deviation: always null).
+	"""
+	sisId: String
+	createdAt: DateTime
+	updatedAt: DateTime
+	"""
+	Canvas `AssignmentGroup.assignmentsConnection` — the assignments that
+	belong to this group.
+	"""
+	assignmentsConnection(first: Int, after: String): AssignmentConnection
+	"""
+	Canvas `AssignmentGroup.gradesConnection` — the students' grade
+	rollups for this group (star-db's `scores` table).
+	"""
+	gradesConnection(filter: GradesEnrollmentFilter): GradesConnection
+}
+
+"""
+Relay connection for assignment groups.
+"""
+type AssignmentGroupConnection {
+	edges: [AssignmentGroupEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `AssignmentGroupConnection.nodes` — `nodes: [crate::root_types::AssignmentGroup]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [AssignmentGroupEdge]`, `nodes: [crate::root_types::AssignmentGroup]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [AssignmentGroup]
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type AssignmentGroupEdge {
+	cursor: String!
+	node: AssignmentGroup!
+}
+
+"""
+Canvas GraphQL `AssignmentGroupRules`
+(`app/graphql/types/assignment_group_rules_type.rb`): `dropLowest`,
+`dropHighest`, `neverDrop` (id list). Members resolve to null when the
+group has no `assignment_group_rules` row; a row with default zeroes
+resolves `dropLowest`/`dropHighest` to 0 (Canvas serializes the raw
+integers; only the row's absence is null).
+"""
+type AssignmentGroupRules {
+	dropLowest: Int
+	dropHighest: Int
+	neverDrop: [ID!]
+}
+
+"""
+Canvas `AssignmentGroupState` enum
+(`app/graphql/types/assignment_group_state_type.rb`).
+"""
+enum AssignmentGroupState {
+	available
+	deleted
+}
+
+type AssignmentOverride {
+	"""
+	Canvas `AssignmentOverride.id` — the plain local id (the documented id
+	deviation, `src/node.rs`).
+	"""
+	id: ID!
+	"""
+	Canvas `AssignmentOverride._id` — the legacy canvas id
+	(`Interfaces::LegacyIDInterface`,
+	`app/graphql/interfaces/legacy_id_interface.rb:22`).
+	"""
+	_id: ID!
+	"""
+	Canvas `AssignmentOverride.title`.
+	"""
+	title: String!
+	"""
+	Canvas `AssignmentOverride.dueAt`.
+	"""
+	dueAt: DateTime
+	"""
+	Canvas `AssignmentOverride.lockAt`.
+	"""
+	lockAt: DateTime
+	"""
+	Canvas `AssignmentOverride.unlockAt`.
+	"""
+	unlockAt: DateTime
+	"""
+	Canvas `AssignmentOverride.set` — "This object specifies what students
+	this override applies to".
+	"""
+	set: AssignmentOverrideSet
+	"""
+	Canvas `AssignmentOverride.createdAt`.
+	"""
+	createdAt: DateTime
+	"""
+	Canvas `AssignmentOverride.updatedAt`.
+	"""
+	updatedAt: DateTime
+}
+
+"""
+Canvas `AssignmentOverrideConnection` — the relay connection of the
+assignment's overrides.
+"""
+type AssignmentOverrideConnection {
+	edges: [AssignmentOverrideEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `AssignmentOverrideConnection.nodes` — `nodes: [AssignmentOverride]`.
+	
+	Canvas declares `nodes` on every relay connection and its `nodes` is
+	the same list as `edges`, so the port derives it from the edges.
+	"""
+	nodes: [AssignmentOverride]
+}
+
+"""
+Canvas `Mutations::AssignmentBase::AssignmentOverrideCreateOrUpdate`
+(`app/graphql/mutations/assignment_base.rb:22-35`).
+
+Canvas declares the same argument names on the input
+(`schema.graphql`: `input AssignmentOverrideCreateOrUpdate`).
+"""
+input AssignmentOverrideCreateOrUpdate {
+	dueAt: DateTime
+	id: ID
+	lockAt: DateTime
+	unassignItem: Boolean
+	unlockAt: DateTime
+	courseId: ID
+	courseSectionId: ID
+	groupId: ID
+	noopId: ID
+	studentIds: [ID!]
+	title: String
+}
+
+"""
+Canvas `AssignmentOverrideEdge` — the relay edge of the override
+connection.
+"""
+type AssignmentOverrideEdge {
+	cursor: String!
+	node: AssignmentOverride!
+}
+
+"""
+Canvas `AssignmentOverrideSet` — the union of the kinds of student set an
+override can apply to (`schema.graphql`: `union AssignmentOverrideSet =
+AdhocStudents | Course | Group | Noop | Section`).
+"""
+union AssignmentOverrideSet = AdhocStudents | Course | Group | Noop | Section
+
+"""
+Canvas `AssignmentScoreStatistic` (assignment_score_statistic_type.rb)
+— computed from submissions (mean/min/max + count).
+"""
+type AssignmentScoreStatistic {
+	assignmentId: ID!
+	mean: Float
+	min: Float
+	max: Float
+	count: Int!
+	"""
+	Canvas `AssignmentScoreStatistic.lowerQ`.
+	"""
+	lowerQ: Float
+	"""
+	Canvas `AssignmentScoreStatistic.maximum`.
+	"""
+	maximum: Float
+	"""
+	Canvas `AssignmentScoreStatistic.median`.
+	"""
+	median: Float
+	"""
+	Canvas `AssignmentScoreStatistic.minimum`.
+	"""
+	minimum: Float
+	"""
+	Canvas `AssignmentScoreStatistic.upperQ`.
+	"""
+	upperQ: Float
+}
+
+"""
+Canvas `AssignmentState` enum
+(`app/graphql/types/assignment_type.rb` — the nested `AssignmentStateType`).
+
+Canvas shape (`canvas-src/schema.graphql`): `deleted`, `duplicating`,
+`fail_to_import`, `failed_to_clone_outcome_alignment`,
+`failed_to_duplicate`, `failed_to_migrate`, `importing`, `migrating`,
+`outcome_alignment_cloning`, `published`, `unpublished`.
+
+The variants are named exactly as Canvas names them (the GraphQL value is
+the lower-case `workflow_state`), so the enum is usable both as the
+`state` input of `CreateAssignmentInput` / `UpdateAssignmentInput` and as
+the `state` output of an assignment. Values outside the enum fail
+GraphQL input coercion before any handler runs (Canvas behaves the same
+way for unknown enum values).
+"""
+enum AssignmentState {
+	deleted
+	duplicating
+	fail_to_import
+	failed_to_clone_outcome_alignment
+	failed_to_duplicate
+	failed_to_migrate
+	importing
+	migrating
+	outcome_alignment_cloning
+	published
+	unpublished
+}
+
+"""
+Canvas `AssignmentTypeEnum`
+(`app/graphql/types/assignment_type_enum_type.rb`): `ASSIGNMENT` and
+`PEER_REVIEW_SUB_ASSIGNMENT`.
+"""
+enum AssignmentTypeEnum {
+	ASSIGNMENT
+	PEER_REVIEW_SUB_ASSIGNMENT
+}
+
+type AuditLogs {
+	"""
+	Canvas `AuditLogs.mutationLogs`.
+	"""
+	mutationLogs(assetString: String!): MutationLogConnection!
+}
+
+input AutoGradeSubmissionInput {
+	submissionId: ID!
+}
+
+type AutoGradeSubmissionPayload {
+	autoGradeResult: AigradeResult
+	errors: [G2Error!]!
+}
+
+"""
+Canvas `AutoLeaderPolicy` (group_set_type.rb:57).
+"""
+enum AutoLeaderPolicy {
+	first
+	random
+}
+
+type BatchBConversation {
+	id: ID!
+	subject: String!
+	"""
+	The conversation's messages (Canvas returns the created
+	conversation with its messages).
+	"""
+	messages: [BatchBConversationMessage!]!
+}
+
+type BatchBConversationMessage {
+	id: ID!
+	conversationId: ID!
+	authorId: ID!
+	body: String!
+	createdAt: DateTime!
+}
+
+type BatchBDiscussionEntry {
+	id: ID!
+	discussionTopicId: ID!
+	parentId: ID
+	userId: ID
+	message: String
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Shared `errors: [{ attribute, message }]` shape (Batch A contract;
+Canvas ValidationError parity).
+"""
+type BatchBError {
+	attribute: String
+	message: String!
+}
+
+type BatchBGroup {
+	id: ID!
+	groupSetId: ID
+	name: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type BatchBGroupSet {
+	id: ID!
+	name: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Module node shape (Canvas `module_type.rb` subset; the read-side
+`Module` in `modules.rs` has private fields, so the mutation payload
+carries its own row).
+"""
+type BatchBModule {
+	id: ID!
+	courseId: ID!
+	name: String!
+	position: Int!
+	state: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type BatchCError {
+	attribute: String
+	message: String!
+}
+
+type BatchCNotificationPolicy {
+	id: ID!
+	communicationChannelId: ID!
+	notification: String!
+	frequency: String!
+}
+
+"""
+Canvas `CommentBankItem` (comment_bank_item_type.rb; 0223
+comment_bank_items).
+"""
+type CommentBankItem {
+	id: ID!
+	courseId: ID
+	userId: ID
+	assignmentId: ID
+	comment: String
+	workflowState: String
+}
+
+type CommentBankItemPayload {
+	commentBankItem: CommentBankItem
+	errors: [G2Error!]!
+}
+
+"""
+Canvas GraphQL `CommunicationChannel`
+(`app/graphql/types/communication_channel_type.rb`, subset).
+"""
+type CommunicationChannel {
+	id: ID!
+	"""
+	Canvas `path` — the address (email / sms number).
+	"""
+	path: String!
+	"""
+	Canvas `pathType` — `email` | `sms` | `push`.
+	"""
+	pathType: String!
+	position: Int!
+	"""
+	Canvas `workflowState` — `unconfirmed` | `active` | `retired`.
+	"""
+	workflowState: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Canvas `ContentTag` (`app/graphql/types/content_tag_type.rb`) — the link
+between an outcome group and one of its outcomes.
+
+Canvas shape: `_id: ID!`, `canUnlink: Boolean`, `createdAt: DateTime`,
+`cursor: String!`, `group: LearningOutcomeGroup`, `id: ID!`,
+`node: ContentTagContent`, `updatedAt: DateTime`.
+"""
+type ContentTag {
+	id: ID!
+	"""
+	Canvas `ContentTag._id` — the legacy Canvas id.
+	"""
+	_id: ID!
+	cursor: String!
+	node: ContentTagContent
+	group: LearningOutcomeGroup
+	canUnlink: Boolean
+	createdAt: DateTime
+	updatedAt: DateTime
+}
+
+"""
+Canvas `ContentTagConnection` — `edges: [ContentTag]`,
+`nodes: [ContentTagContent]`, `pageInfo: PageInfo!`.
+"""
+type ContentTagConnection {
+	edges: [ContentTag!]!
+	nodes: [ContentTagContent]
+	pageInfo: PageInfo!
+}
+
+"""
+Canvas `ContentTagContent` union
+(`app/graphql/types/content_tag_content_type.rb`) — the only member
+Canvas declares is `LearningOutcome`.
+"""
+union ContentTagContent = LearningOutcome
+
+type Conversation implements Node {
+	id: ID!
+	"""
+	Canvas `Conversation._id`: the legacy canvas id
+	(conversation_type.rb:28).
+	"""
+	_id: ID!
+	subject: String
+	"""
+	Canvas `Conversation.isPrivate` (conversation_type.rb:39); every
+	star-lms conversation is a private DM.
+	"""
+	isPrivate: Boolean!
+	"""
+	Canvas `Conversation.canReply` (conversation_type.rb:41).
+	
+	Canvas answers `!object.replies_locked_for?(current_user, audience)`
+	(`app/graphql/types/conversation_type.rb:41-48`). Canvas only locks
+	replies for a conversation that has a COURSE or a GROUP context
+	(`app/models/conversation.rb:798-800`: `return false unless
+	%w[Course Group].include?(context_type)`), and star-lbs
+	conversations have no course or group context (migration 0020 is a
+	direct-message inbox), so Canvas' own rule answers TRUE here.
+	
+	Canvas declares the field NULLABLE — `field :can_reply, Boolean,
+	null: true` (`app/graphql/types/conversation_type.rb:29`,
+	`schema.graphql:2061`) — so the port's answer is an `Option` and not
+	a `Boolean!`.
+	"""
+	canReply: Boolean
+	"""
+	Canvas `Conversation.conversationMessagesConnection`
+	(conversation_type.rb:44) — participants only.
+	"""
+	conversationMessagesConnection(first: Int, after: String): ConversationMessageConnection
+	conversationMessagesCount: Int!
+	"""
+	Canvas `Conversation.conversationParticipantsConnection`
+	(conversation_type.rb:76) — participants only.
+	"""
+	conversationParticipantsConnection(first: Int, after: String): ConversationParticipantConnection
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type ConversationMessage {
+	id: ID!
+	"""
+	Canvas `ConversationMessage._id`
+	(conversation_message_type.rb:26).
+	"""
+	_id: ID!
+	body: String!
+	conversationId: ID!
+	"""
+	Canvas `ConversationMessage.author`
+	(conversation_message_type.rb:31).
+	"""
+	author: User
+	createdAt: DateTime!
+}
+
+type ConversationMessageConnection {
+	edges: [ConversationMessageEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `ConversationMessageConnection.nodes` — `nodes: [ConversationMessage]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [ConversationMessageEdge]`, `nodes: [ConversationMessage]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [ConversationMessage]
+}
+
+type ConversationMessageEdge {
+	cursor: String!
+	node: ConversationMessage!
+}
+
+type ConversationParticipant {
+	id: ID!
+	"""
+	Canvas `ConversationParticipant._id`
+	(conversation_participant_type.rb:26).
+	"""
+	_id: ID!
+	userId: ID!
+	"""
+	Canvas `ConversationParticipant.user`
+	(conversation_participant_type.rb:33).
+	"""
+	user: User
+	"""
+	Canvas `ConversationParticipant.label`
+	(`app/graphql/types/conversation_participant_type.rb:31`).
+	
+	Canvas reads the `label` column of `conversation_participants`, which
+	holds `"starred"` for a starred participant and NULL otherwise
+	(`app/models/conversation_participant.rb:39`, `:201`, `:402`). The
+	port's `conversation_participants` table (migration 0020) has no
+	`label` column, so the port answers null — the value Canvas answers
+	for a participant that is not starred.
+	"""
+	label: String
+	"""
+	Canvas `ConversationParticipant.conversation`
+	(conversation_participant_type.rb:48).
+	"""
+	conversation: Conversation
+	"""
+	Canvas `ConversationParticipant.subscribed` is non-null
+	(conversation_participant_type.rb:28); star-lms has no subscribe
+	column yet — active participants are subscribed, like the REST
+	inbox default.
+	"""
+	subscribed: Boolean!
+	workflowState: String!
+	updatedAt: DateTime
+}
+
+type ConversationParticipantConnection {
+	edges: [ConversationParticipantEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `ConversationParticipantConnection.nodes` — `nodes: [ConversationParticipant]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [ConversationParticipantEdge]`, `nodes: [ConversationParticipant]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [ConversationParticipant]
+}
+
+type ConversationParticipantEdge {
+	cursor: String!
+	node: ConversationParticipant!
+}
+
+type ConversationParticipantPayload {
+	success: Boolean!
+	errors: [G1Error!]!
+}
+
+type ConversationPayload {
+	conversation: BatchBConversation
+	errors: [BatchBError!]!
+}
+
+type Course implements Node {
+	id: ID!
+	"""
+	Canvas `Course._id` — the legacy canvas id.
+	
+	Canvas declares it on `Types::CourseType` through
+	`Interfaces::LegacyIDInterface` (`app/graphql/types/course_type.rb:145`),
+	which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+	(`app/graphql/interfaces/legacy_id_interface.rb:22`) — so it is the
+	plain local id, not the global relay id, and it is non-null
+	(`schema.graphql`: `type Course implements ... LegacyIDInterface ...
+	{ _id: ID! }`).
+	
+	The port renders the plain local id on `Course.id` too (the documented
+	id deviation, `src/node.rs`), so `_id` and `id` carry the same value
+	here: the legacy id Canvas' frontend passes back to
+	`legacyNode(_id:, type: Course)`.
+	"""
+	_id: ID!
+	name: String!
+	courseCode: String!
+	syllabusBody: String
+	"""
+	Canvas `Course.settings` — "Settings for the course"
+	(`app/graphql/types/course_type.rb:703-710`).
+	
+	Canvas' field is NULLABLE and answers the course itself, so the
+	port answers the course's settings.
+	"""
+	settings: CourseSettings
+	state: String!
+	startAt: DateTime
+	endAt: DateTime
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	account: Account
+	permissions: CoursePermissions!
+	"""
+	Canvas `Course.usersConnection`
+	(`app/graphql/types/course_type.rb:302-353`).
+	
+	The filter is Canvas' `CourseUsersFilter` and the sort is Canvas'
+	`CourseUsersSortInputType`; the resolver body is in
+	`course_user_fields.rs`.
+	"""
+	usersConnection(first: Int, after: String, filter: CourseUsersFilter, sort: CourseUsersSortInputType): UserConnection
+	enrollmentsConnection(first: Int, after: String): EnrollmentConnection
+	"""
+	Canvas `Course.assignmentsConnection`
+	(`app/graphql/interfaces/assignments_connection_interface.rb:80-113`).
+	
+	The filter is Canvas' `AssignmentFilter`; the resolver body is in
+	`assignment.rs`.
+	"""
+	assignmentsConnection(first: Int, after: String, filter: AssignmentFilter): AssignmentConnection
+	assignmentGroupsConnection(first: Int, after: String): AssignmentGroupConnection
+	"""
+	Canvas `Course.assignmentGroups`
+	(`app/graphql/types/course_type.rb:174-181`).
+	
+	The LIST form of the same collection the connection form answers:
+	Canvas resolves both from `object.assignment_groups` with
+	`workflow_state: "available"` (`:166-181`), so the port reads the
+	same rows and hands them back without a page.
+	"""
+	assignmentGroups: [AssignmentGroup]
+	gradingPeriods: GradingPeriodGroup
+	gradingStandards: [GradingStandard!]!
+	rubricsConnection(first: Int, after: String): RubricConnection
+	"""
+	Canvas `Course.quizzesConnection`
+	(`app/graphql/interfaces/quizzes_connection_interface.rb:63-67`).
+	
+	The filter is Canvas' `QuizFilter`; the resolver body is in `quiz.rs`.
+	"""
+	quizzesConnection(first: Int, after: String, filter: QuizFilter): QuizConnection
+	"""
+	Canvas `Course.discussionsConnection`
+	(`app/graphql/interfaces/discussions_connection_interface.rb:59-67`).
+	
+	The filter is Canvas' `DiscussionFilter`; the resolver body is in
+	`discussion_topic.rs`.
+	"""
+	discussionsConnection(first: Int, after: String, filter: DiscussionFilter): DiscussionConnection
+	outcomesConnection(first: Int, after: String): LearningOutcomeConnection
+	outcomeGroups: [LearningOutcomeGroup!]!
+	externalToolsConnection(first: Int, after: String): ExternalToolConnection
+	modulesConnection(first: Int, after: String): ModuleConnection
+	"""
+	Canvas `Course.pagesConnection`
+	(`app/graphql/interfaces/pages_connection_interface.rb:52-58`).
+	
+	The filter is Canvas' `PageFilter`; the resolver body is in `pages.rs`.
+	"""
+	pagesConnection(first: Int, after: String, filter: PageFilter): PageConnection
+	foldersConnection(first: Int, after: String): FolderConnection
+	"""
+	Canvas `Course.filesConnection` —
+	`app/graphql/interfaces/files_connection_interface.rb:69-80`.
+	
+	The filter is Canvas' `FileFilter` input (`searchTerm`, `userId`);
+	the resolver body is in `files.rs`.
+	"""
+	filesConnection(first: Int, after: String, filter: FileFilter): FileConnection
+	groupsConnection(first: Int, after: String): GroupConnection
+	"""
+	Canvas `Course.groupSetsConnection`
+	(`app/graphql/types/course_type.rb:530-535`).
+	
+	Canvas resolves the connection through the same `get_group_sets`
+	(`:509-528`) as the list form: a caller with no `manage_groups_*`
+	right gets an EMPTY connection, and a course manager gets the
+	collaborative group sets.
+	"""
+	groupSetsConnection(first: Int, after: String, includeNonCollaborative: Boolean): GroupSetConnection
+	"""
+	Canvas `Course.groupSets`
+	(`app/graphql/types/course_type.rb:537-543`).
+	
+	Canvas resolves it through `get_group_sets`
+	(`app/graphql/types/course_type.rb:509-528`): a caller with no
+	`manage_groups_*` / `manage_tags_*` right gets an EMPTY list — the
+	field is not null — and a caller who may manage groups gets the
+	course's collaborative group sets.
+	"""
+	groupSets(includeNonCollaborative: Boolean): [GroupSet]
+	"""
+	Canvas `Course.sectionsConnection`
+	(`app/graphql/types/course_type.rb:246-261`).
+	
+	The connection over the course's ACTIVE sections, narrowed by
+	Canvas' `CourseSectionsFilter` (`course_type.rb:133-141`) when the
+	caller passes one.
+	"""
+	sectionsConnection(first: Int, after: String, filter: CourseSectionsFilter): SectionConnection!
+	"""
+	Canvas `Course.outcomeProficiency`
+	(`app/graphql/types/course_type.rb:218-223`).
+	
+	Canvas answers it from `course.resolved_outcome_proficiency`
+	(`app/models/course.rb:4864-4866`), which walks the account chain
+	for the first account that has proficiency ratings. The resolver
+	body is in `outcomes_media.rs`.
+	"""
+	outcomeProficiency: OutcomeProficiency
+}
+
+"""
+Canvas `CourseFilterableEnrollmentState` enum.
+"""
+enum CourseFilterableEnrollmentState {
+	active
+	completed
+	creation_pending
+	inactive
+	invited
+	rejected
+}
+
+"""
+Canvas `CourseFilterableEnrollmentType` enum.
+
+Canvas names every member `<Role>Enrollment`
+(`app/graphql/types/course_type.rb:67-76`), which is what clippy's
+`enum_variant_names` complains about.
+"""
+enum CourseFilterableEnrollmentType {
+	DesignerEnrollment
+	ObserverEnrollment
+	StudentEnrollment
+	StudentViewEnrollment
+	TaEnrollment
+	TeacherEnrollment
+}
+
+"""
+Canvas GraphQL `CoursePermissions` (subset of
+`app/graphql/types/course_permissions_type.rb` — every field that type
+declares). Field names are camelCased by the SimpleObject derive:
+`manageGrades`, `sendMessages`, `viewAllGrades`, `viewAnalytics`,
+`becomeUser`.
+
+Canvas resolves each flag through the RoleOverride engine; star-lms has
+no per-course permission rows, so the values are computed from the role
+model the REST handlers use: global admins and course teachers hold the
+management rights, any course participant may send messages, and
+`becomeUser` follows the account-admin chain (global admin or
+account_users row on the course's account or an ancestor), mirroring
+star-accounts' `can_access_account`.
+"""
+type CoursePermissions {
+	manageGrades: Boolean!
+	sendMessages: Boolean!
+	viewAllGrades: Boolean!
+	viewAnalytics: Boolean!
+	becomeUser: Boolean!
+}
+
+"""
+Canvas `CourseSectionsFilter`
+(`app/graphql/types/course_type.rb:133-141`).
+
+Canvas declares exactly ONE argument, `assignment_id`
+(`schema.graphql:3018-3023`), and the input is the filter of
+`Course.sectionsConnection` (`course_type.rb:246-261`).
+"""
+input CourseSectionsFilter {
+	"""
+	Only include sections associated with users assigned to this
+	assignment.
+	"""
+	assignmentId: ID
+}
+
+type CourseSettings {
+	"""
+	Canvas `CourseSettings.allowFinalGradeOverride`
+	(`course_settings_type.rb:28-31`).
+	
+	Canvas' reader is `feature_enabled?(:final_grades_override) &&
+	allow_final_grade_override == "true"` (`app/models/course.rb:4742-4744`);
+	the port has no account feature flags, so it answers the stored value.
+	"""
+	allowFinalGradeOverride: Boolean!
+	"""
+	Canvas `CourseSettings.allowStudentDiscussionTopics` (`:33-36`).
+	"""
+	allowStudentDiscussionTopics: Boolean!
+	"""
+	Canvas `CourseSettings.allowStudentForumAttachments` (`:38-41`).
+	"""
+	allowStudentForumAttachments: Boolean!
+	"""
+	Canvas `CourseSettings.allowStudentDiscussionEditing` (`:43-46`).
+	"""
+	allowStudentDiscussionEditing: Boolean!
+	"""
+	Canvas `CourseSettings.allowStudentDiscussionReporting` (`:48-51`).
+	"""
+	allowStudentDiscussionReporting: Boolean!
+	"""
+	Canvas `CourseSettings.allowStudentAnonymousDiscussionTopics`
+	(`:53-56`).
+	"""
+	allowStudentAnonymousDiscussionTopics: Boolean!
+	"""
+	Canvas `CourseSettings.filterSpeedGraderByStudentGroup` (`:58-61`).
+	
+	Canvas' reader is feature-gated (`app/models/course.rb:4746-4750`);
+	the port has no account feature flags, so it answers the stored value.
+	"""
+	filterSpeedGraderByStudentGroup: Boolean!
+	"""
+	Canvas `CourseSettings.gradingStandardEnabled` (`:63-66`).
+	
+	Canvas answers `!!grading_standard_id || account.grading_standard_enabled?`
+	(`app/models/course.rb:3038-3039`); the port has no account-level
+	standard, so it answers the course's own.
+	"""
+	gradingStandardEnabled: Boolean!
+	"""
+	Canvas `CourseSettings.gradingStandardId` (`:68-69`).
+	"""
+	gradingStandardId: ID
+	"""
+	Canvas `CourseSettings.gradePassbackSetting` (`:71-72`).
+	"""
+	gradePassbackSetting: String
+	"""
+	Canvas `CourseSettings.allowStudentOrganizedGroups` (`:74-77`).
+	"""
+	allowStudentOrganizedGroups: Boolean!
+	"""
+	Canvas `CourseSettings.hideFinalGrades` (`:79-82`).
+	
+	The settings hash keeps the SINGULAR name — Canvas pluralizes it
+	everywhere else (`app/models/course.rb:4114`) — so the port reads
+	`hide_final_grade` and falls back to the plural spelling.
+	"""
+	hideFinalGrades: Boolean!
+	"""
+	Canvas `CourseSettings.hideDistributionGraphs` (`:84-87`).
+	
+	Canvas' `add_setting` gives this one no default, so it is NIL when
+	the course carries no value for it.
+	"""
+	hideDistributionGraphs: Boolean
+	"""
+	Canvas `CourseSettings.hideSectionsOnCourseUsersPage` (`:89-92`).
+	"""
+	hideSectionsOnCourseUsersPage: Boolean!
+	"""
+	Canvas `CourseSettings.lockAllAnnouncements` (`:94-97`).
+	"""
+	lockAllAnnouncements: Boolean!
+	"""
+	Canvas `CourseSettings.usageRightsRequired` (`:99-102`).
+	"""
+	usageRightsRequired: Boolean!
+	"""
+	Canvas `CourseSettings.restrictStudentPastView` (`:104-107`).
+	
+	Canvas' setting is INHERITED (`add_setting ... inherited: true`),
+	so a course with no value of its own inherits the account's; the
+	port has no account settings to inherit, so it answers NIL.
+	"""
+	restrictStudentPastView: Boolean
+	"""
+	Canvas `CourseSettings.restrictStudentFutureView` (`:109-112`).
+	"""
+	restrictStudentFutureView: Boolean
+	"""
+	Canvas `CourseSettings.restrictQuantitativeData` (`:114-125`).
+	"""
+	restrictQuantitativeData: Boolean
+	"""
+	Canvas `CourseSettings.showAnnouncementsOnHomePage` (`:127-130`).
+	"""
+	showAnnouncementsOnHomePage: Boolean!
+	"""
+	Canvas `CourseSettings.homePageAnnouncementLimit` (`:132-133`).
+	"""
+	homePageAnnouncementLimit: Int
+	"""
+	Canvas `CourseSettings.syllabusCourseSummary` (`:135-138`).
+	"""
+	syllabusCourseSummary: Boolean!
+	"""
+	Canvas `CourseSettings.homeroomCourse` (`:140-143`).
+	"""
+	homeroomCourse: Boolean
+	"""
+	Canvas `CourseSettings.imageUrl` (`:145-146`).
+	"""
+	imageUrl: String
+	"""
+	Canvas `CourseSettings.imageId` (`:148-149`).
+	"""
+	imageId: ID
+	"""
+	Canvas `CourseSettings.bannerImageUrl` (`:151-152`).
+	"""
+	bannerImageUrl: String
+	"""
+	Canvas `CourseSettings.bannerImageId` (`:154-155`).
+	"""
+	bannerImageId: ID
+	"""
+	Canvas `CourseSettings.courseColor` (`:157-158`).
+	"""
+	courseColor: String
+	"""
+	Canvas `CourseSettings.friendlyName` (`:160-164`).
+	
+	Canvas answers `course.alt_name`.
+	"""
+	friendlyName: String
+	"""
+	Canvas `CourseSettings.defaultDueTime` (`:166-169`).
+	
+	Canvas answers `course.default_due_time || "23:59:59"`.
+	"""
+	defaultDueTime: String!
+	"""
+	Canvas `CourseSettings.conditionalRelease` (`:171-174`).
+	"""
+	conditionalRelease: Boolean!
+	"""
+	Canvas `CourseSettings.showTeacherOnlyModuleId` (`:176-179`).
+	"""
+	showTeacherOnlyModuleId: ID
+	"""
+	Canvas `CourseSettings.showStudentOnlyModuleId` (`:181-184`).
+	"""
+	showStudentOnlyModuleId: ID
+}
+
+"""
+Canvas `CourseUsersFilter`
+(`app/graphql/types/course_type.rb:87-123`, `graphql_name
+"CourseUsersFilter"`).
+"""
+input CourseUsersFilter {
+	"""
+	Canvas `CourseUsersFilter.enrollmentRoleIds` — "Only return users with
+	the specified enrollment role ids".
+	"""
+	enrollmentRoleIds: [ID!]
+	"""
+	Canvas `CourseUsersFilter.enrollmentStates` — "only return users with
+	the given enrollment state. defaults to `invited`,
+	`creation_pending`, `active`".
+	"""
+	enrollmentStates: [CourseFilterableEnrollmentState!]
+	"""
+	Canvas `CourseUsersFilter.enrollmentTypes` — "Only return users with
+	the specified enrollment types".
+	"""
+	enrollmentTypes: [CourseFilterableEnrollmentType!]
+	"""
+	Canvas `CourseUsersFilter.excludeTestStudents` — "Exclude test students
+	from results".
+	"""
+	excludeTestStudents: Boolean
+	"""
+	Canvas `CourseUsersFilter.searchTerm` — "Only return users that match
+	the given search term. The search term is matched against the user's
+	name and depending on current user permissions against the user's
+	login id, email and sisid".
+	"""
+	searchTerm: String
+	"""
+	Canvas `CourseUsersFilter.userIds` — "only include users with the
+	given ids".
+	"""
+	userIds: [ID!]
+}
+
+"""
+Canvas `CourseUsersSortDirectionType`
+(`app/graphql/types/course_users_sort_input_type.rb:32-37`).
+"""
+enum CourseUsersSortDirectionType {
+	asc
+	desc
+}
+
+"""
+Canvas `CourseUsersSortFieldType`
+(`app/graphql/types/course_users_sort_input_type.rb:22-30`).
+"""
+enum CourseUsersSortFieldType {
+	name
+	sis_id
+	login_id
+	total_activity_time
+	last_activity_at
+	section_name
+	role
+}
+
+"""
+Canvas `CourseUsersSortInputType`
+(`app/graphql/types/course_users_sort_input_type.rb:39-43`).
+
+Canvas declares `field` as required (`schema.graphql`: `field:
+CourseUsersSortFieldType!`).
+"""
+input CourseUsersSortInputType {
+	direction: CourseUsersSortDirectionType
+	field: CourseUsersSortFieldType!
+}
+
+input CreateAllocationRuleInput {
+	assignmentId: ID!
+	data: JSON
+}
+
+"""
+Canvas `CreateAssignmentInput` (`create_assignment.rb`).
+
+Field deviations (documented in the PR and below): `unlockAt`, `lockAt`,
+`allowedExtensions` and `submissionTypes` are part of the Canvas input
+shape but have **no backing columns** in star-db, so they are accepted
+for client compatibility and ignored on write — identical to the REST
+`POST /courses/:id/assignments` payload, which ignores them too. Spec §4
+lists no migration for them in Batch A beyond `workflow_state`; they land
+with their own column migrations in a later batch.
+"""
+input CreateAssignmentInput {
+	courseId: ID!
+	name: String!
+	description: String
+	pointsPossible: Float
+	dueAt: DateTime
+	"""
+	Canvas `CreateAssignmentInput.unlockAt` — `assignments.unlock_at`.
+	"""
+	unlockAt: DateTime
+	"""
+	Canvas `CreateAssignmentInput.lockAt` — `assignments.lock_at`.
+	"""
+	lockAt: DateTime
+	state: AssignmentState
+	"""
+	Accepted-for-shape only: no `allowed_extensions` column exists in
+	star-db yet. Ignored on write.
+	"""
+	allowedExtensions: [String!]
+	"""
+	Accepted-for-shape only: no `submission_types` column exists in
+	star-db yet. Ignored on write.
+	"""
+	submissionTypes: [String!]
+}
+
+"""
+Canvas `CreateAssignmentPayload` — `{ assignment, errors }`.
+"""
+type CreateAssignmentPayload {
+	assignment: Assignment
+	errors: [ValidationError!]
+}
+
+input CreateCommentBankItemInput {
+	courseId: ID!
+	comment: String!
+}
+
+input CreateConversationInput {
+	subject: String!
+	body: String!
+	recipientIds: [ID!]!
+}
+
+input CreateDiscussionEntryInput {
+	discussionTopicId: ID!
+	message: String!
+	parentId: ID
+}
+
+"""
+Canvas `CreateDiscussionTopicInput`.
+
+The Canvas input carries ~20 fields; the ones star-db has no column for
+(`assignment`, `checkpoints`, `podcastEnabled`, `sortOrder`, ...) are
+accepted for client compatibility and ignored on write, exactly as the
+REST discussion handlers ignore them.
+"""
+input CreateDiscussionTopicInput {
+	contextId: ID!
+	contextType: DiscussionTopicContextType!
+	title: String
+	message: String
+	published: Boolean
+	discussionType: DiscussionTopicDiscussionType
+	anonymousState: DiscussionTopicAnonymousStateType
+	isAnonymousAuthor: Boolean
+	isAnnouncement: Boolean
+	locked: Boolean
+	todoDate: DateTime
+	delayedPostAt: DateTime
+	lockAt: DateTime
+	"""
+	Accepted-for-shape only: star-db's `discussion_topics` table has no
+	group category link.
+	"""
+	groupCategoryId: ID
+	"""
+	Accepted-for-shape only: no attachment column.
+	"""
+	fileId: ID
+	"""
+	Accepted-for-shape only: no section-visibility column.
+	"""
+	specificSections: String
+	"""
+	Accepted-for-shape only: no `allow_rating` column.
+	"""
+	allowRating: Boolean
+	"""
+	Accepted-for-shape only: no `expanded` column.
+	"""
+	expanded: Boolean
+	"""
+	Accepted-for-shape only: no `expanded_locked` column.
+	"""
+	expandedLocked: Boolean
+	"""
+	Accepted-for-shape only: no `only_visible_to_overrides` column.
+	"""
+	onlyVisibleToOverrides: Boolean
+	"""
+	Accepted-for-shape only: no `require_initial_post` column.
+	"""
+	requireInitialPost: Boolean
+	"""
+	Accepted-for-shape only: no `sort_order` column.
+	"""
+	sortOrder: String
+	"""
+	Accepted-for-shape only: no `sort_order_locked` column.
+	"""
+	sortOrderLocked: Boolean
+	"""
+	Accepted-for-shape only: no `podcast_enabled` column.
+	"""
+	podcastEnabled: Boolean
+	"""
+	Accepted-for-shape only: no `podcast_has_student_posts` column.
+	"""
+	podcastHasStudentPosts: Boolean
+	"""
+	Accepted-for-shape only: no `only_graders_can_rate` column.
+	"""
+	onlyGradersCanRate: Boolean
+}
+
+"""
+Canvas `CreateDiscussionTopicPayload`.
+"""
+type CreateDiscussionTopicPayload {
+	discussionTopic: Discussion
+	errors: [ValidationError!]
+}
+
+input CreateGroupInSetInput {
+	groupSetId: ID!
+	name: String!
+}
+
+input CreateGroupSetInput {
+	courseId: ID!
+	name: String!
+}
+
+input CreateInstitutionalTagCategoryInput {
+	accountId: ID!
+	name: String!
+	description: String
+}
+
+input CreateInstitutionalTagInput {
+	accountId: ID!
+	name: String!
+	categoryId: ID
+	description: String
+}
+
+"""
+Canvas `CreateInternalSettingInput`.
+"""
+input CreateInternalSettingInput {
+	name: String!
+	value: String!
+}
+
+"""
+Canvas `CreateInternalSettingPayload`.
+"""
+type CreateInternalSettingPayload {
+	internalSetting: InternalSetting
+	errors: [ValidationError!]
+}
+
+"""
+Canvas `CreateLearningOutcomeGroupInput`.
+"""
+input CreateLearningOutcomeGroupInput {
+	id: ID!
+	title: String!
+	description: String
+	vendorGuid: String
+}
+
+"""
+Canvas `CreateLearningOutcomeGroupPayload`.
+"""
+type CreateLearningOutcomeGroupPayload {
+	learningOutcomeGroup: LearningOutcomeGroup
+	errors: [ValidationError!]
+}
+
+"""
+Canvas `CreateLearningOutcomeInput`.
+"""
+input CreateLearningOutcomeInput {
+	groupId: ID!
+	title: String!
+	description: String
+	displayName: String
+	calculationInt: Int
+	calculationMethod: String
+	masteryPoints: Float
+	vendorGuid: String
+	"""
+	Accepted-for-shape only: star-db stores the rating scale on the
+	outcome's proficiency ratings, which this mutation does not write.
+	"""
+	ratings: [ProficiencyRatingInput!]
+}
+
+"""
+Canvas `CreateLearningOutcomePayload`.
+"""
+type CreateLearningOutcomePayload {
+	learningOutcome: LearningOutcome
+	errors: [ValidationError!]
+}
+
+input CreateModuleInput {
+	courseId: ID!
+	name: String!
+	position: Int
+}
+
+input CreateOutcomeCalculationMethodInput {
+	courseId: ID!
+	calculationMethod: String!
+	calculationInt: Int
+}
+
+input CreateOutcomeProficiencyInput {
+	courseId: ID!
+	ratings: [ProficiencyRatingInput!]!
+}
+
+"""
+Canvas `CreateSubmissionCommentInput`.
+"""
+input CreateSubmissionCommentInput {
+	submissionId: ID!
+	comment: String!
+	attempt: Int
+	draftComment: Boolean! = false
+	groupComment: Boolean! = false
+	"""
+	Accepted-for-shape only: star-db's `submission_comments` table has no
+	attachment link.
+	"""
+	fileIds: [ID!]
+	"""
+	Accepted-for-shape only: no media comment column.
+	"""
+	mediaObjectId: ID
+	"""
+	Accepted-for-shape only: no media comment column.
+	"""
+	mediaObjectType: String
+	"""
+	Accepted-for-shape only: no assessment request column.
+	"""
+	reviewerSubmissionId: ID
+}
+
+"""
+Canvas `CreateSubmissionCommentPayload`.
+"""
+type CreateSubmissionCommentPayload {
+	submissionComment: SubmissionComment
+	errors: [ValidationError!]
+}
+
+input CreateSubmissionDraftInput {
+	submissionId: ID!
+	submissionAttempt: Int
+	body: String
+	url: String
+	activeSubmissionType: String
+}
+
+"""
+Canvas `Mutations::CreateSubmission`'s input
+(`app/graphql/mutations/create_submission.rb:46-59`).
+
+Canvas declares the arguments flat on the mutation — `assignment_id`
+(required), `annotatable_attachment_id`, `body`, `file_ids`, `media_id`,
+`resource_link_lookup_uuid`, `student_id`, `submission_type` (required)
+and `url`. The port takes them as one input object, which is the shape
+the pinned Canvas frontend sends
+(`ui/shared/assignments/graphql/student/Mutations.js:45-55`:
+`createSubmission(input: { assignmentId: …, submissionType: … })`).
+"""
+input CreateSubmissionInput {
+	"""
+	Canvas `assignment_id` — required.
+	"""
+	assignmentId: ID!
+	"""
+	The port's own "submit as this user" argument; Canvas' `student_id`
+	below is the same thing (a proxy submission).
+	"""
+	userId: ID
+	"""
+	Canvas `body`.
+	"""
+	body: String
+	"""
+	Canvas `submission_type` — required.
+	"""
+	submissionType: OnlineSubmissionType!
+	"""
+	Canvas `file_ids`.
+	"""
+	fileIds: [ID!]
+	"""
+	Canvas `media_id` — the media object of a `media_recording`
+	submission.
+	"""
+	mediaId: ID
+	"""
+	Canvas `resource_link_lookup_uuid`.
+	"""
+	resourceLinkLookupUuid: String
+	"""
+	Canvas `url` — the URL of an `online_url` or `basic_lti_launch`
+	submission.
+	"""
+	url: String
+	"""
+	Canvas `student_id` — submit on behalf of that student.
+	"""
+	studentId: ID
+}
+
+input CreateUserInboxLabelInput {
+	name: String!
+	color: String
+}
+
+"""
+Canvas `CustomGradeStatus` (custom_grade_status_type.rb; 0223).
+"""
+type CustomGradeStatus {
+	id: ID!
+	color: String
+	name: String
+	workflowState: String
+	appliesToSubmissions: Boolean
+	appliesToFinalGrade: Boolean
+}
+
+type CustomGradeStatusPayload {
+	customGradeStatus: CustomGradeStatus
+	errors: [G2Error!]!
+}
+
+"""
+Implement the DateTime<Utc> scalar
+
+The input/output is a string in RFC3339 format.
+"""
+scalar DateTime
+
+input DeleteAllocationRuleInput {
+	allocationRuleId: ID!
+}
+
+input DeleteCommentBankItemInput {
+	commentBankItemId: ID!
+}
+
+input DeleteConversationInput {
+	conversationId: ID!
+}
+
+input DeleteConversationMessagesInput {
+	conversationId: ID!
+	messageIds: [ID!]!
+}
+
+input DeleteConversationsInput {
+	conversationIds: [ID!]!
+}
+
+input DeleteCustomGradeStatusInput {
+	customGradeStatusId: ID!
+}
+
+input DeleteDiscussionEntryInput {
+	discussionEntryId: ID!
+}
+
+"""
+Canvas `DeleteDiscussionTopicInput`.
+"""
+input DeleteDiscussionTopicInput {
+	id: ID!
+}
+
+"""
+Canvas `DeleteDiscussionTopicPayload`.
+"""
+type DeleteDiscussionTopicPayload {
+	discussionTopicId: ID
+	errors: [ValidationError!]
+}
+
+"""
+Canvas `DeleteInternalSettingInput`.
+"""
+input DeleteInternalSettingInput {
+	internalSettingId: ID!
+}
+
+"""
+Canvas `DeleteInternalSettingPayload`.
+"""
+type DeleteInternalSettingPayload {
+	internalSettingId: ID
+	errors: [ValidationError!]
+}
+
+input DeleteLearningOutcomeGroupInput {
+	outcomeGroupId: ID!
+}
+
+input DeleteLearningOutcomeInput {
+	outcomeId: ID!
+}
+
+input DeleteOutcomeCalculationMethodInput {
+	outcomeCalculationMethodId: ID!
+}
+
+input DeleteOutcomeLinksInput {
+	outcomeIds: [ID!]!
+	outcomeGroupId: ID!
+}
+
+input DeleteOutcomeProficiencyInput {
+	outcomeProficiencyId: ID!
+}
+
+input DeleteSubmissionCommentInput {
+	submissionCommentId: ID!
+}
+
+input DeleteSubmissionDraftInput {
+	submissionDraftId: ID!
+}
+
+input DeleteUserInboxLabelInput {
+	inboxLabelId: ID!
+}
+
+"""
+Manual Object impl (the type used to be a SimpleObject; the nested
+`entriesConnection` field needs Context, so the derive became an impl).
+Field names camelCase exactly like the derive did.
+"""
+type Discussion implements Node {
+	id: ID!
+	"""
+	Canvas `Discussion._id` — the legacy Canvas id (the type implements
+	`LegacyIDInterface`).
+	"""
+	_id: ID!
+	contextId: ID!
+	contextType: String!
+	title: String!
+	message: String
+	published: Boolean!
+	locked: Boolean!
+	discussionType: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	"""
+	The topic's non-deleted entries, paginated (LIMIT first+1, ORDER BY
+	id). Visibility is inherited from whoever resolved the topic.
+	"""
+	entriesConnection(first: Int, after: String): DiscussionEntryConnection
+}
+
+"""
+Relay connection for discussion topics.
+
+Canvas `DiscussionConnection`: `edges: [DiscussionEdge]`,
+`nodes: [Discussion]`, `pageInfo: PageInfo!`.
+"""
+type DiscussionConnection {
+	edges: [DiscussionEdge!]!
+	nodes: [Discussion]
+	pageInfo: PageInfo!
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type DiscussionEdge {
+	cursor: String!
+	node: Discussion!
+}
+
+"""
+Canvas GraphQL `DiscussionEntry`
+(`app/graphql/types/discussion_entry_type.rb`, subset).
+"""
+type DiscussionEntry {
+	id: ID!
+	"""
+	Canvas `discussionTopicId` — the owning topic.
+	"""
+	discussionTopicId: ID!
+	"""
+	Canvas `parentId` — null for root entries (Canvas root entries
+	carry a null parent in the flat storage model).
+	"""
+	parentId: ID
+	"""
+	Canvas `userId` — null when the author was deleted
+	(`user_id ... ON DELETE SET NULL`).
+	"""
+	userId: ID
+	message: String
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Relay connection for discussion entries.
+"""
+type DiscussionEntryConnection {
+	edges: [DiscussionEntryEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `DiscussionEntryConnection.nodes` — `nodes: [DiscussionEntry]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [DiscussionEntryEdge]`, `nodes: [DiscussionEntry]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [DiscussionEntry]
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type DiscussionEntryEdge {
+	cursor: String!
+	node: DiscussionEntry!
+}
+
+type DiscussionEntryPayload {
+	discussionEntry: BatchBDiscussionEntry
+	errors: [BatchBError!]!
+}
+
+"""
+Canvas `DiscussionFilter`
+(`app/graphql/interfaces/discussions_connection_interface.rb:23-37`,
+`graphql_name "DiscussionFilter"`).
+"""
+input DiscussionFilter {
+	"""
+	Canvas `DiscussionFilter.userId` — "only return discussions for the
+	given user. Defaults to the current user."
+	"""
+	userId: ID
+	"""
+	Canvas `DiscussionFilter.searchTerm` — "only return discussions whose
+	title matches this search term".
+	"""
+	searchTerm: String
+	"""
+	Canvas `DiscussionFilter.isAnnouncement` — "only return discussions
+	that are announcements (true) or regular discussions (false). If not
+	provided, returns both."
+	"""
+	isAnnouncement: Boolean
+}
+
+"""
+Canvas `DiscussionTopicAnonymousStateType`
+(`app/graphql/types/discussion_topic_anonymous_state_type.rb`).
+"""
+enum DiscussionTopicAnonymousStateType {
+	full_anonymity
+	off
+	partial_anonymity
+}
+
+"""
+Canvas `DiscussionTopicContextType`
+(`app/graphql/types/discussion_topic_context_type_type.rb`).
+"""
+enum DiscussionTopicContextType {
+	Course
+	Group
+}
+
+"""
+Canvas `DiscussionTopicDiscussionType`
+(`app/graphql/types/discussion_topic_discussion_type_type.rb`).
+"""
+enum DiscussionTopicDiscussionType {
+	flat
+	not_threaded
+	side_comment
+	threaded
+}
+
+"""
+Canvas `DismissAccountNotificationInput`.
+"""
+input DismissAccountNotificationInput {
+	notificationId: ID!
+}
+
+"""
+Canvas `DismissAccountNotificationPayload`.
+"""
+type DismissAccountNotificationPayload {
+	errors: [ValidationError!]
+}
+
+type DraftSubmissionCommentPayload {
+	draftComment: JSON
+	errors: [G2Error!]!
+}
+
+"""
+Canvas `DraftableSubmissionType` enum.
+"""
+enum DraftableSubmissionType {
+	online_text_entry
+	online_upload
+	media_recording
+}
+
+"""
+The roster's own fields on `Enrollment`.
+
+Canvas declares them on `Types::EnrollmentType`
+(`app/graphql/types/enrollment_type.rb`): `_id` (:80-83), `type` (:129),
+`lastActivityAt` (:216-221), `totalActivityTime` (:223-228), `sisRole`
+(:230), `htmlUrl` (:236-245), `canBeRemoved` (:248-260),
+`associatedUser` (:95-98) and `section` (:107-110).
+"""
+type Enrollment implements Node {
+	"""
+	Canvas `Enrollment.id` — the relay global id
+	(`app/graphql/types/enrollment_type.rb:78`).
+	"""
+	id: ID!
+	"""
+	Canvas `Enrollment._id` — the legacy canvas id
+	(`app/graphql/types/enrollment_type.rb:80-83`).
+	"""
+	_id: ID!
+	"""
+	Canvas `Enrollment.userId` (`app/graphql/types/enrollment_type.rb:85`).
+	"""
+	userId: ID!
+	"""
+	Canvas `Enrollment.courseId`.
+	"""
+	courseId: ID!
+	"""
+	Canvas `Enrollment.role` (`app/graphql/types/enrollment_type.rb:153`).
+	"""
+	role: String!
+	"""
+	Canvas `Enrollment.state` — the workflow state
+	(`app/graphql/types/enrollment_type.rb:112`).
+	"""
+	state: String!
+	"""
+	Canvas `Enrollment.createdAt`.
+	"""
+	createdAt: DateTime!
+	"""
+	Canvas `Enrollment.updatedAt`.
+	"""
+	updatedAt: DateTime!
+	"""
+	Canvas `Enrollment.type` — the enrollment's Canvas type
+	(`app/graphql/types/enrollment_type.rb:129`).
+	
+	The field is called `type` in Canvas, not `enrollmentType`.
+	"""
+	type: EnrollmentType!
+	"""
+	Canvas `Enrollment.lastActivityAt`
+	(`app/graphql/types/enrollment_type.rb:216-221`).
+	
+	Canvas answers null unless the caller is the enrollment's own user or
+	may read reports on the course.
+	"""
+	lastActivityAt: DateTime
+	"""
+	Canvas `Enrollment.totalActivityTime`
+	(`app/graphql/types/enrollment_type.rb:223-228`).
+	
+	Same gate as `lastActivityAt`: Canvas answers null unless the caller
+	is the enrollment's own user or may read reports on the course.
+	"""
+	totalActivityTime: Int
+	"""
+	Canvas `Enrollment.canBeRemoved`
+	(`app/graphql/types/enrollment_type.rb:248-260`).
+	
+	Canvas answers null when there is no course in context, and then
+	whether the caller may remove the enrollment.
+	"""
+	canBeRemoved: Boolean
+	"""
+	Canvas `Enrollment.sisRole`
+	(`app/graphql/types/enrollment_type.rb:230`) — the SIS role name of
+	the enrollment (`Enrollment#sis_role`, `app/models/enrollment.rb:406`).
+	"""
+	sisRole: String
+	"""
+	Canvas `Enrollment.htmlUrl`
+	(`app/graphql/types/enrollment_type.rb:236-245`) — the course's user
+	page for the enrollment's user.
+	"""
+	htmlUrl: String
+	"""
+	Canvas `Enrollment.associatedUser`
+	(`app/graphql/types/enrollment_type.rb:95-98`) — the observee of an
+	observer enrollment.
+	"""
+	associatedUser: User
+	"""
+	Canvas `Enrollment.section`
+	(`app/graphql/types/enrollment_type.rb:107-110`).
+	"""
+	section: Section
+}
+
+"""
+Relay connection for enrollments.
+"""
+type EnrollmentConnection {
+	edges: [EnrollmentEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `EnrollmentConnection.nodes` — `nodes: [Enrollment]`
+	(`schema.graphql`: `edges: [EnrollmentEdge]`, `nodes: [Enrollment]`,
+	`pageInfo: PageInfo!`). Canvas' `nodes` is the same list as `edges`,
+	so the port derives it from the edges and the two can never disagree.
+	"""
+	nodes: [Enrollment]
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type EnrollmentEdge {
+	cursor: String!
+	node: Enrollment!
+}
+
+"""
+Canvas GraphQL `EnrollmentRole`
+(`app/graphql/types/enrollment_type.rb`) — the role record of an
+enrollment.
+
+Canvas shape: `_id: ID`, `name: String`.
+"""
+type EnrollmentRole {
+	"""
+	Canvas `EnrollmentRole._id` — the legacy Canvas id.
+	"""
+	_id: ID
+	name: String
+}
+
+"""
+Canvas `EnrollmentType` enum (Canvas Enrollment::Type).
+
+Canvas declares the enum's members in SCREAMING SNAKE (`STUDENT_ENROLLMENT`)
+but its VALUE is the CamelCase name
+(`app/graphql/types/enrollment_type_type.rb`: `value "STUDENT_ENROLLMENT",
+value: "StudentEnrollment"`), and the VALUE is what a GraphQL answer
+carries. async-graphql writes the member's NAME, so the member names are
+the CamelCase ones — which is what the recorded corpus carries
+(`"type": "StudentEnrollment"`).
+"""
+enum EnrollmentType {
+	StudentEnrollment
+	TeacherEnrollment
+	TaEnrollment
+	DesignerEnrollment
+	ObserverEnrollment
+	StudentViewEnrollment
+}
+
+"""
+Canvas `EnrollmentsSortDirectionType`
+(`app/graphql/types/enrollments_sort_input_type.rb:30-35`).
+"""
+enum EnrollmentsSortDirectionType {
+	asc
+	desc
+}
+
+"""
+Canvas `EnrollmentsSortFieldType`
+(`app/graphql/types/enrollments_sort_input_type.rb:22-28`).
+"""
+enum EnrollmentsSortFieldType {
+	role
+	section_name
+	last_activity_at
+}
+
+"""
+Canvas `EnrollmentsSortInputType`
+(`app/graphql/types/enrollments_sort_input_type.rb:37-42`).
+
+Canvas declares `field` as required (`schema.graphql`: `field:
+EnrollmentsSortFieldType!`).
+"""
+input EnrollmentsSortInputType {
+	direction: EnrollmentsSortDirectionType
+	field: EnrollmentsSortFieldType!
+}
+
+type ExternalTool {
+	id: ID!
+	"""
+	Canvas `ExternalTool._id` — the legacy canvas id
+	(`app/graphql/types/external_tool_type.rb`).
+	"""
+	_id: ID!
+	"""
+	Canvas `ExternalTool.settings: ExternalToolSettings` — the tool's
+	settings (`app/graphql/types/external_tool_type.rb:52`).
+	"""
+	settings: ExternalToolSettings
+	name: String!
+	description: String
+	"""
+	Canvas `url` — the launch URL.
+	"""
+	url: String!
+	"""
+	Canvas `domain` — nullable domain-scoped matching.
+	"""
+	domain: String
+	iconUrl: String
+	"""
+	Canvas `workflowState` — active|deleted.
+	"""
+	workflowState: String!
+	"""
+	Canvas `placements` — the tool's configured LTI placements.
+	star-lms stores them in the `tool_configuration` JSONB under a
+	`placements` object (0085); missing/empty configuration resolves
+	to an empty placement list, not null (Canvas always exposes the
+	container).
+	"""
+	placements: ExternalToolPlacements!
+	"""
+	Canvas `ExternalTool.labelFor`
+	(`app/graphql/types/external_tool_type.rb:56-61`).
+	
+	Canvas reads the tool's own label for a placement
+	(`object.label_for(placement.to_sym, I18n.locale)`); the port's
+	`context_external_tools` rows carry no placement labels, so it
+	answers null.
+	"""
+	labelFor(placement: ExternalToolPlacementType!): String
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Relay connection for external tools.
+"""
+type ExternalToolConnection {
+	edges: [ExternalToolEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `ExternalToolConnection.nodes` — `nodes: [ExternalTool]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [ExternalToolEdge]`, `nodes: [ExternalTool]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [ExternalTool]
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type ExternalToolEdge {
+	cursor: String!
+	node: ExternalTool!
+}
+
+"""
+Canvas GraphQL `ExternalToolPlacement`
+(`app/graphql/types/external_tool_placement_type.rb`, subset): one
+configured placement. Canvas members beyond the type come from the
+LTI registration; star-lms surfaces the placement key and any
+configured `url`/`message`/`iconUrl` from the JSONB configuration.
+"""
+type ExternalToolPlacement {
+	placementType: String!
+	url: String
+	message: String
+	iconUrl: String
+}
+
+"""
+Canvas' external-tool placement enum
+(`app/graphql/types/external_tool_placement_type.rb:22-30`).
+
+Canvas names this enum `ExternalToolPlacement`; the port's
+`external_tools::ExternalToolPlacement` already carries that GraphQL
+name for the CONFIGURED placement (a different shape), so the enum is
+named `ExternalToolPlacementType` here. The members are Canvas' own, so
+the pinned document's `labelFor(placement: ActivityAssetProcessor)` is
+accepted.
+"""
+enum ExternalToolPlacementType {
+	homework_submission
+	ActivityAssetProcessor
+	link_selection
+	resource_selection
+}
+
+"""
+Canvas GraphQL `ExternalToolPlacements`
+(`app/graphql/types/external_tool_placements_type.rb`): the nested
+placement container on the tool.
+"""
+type ExternalToolPlacements {
+	"""
+	The tool's configured placements, key-sorted for determinism.
+	"""
+	placements: [ExternalToolPlacement!]!
+}
+
+"""
+Canvas `ExternalToolSettings` — the settings map on external tools
+(0085 tool_configuration subset).
+
+Canvas declares it in `schema.graphql` as
+`type ExternalToolSettings { iconUrl: URL, selectionHeight: Int,
+selectionWidth: Int, openInNewTab: Boolean, privacyLevel: String }`.
+"""
+type ExternalToolSettings {
+	"""
+	Canvas `ExternalToolSettings.iconUrl`.
+	"""
+	iconUrl: Url
+	selectionWidth: Int
+	selectionHeight: Int
+	openInNewTab: Boolean
+	privacyLevel: String
+}
+
+type File implements Node {
+	id: ID!
+	"""
+	Canvas `File._id`: the legacy canvas id (file_type.rb:40).
+	"""
+	_id: ID!
+	displayName: String!
+	title: String!
+	contentType: String!
+	mimeClass: String!
+	"""
+	Canvas `File.size` — the human-readable size
+	(`ActiveSupport::NumberHelper.number_to_human_size`,
+	`app/graphql/types/file_type.rb:60-63`), not the raw byte count.
+	`sizeBytes` carries the raw count.
+	"""
+	size: String!
+	sizeBytes: Int!
+	fileState: String!
+	"""
+	Canvas `File.published` — `Attachment#published?` is `!locked?`
+	(`app/models/attachment.rb:1635-1637`), so a locked file is not
+	published.
+	"""
+	published: Boolean!
+	locked: Boolean!
+	lockAt: DateTime
+	unlockAt: DateTime
+	folder: Folder
+	"""
+	Canvas `File.thumbnailUrl` — `field :thumbnail_url, Types::UrlType, null: true`
+	(`app/graphql/types/file_type.rb:70`).
+	
+	Canvas renders the thumbnail through its own thumbnailer
+	(`app/models/attachment.rb:1135-1150`). The port's `files` table
+	carries no thumbnail and star-lms has no thumbnailer, so the port
+	answers null (documented deviation).
+	"""
+	thumbnailUrl: Url
+	"""
+	Canvas `File.url` — `field :url, Types::UrlType, null: true, extras: [:parent]`
+	(`app/graphql/types/file_type.rb:89`).
+	
+	Canvas builds the url from the attachment's own row
+	(`app/models/attachment.rb`). The port's `files` table carries no
+	url column, so the port answers null (documented deviation).
+	"""
+	url: Url
+	"""
+	Canvas `File.submissionPreviewUrl(submissionId: ID)` —
+	`field :submission_preview_url, Types::UrlType, null: true, extras: [:parent]`
+	(`app/graphql/types/file_type.rb:135-137`).
+	
+	Canvas answers the preview url of the file as it appears inside the
+	given submission, and only when the caller may read that
+	submission. The port has no attachment-content store to build the
+	preview from, so the port answers null (documented deviation).
+	"""
+	submissionPreviewUrl(submissionId: ID): Url
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type FileConnection {
+	edges: [FileEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `FileConnection.nodes` — `nodes: [File]`.
+	
+	Canvas declares `nodes` on every relay connection and its `nodes`
+	is the same list as `edges`, so the port derives it from the edges.
+	"""
+	nodes: [File]
+}
+
+"""
+Relay connection for a course's files (Canvas `FileConnection`).
+"""
+type FileEdge {
+	cursor: String!
+	node: File!
+}
+
+"""
+Canvas `Types::FileFilterInputType`
+(`app/graphql/interfaces/files_connection_interface.rb:24-37`).
+
+The port mounts it under Canvas' own name, `FileFilter`.
+"""
+input FileFilter {
+	"""
+	Canvas' `FileFilter.userId` — "only return files for the given user.
+	Defaults to the current user."
+	"""
+	userId: ID
+	"""
+	Canvas' `FileFilter.searchTerm` — "only return files whose name
+	matches this search term".
+	"""
+	searchTerm: String
+}
+
+type Folder implements Node {
+	id: ID!
+	"""
+	Canvas `Folder._id`: the legacy canvas id (folder_type.rb:29).
+	"""
+	_id: ID!
+	contextId: ID!
+	contextType: String!
+	name: String!
+	fullName: String!
+	parentFolderId: ID
+	parentFolder: Folder
+	position: Int!
+	hidden: Boolean!
+	locked: Boolean!
+	lockAt: DateTime
+	unlockAt: DateTime
+	currentlyLocked: Boolean!
+	"""
+	Canvas `Folder.canUpload` — `folder_type.rb:83-86`:
+	`object.grants_right?(current_user, :manage_contents)`.
+	
+	The folder policy grants `manage_contents` when the folder's
+	context grants the caller one of `manage_files_add`,
+	`manage_files_edit` or `manage_files_delete`
+	(`app/models/folder.rb:617-619`). Canvas' permission registry
+	grants those three to the Teacher, TA and Designer enrollment
+	types (`config/initializers/permissions_registry.rb` —
+	`manage_files_add`/`_edit`/`_delete`, `true_for`), so a student
+	is never `canUpload` and an unrelated user is not either.
+	"""
+	canUpload: Boolean!
+	rootFolder: Boolean!
+	filesCount: Int!
+	foldersCount: Int!
+	files: [File!]!
+	subFolders: [Folder!]!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type FolderConnection {
+	edges: [FolderEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `FolderConnection.nodes` — `nodes: [Folder]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [FolderEdge]`, `nodes: [Folder]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [Folder]
+}
+
+type FolderEdge {
+	cursor: String!
+	node: Folder!
+}
+
+type FriendlyDescriptionPayload {
+	outcomeFriendlyDescription: JSON
+	errors: [G1Error!]!
+}
+
+type G1Error {
+	attribute: String
+	message: String!
+}
+
+type G1SuccessPayload {
+	success: Boolean!
+}
+
+type G2Error {
+	attribute: String
+	message: String!
+}
+
+type G2SuccessPayload {
+	success: Boolean!
+}
+
+type G3Error {
+	attribute: String
+	message: String!
+}
+
+type G3SuccessPayload {
+	success: Boolean!
+}
+
+"""
+Canvas `GradeState` enum — the state of a grade rollup row
+(`active` / `deleted`).
+"""
+enum GradeState {
+	active
+	deleted
+}
+
+type GradebookFilterPayload {
+	gradebookFilter: JSON
+	errors: [G3Error!]!
+}
+
+type Grades {
+	"""
+	Canvas `Grades.assignmentGroup` — the group this rollup belongs to.
+	"""
+	assignmentGroup: AssignmentGroup
+	"""
+	Canvas `Grades.currentGrade` — the letter grade. star-db has no
+	grading-standard resolution for this scope (deviation: null).
+	"""
+	currentGrade: String
+	"""
+	Canvas `Grades.currentScore`.
+	"""
+	currentScore: Float
+	"""
+	Canvas `Grades.customGradeStatusId`.
+	"""
+	customGradeStatusId: ID
+	"""
+	Canvas `Grades.enrollment` — the enrollment this rollup is for.
+	"""
+	enrollment: Enrollment
+	"""
+	Canvas `Grades.finalGrade` — the letter grade (deviation: null, see
+	`currentGrade`).
+	"""
+	finalGrade: String
+	"""
+	Canvas `Grades.finalScore`.
+	"""
+	finalScore: Float
+	"""
+	Canvas `Grades.gradingPeriod` — the grading period this rollup was
+	computed for.
+	"""
+	gradingPeriod: GradingPeriod
+	"""
+	Canvas `Grades.htmlUrl` — star-lms does not build Canvas grade URLs
+	(deviation: null).
+	"""
+	htmlUrl: String
+	"""
+	Canvas `Grades.overrideGrade` — the letter grade (deviation: null,
+	see `currentGrade`).
+	"""
+	overrideGrade: String
+	"""
+	Canvas `Grades.overrideScore`.
+	"""
+	overrideScore: Float
+	"""
+	Canvas `Grades.state`.
+	"""
+	state: GradeState!
+	"""
+	Canvas `Grades.unpostedCurrentGrade` (deviation: null, see
+	`currentGrade`).
+	"""
+	unpostedCurrentGrade: String
+	"""
+	Canvas `Grades.unpostedCurrentScore`.
+	"""
+	unpostedCurrentScore: Float
+	"""
+	Canvas `Grades.unpostedFinalGrade` (deviation: null, see
+	`currentGrade`).
+	"""
+	unpostedFinalGrade: String
+	"""
+	Canvas `Grades.unpostedFinalScore`.
+	"""
+	unpostedFinalScore: Float
+}
+
+"""
+Canvas `GradesConnection` — `edges`, `nodes`, `pageInfo`.
+"""
+type GradesConnection {
+	edges: [GradesEdge!]!
+	nodes: [Grades]
+	pageInfo: PageInfo!
+}
+
+"""
+Canvas `GradesEdge` — `cursor` + `node`.
+"""
+type GradesEdge {
+	cursor: String!
+	node: Grades!
+}
+
+"""
+Canvas `GradesEnrollmentFilter` — `enrollmentIds: [ID!]`.
+"""
+input GradesEnrollmentFilter {
+	enrollmentIds: [ID!]
+}
+
+"""
+Canvas GraphQL `GradingPeriod`
+(`app/graphql/types/grading_period_type.rb`, subset).
+"""
+type GradingPeriod {
+	id: ID!
+	title: String!
+	startDate: DateTime!
+	endDate: DateTime!
+	closeDate: DateTime!
+	"""
+	Weight within a weighted set (null when unweighted — Canvas
+	serializes the nil column value the same way).
+	"""
+	weight: Float
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type GradingPeriodGroup {
+	id: ID!
+	"""
+	Canvas `title` — nullable on the column and in Canvas's
+	serializer for legacy un-titled sets.
+	"""
+	title: String
+	"""
+	Canvas `weighted` — whether the set applies period weights.
+	"""
+	weighted: Boolean!
+	"""
+	The group's periods, sorted by start date (Canvas
+	`GradingPeriodGroup.grading_periods` ordering).
+	"""
+	gradingPeriods: [GradingPeriod!]!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type GradingStandard {
+	id: ID!
+	title: String!
+	"""
+	Canvas `pointsBased` (Canvas `GradingStandard#points_based`,
+	0072 column).
+	"""
+	pointsBased: Boolean!
+	"""
+	Canvas `scalingFactor` (0072 column).
+	"""
+	scalingFactor: Float!
+	"""
+	The scheme rows, position-ordered (Canvas
+	`grading_standard_item_data`).
+	"""
+	gradingStandardItemData: [GradingStandardItem!]!
+	"""
+	Canvas `GradingStandard.data`
+	(`app/graphql/types/grading_standard_type.rb:57`).
+	
+	Canvas' `data` is the scheme rows — `letterGrade` and `baseValue`
+	per row — and the port's rows carry the same two values.
+	"""
+	data: [GradingStandardItem!]
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Canvas GraphQL `GradingStandardItem`
+(`app/graphql/types/grading_standard_item_type.rb`, subset): a
+scheme row. `value` is the minimum score fraction (0.0–1.0).
+"""
+type GradingStandardItem {
+	name: String!
+	value: Float!
+	"""
+	Canvas `GradingStandardItem.letterGrade`.
+	"""
+	letterGrade: String!
+	"""
+	Canvas `GradingStandardItem.baseValue`.
+	"""
+	baseValue: Float!
+}
+
+"""
+Canvas `GradingType` enum (Canvas Assignment#grading_type).
+
+The six members of `enum GradingType` in Canvas' `schema.graphql`
+(`gpa_scale`, `letter_grade`, `not_graded`, `pass_fail`, `percent`,
+`points`).
+"""
+enum GradingType {
+	pass_fail
+	percent
+	letter_grade
+	points
+	gpa_scale
+	not_graded
+}
+
+type Group implements Node {
+	id: ID!
+	"""
+	Canvas `Group._id`: the legacy canvas id (group_type.rb:37).
+	"""
+	_id: ID!
+	name: String!
+	"""
+	Canvas `Group.membersCount` (group_type.rb:41): live COUNT of
+	non-deleted memberships.
+	"""
+	membersCount: Int
+	"""
+	Canvas `Group.state` renames workflow_state (group_type.rb:45).
+	"""
+	state: GroupState!
+	"""
+	Canvas `Group.groupCategory` (group_type.rb:93).
+	"""
+	groupCategory: GroupSet
+	"""
+	Canvas `Group.membersConnection` (group_type.rb:52) — visible to
+	enrolled users of the group's course (any role) and admins.
+	"""
+	membersConnection(first: Int, after: String): GroupMembershipConnection
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type GroupConnection {
+	edges: [GroupEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `GroupConnection.nodes` — `nodes: [Group]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [GroupEdge]`, `nodes: [Group]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [Group]
+}
+
+type GroupEdge {
+	cursor: String!
+	node: Group!
+}
+
+type GroupMembership {
+	id: ID!
+	"""
+	Canvas `GroupMembership._id` (group_membership_type.rb:25).
+	"""
+	_id: ID!
+	"""
+	Canvas `GroupMembership.state` renames workflow_state
+	(group_membership_type.rb:34).
+	"""
+	state: GroupMembershipState!
+	"""
+	Canvas `GroupMembership.user` (group_membership_type.rb:36).
+	"""
+	user: User
+	"""
+	Canvas `GroupMembership.group` (group_membership_type.rb:41).
+	"""
+	group: Group!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type GroupMembershipConnection {
+	edges: [GroupMembershipEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `GroupMembershipConnection.nodes` — `nodes: [GroupMembership]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [GroupMembershipEdge]`, `nodes: [GroupMembership]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [GroupMembership]
+}
+
+type GroupMembershipEdge {
+	cursor: String!
+	node: GroupMembership!
+}
+
+"""
+Canvas `GroupMembershipState` (group_membership_type.rb:34).
+"""
+enum GroupMembershipState {
+	accepted
+	invited
+	requested
+	rejected
+	deleted
+}
+
+type GroupPayload {
+	group: BatchBGroup
+	errors: [BatchBError!]!
+}
+
+type GroupSet implements Node {
+	id: ID!
+	"""
+	Canvas `GroupSet._id` (group_set_type.rb:30).
+	"""
+	_id: ID!
+	name: String!
+	"""
+	Canvas `GroupSet.memberLimit` maps group_limit (group_set_type.rb:46).
+	"""
+	memberLimit: Int
+	"""
+	Canvas `GroupSet.selfSignup` (group_set_type.rb:51). Canvas values:
+	enabled | restricted | null → disabled; star-lms stores the raw
+	string (0043).
+	"""
+	selfSignup: SelfSignupPolicy!
+	"""
+	Canvas `GroupSet.autoLeader` (group_set_type.rb:64).
+	"""
+	autoLeader: AutoLeaderPolicy
+	"""
+	Canvas `GroupSet.nonCollaborative` (group_set_type.rb:68).
+	"""
+	nonCollaborative: Boolean!
+	"""
+	Canvas `GroupSet.groups` (group_set_type.rb:84) — plain list.
+	"""
+	groups: [Group!]!
+	"""
+	Canvas `GroupSet.currentGroup` (group_set_type.rb:99-104) — the group
+	of this set the caller belongs to.
+	"""
+	currentGroup: Group
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type GroupSetConnection {
+	edges: [GroupSetEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `GroupSetConnection.nodes` — `nodes: [GroupSet]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [GroupSetEdge]`, `nodes: [GroupSet]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [GroupSet]
+}
+
+type GroupSetEdge {
+	cursor: String!
+	node: GroupSet!
+}
+
+type GroupSetPayload {
+	groupSet: BatchBGroupSet
+	errors: [BatchBError!]!
+}
+
+"""
+Canvas `GroupState` enum (group_type.rb:45 references GroupStateType).
+"""
+enum GroupState {
+	available
+	deleted
+}
+
+input HideAssignmentGradesForSectionsInput {
+	assignmentId: ID!
+	sectionIds: [ID!]!
+}
+
+input HideAssignmentGradesInput {
+	assignmentId: ID!
+}
+
+input ImportOutcomesInput {
+	courseId: ID!
+	outcomeGroupId: ID!
+}
+
+type ImportOutcomesPayload {
+	importedCount: Int!
+	errors: [G1Error!]!
+}
+
+type InboxSettings {
+	id: ID!
+	_id: ID!
+	"""
+	Canvas `InboxSettings.userId`.
+	"""
+	userId: ID!
+	useSignature: Boolean!
+	signature: String
+	useOutOfOffice: Boolean!
+	outOfOfficeFirstDate: DateTime
+	outOfOfficeLastDate: DateTime
+	outOfOfficeSubject: String
+	outOfOfficeMessage: String
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type InstitutionalTag implements Node {
+	id: ID!
+	_id: ID!
+	name: String!
+	description: String!
+	"""
+	Canvas `InstitutionalTag.workflowState` (`active` / `deleted`).
+	"""
+	workflowState: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	"""
+	Canvas `InstitutionalTag.associationsCount` — the number of
+	institutional tag associations pointing at this tag.
+	"""
+	associationsCount: Int!
+	"""
+	Canvas `InstitutionalTag.category` — the category this tag sits in.
+	"""
+	category: InstitutionalTagCategory
+	"""
+	Canvas `InstitutionalTag.usersConnection` — the users this tag is
+	associated with (star-db's `institutional_tag_associations`).
+	"""
+	usersConnection(first: Int, after: String): UserConnection
+}
+
+"""
+Canvas `InstitutionalTagAssociation`
+(institutional_tag_association_type.rb; 0224).
+"""
+type InstitutionalTagAssociation {
+	id: ID!
+	institutionalTagId: ID!
+	userId: ID
+	courseId: ID
+	workflowState: String
+}
+
+type InstitutionalTagAssociationPayload {
+	institutionalTagAssociation: InstitutionalTagAssociation
+	errors: [G3Error!]!
+}
+
+type InstitutionalTagCategory implements Node {
+	id: ID!
+	_id: ID!
+	name: String!
+	description: String
+	"""
+	Canvas `InstitutionalTagCategory.workflowState` (`active` / `deleted`).
+	"""
+	workflowState: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	"""
+	Canvas `InstitutionalTagCategory.associationsCount`.
+	"""
+	associationsCount: Int!
+	"""
+	Canvas `InstitutionalTagCategory.tagsConnection` — the tags in this
+	category.
+	"""
+	tagsConnection(first: Int, after: String): InstitutionalTagConnection
+}
+
+type InstitutionalTagCategoryPayload {
+	institutionalTagCategory: InstitutionalTagCategory
+	errors: [G3Error!]!
+}
+
+"""
+Canvas `InstitutionalTagConnection` — edges + page info.
+"""
+type InstitutionalTagConnection {
+	edges: [InstitutionalTagEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `InstitutionalTagConnection.nodes` — `nodes: [InstitutionalTag]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [InstitutionalTagEdge]`, `nodes: [InstitutionalTag]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [InstitutionalTag]
+}
+
+"""
+Relay edge for an institutional tag connection.
+"""
+type InstitutionalTagEdge {
+	cursor: String!
+	node: InstitutionalTag!
+}
+
+type InstitutionalTagPayload {
+	institutionalTag: InstitutionalTag
+	errors: [G3Error!]!
+}
+
+"""
+Canvas GraphQL `InstructorCourseInfo`.
+
+Canvas shape: `_id: ID!`, `courseCode: String`, `name: String!`.
+
+Deviation: `id` is a star-lms extension — Canvas exposes the course's
+legacy id as `_id` only.
+"""
+type InstructorCourseInfo {
+	id: ID!
+	"""
+	Canvas `InstructorCourseInfo._id` — the legacy Canvas course id.
+	"""
+	_id: ID!
+	name: String!
+	courseCode: String
+}
+
+"""
+Canvas GraphQL `InstructorEnrollmentInfo`.
+
+Canvas shape: `course: InstructorCourseInfo!`, `enrollmentState: String!`,
+`role: EnrollmentRole!`, `type: String!`.
+
+Deviation: `user` is a star-lms extension — the older
+`InstructorEnrollmentInfo` copy exposed the instructor on the enrollment
+too, and Canvas reaches the user through
+`InstructorWithEnrollments.user`.
+"""
+type InstructorEnrollmentInfo {
+	course: InstructorCourseInfo!
+	enrollmentState: String!
+	role: EnrollmentRole!
+	type: String!
+	user: InstructorUserInfo!
+}
+
+"""
+Canvas GraphQL `InstructorUserInfo`.
+
+Canvas shape: `_id: ID!`, `avatarUrl: URL`, `email: String`,
+`name: String!`, `shortName: String`, `sortableName: String`.
+
+Deviation: `id` is a star-lms extension — Canvas exposes the user's
+legacy id as `_id` only.
+"""
+type InstructorUserInfo {
+	id: ID!
+	"""
+	Canvas `InstructorUserInfo._id` — the legacy Canvas user id.
+	"""
+	_id: ID!
+	name: String!
+	email: String
+	shortName: String
+	sortableName: String
+	avatarUrl: String
+}
+
+"""
+Canvas GraphQL `InstructorWithEnrollments`
+(`app/graphql/types/instructor_connection_type.rb`).
+
+Canvas shape: `enrollments: [InstructorEnrollmentInfo!]!`,
+`user: InstructorUserInfo!`.
+
+This is the single `InstructorWithEnrollments` in the schema: the older
+`entities_modules_discussions_submissions.rs` copy was folded in.
+"""
+type InstructorWithEnrollments {
+	enrollments: [InstructorEnrollmentInfo!]!
+	user: InstructorUserInfo!
+}
+
+"""
+Canvas GraphQL `InstructorWithEnrollmentsConnection`.
+
+Canvas shape: `edges: [InstructorWithEnrollmentsEdge]`,
+`nodes: [InstructorWithEnrollments]`, `pageInfo: TotalCountPageInfo!`.
+"""
+type InstructorWithEnrollmentsConnection {
+	edges: [InstructorWithEnrollmentsEdge!]!
+	nodes: [InstructorWithEnrollments]
+	pageInfo: TotalCountPageInfo!
+}
+
+"""
+Canvas `InstructorWithEnrollmentsEdge`.
+"""
+type InstructorWithEnrollmentsEdge {
+	cursor: String!
+	node: InstructorWithEnrollments
+}
+
+type InternalSetting implements Node {
+	id: ID!
+	_id: ID!
+	name: String!
+	value: String
+	"""
+	Canvas `InternalSetting.secret` — whether the value is hidden.
+	"""
+	secret: Boolean!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+A scalar that can represent any JSON value.
+"""
+scalar JSON
+
+"""
+Canvas `LatePolicyStatusType` enum.
+
+The four members of `enum LatePolicyStatusType` in Canvas'
+`schema.graphql` (`extended`, `late`, `missing`, `none`) — the values
+Canvas stores in `submissions.late_policy_status`.
+"""
+enum LatePolicyStatusType {
+	extended
+	late
+	missing
+	none
+}
+
+type LearnerDashboardTabSelectionPayload {
+	tabHandle: String!
+	success: Boolean!
+	errors: [G3Error!]!
+}
+
+type LearningOutcome implements Node {
+	id: ID!
+	_id: ID!
+	title: String!
+	description: String
+	displayName: String
+	"""
+	Canvas `LearningOutcome.contextId`.
+	"""
+	contextId: ID
+	"""
+	Canvas `LearningOutcome.contextType`.
+	"""
+	contextType: String
+	calculationInt: Int
+	calculationMethod: String
+	masteryPoints: Float
+	pointsPossible: Float
+	"""
+	Canvas `LearningOutcome.assessed` — whether the outcome has been
+	assessed.
+	"""
+	assessed: Boolean!
+	vendorGuid: String
+	"""
+	Canvas `LearningOutcome.workflowState`.
+	"""
+	workflowState: String!
+	"""
+	Canvas `LearningOutcome.canEdit` — outcome management is an account-
+	admin right in Canvas; the port has no outcome permission engine, so
+	this follows the global-admin flag.
+	"""
+	canEdit: Boolean!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	"""
+	Canvas `LearningOutcome.ratings` — the proficiency ratings of this
+	outcome.
+	"""
+	ratings: [ProficiencyRating!]!
+	"""
+	Canvas `LearningOutcome.alignments`
+	(`app/graphql/types/learning_outcome_type.rb:135-142`) — Canvas
+	declares both arguments required (`:136-137`).
+	
+	Canvas answers the alignments of the outcome inside the given
+	context, and answers NULL when the caller does not hold the
+	`:manage_outcomes` right on that context:
+	
+	```ruby
+	def alignments(context_id: nil, context_type: nil)
+	return unless context_id && context_type
+	context = context_type.constantize.find_by_id(context_id)
+	return unless context&.grants_right?(current_user, session, :manage_outcomes)
+	context.alignments.select { |a| a.learning_outcome_id == object.id }
+	end
+	```
+	
+	The port answers the alignments when the caller holds Canvas'
+	`:manage_outcomes` on that context: for a course context the course
+	permission, which the teacher role holds; for an account context the
+	account permission, which the port models with the administrator
+	flag.
+	"""
+	alignments(contextId: ID!, contextType: String!): [OutcomeAlignment!]
+}
+
+"""
+Relay connection for learning outcomes.
+"""
+type LearningOutcomeConnection {
+	edges: [LearningOutcomeEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `LearningOutcomeConnection.nodes` — `nodes: [crate::root_types::LearningOutcome]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [LearningOutcomeEdge]`, `nodes: [crate::root_types::LearningOutcome]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [LearningOutcome]
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type LearningOutcomeEdge {
+	cursor: String!
+	node: LearningOutcome!
+}
+
+type LearningOutcomeGroup implements Node {
+	id: ID!
+	_id: ID!
+	title: String!
+	description: String
+	"""
+	Canvas `LearningOutcomeGroup.contextId`.
+	"""
+	contextId: ID
+	"""
+	Canvas `LearningOutcomeGroup.contextType`.
+	"""
+	contextType: String
+	vendorGuid: String
+	"""
+	Canvas `LearningOutcomeGroup.workflowState`.
+	"""
+	workflowState: String!
+	"""
+	Canvas `LearningOutcomeGroup.canEdit`.
+	"""
+	canEdit: Boolean!
+	"""
+	Canvas `LearningOutcomeGroup.childGroupsCount` — the port stores no
+	parent/child hierarchy for outcome groups (deviation: always 0).
+	"""
+	childGroupsCount: Int!
+	"""
+	Canvas `LearningOutcomeGroup.outcomesCount` — the number of outcomes
+	linked to this group.
+	
+	Canvas declares the `search_query` argument
+	(`app/graphql/types/learning_outcome_group_type.rb:26-33`), so the
+	count answers the number of the group's outcomes that match the
+	search. Canvas's count does NOT apply the `WITH_ALIGNMENTS` /
+	`NO_ALIGNMENTS` filter, because `outcomes_count` only declares the
+	`search_query` argument.
+	"""
+	outcomesCount(searchQuery: String): Int!
+	"""
+	Canvas `LearningOutcomeGroup.outcomes` — the outcomes linked to this
+	group, as a `ContentTagConnection` (Canvas' `union ContentTagContent
+	= LearningOutcome`).
+	
+	Canvas declares the `filter` and `search_query` arguments
+	(`app/graphql/types/learning_outcome_group_type.rb:15-24`) and the
+	relay connection's own `first` / `after`:
+	
+	```ruby
+	field :outcomes, Types::ContentTagConnection, null: false do
+	argument :filter, String, required: false
+	argument :search_query, String, required: false
+	end
+	```
+	
+	The set is the group's own outcomes plus the outcomes of its
+	descendants, filtered by `WITH_ALIGNMENTS` / `NO_ALIGNMENTS` and by
+	`search_query`, and ordered by the group's title and then the
+	outcome's `short_description` — Canvas'
+	`LearningOutcomeGroupChildrenService`.
+	"""
+	outcomes(filter: String, searchQuery: String, first: Int, after: String): ContentTagConnection!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Canvas `LockInfo` (lock_info_type.rb) — whether the object is locked for
+the caller and when it locks and unlocks.
+
+Canvas declares it in `schema.graphql` as
+`type LockInfo { canView: Boolean, isLocked: Boolean!, lockAt: DateTime,
+lockedObject: Lockable, module: Module, unlockAt: DateTime }`. The port
+answers the four fields the port's own tables carry; `lockedObject` and
+`module` would name the object itself and have no port-side row.
+"""
+type LockInfo {
+	"""
+	Canvas `LockInfo.canView`.
+	"""
+	canView: Boolean
+	"""
+	Canvas `LockInfo.isLocked` — whether the object is locked right now.
+	"""
+	isLocked: Boolean!
+	"""
+	Canvas `LockInfo.lockAt`.
+	"""
+	lockAt: DateTime
+	"""
+	Canvas `LockInfo.unlockAt`.
+	"""
+	unlockAt: DateTime
+}
+
+type LtiAssetProcessor {
+	"""
+	Canvas `LtiAssetProcessor._id` — the legacy canvas id.
+	"""
+	_id: ID!
+	title: String!
+	iconOrToolIconUrl: String
+	"""
+	Canvas `LtiAssetProcessor.externalTool` — the tool that owns the
+	processor.
+	"""
+	externalTool: ExternalTool
+}
+
+"""
+Relay connection for `LtiAssetProcessor`.
+"""
+type LtiAssetProcessorConnection {
+	edges: [LtiAssetProcessorEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `LtiAssetProcessorConnection.nodes`.
+	"""
+	nodes: [LtiAssetProcessor]
+}
+
+"""
+Relay connection edge for `LtiAssetProcessor`.
+"""
+type LtiAssetProcessorEdge {
+	cursor: String!
+	node: LtiAssetProcessor!
+}
+
+type LtiAssetReport {
+	"""
+	Canvas `LtiAssetReport._id` — the legacy canvas id.
+	"""
+	_id: ID!
+	comment: String
+	errorCode: String
+	indicationAlt: String
+	indicationColor: String
+	launchUrlPath: String
+	priority: Int
+	processingProgress: String
+	processorId: ID
+	resubmitAvailable: Boolean
+	result: String
+	resultTruncated: Boolean
+	title: String
+	"""
+	Canvas `LtiAssetReport.asset` — the submission the report is about.
+	"""
+	asset: LtiAssetReportAsset
+}
+
+type LtiAssetReportAsset {
+	"""
+	Canvas `LtiAssetReportAsset.attachmentId`.
+	"""
+	attachmentId: ID
+	"""
+	Canvas `LtiAssetReportAsset.submissionAttempt`.
+	"""
+	submissionAttempt: Int
+	"""
+	Canvas `LtiAssetReportAsset.attachmentName`.
+	"""
+	attachmentName: String
+	"""
+	Canvas `LtiAssetReportAsset.discussionEntryVersion` — the discussion
+	entry the report is about.
+	"""
+	discussionEntryVersion: LtiAssetReportDiscussionEntryVersion
+}
+
+"""
+Relay connection for `LtiAssetReport`.
+"""
+type LtiAssetReportConnection {
+	edges: [LtiAssetReportEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `LtiAssetReportConnection.nodes`.
+	"""
+	nodes: [LtiAssetReport]
+}
+
+type LtiAssetReportDiscussionEntryVersion {
+	"""
+	Canvas `LtiAssetReportDiscussionEntryVersion._id`.
+	"""
+	_id: ID!
+	messageIntro: String
+	createdAt: DateTime
+}
+
+"""
+Relay connection edge for `LtiAssetReport`.
+"""
+type LtiAssetReportEdge {
+	cursor: String!
+	node: LtiAssetReport!
+}
+
+input MarkSubmissionCommentsReadInput {
+	submissionId: ID!
+}
+
+type MediaObject {
+	id: ID!
+	"""
+	Canvas `MediaObject._id` — the legacy canvas id
+	(`app/graphql/types/media_object_type.rb`).
+	"""
+	_id: ID!
+	"""
+	Canvas `MediaObject.mediaSources: [MediaSource!]` — the playable
+	sources of the media object.
+	
+	Canvas reads them out of the media service's source list
+	(`app/graphql/types/media_source_type.rb`). star-lms' `media_objects`
+	table stores the object row without CDN urls, so the port answers an
+	empty list (documented deviation).
+	"""
+	mediaSources: [MediaSource]
+	"""
+	Canvas `mediaId` — the string media identifier (0098 column).
+	"""
+	mediaId: String!
+	"""
+	Canvas `mediaType` — `video` | `audio`.
+	"""
+	mediaType: String!
+	title: String
+	userEnteredTitle: String
+	"""
+	The object's active tracks (0044-adjacent 0098 table; kind
+	order not defined by Canvas — id order for determinism).
+	"""
+	mediaTracks: [MediaTrack!]!
+	createdAt: DateTime!
+}
+
+"""
+Canvas `MediaSource` (media_source_type.rb) — the playable media URL set.
+
+Canvas declares it in `schema.graphql` as
+`type MediaSource { bitrate: String, contentType: String, fileExt: String,
+height: String, isOriginal: String, size: String, url: URL, width: String }`.
+star-lms' `media_objects` table stores the object row without CDN URLs,
+so the port answers the fields it has and null for the rest.
+"""
+type MediaSource {
+	"""
+	Canvas `MediaSource.bitrate`.
+	"""
+	bitrate: String
+	"""
+	Canvas `MediaSource.contentType`.
+	"""
+	contentType: String
+	"""
+	Canvas `MediaSource.fileExt`.
+	"""
+	fileExt: String
+	"""
+	Canvas `MediaSource.height`.
+	"""
+	height: String
+	"""
+	Canvas `MediaSource.isOriginal`.
+	"""
+	isOriginal: String
+	"""
+	Canvas `MediaSource.size`.
+	"""
+	size: String
+	"""
+	Canvas `MediaSource.url`.
+	"""
+	url: Url
+	"""
+	Canvas `MediaSource.width`.
+	"""
+	width: String
+}
+
+"""
+Canvas GraphQL `MediaTrack`
+(`app/graphql/types/media_track_type.rb`, subset).
+"""
+type MediaTrack {
+	id: ID!
+	"""
+	Canvas `MediaTrack._id` — the legacy canvas id.
+	"""
+	_id: ID!
+	"""
+	`subtitles` | `captions` | `descriptions` | `chapters` |
+	`metadata` (the 0098 CHECK values).
+	"""
+	kind: String!
+	locale: String!
+	content: String
+	workflowState: String!
+}
+
+type Module implements Node {
+	id: ID!
+	"""
+	Canvas `Module._id`: the legacy canvas id (module_type.rb:119).
+	"""
+	_id: ID!
+	name: String!
+	position: Int!
+	"""
+	star-lms extension — Canvas does not expose the owning course on
+	`Module`, but the port keeps it (the older `Module` type did too).
+	"""
+	courseId: ID!
+	"""
+	star-lms extension — Canvas exposes the module's state through
+	`published` only.
+	"""
+	workflowState: String!
+	"""
+	Canvas `Module.prerequisites` — star-db's `modules` table carries no
+	prerequisite rows (deviation: always empty).
+	"""
+	prerequisites: [ModulePrerequisite!]!
+	published: Boolean!
+	moduleItems: [ModuleItem!]
+	moduleItemsConnection(first: Int, after: String): ModuleItemConnection!
+	moduleItemsTotalCount: Int!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type ModuleConnection {
+	edges: [ModuleEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `ModuleConnection.nodes` — `nodes: [Module]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [ModuleEdge]`, `nodes: [Module]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [Module]
+}
+
+type ModuleEdge {
+	cursor: String!
+	node: Module!
+}
+
+type ModuleItem implements Node {
+	id: ID!
+	"""
+	Canvas `ModuleItem.content`
+	(`app/graphql/types/module_item_type.rb:149-159`).
+	
+	Canvas resolves the content from the module item's content tag; the
+	port reads `module_items.item_type`/`item_id` (migration 0002) and
+	resolves the assignment it points at.
+	"""
+	content: ModuleItemInterface
+	"""
+	Canvas `ModuleItem._id`: the legacy canvas id (module_item_type.rb:54).
+	"""
+	_id: ID!
+	module: Module
+	"""
+	star-lms extension — Canvas links the item to its parent through
+	`module` only.
+	"""
+	moduleId: ID!
+	"""
+	Canvas `ModuleItem.masterCourseRestrictions` — star-db tracks the
+	master-course state at the course level only (deviation: null).
+	"""
+	masterCourseRestrictions: ModuleItemMasterCourseRestriction
+	title: String
+	indent: Int!
+	position: Int!
+	published: Boolean!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type ModuleItemCompletionPayload {
+	moduleItemId: ID!
+	done: Boolean!
+	errors: [G1Error!]!
+}
+
+type ModuleItemConnection {
+	edges: [ModuleItemEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `ModuleItemConnection.nodes` — `nodes: [ModuleItem]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [ModuleItemEdge]`, `nodes: [ModuleItem]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [ModuleItem]
+}
+
+type ModuleItemEdge {
+	cursor: String!
+	node: ModuleItem!
+}
+
+"""
+Canvas GraphQL `ModuleItemInterface` — what a module item can point at.
+
+Canvas declares it as an INTERFACE
+(`app/graphql/interfaces/module_item_interface.rb`), and the pinned
+grade-summary document selects it with an inline fragment
+(`... on Assignment { _id name }`). The port models it as the union of
+the content kinds it stores.
+"""
+union ModuleItemInterface = Assignment
+
+"""
+Canvas GraphQL `ModuleItemMasterCourseRestriction`
+(`app/graphql/types/module_item_type.rb`) — the master-course locking
+state of an item.
+
+Canvas shape: `all: Boolean`, `availabilityDates: Boolean`,
+`content: Boolean`, `dueDates: Boolean`, `points: Boolean`,
+`settings: Boolean`.
+"""
+type ModuleItemMasterCourseRestriction {
+	all: Boolean
+	availabilityDates: Boolean
+	content: Boolean
+	dueDates: Boolean
+	points: Boolean
+	settings: Boolean
+}
+
+type ModulePayload {
+	module: BatchBModule
+	errors: [BatchBError!]!
+}
+
+"""
+Canvas GraphQL `ModulePrerequisite`
+(`app/graphql/types/module_type.rb`) — a module that must be completed
+first.
+
+Canvas shape: `id: ID!`, `name: String!`, `type: String!`.
+"""
+type ModulePrerequisite {
+	id: ID!
+	name: String!
+	type: String!
+}
+
+input MoveOutcomeLinksInput {
+	outcomeIds: [ID!]!
+	outcomeGroupId: ID!
+	targetOutcomeGroupId: ID!
+}
+
+"""
+Mutation root for the first batch. Canvas conventions (`base_mutation.rb`):
+exactly one `input` argument per mutation, payload carries
+`errors: [ValidationErrorType]`, authz failures are top-level execution
+errors with Canvas's exact strings. Deletion is `updateAssignment` with
+`state: deleted` — Canvas has no `deleteAssignment` mutation and neither
+do we (spec §2.1). Batches B–E land with their own issues.
+"""
+type Mutation {
+	"""
+	Canvas `createAssignment` (`app/graphql/mutations/create_assignment.rb`).
+	"""
+	createAssignment(input: CreateAssignmentInput!): CreateAssignmentPayload!
+	"""
+	Canvas `updateAssignment` (`app/graphql/mutations/update_assignment.rb`).
+	Also the delete path: `state: deleted` soft-deletes (Canvas has no
+	`deleteAssignment` mutation).
+	"""
+	updateAssignment(input: UpdateAssignmentInput!): UpdateAssignmentPayload!
+	"""
+	Canvas `createInternalSetting`
+	(`app/graphql/mutations/create_internal_setting.rb`).
+	"""
+	createInternalSetting(input: CreateInternalSettingInput!): CreateInternalSettingPayload!
+	"""
+	Canvas `updateInternalSetting`
+	(`app/graphql/mutations/update_internal_setting.rb`).
+	"""
+	updateInternalSetting(input: UpdateInternalSettingInput!): UpdateInternalSettingPayload!
+	"""
+	Canvas `deleteInternalSetting`
+	(`app/graphql/mutations/delete_internal_setting.rb`).
+	"""
+	deleteInternalSetting(input: DeleteInternalSettingInput!): DeleteInternalSettingPayload!
+	"""
+	Canvas `updateMyInboxSettings`
+	(`app/graphql/mutations/update_my_inbox_settings.rb`).
+	"""
+	updateMyInboxSettings(input: UpdateMyInboxSettingsInput!): UpdateMyInboxSettingsPayload!
+	"""
+	Canvas `dismissAccountNotification`
+	(`app/graphql/mutations/dismiss_account_notification.rb`).
+	"""
+	dismissAccountNotification(input: DismissAccountNotificationInput!): DismissAccountNotificationPayload!
+	"""
+	Canvas `acceptEnrollmentInvitation`
+	(`app/graphql/mutations/accept_enrollment_invitation.rb`).
+	"""
+	acceptEnrollmentInvitation(input: AcceptEnrollmentInvitationInput!): AcceptEnrollmentInvitationPayload!
+	"""
+	Canvas `rejectEnrollmentInvitation`
+	(`app/graphql/mutations/reject_enrollment_invitation.rb`).
+	"""
+	rejectEnrollmentInvitation(input: RejectEnrollmentInvitationInput!): RejectEnrollmentInvitationPayload!
+	"""
+	Canvas `createDiscussionTopic`
+	(`app/graphql/mutations/create_discussion_topic.rb`).
+	"""
+	createDiscussionTopic(input: CreateDiscussionTopicInput!): CreateDiscussionTopicPayload!
+	"""
+	Canvas `updateDiscussionTopic`
+	(`app/graphql/mutations/update_discussion_topic.rb`).
+	"""
+	updateDiscussionTopic(input: UpdateDiscussionTopicInput!): UpdateDiscussionTopicPayload!
+	"""
+	Canvas `deleteDiscussionTopic`
+	(`app/graphql/mutations/delete_discussion_topic.rb`).
+	"""
+	deleteDiscussionTopic(input: DeleteDiscussionTopicInput!): DeleteDiscussionTopicPayload!
+	"""
+	Canvas `subscribeToDiscussionTopic`
+	(`app/graphql/mutations/subscribe_to_discussion_topic.rb`).
+	"""
+	subscribeToDiscussionTopic(input: SubscribeToDiscussionTopicInput!): SubscribeToDiscussionTopicPayload!
+	"""
+	Canvas `createLearningOutcome`
+	(`app/graphql/mutations/create_learning_outcome.rb`).
+	"""
+	createLearningOutcome(input: CreateLearningOutcomeInput!): CreateLearningOutcomePayload!
+	"""
+	Canvas `updateLearningOutcome`
+	(`app/graphql/mutations/update_learning_outcome.rb`).
+	"""
+	updateLearningOutcome(input: UpdateLearningOutcomeInput!): UpdateLearningOutcomePayload!
+	"""
+	Canvas `createLearningOutcomeGroup`
+	(`app/graphql/mutations/create_learning_outcome_group.rb`).
+	"""
+	createLearningOutcomeGroup(input: CreateLearningOutcomeGroupInput!): CreateLearningOutcomeGroupPayload!
+	"""
+	Canvas `updateLearningOutcomeGroup`
+	(`app/graphql/mutations/update_learning_outcome_group.rb`).
+	"""
+	updateLearningOutcomeGroup(input: UpdateLearningOutcomeGroupInput!): UpdateLearningOutcomeGroupPayload!
+	"""
+	Canvas `createSubmissionComment`
+	(`app/graphql/mutations/create_submission_comment.rb`).
+	"""
+	createSubmissionComment(input: CreateSubmissionCommentInput!): CreateSubmissionCommentPayload!
+	"""
+	Canvas `createModule` (`app/graphql/mutations/create_module.rb`).
+	"""
+	createModule(input: CreateModuleInput!): ModulePayload!
+	"""
+	Canvas `createGroupSet` (`app/graphql/mutations/create_group_set.rb`).
+	"""
+	createGroupSet(input: CreateGroupSetInput!): GroupSetPayload!
+	"""
+	Canvas `createGroupInSet`
+	(`app/graphql/mutations/create_group_in_set.rb`).
+	"""
+	createGroupInSet(input: CreateGroupInSetInput!): GroupPayload!
+	"""
+	Canvas `createDiscussionEntry`
+	(`app/graphql/mutations/create_discussion_entry.rb`).
+	"""
+	createDiscussionEntry(input: CreateDiscussionEntryInput!): DiscussionEntryPayload!
+	"""
+	Canvas `createConversation`
+	(`app/graphql/mutations/create_conversation.rb`).
+	"""
+	createConversation(input: CreateConversationInput!): ConversationPayload!
+	"""
+	Canvas `addConversationMessage`
+	(`app/graphql/mutations/add_conversation_message.rb`).
+	"""
+	addConversationMessage(input: AddConversationMessageInput!): ConversationPayload!
+	"""
+	Canvas `deleteConversation` (the single-id form of
+	`app/graphql/mutations/delete_conversations.rb`).
+	"""
+	deleteConversation(input: DeleteConversationInput!): SuccessPayload!
+	"""
+	Canvas `createSubmission`
+	(`app/graphql/mutations/create_submission.rb`).
+	"""
+	createSubmission(input: CreateSubmissionInput!): SubmissionPayload!
+	"""
+	Canvas `updateSubmissionGrade`
+	(`app/graphql/mutations/update_submission_grade.rb`).
+	"""
+	updateSubmissionGrade(input: UpdateSubmissionGradeInput!): SubmissionPayload!
+	"""
+	Canvas `markSubmissionCommentsRead`
+	(`app/graphql/mutations/mark_submission_comments_read.rb`).
+	"""
+	markSubmissionCommentsRead(input: MarkSubmissionCommentsReadInput!): SuccessPayload!
+	"""
+	Canvas `updateDiscussionEntry`
+	(`app/graphql/mutations/update_discussion_entry.rb`).
+	"""
+	updateDiscussionEntry(input: UpdateDiscussionEntryInput!): UpdateDiscussionEntryPayload!
+	"""
+	Canvas `deleteDiscussionEntry`
+	(`app/graphql/mutations/delete_discussion_entry.rb`).
+	"""
+	deleteDiscussionEntry(input: DeleteDiscussionEntryInput!): SuccessPayload!
+	"""
+	Canvas `deleteLearningOutcome`
+	(`app/graphql/mutations/delete_learning_outcome.rb`).
+	"""
+	deleteLearningOutcome(input: DeleteLearningOutcomeInput!): SuccessPayload!
+	"""
+	Canvas `deleteLearningOutcomeGroup`
+	(`app/graphql/mutations/delete_learning_outcome_group.rb`).
+	"""
+	deleteLearningOutcomeGroup(input: DeleteLearningOutcomeGroupInput!): SuccessPayload!
+	"""
+	Canvas `saveRubricAssessment`
+	(`app/graphql/mutations/save_rubric_assessment.rb`).
+	"""
+	saveRubricAssessment(input: SaveRubricAssessmentInput!): RubricAssessmentPayload!
+	"""
+	Canvas `deleteSubmissionComment`
+	(`app/graphql/mutations/delete_submission_comment.rb`).
+	"""
+	deleteSubmissionComment(input: DeleteSubmissionCommentInput!): SuccessPayload!
+	"""
+	Canvas `updateNotificationPreferences`
+	(`app/graphql/mutations/update_notification_preferences.rb`) —
+	upserts the caller's per-notification policy on their channel.
+	"""
+	updateNotificationPreferences(input: UpdateNotificationPreferencesInput!): NotificationPreferencePayload!
+	"""
+	Canvas `updateDiscussionReadState`
+	(mutations/update_discussion_read_state.rb).
+	"""
+	updateDiscussionReadState(input: UpdateDiscussionReadStateInput!): G1SuccessPayload!
+	"""
+	Canvas `updateDiscussionEntriesReadState`
+	(mutations/update_discussion_entries_read_state.rb).
+	"""
+	updateDiscussionEntriesReadState(input: UpdateDiscussionEntriesReadStateInput!): G1SuccessPayload!
+	"""
+	Canvas `updateDiscussionThreadReadState`
+	(mutations/update_discussion_thread_read_state.rb).
+	"""
+	updateDiscussionThreadReadState(input: UpdateDiscussionThreadReadStateInput!): G1SuccessPayload!
+	"""
+	Canvas `updateDiscussionEntryParticipant`
+	(mutations/update_discussion_entry_participant.rb).
+	"""
+	updateDiscussionEntryParticipant(input: UpdateDiscussionEntryParticipantInput!): G1SuccessPayload!
+	"""
+	Canvas `updateDiscussionTopicParticipant`
+	(mutations/update_discussion_topic_participant.rb).
+	"""
+	updateDiscussionTopicParticipant(input: UpdateDiscussionTopicParticipantInput!): G1SuccessPayload!
+	"""
+	Canvas `restoreDeletedDiscussionEntry`
+	(mutations/restore_deleted_discussion_entry.rb).
+	"""
+	restoreDeletedDiscussionEntry(input: RestoreDeletedDiscussionEntryInput!): G1SuccessPayload!
+	"""
+	Canvas `deleteOutcomeLinks`
+	(mutations/delete_outcome_links.rb).
+	"""
+	deleteOutcomeLinks(input: DeleteOutcomeLinksInput!): G1SuccessPayload!
+	"""
+	Canvas `moveOutcomeLinks` (mutations/move_outcome_links.rb).
+	"""
+	moveOutcomeLinks(input: MoveOutcomeLinksInput!): G1SuccessPayload!
+	"""
+	Canvas `importOutcomes` (mutations/import_outcomes.rb) — star-db
+	has no global outcome bank, so the import validates the target
+	group and reports zero imported (documented deviation).
+	"""
+	importOutcomes(input: ImportOutcomesInput!): ImportOutcomesPayload!
+	"""
+	Canvas `createOutcomeProficiency`
+	(mutations/create_outcome_proficiency.rb).
+	"""
+	createOutcomeProficiency(input: CreateOutcomeProficiencyInput!): OutcomeProficiencyPayload!
+	"""
+	Canvas `updateOutcomeProficiency`
+	(mutations/update_outcome_proficiency.rb).
+	"""
+	updateOutcomeProficiency(input: UpdateOutcomeProficiencyInput!): OutcomeProficiencyPayload!
+	"""
+	Canvas `deleteOutcomeProficiency`
+	(mutations/delete_outcome_proficiency.rb).
+	"""
+	deleteOutcomeProficiency(input: DeleteOutcomeProficiencyInput!): G1SuccessPayload!
+	"""
+	Canvas `createOutcomeCalculationMethod`
+	(mutations/create_outcome_calculation_method.rb).
+	"""
+	createOutcomeCalculationMethod(input: CreateOutcomeCalculationMethodInput!): OutcomeCalculationMethodPayload!
+	"""
+	Canvas `updateOutcomeCalculationMethod`
+	(mutations/update_outcome_calculation_method.rb).
+	"""
+	updateOutcomeCalculationMethod(input: UpdateOutcomeCalculationMethodInput!): OutcomeCalculationMethodPayload!
+	"""
+	Canvas `deleteOutcomeCalculationMethod`
+	(mutations/delete_outcome_calculation_method.rb).
+	"""
+	deleteOutcomeCalculationMethod(input: DeleteOutcomeCalculationMethodInput!): G1SuccessPayload!
+	"""
+	Canvas `setFriendlyDescription`
+	(mutations/set_friendly_description.rb).
+	"""
+	setFriendlyDescription(input: SetFriendlyDescriptionInput!): FriendlyDescriptionPayload!
+	"""
+	Canvas `reorderModuleItems` (mutations/reorder_module_items.rb).
+	"""
+	reorderModuleItems(input: ReorderModuleItemsInput!): G1SuccessPayload!
+	"""
+	Canvas `setModuleItemCompletion`
+	(mutations/set_module_item_completion.rb) — the student's own
+	done flag (0039 module_item_completions).
+	"""
+	setModuleItemCompletion(input: SetModuleItemCompletionInput!): ModuleItemCompletionPayload!
+	"""
+	Canvas `deleteConversations` (mutations/delete_conversations.rb).
+	"""
+	deleteConversations(input: DeleteConversationsInput!): G1SuccessPayload!
+	"""
+	Canvas `deleteConversationMessages`
+	(mutations/delete_conversation_messages.rb).
+	"""
+	deleteConversationMessages(input: DeleteConversationMessagesInput!): G1SuccessPayload!
+	"""
+	Canvas `updateConversationParticipants`
+	(mutations/update_conversation_participants.rb) — the caller's
+	own participant row (starred).
+	"""
+	updateConversationParticipants(input: UpdateConversationParticipantsInput!): ConversationParticipantPayload!
+	"""
+	Canvas `postAssignmentGrades`
+	(`app/graphql/mutations/post_assignment_grades.rb`).
+	"""
+	postAssignmentGrades(input: PostAssignmentGradesInput!): PostAssignmentGradesPayload!
+	"""
+	Canvas `postAssignmentGradesForSections`
+	(`app/graphql/mutations/post_assignment_grades_for_sections.rb`).
+	"""
+	postAssignmentGradesForSections(input: PostAssignmentGradesForSectionsInput!): PostAssignmentGradesForSectionsPayload!
+	"""
+	Canvas `hideAssignmentGrades`
+	(mutations/hide_assignment_grades.rb).
+	"""
+	hideAssignmentGrades(input: HideAssignmentGradesInput!): G2SuccessPayload!
+	"""
+	Canvas `hideAssignmentGradesForSections`
+	(mutations/hide_assignment_grades_for_sections.rb).
+	"""
+	hideAssignmentGradesForSections(input: HideAssignmentGradesForSectionsInput!): G2SuccessPayload!
+	"""
+	Canvas `setAssignmentPostPolicy`
+	(mutations/set_assignment_post_policy.rb).
+	"""
+	setAssignmentPostPolicy(input: SetAssignmentPostPolicyInput!): G2SuccessPayload!
+	"""
+	Canvas `setCoursePostPolicy`
+	(mutations/set_course_post_policy.rb).
+	"""
+	setCoursePostPolicy(input: SetCoursePostPolicyInput!): G2SuccessPayload!
+	"""
+	Canvas `selectProvisionalGrade`
+	(mutations/select_provisional_grade.rb).
+	"""
+	selectProvisionalGrade(input: SelectProvisionalGradeInput!): SelectProvisionalGradePayload!
+	"""
+	Canvas `setOverrideScore` (mutations/set_override_score.rb) —
+	the teacher-set final-score override for an enrollment.
+	"""
+	setOverrideScore(input: SetOverrideScoreInput!): OverrideScorePayload!
+	"""
+	Canvas `setOverrideStatus` (mutations/set_override_status.rb).
+	"""
+	setOverrideStatus(input: SetOverrideStatusInput!): OverrideStatusPayload!
+	"""
+	Canvas `upsertCustomGradeStatus`
+	(mutations/upsert_custom_grade_status.rb).
+	"""
+	upsertCustomGradeStatus(input: UpsertCustomGradeStatusInput!): CustomGradeStatusPayload!
+	"""
+	Canvas `upsertStandardGradeStatus`
+	(mutations/upsert_standard_grade_status.rb).
+	"""
+	upsertStandardGradeStatus(input: UpsertStandardGradeStatusInput!): StandardGradeStatusPayload!
+	"""
+	Canvas `deleteCustomGradeStatus`
+	(mutations/delete_custom_grade_status.rb).
+	"""
+	deleteCustomGradeStatus(input: DeleteCustomGradeStatusInput!): G2SuccessPayload!
+	"""
+	Canvas `updateSubmissionGradeStatus`
+	(mutations/update_submission_grade_status.rb).
+	"""
+	updateSubmissionGradeStatus(input: UpdateSubmissionGradeStatusInput!): SubmissionGradeStatusPayload!
+	"""
+	Canvas `updateSubmissionSticker`
+	(mutations/update_submission_sticker.rb).
+	"""
+	updateSubmissionSticker(input: UpdateSubmissionStickerInput!): SubmissionStickerPayload!
+	"""
+	Canvas `updateSubmissionStudentEnteredScore`
+	(mutations/update_submission_student_entered_score.rb).
+	"""
+	updateSubmissionStudentEnteredScore(input: UpdateSubmissionStudentEnteredScoreInput!): StudentEnteredScorePayload!
+	"""
+	Canvas `updateSubmissionsReadState`
+	(mutations/update_submissions_read_state.rb) — the teacher's
+	read flags in SpeedGrader.
+	"""
+	updateSubmissionsReadState(input: UpdateSubmissionsReadStateInput!): G2SuccessPayload!
+	"""
+	Canvas `createSubmissionDraft`
+	(mutations/create_submission_draft.rb; 0225 submission_drafts).
+	"""
+	createSubmissionDraft(input: CreateSubmissionDraftInput!): SubmissionDraftPayload!
+	"""
+	Canvas `deleteSubmissionDraft`
+	(mutations/delete_submission_draft.rb).
+	"""
+	deleteSubmissionDraft(input: DeleteSubmissionDraftInput!): G2SuccessPayload!
+	"""
+	Canvas `postDraftSubmissionComment`
+	(mutations/post_draft_submission_comment.rb) — star-db stores
+	drafts as submission_drafts rows; posting converts the draft
+	body into a submission comment (documented shape).
+	"""
+	postDraftSubmissionComment(input: PostDraftSubmissionCommentInput!): DraftSubmissionCommentPayload!
+	"""
+	Canvas `createCommentBankItem`
+	(mutations/create_comment_bank_item.rb).
+	"""
+	createCommentBankItem(input: CreateCommentBankItemInput!): CommentBankItemPayload!
+	"""
+	Canvas `updateCommentBankItem`
+	(mutations/update_comment_bank_item.rb).
+	"""
+	updateCommentBankItem(input: UpdateCommentBankItemInput!): CommentBankItemPayload!
+	"""
+	Canvas `deleteCommentBankItem`
+	(mutations/delete_comment_bank_item.rb).
+	"""
+	deleteCommentBankItem(input: DeleteCommentBankItemInput!): G2SuccessPayload!
+	"""
+	Canvas `autoGradeSubmission`
+	(mutations/auto_grade_submission.rb) — inserts a
+	pending auto_grade_results row; star-labs has no AI worker, so
+	the result reports eligibility (documented deviation).
+	"""
+	autoGradeSubmission(input: AutoGradeSubmissionInput!): AutoGradeSubmissionPayload!
+	"""
+	Canvas `submitAutoGradeFeedback`
+	(mutations/submit_auto_grade_feedback.rb).
+	"""
+	submitAutoGradeFeedback(input: SubmitAutoGradeFeedbackInput!): G2SuccessPayload!
+	"""
+	Canvas `setRubricSelfAssessment`
+	(mutations/set_rubric_self_assessment.rb) — Canvas's
+	EnableSelfAssessmentLTI tool gate; star-lbs flips the rubric
+	association purpose (documented shape).
+	"""
+	setRubricSelfAssessment(input: SetRubricSelfAssessmentInput!): RubricSelfAssessmentPayload!
+	"""
+	Canvas `updateRubricArchivedState`
+	(mutations/update_rubric_archived_state.rb).
+	"""
+	updateRubricArchivedState(input: UpdateRubricArchivedStateInput!): G2SuccessPayload!
+	"""
+	Canvas `updateRubricAssessmentReadState`
+	(mutations/update_rubric_assessment_read_state.rb).
+	"""
+	updateRubricAssessmentReadState(input: UpdateRubricAssessmentReadStateInput!): G2SuccessPayload!
+	"""
+	Canvas `createInstitutionalTag`
+	(mutations/create_institutional_tag.rb; 0224).
+	"""
+	createInstitutionalTag(input: CreateInstitutionalTagInput!): InstitutionalTagPayload!
+	"""
+	Canvas `updateInstitutionalTag`
+	(mutations/update_institutional_tag.rb).
+	"""
+	updateInstitutionalTag(input: UpdateInstitutionalTagInput!): InstitutionalTagPayload!
+	"""
+	Canvas `updateInstitutionalTagArchivedState`
+	(mutations/update_institutional_tag_archived_state.rb).
+	"""
+	updateInstitutionalTagArchivedState(input: UpdateInstitutionalTagArchivedStateInput!): G3SuccessPayload!
+	"""
+	Canvas `applyInstitutionalTag`
+	(mutations/apply_institutional_tag.rb).
+	"""
+	applyInstitutionalTag(input: ApplyInstitutionalTagInput!): InstitutionalTagAssociationPayload!
+	"""
+	Canvas `removeInstitutionalTag`
+	(mutations/remove_institutional_tag.rb).
+	"""
+	removeInstitutionalTag(input: RemoveInstitutionalTagInput!): InstitutionalTagAssociationPayload!
+	"""
+	Canvas `createInstitutionalTagCategory`
+	(mutations/create_institutional_tag_category.rb).
+	"""
+	createInstitutionalTagCategory(input: CreateInstitutionalTagCategoryInput!): InstitutionalTagCategoryPayload!
+	"""
+	Canvas `updateInstitutionalTagCategory`
+	(mutations/update_institutional_tag_category.rb).
+	"""
+	updateInstitutionalTagCategory(input: UpdateInstitutionalTagCategoryInput!): InstitutionalTagCategoryPayload!
+	"""
+	Canvas `updateInstitutionalTagCategoryArchivedState`
+	(mutations/update_institutional_tag_category_archived_state.rb).
+	"""
+	updateInstitutionalTagCategoryArchivedState(input: UpdateInstitutionalTagCategoryArchivedStateInput!): G3SuccessPayload!
+	"""
+	Canvas `createUserInboxLabel`
+	(mutations/create_user_inbox_label.rb; 0230).
+	"""
+	createUserInboxLabel(input: CreateUserInboxLabelInput!): UserInboxLabelPayload!
+	"""
+	Canvas `deleteUserInboxLabel`
+	(mutations/delete_user_inbox_label.rb).
+	"""
+	deleteUserInboxLabel(input: DeleteUserInboxLabelInput!): G3SuccessPayload!
+	"""
+	Canvas `updateSpeedGraderSettings`
+	(mutations/update_speed_grader_settings.rb; 0230).
+	"""
+	updateSpeedGraderSettings(input: UpdateSpeedGraderSettingsInput!): SpeedGraderSettingsPayload!
+	"""
+	Canvas `createAllocationRule`
+	(mutations/create_allocation_rule.rb; 0224).
+	"""
+	createAllocationRule(input: CreateAllocationRuleInput!): AllocationRulePayload!
+	"""
+	Canvas `updateAllocationRule`
+	(mutations/update_allocation_rule.rb).
+	"""
+	updateAllocationRule(input: UpdateAllocationRuleInput!): AllocationRulePayload!
+	"""
+	Canvas `deleteAllocationRule`
+	(mutations/delete_allocation_rule.rb).
+	"""
+	deleteAllocationRule(input: DeleteAllocationRuleInput!): G3SuccessPayload!
+	"""
+	Canvas `updateGradebookGroupFilter`
+	(mutations/update_gradebook_group_filter.rb; 0230).
+	"""
+	updateGradebookGroupFilter(input: UpdateGradebookGroupFilterInput!): GradebookFilterPayload!
+	"""
+	Canvas `updateLearnerDashboardTabSelection`
+	(mutations/update_learner_dashboard_tab_selection.rb; 0230).
+	"""
+	updateLearnerDashboardTabSelection(input: UpdateLearnerDashboardTabSelectionInput!): LearnerDashboardTabSelectionPayload!
+	"""
+	Canvas `updateWidgetDashboardConfig`
+	(mutations/update_widget_dashboard_config.rb; 0230).
+	"""
+	updateWidgetDashboardConfig(input: UpdateWidgetDashboardConfigInput!): WidgetDashboardPayload!
+	"""
+	Canvas `updateWidgetDashboardLayout`
+	(mutations/update_widget_dashboard_layout.rb).
+	"""
+	updateWidgetDashboardLayout(input: UpdateWidgetDashboardLayoutInput!): WidgetDashboardPayload!
+	"""
+	Canvas `updateUserDiscussionsSplitscreenView`
+	(mutations/update_user_discussions_splitscreen_view.rb) — a
+	per-user preference flag (user_preferences row; documented
+	shape).
+	"""
+	updateUserDiscussionsSplitscreenView(input: UpdateUserDiscussionsSplitscreenViewInput!): SplitscreenPreferencePayload!
+	"""
+	Canvas `updateSplitScreenViewDeeplyNestedAlert`
+	(mutations/update_split_screen_view_deeply_nested_alert.rb).
+	"""
+	updateSplitScreenViewDeeplyNestedAlert(input: UpdateSplitScreenViewDeeplyNestedAlertInput!): SplitscreenPreferencePayload!
+}
+
+"""
+Canvas GraphQL `MutationLog`
+(`app/graphql/types/mutation_log_type.rb`).
+"""
+type MutationLog {
+	assetString: ID!
+	mutationId: ID!
+	mutationName: String!
+	timestamp: DateTime
+}
+
+"""
+Canvas `MutationLogConnection`.
+"""
+type MutationLogConnection {
+	edges: [MutationLogEdge!]!
+	nodes: [MutationLog]
+	pageInfo: PageInfo!
+}
+
+"""
+Canvas `MutationLogEdge`.
+"""
+type MutationLogEdge {
+	cursor: String!
+	node: MutationLog
+}
+
+"""
+Canvas GraphQL `Node` interface (`interface Node { id: ID! }`).
+
+The variant list is the set of types the port can actually resolve; the
+`NodeType` enum stays complete (Canvas' 37 members) so a client can
+send any of them, and an unsupported type resolves to null the way
+Canvas resolves a missing record.
+"""
+interface Node {
+	id: ID!
+}
+
+"""
+Canvas `NodeType` enum (`app/graphql/types/legacy_node_type.rb`; the 37
+members of `enum NodeType` in Canvas' `schema.graphql`). The members are
+PascalCase in Canvas, so every variant carries an explicit GraphQL name.
+"""
+enum NodeType {
+	Account
+	AllocationRule
+	Assignment
+	AssignmentGroup
+	Conversation
+	Course
+	Discussion
+	DiscussionEntry
+	Enrollment
+	File
+	Folder
+	GradingPeriod
+	GradingPeriodGroup
+	Group
+	GroupSet
+	InstitutionalTag
+	InstitutionalTagAssociation
+	InstitutionalTagCategory
+	InternalSetting
+	LearningOutcomeGroup
+	MediaObject
+	Module
+	ModuleItem
+	ModuleProgression
+	OutcomeCalculationMethod
+	OutcomeProficiency
+	Page
+	PeerReviewSubAssignment
+	PostPolicy
+	Progress
+	Rubric
+	Section
+	SubAssignment
+	Submission
+	Term
+	UsageRights
+	User
+}
+
+"""
+Canvas `Noop` type — Canvas's placeholder type for fields pending
+implementation (renders as an empty object).
+"""
+type Noop {
+	"""
+	Always true; Canvas's Noop carries no data.
+	"""
+	noop: Boolean!
+}
+
+"""
+Canvas GraphQL `Notification`
+(`app/graphql/types/notification_type.rb`, subset over the persisted
+notifications table).
+"""
+type Notification {
+	id: ID!
+	subject: String!
+	body: String!
+	category: String!
+	"""
+	`unread` | `read` | `deleted` (Canvas workflow states).
+	"""
+	workflowState: String!
+	createdAt: DateTime!
+}
+
+"""
+Canvas GraphQL `NotificationPolicy`
+(`app/graphql/types/notification_policy_type.rb`, subset).
+"""
+type NotificationPolicy {
+	id: ID!
+	communicationChannelId: ID!
+	"""
+	The Canvas notification name this policy tunes (e.g.
+	`new_announcement`); star-db stores it on the row.
+	"""
+	notification: String!
+	"""
+	`immediately` | `daily` | `weekly` | `never` (Canvas frequencies).
+	"""
+	frequency: String!
+}
+
+type NotificationPreferencePayload {
+	notificationPolicy: BatchCNotificationPolicy
+	errors: [BatchCError!]!
+}
+
+"""
+Canvas `Types::OnlineSubmissionType`
+(`app/graphql/mutations/create_submission.rb:22-33`) — "Types that can be
+submitted online".
+
+Canvas declares exactly six values:
+`basic_lti_launch`, `student_annotation`, `media_recording`,
+`online_text_entry`, `online_upload`, `online_url`.
+
+NOTE FOR THE COORDINATOR: this enum is declared HERE, next to the input
+that uses it, because `src/graphql_enums_inputs.rs` belongs to the other
+lane. If that file grows an enum with the same GraphQL name
+(`OnlineSubmissionType`), one of the two has to go: two Rust types with
+one GraphQL name panic the schema build ("`A` and `B` have the same
+GraphQL name `OnlineSubmissionType`").
+"""
+enum OnlineSubmissionType {
+	basic_lti_launch
+	student_annotation
+	media_recording
+	online_text_entry
+	online_upload
+	online_url
+}
+
+type OutcomeAlignment {
+	id: ID!
+	"""
+	Canvas `OutcomeAlignment._id`.
+	
+	Canvas' `_id` is the legacy id of the content tag the alignment was
+	built from (`"D_<content_tag_id>"` for a direct alignment,
+	`app/graphql/loaders/outcome_alignment_loader.rb:199-214`). The port
+	answers its own row id, which is the port's documented id deviation
+	for every `_id` field.
+	"""
+	_id: ID!
+	contentId: ID!
+	contentType: String!
+	contextId: ID!
+	contextType: String!
+	learningOutcomeId: ID!
+	title: String!
+	url: String!
+	moduleId: String
+	moduleName: String
+	moduleUrl: String
+	moduleWorkflowState: String
+	assignmentContentType: String
+	assignmentWorkflowState: String
+	"""
+	Canvas `OutcomeAlignment.alignmentsCount`.
+	
+	Canvas answers `alignments_count || 1`
+	(`app/graphql/loaders/outcome_alignment_loader.rb:178-196`): a direct
+	alignment counts as one.
+	"""
+	alignmentsCount: Int!
+	"""
+	Canvas `OutcomeAlignment.quizItems`.
+	
+	Canvas only fills the quiz items of an OUTCOME-SERVICE alignment
+	(`outcome_alignment_loader.rb:253-262`); a direct alignment answers
+	null, and the port carries no outcome-service alignment rows.
+	"""
+	quizItems: [QuizItem!]
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type OutcomeCalculationMethod implements Node {
+	id: ID!
+	_id: ID!
+	contextId: ID!
+	contextType: String!
+	calculationInt: Int
+	calculationMethod: String!
+	"""
+	Canvas `OutcomeCalculationMethod.locked` — whether the calculation
+	method is inherited from a parent context and cannot be changed here.
+	The port has no parent-context chain, so this is false for a
+	context-owned method.
+	"""
+	locked: Boolean!
+}
+
+type OutcomeCalculationMethodPayload {
+	outcomeCalculationMethod: OutcomeCalculationMethod
+	errors: [G1Error!]!
+}
+
+type OutcomeProficiency implements Node {
+	id: ID!
+	_id: ID!
+	contextId: ID!
+	contextType: String!
+	masteryPoints: Float!
+	"""
+	Canvas `OutcomeProficiency.locked`.
+	"""
+	locked: Boolean!
+	"""
+	Canvas `OutcomeProficiency.proficiencyRatingsConnection` — the rating
+	scale of this context.
+	"""
+	proficiencyRatingsConnection(first: Int, after: String): ProficiencyRatingConnection!
+}
+
+type OutcomeProficiencyPayload {
+	outcomeProficiency: OutcomeProficiency
+	errors: [G1Error!]!
+}
+
+type OverrideScorePayload {
+	enrollmentId: ID!
+	overrideScore: Float
+	errors: [G2Error!]!
+}
+
+type OverrideStatusPayload {
+	enrollmentId: ID!
+	overrideStatusId: ID
+	errors: [G2Error!]!
+}
+
+type Page implements Node {
+	id: ID!
+	"""
+	Canvas `Page._id`: the legacy canvas id (LegacyIDInterface).
+	"""
+	_id: ID!
+	title: String
+	body: String
+	url: String
+	"""
+	Canvas `Page.published`; star-lms stores the publish state in
+	`workflow_state` ('published', 0013).
+	"""
+	published: Boolean!
+	frontPage: Boolean!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type PageConnection {
+	edges: [PageEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `PageConnection.nodes` — `nodes: [Page]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [PageEdge]`, `nodes: [Page]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [Page]
+}
+
+type PageEdge {
+	cursor: String!
+	node: Page!
+}
+
+"""
+Canvas `PageFilter`
+(`app/graphql/interfaces/pages_connection_interface.rb:22-32`,
+`graphql_name "PageFilter"`).
+"""
+input PageFilter {
+	"""
+	Canvas `PageFilter.userId` — "only return pages for the given user.
+	Defaults to the current user."
+	"""
+	userId: ID
+	"""
+	Canvas `PageFilter.searchTerm` — "only return pages whose title
+	matches this search term".
+	"""
+	searchTerm: String
+}
+
+"""
+Relay page info: `pageInfo { hasNextPage hasPreviousPage endCursor
+startCursor }`.
+
+Canvas declares exactly these four fields
+(`schema.graphql:8224-8244`, the `PageInfo` type of
+`GraphQL::Types::Relay::PageInfo`):
+
+```graphql
+type PageInfo {
+endCursor: String
+hasNextPage: Boolean!
+hasPreviousPage: Boolean!
+startCursor: String
+}
+```
+"""
+type PageInfo {
+	hasNextPage: Boolean!
+	hasPreviousPage: Boolean!
+	endCursor: String
+	startCursor: String
+}
+
+type PeerReviewSubAssignment implements Node {
+	id: ID!
+	_id: ID!
+	"""
+	Canvas `PeerReviewSubAssignment.name`.
+	"""
+	name: String!
+	"""
+	Canvas `PeerReviewSubAssignment.description`.
+	"""
+	description: String
+	"""
+	Canvas `PeerReviewSubAssignment.pointsPossible`.
+	"""
+	pointsPossible: Float!
+	"""
+	Canvas `PeerReviewSubAssignment.dueAt`.
+	"""
+	dueAt: DateTime
+	"""
+	Canvas `PeerReviewSubAssignment.courseId`.
+	"""
+	courseId: ID!
+	"""
+	Canvas `PeerReviewSubAssignment.assignmentType` — always
+	`PEER_REVIEW_SUB_ASSIGNMENT` for this type.
+	"""
+	assignmentType: AssignmentTypeEnum!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Canvas `PostAssignmentGradesForSectionsInput`
+(`app/graphql/mutations/post_assignment_grades_for_sections.rb:24-26`,
+`schema.graphql:8903-8907`).
+"""
+input PostAssignmentGradesForSectionsInput {
+	"""
+	`assignmentId: ID!` (`post_assignment_grades_for_sections.rb:24`).
+	"""
+	assignmentId: ID!
+	"""
+	`gradedOnly: Boolean` (`post_assignment_grades_for_sections.rb:25`).
+	"""
+	gradedOnly: Boolean
+	"""
+	`sectionIds: [ID!]` (`post_assignment_grades_for_sections.rb:26`).
+	"""
+	sectionIds: [ID!]!
+}
+
+"""
+Canvas `PostAssignmentGradesForSectionsPayload`
+(`app/graphql/mutations/post_assignment_grades_for_sections.rb:28-30`,
+`schema.graphql:8912-8917`).
+"""
+type PostAssignmentGradesForSectionsPayload {
+	"""
+	`assignment: Assignment` (`post_assignment_grades_for_sections.rb:28`).
+	"""
+	assignment: Assignment
+	"""
+	`progress: Progress` (`post_assignment_grades_for_sections.rb:29`).
+	"""
+	progress: Progress
+	"""
+	`sections: [Section]` (`post_assignment_grades_for_sections.rb:30`).
+	"""
+	sections: [Section!]
+	"""
+	`errors: [ValidationError]` (`schema.graphql:8915`).
+	"""
+	errors: [G2Error!]!
+}
+
+"""
+Canvas `PostAssignmentGradesInput`
+(`app/graphql/mutations/post_assignment_grades.rb:24-28`,
+`schema.graphql:8922-8930`).
+
+The port carries Canvas' whole input surface, not only the two fields the
+pinned frontend operation sends: `gradedOnly` decides which submissions
+are postable (`post_assignment_grades.rb:62`) and `onlyStudentIds` /
+`skipStudentIds` decide whose grades are posted
+(`post_assignment_grades.rb:59-60`).
+"""
+input PostAssignmentGradesInput {
+	"""
+	`assignmentId: ID!` (`post_assignment_grades.rb:24`).
+	"""
+	assignmentId: ID!
+	"""
+	`gradedOnly: Boolean` (`post_assignment_grades.rb:25`).
+	"""
+	gradedOnly: Boolean
+	"""
+	`onlyStudentIds: [ID!]` (`post_assignment_grades.rb:26`).
+	"""
+	onlyStudentIds: [ID!]
+	"""
+	`sectionIds: [ID!]` (`post_assignment_grades.rb:27`).
+	"""
+	sectionIds: [ID!]
+	"""
+	`skipStudentIds: [ID!]` (`post_assignment_grades.rb:28`).
+	"""
+	skipStudentIds: [ID!]
+}
+
+"""
+Canvas `PostAssignmentGradesPayload`
+(`app/graphql/mutations/post_assignment_grades.rb:30-32`,
+`schema.graphql:8933-8939`).
+"""
+type PostAssignmentGradesPayload {
+	"""
+	`assignment: Assignment` (`post_assignment_grades.rb:30`).
+	"""
+	assignment: Assignment
+	"""
+	`progress: Progress` (`post_assignment_grades.rb:31`).
+	"""
+	progress: Progress
+	"""
+	`sections: [Section]` (`post_assignment_grades.rb:32`).
+	"""
+	sections: [Section!]
+	"""
+	`errors: [ValidationError]` (`schema.graphql:8936`).
+	"""
+	errors: [G2Error!]!
+}
+
+input PostDraftSubmissionCommentInput {
+	submissionId: ID!
+	comment: String!
+}
+
+type ProficiencyRating {
+	id: ID!
+	_id: ID!
+	description: String
+	points: Float!
+	mastery: Boolean!
+	"""
+	Canvas `ProficiencyRating.color`.
+	"""
+	color: String
+}
+
+"""
+Canvas `ProficiencyRatingConnection`.
+"""
+type ProficiencyRatingConnection {
+	edges: [ProficiencyRatingEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `ProficiencyRatingConnection.nodes` — `nodes: [ProficiencyRating]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [ProficiencyRatingEdge]`, `nodes: [ProficiencyRating]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [ProficiencyRating]
+}
+
+"""
+Relay edge for a proficiency rating connection.
+"""
+type ProficiencyRatingEdge {
+	cursor: String!
+	node: ProficiencyRating!
+}
+
+"""
+Canvas `ProficiencyRatingInput`
+(`app/graphql/types/proficiency_rating_type.rb`).
+"""
+input ProficiencyRatingInput {
+	description: String!
+	points: Float!
+}
+
+type Progress implements Node {
+	id: ID!
+	"""
+	Canvas `Progress._id`: the legacy canvas id (progress_type.rb:46).
+	"""
+	_id: ID!
+	"""
+	Canvas `Progress.tag`: the type of operation
+	(progress_type.rb:63).
+	"""
+	tag: String!
+	"""
+	Canvas `Progress.completion`: percent completed
+	(progress_type.rb:65).
+	"""
+	completion: Int
+	"""
+	Canvas `Progress.state` renames workflow_state
+	(progress_type.rb:67).
+	"""
+	state: ProgressState!
+	"""
+	Canvas `Progress.message`: details about the job
+	(progress_type.rb:69).
+	"""
+	message: String
+	contextType: String
+	contextId: ID
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Canvas `ProgressState` (progress_type.rb:23).
+"""
+enum ProgressState {
+	queued
+	running
+	completed
+	failed
+}
+
+type Query {
+	"""
+	Canvas `Query.account` — `account(id: ID, sisId: String): Account`.
+	
+	Canvas raises `Must specify exactly one of id or sisId` when both or
+	neither are given. `id` accepts "a graphql or legacy id".
+	"""
+	account(id: ID, sisId: String): Account
+	"""
+	Canvas `Query.accountNotifications` —
+	`accountNotifications(accountId: ID): [AccountNotification!]!`.
+	"""
+	accountNotifications(accountId: ID): [AccountNotification!]!
+	"""
+	Canvas `Query.allCourses` — `allCourses: [Course!]`.
+	
+	"All courses viewable by the current user": the courses the caller
+	has an active enrollment in.
+	"""
+	allCourses: [Course!]
+	"""
+	Canvas `Query.assignment` —
+	`assignment(id: ID, includeTypes: [AssignmentTypeEnum!] = [ASSIGNMENT], sisId: String): Assignment`.
+	"""
+	assignment(id: ID, includeTypes: [AssignmentTypeEnum!], sisId: String): Assignment
+	"""
+	Canvas `Query.assignmentGroup` —
+	`assignmentGroup(id: ID, sisId: String): AssignmentGroup`.
+	"""
+	assignmentGroup(id: ID, sisId: String): AssignmentGroup
+	"""
+	Canvas `Query.auditLogs` — `auditLogs: AuditLogs`.
+	"""
+	auditLogs: AuditLogs
+	"""
+	Canvas `Query.course` — `course(id: ID, sisId: String): Course`.
+	
+	Visible to enrolled users (any role) and admins; unknown or
+	unauthorized ids resolve to null, like Canvas.
+	"""
+	course(id: ID, sisId: String): Course
+	"""
+	Canvas `Query.courseInstructorsConnection` —
+	`courseInstructorsConnection(after: String, before: String, courseIds: [ID!]!, enrollmentTypes: [String!], first: Int, last: Int, observedUserId: ID): InstructorWithEnrollmentsConnection`.
+	
+	Canvas intersects the requested `courseIds` with the courses the
+	caller participates in and filters `enrollmentTypes` down to
+	`TeacherEnrollment` / `TaEnrollment`.
+	"""
+	courseInstructorsConnection(after: String, before: String, courseIds: [ID!]!, enrollmentTypes: [String!], first: Int, last: Int, observedUserId: ID): InstructorWithEnrollmentsConnection
+	"""
+	Canvas `Query.courses` — `courses(ids: [ID!], sisIds: [String!]): [Course!]`.
+	"""
+	courses(ids: [ID!], sisIds: [String!]): [Course!]
+	"""
+	Canvas `Query.enrollmentInvitations` —
+	`enrollmentInvitations(includeEnrollmentUuid: String): [Enrollment!]!`.
+	"""
+	enrollmentInvitations(includeEnrollmentUuid: String): [Enrollment!]!
+	"""
+	Canvas `Query.folder` — `folder(id: ID!): Folder`.
+	
+	The folder's context gates visibility: enrolled users of the context
+	course (any role) and admins; everyone else gets null.
+	"""
+	folder(id: ID!): Folder
+	"""
+	Canvas `Query.institutionalTag` — `institutionalTag(id: ID!): InstitutionalTag`.
+	"""
+	institutionalTag(id: ID!): InstitutionalTag
+	"""
+	Canvas `Query.institutionalTagCategory` —
+	`institutionalTagCategory(id: ID!): InstitutionalTagCategory`.
+	"""
+	institutionalTagCategory(id: ID!): InstitutionalTagCategory
+	"""
+	Canvas `Query.internalSetting` —
+	`internalSetting(id: ID, name: String): InternalSetting`.
+	
+	Canvas raises `Must specify exactly one of id or name` when both or
+	neither are given.
+	"""
+	internalSetting(id: ID, name: String): InternalSetting
+	"""
+	Canvas `Query.internalSettings` — `internalSettings: [InternalSetting!]`.
+	
+	Canvas returns `[]` unless the caller may manage internal settings.
+	"""
+	internalSettings: [InternalSetting!]
+	"""
+	Canvas `Query.learningOutcome` — `learningOutcome(id: ID!): LearningOutcome`.
+	"""
+	learningOutcome(id: ID!): LearningOutcome
+	"""
+	Canvas `Query.learningOutcomeGroup` —
+	`learningOutcomeGroup(id: ID!): LearningOutcomeGroup`.
+	"""
+	learningOutcomeGroup(id: ID!): LearningOutcomeGroup
+	"""
+	Canvas `Query.legacyNode` — `legacyNode(_id: ID!, type: NodeType!): Node`.
+	
+	"Fetches an object given its type and legacy ID".
+	"""
+	legacyNode(_id: ID!, type: NodeType!): Node
+	"""
+	Canvas `Query.node` — `node(id: ID!): Node`.
+	
+	Canvas' `node` takes the **global** relay id —
+	`base64("Type-id")` — not the legacy id. `legacyNode` takes the
+	legacy id.
+	"""
+	node(id: ID!): Node
+	"""
+	Canvas `Query.moduleItem` — `moduleItem(id: ID!): ModuleItem`.
+	
+	Visible to enrolled users of the item's course (any role) and admins;
+	everyone else gets null.
+	"""
+	moduleItem(id: ID!): ModuleItem
+	"""
+	Canvas `Query.myInboxSettings` — `myInboxSettings: InboxSettings`.
+	"""
+	myInboxSettings: InboxSettings
+	"""
+	Canvas `Query.outcomeCalculationMethod` —
+	`outcomeCalculationMethod(id: ID!): OutcomeCalculationMethod`.
+	"""
+	outcomeCalculationMethod(id: ID!): OutcomeCalculationMethod
+	"""
+	Canvas `Query.outcomeProficiency` —
+	`outcomeProficiency(id: ID!): OutcomeProficiency`.
+	"""
+	outcomeProficiency(id: ID!): OutcomeProficiency
+	"""
+	Canvas `Query.peerReviewSubAssignment` —
+	`peerReviewSubAssignment(id: ID!): PeerReviewSubAssignment`.
+	"""
+	peerReviewSubAssignment(id: ID!): PeerReviewSubAssignment
+	"""
+	Canvas `Query.rubric` — `rubric(id: ID!): Rubric`.
+	"""
+	rubric(id: ID!): Rubric
+	"""
+	Canvas `Query.submission` —
+	`submission(anonymousId: ID, assignmentId: ID, id: ID, userId: ID): Submission`.
+	
+	Canvas raises `Must specify an id or an assignment_id and user_id or
+	an assignment_id and an anonymous_id` for any other combination.
+	"""
+	submission(anonymousId: ID, assignmentId: ID, id: ID, userId: ID): Submission
+	"""
+	Canvas `Query.term` — `term(id: ID, sisId: String): Term`.
+	"""
+	term(id: ID, sisId: String): Term
+	"""
+	Canvas `Query.user` — `user(id: ID!): User`.
+	
+	Any authenticated caller may read the basic profile shape;
+	`enrollmentsConnection` enforces self/admin/shared-teacher.
+	"""
+	user(id: ID!): User
+	"""
+	`enrollmentTerm(id: ID!)` — star-lms exposure of the Canvas `Term`
+	object. Canvas reaches the term through `term(id:)`; this alias
+	stays for the existing star-lms clients.
+	"""
+	enrollmentTerm(id: ID!): Term
+	"""
+	`courseSection(id: ID!)` — star-lms exposure of the Canvas `Section`
+	object. Canvas has no `courseSection` root field.
+	"""
+	courseSection(id: ID!): Section
+	"""
+	`progress(id: ID!)` — star-lms exposure of the Canvas `Progress`
+	orphan type. Canvas reaches Progress only through mutation payloads;
+	the REST progress endpoints have no GraphQL root in Canvas.
+	"""
+	progress(id: ID!): Progress
+	mediaObject(mediaId: String!): MediaObject
+}
+
+type Quiz {
+	id: ID!
+	"""
+	Canvas `Quiz._id` — the legacy canvas id.
+	
+	Canvas declares it on `Types::QuizType` through
+	`Interfaces::LegacyIDInterface` (`app/graphql/types/quiz_type.rb:29`),
+	which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+	(`app/graphql/interfaces/legacy_id_interface.rb:22`) — the plain local
+	id, non-null (`schema.graphql`: `type Quiz implements ...
+	LegacyIDInterface ... { _id: ID! }`). The port renders the plain local
+	id on `Quiz.id` as well (the documented id deviation, `src/node.rs`).
+	"""
+	_id: ID!
+	courseId: ID!
+	title: String!
+	description: String
+	"""
+	Canvas `Quiz.quizType`: 'quiz' for regular quizzes, 'assignment' for
+	LTI quiz assignments.
+	"""
+	quizType: String!
+	pointsPossible: Float!
+	timeLimit: Int
+	shuffleAnswers: Boolean!
+	allowedAttempts: Int!
+	published: Boolean!
+	availableFrom: DateTime
+	availableUntil: DateTime
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	"""
+	Submissions for this quiz: self-or-teacher-or-admin, like
+	`User.enrollmentsConnection`. A student sees only their own
+	submissions; teachers of the course and admins see all; unenrolled
+	non-admins get null instead of the connection.
+	"""
+	submissionsConnection(first: Int, after: String): QuizSubmissionConnection
+	"""
+	Questions of this quiz (LIMIT first+1, ORDER BY id). Quiz content is
+	visible to anyone who can resolve the quiz (enrolled users of the
+	course and admins), mirroring the star-quizzes REST handler; there is
+	no published/hidden split to enforce because question visibility is
+	driven by the enclosing quiz.
+	"""
+	questionsConnection(first: Int, after: String): QuizQuestionConnection!
+}
+
+"""
+Relay connection for quizzes.
+"""
+type QuizConnection {
+	edges: [QuizEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `QuizConnection.nodes` — `nodes: [Quiz]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [QuizEdge]`, `nodes: [Quiz]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [Quiz]
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type QuizEdge {
+	cursor: String!
+	node: Quiz!
+}
+
+"""
+Canvas `QuizFilter`
+(`app/graphql/interfaces/quizzes_connection_interface.rb:23-33`,
+`graphql_name "QuizFilter"`).
+"""
+input QuizFilter {
+	"""
+	Canvas `QuizFilter.userId` — "only return quizzes for the given user.
+	Defaults to the current user."
+	"""
+	userId: ID
+	"""
+	Canvas `QuizFilter.searchTerm` — "only return quizzes whose title
+	matches this search term".
+	"""
+	searchTerm: String
+}
+
+"""
+Canvas GraphQL `QuizItem` equivalent: star-lms models question rows
+directly (`quiz_questions`, migration 0037), so the type is named
+`QuizQuestion`. Field names are camelCased by the SimpleObject derive:
+`id`, `quizId`, `position`, `questionName`, `questionType`,
+`questionText`, `pointsPossible`, `answers`, `workflowState`,
+`createdAt`, `updatedAt`. `answers` is the raw JSON payload Canvas also
+stores as text.
+
+Canvas' `Types::QuizItemType`
+(`app/graphql/types/quiz_item_type.rb`) declares exactly two fields:
+`_id: ID!` and `title: String!`. The port's `QuizItem` is the type
+`OutcomeAlignment.quizItems` hands out, so it answers both of them:
+`_id` is the question row's id (the port's documented id deviation —
+every `_id` is the plain local id) and `title` is the question's name
+(`quiz_questions.question_name`), which is what Canvas' quiz item title
+carries.
+"""
+type QuizItem {
+	id: ID!
+	quizId: ID!
+	position: Int!
+	questionName: String!
+	questionType: String!
+	questionText: String!
+	pointsPossible: Float!
+	answers: String!
+	workflowState: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	"""
+	Canvas `QuizItem._id` — the legacy id of the quiz item.
+	
+	The port's `QuizItem` IS a `quiz_questions` row, so the legacy id is
+	the row's id (the port's documented id deviation for every `_id`).
+	
+	The name is spelled out: the default camelCase rename of `_id` is
+	`id`, which the `SimpleObject` part already carries, and the field
+	would be dropped as a duplicate.
+	"""
+	_id: ID!
+	"""
+	Canvas `QuizItem.title` — the quiz item's title.
+	
+	Canvas' `QuizItemType` only declares `_id` and `title`; the title of a
+	quiz item is the question's name, which the port stores in
+	`quiz_questions.question_name`.
+	"""
+	title: String!
+}
+
+type QuizQuestionConnection {
+	edges: [QuizQuestionEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `QuizQuestionConnection.nodes` — `nodes: [QuizQuestion]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [QuizQuestionEdge]`, `nodes: [QuizQuestion]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [QuizItem]
+}
+
+type QuizQuestionEdge {
+	cursor: String!
+	node: QuizItem!
+}
+
+"""
+Canvas GraphQL `QuizSubmission` (subset of
+`app/graphql/types/quiz_submission_type.rb`). Field names are camelCased
+by the SimpleObject derive: `id`, `quizId`, `userId`, `attempt`, `score`,
+`keptScore`, `fudgePoints`, `workflowState`, `startedAt`, `finishedAt`,
+`completedAt`, `createdAt`, `updatedAt`. Omitted Canvas fields without
+backing columns: `quizPointsPossible`, `quizVersion`, `versionNumber`,
+`manuallyScored`; `extraAttempts`/`extraTime` (0068) and `manuallyUnlocked`
+exist in the schema but are not exposed by this read-only slice.
+"""
+type QuizSubmission {
+	id: ID!
+	quizId: ID!
+	userId: ID!
+	attempt: Int!
+	score: Float
+	keptScore: Float
+	fudgePoints: Float
+	workflowState: String!
+	startedAt: DateTime!
+	finishedAt: DateTime
+	completedAt: DateTime
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+type QuizSubmissionConnection {
+	edges: [QuizSubmissionEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `QuizSubmissionConnection.nodes` — `nodes: [QuizSubmission]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [QuizSubmissionEdge]`, `nodes: [QuizSubmission]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [QuizSubmission]
+}
+
+type QuizSubmissionEdge {
+	cursor: String!
+	node: QuizSubmission!
+}
+
+"""
+Canvas `RejectEnrollmentInvitationInput`.
+"""
+input RejectEnrollmentInvitationInput {
+	enrollmentUuid: String!
+}
+
+"""
+Canvas `RejectEnrollmentInvitationPayload`.
+"""
+type RejectEnrollmentInvitationPayload {
+	enrollment: Enrollment
+	success: Boolean!
+	errors: [ValidationError!]
+}
+
+input RemoveInstitutionalTagInput {
+	institutionalTagId: ID!
+	userId: ID!
+	courseId: ID!
+}
+
+input ReorderModuleItemsInput {
+	moduleId: ID!
+	itemIds: [ID!]!
+}
+
+input RestoreDeletedDiscussionEntryInput {
+	discussionEntryId: ID!
+}
+
+type Rubric implements Node {
+	id: ID!
+	_id: ID!
+	courseId: ID!
+	"""
+	Canvas `Rubric.title`.
+	"""
+	title: String
+	"""
+	Canvas `Rubric.pointsPossible`.
+	"""
+	pointsPossible: Float
+	"""
+	Canvas `Rubric.workflowState`.
+	"""
+	workflowState: String!
+	"""
+	star-lms extension (not in Canvas' `Rubric`).
+	"""
+	createdAt: DateTime
+	"""
+	star-lms extension (not in Canvas' `Rubric`).
+	"""
+	updatedAt: DateTime
+	"""
+	Canvas `Rubric.criteria` — the criteria that make up this rubric.
+	"""
+	criteria: [RubricCriterion!]!
+	"""
+	Canvas `Rubric.freeFormCriterionComments`
+	(`app/graphql/types/rubric_type.rb:41-44`) — whether the rubric's
+	criteria take free-form comments.
+	"""
+	freeFormCriterionComments: Boolean!
+	"""
+	Canvas `Rubric.hideScoreTotal`
+	(`app/graphql/types/rubric_type.rb:47-49`) — whether the rubric's
+	total is hidden.
+	"""
+	hideScoreTotal: Boolean!
+	"""
+	Canvas `Rubric.criteriaCount`.
+	"""
+	criteriaCount: Int!
+	"""
+	Canvas `Rubric.ratingOrder` — the order the ratings are listed in
+	("ascending" / "descending"). The port stores no order column; the
+	criteria are returned by position (deviation).
+	"""
+	ratingOrder: String!
+	"""
+	Canvas `Rubric.buttonDisplay` — how the rubric button is labelled.
+	"""
+	buttonDisplay: String!
+	"""
+	Canvas `Rubric.canUpdateRubric` — rubric management follows the
+	course's management rights; the port has no rubric permission
+	engine, so this follows the global-admin flag.
+	"""
+	canUpdateRubric: Boolean!
+	"""
+	Canvas `Rubric.hasRubricAssociations`.
+	"""
+	hasRubricAssociations: Boolean!
+	"""
+	Canvas `Rubric.hidePoints`.
+	"""
+	hidePoints: Boolean
+	"""
+	Canvas `Rubric.unassessed`.
+	"""
+	unassessed: Boolean!
+	"""
+	Canvas `Rubric.rubricAssociationForContext` — the rubric's
+	association for the course it belongs to.
+	"""
+	rubricAssociationForContext: RubricAssociation
+}
+
+type RubricAssessment {
+	id: ID!
+	rubricId: ID!
+	submissionId: ID!
+	assessorId: ID!
+	score: Float
+	updatedAt: DateTime!
+	"""
+	Canvas `RubricAssessment._id` — the legacy canvas id.
+	"""
+	_id: ID!
+	"""
+	Canvas `RubricAssessment.artifactAttempt`.
+	
+	The port's `rubric_assessments` row carries no attempt, so it answers
+	null.
+	"""
+	artifactAttempt: Int
+	"""
+	Canvas `RubricAssessment.assessmentType`.
+	"""
+	assessmentType: String
+	"""
+	Canvas `RubricAssessment.assessor` — the user who assessed.
+	"""
+	assessor: User
+	"""
+	Canvas `RubricAssessment.assessmentRatings` — the criterion ratings.
+	
+	Canvas' field is `assessmentRatings`
+	(`ui/shared/assignments/graphql/student/RubricAssessment.js:38`).
+	"""
+	assessmentRatings: [RubricAssessmentRating!]
+	"""
+	Canvas `RubricAssessment.rubricAssociation`.
+	"""
+	rubricAssociation: RubricAssociation
+}
+
+"""
+Relay connection for `RubricAssessment`.
+"""
+type RubricAssessmentConnection {
+	edges: [RubricAssessmentEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `RubricAssessmentConnection.nodes`.
+	"""
+	nodes: [RubricAssessment]
+}
+
+"""
+Relay connection edge for `RubricAssessment`.
+"""
+type RubricAssessmentEdge {
+	cursor: String!
+	node: RubricAssessment!
+}
+
+type RubricAssessmentPayload {
+	rubricAssessment: RubricAssessment
+	errors: [BatchCError!]!
+}
+
+"""
+Canvas `RubricAssessmentRating` — one criterion's rating inside a
+RubricAssessment (data JSONB on 0023 rubric_assessments).
+"""
+type RubricAssessmentRating {
+	criterionId: String!
+	points: Float
+	ratingId: String
+	"""
+	Canvas `RubricAssessmentRating._id` — the legacy canvas id.
+	"""
+	_id: String
+	"""
+	Canvas `RubricAssessmentRating.criterion` — the criterion rated.
+	"""
+	criterion: RubricCriterion
+	"""
+	Canvas `RubricAssessmentRating.comments`.
+	"""
+	comments: String
+	"""
+	Canvas `RubricAssessmentRating.commentsHtml`.
+	"""
+	commentsHtml: String
+	"""
+	Canvas `RubricAssessmentRating.description`.
+	"""
+	description: String
+	"""
+	Canvas `RubricAssessmentRating.outcome` — the outcome measured.
+	"""
+	outcome: LearningOutcome
+	"""
+	Canvas `RubricAssessmentRating.artifactAttempt`.
+	"""
+	artifactAttempt: Int
+	"""
+	Canvas `RubricAssessmentRating.rubricAssessmentId`.
+	"""
+	rubricAssessmentId: ID
+}
+
+type RubricAssociation {
+	_id: ID!
+	"""
+	Canvas `RubricAssociation.associationId`.
+	"""
+	associationId: String!
+	"""
+	Canvas `RubricAssociation.associationType`.
+	"""
+	associationType: String!
+	"""
+	Canvas `RubricAssociation.useForGrading`.
+	"""
+	useForGrading: Boolean!
+	"""
+	Canvas `RubricAssociation.hideScoreTotal`.
+	"""
+	hideScoreTotal: Boolean!
+	"""
+	Canvas `RubricAssociation.hidePoints`.
+	"""
+	hidePoints: Boolean!
+	"""
+	Canvas `RubricAssociation.hideOutcomeResults`.
+	"""
+	hideOutcomeResults: Boolean!
+	"""
+	Canvas `RubricAssociation.savedComments` — star-db's
+	`rubric_associations` table has no saved-comments column
+	(deviation: null).
+	"""
+	savedComments: String
+}
+
+"""
+Relay connection for rubrics.
+"""
+type RubricConnection {
+	edges: [RubricEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `RubricConnection.nodes` — `nodes: [crate::root_types::Rubric]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [RubricEdge]`, `nodes: [crate::root_types::Rubric]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [Rubric]
+}
+
+type RubricCriterion {
+	id: ID!
+	_id: ID!
+	rubricId: ID!
+	"""
+	Canvas `RubricCriterion.description`.
+	"""
+	description: String
+	"""
+	Canvas `RubricCriterion.points`.
+	"""
+	points: Float
+	"""
+	Canvas `RubricCriterion.position` — the criterion's order in the
+	rubric.
+	"""
+	position: Int!
+	"""
+	Canvas `RubricCriterion.criterionUseRange`.
+	"""
+	criterionUseRange: Boolean!
+	"""
+	Canvas `RubricCriterion.ignoreForScoring`.
+	"""
+	ignoreForScoring: Boolean!
+	"""
+	Canvas `RubricCriterion.learningOutcomeId` — star-db's
+	`rubric_criteria` table has no outcome link (deviation: null).
+	"""
+	learningOutcomeId: ID
+	"""
+	Canvas `RubricCriterion.longDescription`.
+	"""
+	longDescription: String
+	"""
+	Canvas `RubricCriterion.masteryPoints`.
+	"""
+	masteryPoints: Float
+	"""
+	Canvas `RubricCriterion.ratings`.
+	"""
+	ratings: [RubricRating!]!
+	"""
+	Canvas `RubricCriterion.outcome` — the learning outcome this
+	criterion measures. star-db's `rubric_criteria` table has no outcome
+	link (deviation: always null, like `learningOutcomeId`).
+	"""
+	outcome: LearningOutcome
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type RubricEdge {
+	cursor: String!
+	node: Rubric!
+}
+
+type RubricRating {
+	id: ID!
+	_id: ID!
+	"""
+	Canvas `RubricRating.rubricId` — the rubric this rating belongs to.
+	"""
+	rubricId: ID!
+	"""
+	star-lms extension (not in Canvas' `RubricRating`).
+	"""
+	criterionId: ID!
+	description: String!
+	points: Float!
+	"""
+	star-lms extension (not in Canvas' `RubricRating`).
+	"""
+	position: Int!
+	"""
+	Canvas `RubricRating.longDescription` — star-db's `rubric_ratings`
+	table has no long-description column (deviation: always null).
+	"""
+	longDescription: String
+}
+
+type RubricSelfAssessmentPayload {
+	success: Boolean!
+	errors: [G2Error!]!
+}
+
+input SaveRubricAssessmentInput {
+	rubricId: ID!
+	submissionId: ID!
+	"""
+	Optional criterion/rating data Canvas sends; persisted verbatim
+	on the 0023 JSONB column.
+	"""
+	data: JSON
+	score: Float
+}
+
+type Section implements Node {
+	id: ID!
+	"""
+	Canvas `Section._id` — the legacy canvas id.
+	
+	Canvas declares it on `Types::SectionType` through
+	`Interfaces::LegacyIDInterface`
+	(`app/graphql/interfaces/legacy_id_interface.rb:22`). The port
+	renders the plain local id, the documented id deviation
+	(`src/node.rs`).
+	"""
+	_id: ID!
+	name: String!
+	courseId: ID!
+	startAt: DateTime
+	endAt: DateTime
+	"""
+	Canvas renames the DB `workflow_state` to `state`.
+	"""
+	state: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Canvas `SectionType.connection_type` — `SectionConnection`.
+
+Canvas declares `edges: [SectionEdge]`, `nodes: [Section]` and
+`pageInfo: PageInfo!` on every relay connection; the port's `nodes` is
+the same list as its `edges`, like every other connection in the crate.
+"""
+type SectionConnection {
+	edges: [SectionEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `SectionConnection.nodes` — `nodes: [Section]`.
+	"""
+	nodes: [Section]
+}
+
+"""
+Canvas `SectionType.connection_type`'s edge — `SectionEdge`.
+"""
+type SectionEdge {
+	cursor: String!
+	node: Section!
+}
+
+input SelectProvisionalGradeInput {
+	provisionalGradeId: ID!
+}
+
+type SelectProvisionalGradePayload {
+	success: Boolean!
+	errors: [G2Error!]!
+}
+
+"""
+Canvas `SelfSignupPolicy` (group_set_type.rb:35).
+"""
+enum SelfSignupPolicy {
+	enabled
+	restricted
+	disabled
+}
+
+input SetAssignmentPostPolicyInput {
+	assignmentId: ID!
+	postManually: Boolean!
+}
+
+input SetCoursePostPolicyInput {
+	courseId: ID!
+	postManually: Boolean!
+}
+
+input SetFriendlyDescriptionInput {
+	learningOutcomeId: ID!
+	courseId: ID!
+	description: String!
+}
+
+input SetModuleItemCompletionInput {
+	moduleItemId: ID!
+	done: Boolean!
+}
+
+input SetOverrideScoreInput {
+	enrollmentId: ID!
+	overrideScore: Float
+}
+
+input SetOverrideStatusInput {
+	enrollmentId: ID!
+	overrideStatusId: ID
+}
+
+input SetRubricSelfAssessmentInput {
+	assignmentId: ID!
+	enabled: Boolean!
+}
+
+"""
+Canvas `SpeedGraderSettings` (speed_grader_settings_type.rb; 0230
+speed_grader_settings JSONB).
+"""
+type SpeedGraderSettings {
+	id: ID!
+	userId: ID!
+	courseId: ID
+	settings: JSON
+}
+
+type SpeedGraderSettingsPayload {
+	speedGraderSettings: SpeedGraderSettings
+	errors: [G3Error!]!
+}
+
+type SplitscreenPreferencePayload {
+	success: Boolean!
+	errors: [G3Error!]!
+}
+
+"""
+Canvas `StandardGradeStatus` (standard_grade_status_type.rb; 0225).
+"""
+type StandardGradeStatus {
+	id: ID!
+	color: String
+	statusName: String
+	hidden: Boolean
+}
+
+type StandardGradeStatusPayload {
+	standardGradeStatus: StandardGradeStatus
+	errors: [G2Error!]!
+}
+
+"""
+Canvas `Sticker` enum (Canvas submission sticker values).
+"""
+enum Sticker {
+	THUMBS_UP
+	THUMBS_DOWN
+	RED_FLAG
+	SUNGLASSES
+	SURPRISED
+	HEART
+}
+
+type StudentEnteredScorePayload {
+	submissionId: ID!
+	enteredScore: Float
+	errors: [G2Error!]!
+}
+
+type Submission implements Node & SubmissionInterface {
+	id: ID!
+	"""
+	Canvas `Submission._id` — the legacy canvas id.
+	"""
+	_id: ID!
+	assignmentId: ID!
+	userId: ID!
+	attempt: Int!
+	body: String
+	"""
+	Canvas `Submission.score` — `field :score, Float, null: true`
+	(`app/graphql/interfaces/submission_interface.rb:256-259`).
+	
+	Canvas reads the score through `protect_submission_grades`
+	(`app/graphql/interfaces/submission_interface.rb:116-121`), so a
+	caller who may not read the grade gets null instead of the score.
+	"""
+	score: Float
+	"""
+	Canvas `Submission.grade` — `field :grade, String, null: true`
+	(`app/graphql/interfaces/submission_interface.rb:261-264`).
+	
+	The value is Canvas' own `submissions.grade` column: the grade text a
+	string in Canvas too ("88", "A", "complete"), written by the grade
+	handler as the score in its text form
+	(`app/models/abstract_assignment.rb:1793-1834`, `score_to_grade`).
+	Canvas reads it through `protect_submission_grades`, so a caller who
+	may not read the grade gets null.
+	"""
+	grade: String
+	state: SubmissionState!
+	submissionType: SubmissionType
+	submittedAt: DateTime!
+	gradedAt: DateTime
+	excused: Boolean
+	latePolicyStatus: LatePolicyStatusType
+	deductedPoints: Float
+	"""
+	Canvas `Submission.enteredGrade`.
+	"""
+	enteredGrade: String
+	"""
+	Canvas `Submission.gradedAnonymously`.
+	"""
+	gradedAnonymously: Boolean
+	"""
+	Canvas `Submission.hideGradeFromStudent`.
+	"""
+	hideGradeFromStudent: Boolean
+	"""
+	Canvas `Submission.extraAttempts`.
+	"""
+	extraAttempts: Int
+	"""
+	Canvas `Submission.gradeHidden`.
+	"""
+	gradeHidden: Boolean!
+	"""
+	Canvas `Submission.gradingStatus`.
+	"""
+	gradingStatus: SubmissionGradingStatus
+	"""
+	Canvas `Submission.customGradeStatus`.
+	"""
+	customGradeStatus: String
+	"""
+	Canvas `Submission.late` — whether the submission was late
+	(`app/graphql/interfaces/submission_interface.rb:384`,
+	`method: :late?`). Canvas computes it and never answers null, so
+	the field is not nullable either.
+	"""
+	late: Boolean!
+	"""
+	Canvas `Submission.gradingPeriodId`
+	(`app/graphql/types/submission_type.rb:66-70`).
+	
+	The port's `submissions` table has no `grading_period_id` column
+	(migration 0231 brought in the other Canvas submission columns), so
+	it answers null.
+	"""
+	gradingPeriodId: ID
+	"""
+	Canvas `Submission.hasUnreadRubricAssessment`
+	(`app/graphql/interfaces/submission_interface.rb:154-157`).
+	
+	Canvas answers true when the submission has a rubric assessment the
+	caller has not read; the port stores no rubric assessments, so it
+	answers false.
+	"""
+	hasUnreadRubricAssessment: Boolean!
+	"""
+	Canvas `Submission.readState`
+	(`app/graphql/types/submission_type.rb:61-64`).
+	
+	Canvas reads `submission.read_state(current_user)`
+	(`app/models/submission.rb:3118-3134`): the per-(submission, user)
+	participation row wins (`ContentParticipation.submission_read_state`,
+	`app/models/content_participation.rb:145-159`); otherwise an
+	unpublished submission is "read", a submission with a grade or a
+	score is "unread", a submission with somebody else's comment is
+	"unread", and the rest is "read".
+	"""
+	readState: String
+	"""
+	Canvas `Submission.studentEnteredScore`
+	(`app/graphql/types/submission_type.rb:68`).
+	"""
+	studentEnteredScore: Float
+	"""
+	Canvas `Submission.commentsConnection` — the comments on the
+	submission.
+	"""
+	commentsConnection: SubmissionCommentConnection
+	"""
+	Canvas `Submission.rubricAssessmentsConnection` — the rubric
+	assessments on the submission.
+	"""
+	rubricAssessmentsConnection: RubricAssessmentConnection
+	"""
+	Canvas `Submission.ltiAssetReportsConnection`
+	(`app/graphql/types/submission_type.rb:127-144`).
+	
+	Canvas answers null unless the account has the `lti_asset_processor`
+	feature (`:135`); the port stores no LTI asset reports, so it
+	answers null.
+	"""
+	ltiAssetReportsConnection(first: Int, latest: Boolean): LtiAssetReportConnection
+	"""
+	Canvas `Submission.mediaObject`.
+	"""
+	mediaObject: MediaObject
+	"""
+	Canvas `Submission.originalityData`.
+	"""
+	originalityData: JSON
+	"""
+	Canvas `Submission.proxySubmitter`.
+	"""
+	proxySubmitter: String
+	"""
+	Canvas `Submission.resourceLinkLookupUuid`.
+	"""
+	resourceLinkLookupUuid: String
+	"""
+	Canvas `Submission.sticker`.
+	"""
+	sticker: String
+	"""
+	Canvas `Submission.submissionDraft`.
+	"""
+	submissionDraft: SubmissionDraft
+	"""
+	Canvas `Submission.submissionStatus`.
+	"""
+	submissionStatus: String
+	"""
+	Canvas `Submission.turnitinData`.
+	"""
+	turnitinData: [TurnitinData]
+	"""
+	Canvas `Submission.feedbackForCurrentAttempt`.
+	"""
+	feedbackForCurrentAttempt: Boolean!
+	"""
+	Canvas `Submission.unreadCommentCount`.
+	"""
+	unreadCommentCount: Int!
+	"""
+	Canvas `Submission.url`.
+	"""
+	url: Url
+	"""
+	Canvas `Submission.assignedAssessments`.
+	"""
+	assignedAssessments: [AssessmentRequest]
+	"""
+	Canvas `Submission.attachment`.
+	"""
+	attachment: File
+	"""
+	Canvas `Submission.attachments`.
+	"""
+	attachments: [File]
+	"""
+	Canvas `Submission.autoGradeResultPresent`
+	(`app/graphql/interfaces/submission_interface.rb:329`).
+	
+	Canvas answers whether an auto-grading result exists for the
+	submission. The port has no auto-grading, so no auto grade result
+	exists and the port answers false.
+	"""
+	autoGradeResultPresent: Boolean!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+	"""
+	Canvas `Submission.user` — `field :user, Types::UserType, null: true`
+	(`app/graphql/interfaces/submission_interface.rb:159-162`).
+	
+	Canvas resolves the submitter through `load_association(:user)` and
+	hides them when the assignment anonymises its students and the caller
+	is not the submitter (`Submission#can_read_submission_user_name?`,
+	`app/models/submission.rb:761-769`). The port reads the same
+	`assignments.anonymize_students` column; Canvas' two other anonymity
+	switches (`new_quizzes_anonymous_participants` and
+	`anonymous_peer_reviews`) have no column in star-lms.
+	"""
+	user: User
+}
+
+type SubmissionComment {
+	id: ID!
+	"""
+	Canvas `SubmissionComment._id` — the legacy canvas id.
+	"""
+	_id: ID!
+	"""
+	Canvas `SubmissionComment.submissionId`.
+	"""
+	submissionId: ID!
+	"""
+	Canvas `SubmissionComment.comment`.
+	"""
+	comment: String
+	"""
+	Canvas `SubmissionComment.attempt` — star-lms stores one attempt per
+	submission row.
+	"""
+	attempt: Int!
+	"""
+	Canvas `SubmissionComment.draft`.
+	"""
+	draft: Boolean!
+	"""
+	Canvas `SubmissionComment.read` — a freshly created comment is read
+	by its author.
+	"""
+	read: Boolean!
+	"""
+	Canvas `SubmissionComment.provisional`.
+	"""
+	provisional: Boolean!
+	"""
+	Canvas `SubmissionComment.publishable`.
+	"""
+	publishable: Boolean!
+	"""
+	Canvas `SubmissionComment.attachments` — star-lms has no attachment
+	link on a submission comment.
+	"""
+	attachments: [File!]!
+	"""
+	Canvas `SubmissionComment.author` — the user who wrote the comment.
+	"""
+	author: User
+	"""
+	Canvas `SubmissionComment.authorVisibleName`.
+	"""
+	authorVisibleName: String
+	"""
+	Canvas `SubmissionComment.htmlComment`.
+	"""
+	htmlComment: String
+	"""
+	Canvas `SubmissionComment.canReply`.
+	"""
+	canReply: Boolean
+	"""
+	Canvas `SubmissionComment.mediaCommentId`.
+	"""
+	mediaCommentId: String
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Relay connection for `SubmissionComment`.
+"""
+type SubmissionCommentConnection {
+	edges: [SubmissionCommentEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `SubmissionCommentConnection.nodes`.
+	"""
+	nodes: [SubmissionComment]
+}
+
+"""
+Relay connection edge for `SubmissionComment`.
+"""
+type SubmissionCommentEdge {
+	cursor: String!
+	node: SubmissionComment!
+}
+
+"""
+Relay connection for submissions.
+"""
+type SubmissionConnection {
+	edges: [SubmissionEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `SubmissionConnection.nodes` — `nodes: [Submission]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [SubmissionEdge]`, `nodes: [Submission]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [Submission]
+}
+
+"""
+Canvas `SubmissionDraft` (submission_draft_type.rb, subset backed by
+0225 submission_drafts).
+
+Canvas declares it in `schema.graphql` as
+`type SubmissionDraft implements LegacyIDInterface`. The fields the
+frontend's `SubmissionDraft` fragment asks for are resolved on the
+[`ComplexObject`] impl below, because they need the database.
+"""
+type SubmissionDraft {
+	"""
+	Canvas `SubmissionDraft._id` — the legacy canvas id.
+	"""
+	_id: ID!
+	"""
+	Canvas `SubmissionDraft.submissionId`.
+	"""
+	submissionId: ID!
+	"""
+	Canvas `SubmissionDraft.submissionAttempt`.
+	"""
+	submissionAttempt: Int
+	"""
+	Canvas `SubmissionDraft.url`.
+	"""
+	url: Url
+	"""
+	Canvas `SubmissionDraft.activeSubmissionType`.
+	"""
+	activeSubmissionType: DraftableSubmissionType
+	"""
+	0225 `submission_drafts.context_external_tool_id` — the LTI tool the
+	draft was started with.
+	"""
+	contextExternalToolId: Int
+	"""
+	0225 `submission_drafts.media_object_id`.
+	"""
+	mediaObjectId: String
+	"""
+	Canvas `SubmissionDraft.body(rewriteUrls: Boolean): String`
+	(`app/graphql/types/submission_draft_type.rb:38`).
+	
+	Canvas runs the body through `GraphQLHelpers::UserContent.process`
+	with `rewrite_api_urls: rewrite_urls`, which rewrites the api urls
+	inside the body text. The port stores the body as typed and has no
+	content-processing pass, so it answers the stored body either way.
+	"""
+	body(rewriteUrls: Boolean): String
+	"""
+	Canvas `SubmissionDraft.attachments: [File!]` — the files the draft
+	carries (0225 submission_draft_attachments).
+	"""
+	attachments: [File]
+	"""
+	Canvas `SubmissionDraft.externalTool: ExternalTool` — the LTI tool the
+	draft was started with (0225 submission_drafts.context_external_tool_id).
+	"""
+	externalTool: ExternalTool
+	"""
+	Canvas `SubmissionDraft.ltiLaunchUrl: URL`
+	(0225 submission_drafts.lti_launch_url).
+	"""
+	ltiLaunchUrl: Url
+	"""
+	Canvas `SubmissionDraft.mediaObject: MediaObject`
+	(0225 submission_drafts.media_object_id).
+	"""
+	mediaObject: MediaObject
+	"""
+	Canvas `SubmissionDraft.resourceLinkLookupUuid: String`
+	(0225 submission_drafts.resource_link_lookup_uuid).
+	"""
+	resourceLinkLookupUuid: String
+	"""
+	Canvas `SubmissionDraft.meetsMediaRecordingCriteria: Boolean!`
+	(`app/models/submission_draft.rb:81-83`): the draft names a media
+	object.
+	"""
+	meetsMediaRecordingCriteria: Boolean!
+	"""
+	Canvas `SubmissionDraft.meetsTextEntryCriteria: Boolean!`
+	(`app/models/submission_draft.rb:85-87`): the draft has a body.
+	"""
+	meetsTextEntryCriteria: Boolean!
+	"""
+	Canvas `SubmissionDraft.meetsUploadCriteria: Boolean!`
+	(`app/models/submission_draft.rb:89-91`): the draft has attachments.
+	"""
+	meetsUploadCriteria: Boolean!
+	"""
+	Canvas `SubmissionDraft.meetsUrlCriteria: Boolean!`
+	(`app/models/submission_draft.rb:93-102`): the draft carries a url.
+	"""
+	meetsUrlCriteria: Boolean!
+	"""
+	Canvas `SubmissionDraft.meetsBasicLtiLaunchCriteria: Boolean!`
+	(`app/models/submission_draft.rb:108-118`): the draft carries an LTI
+	launch url.
+	"""
+	meetsBasicLtiLaunchCriteria: Boolean!
+	"""
+	Canvas `SubmissionDraft.meetsStudentAnnotationCriteria: Boolean!`
+	(`app/models/submission_draft.rb:104-106`): the draft belongs to a
+	student annotation. star-lms' `submission_drafts` table has no
+	annotation column, so the port answers false.
+	"""
+	meetsStudentAnnotationCriteria: Boolean!
+	"""
+	Canvas `SubmissionDraft.meetsAssignmentCriteria: Boolean!`
+	(`app/models/submission_draft.rb:120-136`): the draft satisfies one of
+	the assignment's submission types.
+	"""
+	meetsAssignmentCriteria: Boolean!
+}
+
+type SubmissionDraftPayload {
+	submissionDraft: SubmissionDraft
+	errors: [G2Error!]!
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type SubmissionEdge {
+	cursor: String!
+	node: Submission!
+}
+
+type SubmissionGradeStatusPayload {
+	submissionId: ID!
+	statusId: ID
+	errors: [G2Error!]!
+}
+
+"""
+Canvas `SubmissionGradingStatus` enum.
+
+The four members of `enum SubmissionGradingStatus` in Canvas'
+`schema.graphql` (`excused`, `graded`, `needs_grading`, `needs_review`).
+"""
+enum SubmissionGradingStatus {
+	graded
+	needs_grading
+	needs_review
+	excused
+}
+
+"""
+Canvas `SubmissionInterface` — the interface the frontend's `Submission`
+fragment spreads (`app/graphql/interfaces/submission_interface.rb`).
+
+Canvas' `Submission` is the only type that implements it, so the port's
+enum carries the one variant. The interface's fields are resolved on the
+concrete `Submission` through [`SubmissionInterfaceFields`]; the derive
+calls them by name, which is why they are named `si_*` — the port's
+`Submission` already owns the GraphQL names `attempt`, `score`, `state`
+and the rest.
+
+The `#[graphql(...)]` list below repeats `ty = "Option<String>"` for the
+fields that share a type, and clippy reads a repeated meta item as a
+duplicated attribute. The repetition is what async-graphql's interface
+syntax needs — an interface cannot know the concrete type, so every
+field names its own — so the lint is allowed here and nowhere else.
+"""
+interface SubmissionInterface {
+	attempt: Int!
+	body: String
+	deductedPoints: Float
+	enteredGrade: String
+	gradedAnonymously: Boolean
+	hideGradeFromStudent: Boolean
+	extraAttempts: Int
+	grade: String
+	gradeHidden: Boolean!
+	gradingStatus: SubmissionGradingStatus
+	customGradeStatus: String
+	latePolicyStatus: LatePolicyStatusType
+	mediaObject: MediaObject
+	originalityData: JSON
+	proxySubmitter: String
+	resourceLinkLookupUuid: String
+	score: Float
+	state: SubmissionState!
+	sticker: String
+	submissionDraft: SubmissionDraft
+	submissionStatus: String
+	submissionType: SubmissionType
+	submittedAt: DateTime
+	turnitinData: [TurnitinData]
+	feedbackForCurrentAttempt: Boolean!
+	unreadCommentCount: Int!
+	url: Url
+	assignedAssessments: [AssessmentRequest]
+	attachment: File
+	attachments: [File]
+}
+
+"""
+Canvas `SubmissionPayload` — `{ submission, errors }`.
+
+`submission` is Canvas' `Types::SubmissionType`
+(`app/graphql/mutations/create_submission.rb:60`), so the payload answers
+the FULL submission — the type the pinned frontend fragment spreads
+(`fragment StudentAssignmentSubmission on Submission { ...SubmissionInterface
+... }`, `ui/shared/assignments/graphql/student/Mutations.js:57-60`) — and
+`errors` is Canvas' `Types::ValidationError`
+(`app/graphql/mutations/create_submission.rb:61`), the type the pinned
+frontend fragment spreads (`fragment StudentAssignmentError on
+ValidationError`, `:62-65`).
+"""
+type SubmissionPayload {
+	submission: Submission
+	errors: [ValidationError!]!
+}
+
+"""
+Canvas `SubmissionSearchFilterInput`.
+"""
+input SubmissionSearchFilterInput {
+	text: String
+	states: [SubmissionState!]
+	"""
+	Canvas `SubmissionSearchFilterInput.userId`
+	(`app/graphql/types/submission_search_filter_input_type.rb:67-70`) —
+	"only return submissions for the given user".
+	"""
+	userId: ID
+	"""
+	Canvas `SubmissionSearchFilterInput.includeUnsubmitted`
+	(`app/graphql/types/submission_search_filter_input_type.rb:35`) —
+	"include unsubmitted submissions".
+	"""
+	includeUnsubmitted: Boolean
+}
+
+"""
+Canvas `SubmissionState` enum.
+
+The six members of `enum SubmissionState` in Canvas' `schema.graphql`
+(`deleted`, `graded`, `pending_review`, `submitted`, `ungraded`,
+`unsubmitted`). Canvas spells them in snake case, so the derive renames
+the Rust variants to snake case too — otherwise the port would answer
+`GRADED` where Canvas answers `graded`.
+"""
+enum SubmissionState {
+	unsubmitted
+	graded
+	pending_review
+	submitted
+	deleted
+	ungraded
+}
+
+type SubmissionStickerPayload {
+	submissionId: ID!
+	sticker: Sticker
+	errors: [G2Error!]!
+}
+
+"""
+Canvas `SubmissionType` enum — the submission types an assignment accepts.
+
+Canvas declares it as `Types::AssignmentSubmissionType` with
+`graphql_name "SubmissionType"`
+(`app/graphql/types/assignment_submission_type.rb:41-48`).
+"""
+enum SubmissionType {
+	online_text_entry
+	online_url
+	online_upload
+	online_quiz
+	media_recording
+	student_annotation
+	external_tool
+	not_graded
+	none
+	ams
+	attendance
+	basic_lti_launch
+	discussion_topic
+	on_paper
+	peer_review
+	wiki_page
+}
+
+input SubmitAutoGradeFeedbackInput {
+	autoGradeResultId: ID!
+	accepted: Boolean!
+}
+
+"""
+Canvas `SubscribeToDiscussionTopicInput`.
+"""
+input SubscribeToDiscussionTopicInput {
+	discussionTopicId: ID!
+	subscribed: Boolean!
+}
+
+"""
+Canvas `SubscribeToDiscussionTopicPayload`.
+"""
+type SubscribeToDiscussionTopicPayload {
+	discussionTopic: Discussion
+	errors: [ValidationError!]
+}
+
+type SuccessPayload {
+	success: Boolean!
+}
+
+type Term implements Node {
+	id: ID!
+	name: String!
+	startAt: DateTime
+	endAt: DateTime
+	"""
+	Canvas renames the DB `workflow_state` to `state`.
+	"""
+	state: String!
+	createdAt: DateTime!
+	updatedAt: DateTime!
+}
+
+"""
+Canvas GraphQL `TotalCountPageInfo`
+(`app/graphql/types/page_info_type.rb`).
+"""
+type TotalCountPageInfo {
+	hasNextPage: Boolean!
+	hasPreviousPage: Boolean!
+	endCursor: String
+	startCursor: String
+	totalCount: Int
+	totalNrOfPages: Int
+}
+
+"""
+Canvas `TurnitinContext` — the launch context for a Turnitin report
+(derived; star-db has no turnitin_columns — documented subset).
+"""
+type TurnitinContext {
+	submissionId: ID!
+	assetString: String
+}
+
+"""
+Canvas `TurnitinData` — the Turnitin similarity report on a submission.
+
+Canvas declares it in `schema.graphql` as
+`type TurnitinData { assetString: String!, reportUrl: String, score: Float,
+state: String, status: String, target: TurnitinContext! }`. Canvas reads
+the report out of `submissions.originality_data`, which star-lms' port
+database does not carry, so the port answers null for the whole list.
+"""
+type TurnitinData {
+	"""
+	Canvas `TurnitinData.assetString`.
+	"""
+	assetString: String!
+	"""
+	Canvas `TurnitinData.reportUrl`.
+	"""
+	reportUrl: String
+	"""
+	Canvas `TurnitinData.score`.
+	"""
+	score: Float
+	"""
+	Canvas `TurnitinData.state`.
+	"""
+	state: String
+	"""
+	Canvas `TurnitinData.status`.
+	"""
+	status: String
+	"""
+	Canvas `TurnitinData.target`.
+	"""
+	target: TurnitinContext!
+}
+
+input UpdateAllocationRuleInput {
+	allocationRuleId: ID!
+	data: JSON
+}
+
+"""
+Canvas `UpdateAssignmentInput` (`update_assignment.rb`). Partial update:
+omitted fields keep their current values (Canvas assigns every provided
+key; nil keys are skipped by `active_record_update!`). The same four
+columns without star-db backing (`unlockAt`, `lockAt`,
+`allowedExtensions`, `submissionTypes`) are accepted and ignored.
+"""
+input UpdateAssignmentInput {
+	id: ID!
+	name: String
+	description: String
+	pointsPossible: Float
+	dueAt: DateTime
+	"""
+	Canvas `UpdateAssignmentInput.unlockAt` — `assignments.unlock_at`.
+	"""
+	unlockAt: DateTime
+	"""
+	Canvas `UpdateAssignmentInput.lockAt` — `assignments.lock_at`.
+	"""
+	lockAt: DateTime
+	state: AssignmentState
+	"""
+	Canvas `UpdateAssignmentInput.assignmentOverrides`
+	(`app/graphql/mutations/assignment_base.rb:156`) — the overrides of
+	the assignment.
+	"""
+	assignmentOverrides: [AssignmentOverrideCreateOrUpdate!]
+	"""
+	Accepted-for-shape only; no backing column (see create input).
+	"""
+	allowedExtensions: [String!]
+	"""
+	Accepted-for-shape only; no backing column (see create input).
+	"""
+	submissionTypes: [String!]
+}
+
+"""
+Canvas `UpdateAssignmentPayload` — `{ assignment, errors }`.
+"""
+type UpdateAssignmentPayload {
+	assignment: Assignment
+	errors: [ValidationError!]
+}
+
+input UpdateCommentBankItemInput {
+	commentBankItemId: ID!
+	comment: String!
+}
+
+input UpdateConversationParticipantsInput {
+	conversationId: ID!
+	starred: Boolean
+}
+
+input UpdateDiscussionEntriesReadStateInput {
+	discussionTopicId: ID!
+	read: Boolean!
+	discussionEntryIds: [ID!]
+}
+
+input UpdateDiscussionEntryInput {
+	discussionEntryId: ID!
+	message: String!
+}
+
+input UpdateDiscussionEntryParticipantInput {
+	discussionEntryId: ID!
+	forcedReadState: Boolean
+	rating: Int
+}
+
+type UpdateDiscussionEntryPayload {
+	discussionEntry: UpdatedDiscussionEntry
+	errors: [BatchCError!]!
+}
+
+input UpdateDiscussionReadStateInput {
+	discussionTopicId: ID!
+	read: Boolean!
+}
+
+input UpdateDiscussionThreadReadStateInput {
+	discussionTopicId: ID!
+	discussionEntryId: ID!
+	read: Boolean!
+}
+
+"""
+Canvas `UpdateDiscussionTopicInput`.
+"""
+input UpdateDiscussionTopicInput {
+	discussionTopicId: ID!
+	title: String
+	message: String
+	published: Boolean
+	discussionType: DiscussionTopicDiscussionType
+	anonymousState: DiscussionTopicAnonymousStateType
+	locked: Boolean
+	todoDate: DateTime
+	delayedPostAt: DateTime
+	lockAt: DateTime
+	notifyUsers: Boolean
+	"""
+	Accepted-for-shape only: no attachment column.
+	"""
+	removeAttachment: Boolean
+	"""
+	Accepted-for-shape only: no `assignment` link.
+	"""
+	assignment: String
+	"""
+	Accepted-for-shape only: no `checkpoints` column.
+	"""
+	checkpoints: [String!]
+	"""
+	Accepted-for-shape only: no `set_checkpoints` column.
+	"""
+	setCheckpoints: Boolean
+	"""
+	Accepted-for-shape only: no group category link.
+	"""
+	groupCategoryId: ID
+	"""
+	Accepted-for-shape only: no attachment column.
+	"""
+	fileId: ID
+	"""
+	Accepted-for-shape only: no section-visibility column.
+	"""
+	specificSections: String
+	"""
+	Accepted-for-shape only: no `allow_rating` column.
+	"""
+	allowRating: Boolean
+	"""
+	Accepted-for-shape only: no `expanded` column.
+	"""
+	expanded: Boolean
+	"""
+	Accepted-for-shape only: no `expanded_locked` column.
+	"""
+	expandedLocked: Boolean
+	"""
+	Accepted-for-shape only: no `only_visible_to_overrides` column.
+	"""
+	onlyVisibleToOverrides: Boolean
+	"""
+	Accepted-for-shape only: no `require_initial_post` column.
+	"""
+	requireInitialPost: Boolean
+	"""
+	Accepted-for-shape only: no `sort_order` column.
+	"""
+	sortOrder: String
+	"""
+	Accepted-for-shape only: no `sort_order_locked` column.
+	"""
+	sortOrderLocked: Boolean
+	"""
+	Accepted-for-shape only: no `podcast_enabled` column.
+	"""
+	podcastEnabled: Boolean
+	"""
+	Accepted-for-shape only: no `podcast_has_student_posts` column.
+	"""
+	podcastHasStudentPosts: Boolean
+	"""
+	Accepted-for-shape only: no `only_graders_can_rate` column.
+	"""
+	onlyGradersCanRate: Boolean
+}
+
+input UpdateDiscussionTopicParticipantInput {
+	discussionTopicId: ID!
+	subscribed: Boolean
+	sortOrder: String
+}
+
+"""
+Canvas `UpdateDiscussionTopicPayload`.
+"""
+type UpdateDiscussionTopicPayload {
+	discussionTopic: Discussion
+	errors: [ValidationError!]
+}
+
+input UpdateGradebookGroupFilterInput {
+	courseId: ID!
+	filter: JSON!
+	position: Int
+}
+
+input UpdateInstitutionalTagArchivedStateInput {
+	institutionalTagId: ID!
+	archived: Boolean!
+}
+
+input UpdateInstitutionalTagCategoryArchivedStateInput {
+	institutionalTagCategoryId: ID!
+	archived: Boolean!
+}
+
+input UpdateInstitutionalTagCategoryInput {
+	institutionalTagCategoryId: ID!
+	name: String
+	description: String
+}
+
+input UpdateInstitutionalTagInput {
+	institutionalTagId: ID!
+	name: String
+	description: String
+}
+
+"""
+Canvas `UpdateInternalSettingInput`.
+"""
+input UpdateInternalSettingInput {
+	internalSettingId: ID!
+	value: String!
+}
+
+"""
+Canvas `UpdateInternalSettingPayload`.
+"""
+type UpdateInternalSettingPayload {
+	internalSetting: InternalSetting
+	errors: [ValidationError!]
+}
+
+input UpdateLearnerDashboardTabSelectionInput {
+	tabHandle: String!
+	contextType: String
+	contextId: ID
+}
+
+"""
+Canvas `UpdateLearningOutcomeGroupInput`.
+"""
+input UpdateLearningOutcomeGroupInput {
+	id: ID!
+	title: String
+	description: String
+	vendorGuid: String
+	"""
+	Accepted-for-shape only: star-db's `learning_outcome_groups` table
+	has no parent link yet.
+	"""
+	parentOutcomeGroupId: ID
+}
+
+"""
+Canvas `UpdateLearningOutcomeGroupPayload`.
+"""
+type UpdateLearningOutcomeGroupPayload {
+	learningOutcomeGroup: LearningOutcomeGroup
+	errors: [ValidationError!]
+}
+
+"""
+Canvas `UpdateLearningOutcomeInput`.
+"""
+input UpdateLearningOutcomeInput {
+	id: ID!
+	title: String!
+	description: String
+	displayName: String
+	calculationInt: Int
+	calculationMethod: String
+	masteryPoints: Float
+	vendorGuid: String
+	"""
+	Accepted-for-shape only: see `CreateLearningOutcomeInput.ratings`.
+	"""
+	ratings: [ProficiencyRatingInput!]
+}
+
+"""
+Canvas `UpdateLearningOutcomePayload`.
+"""
+type UpdateLearningOutcomePayload {
+	learningOutcome: LearningOutcome
+	errors: [ValidationError!]
+}
+
+"""
+Canvas `UpdateMyInboxSettingsInput`.
+"""
+input UpdateMyInboxSettingsInput {
+	outOfOfficeFirstDate: String
+	outOfOfficeLastDate: String
+	outOfOfficeMessage: String
+	outOfOfficeSubject: String
+	signature: String
+	useOutOfOffice: Boolean!
+	useSignature: Boolean!
+}
+
+"""
+Canvas `UpdateMyInboxSettingsPayload`.
+"""
+type UpdateMyInboxSettingsPayload {
+	myInboxSettings: InboxSettings
+	errors: [ValidationError!]
+}
+
+input UpdateNotificationPreferencesInput {
+	"""
+	The channel the preference belongs to; must be the caller's.
+	"""
+	communicationChannelId: ID!
+	notification: String!
+	"""
+	`immediately` | `daily` | `weekly` | `never` (0045 CHECK).
+	"""
+	frequency: String!
+}
+
+input UpdateOutcomeCalculationMethodInput {
+	outcomeCalculationMethodId: ID!
+	calculationMethod: String
+	calculationInt: Int
+}
+
+input UpdateOutcomeProficiencyInput {
+	outcomeProficiencyId: ID!
+	ratings: [ProficiencyRatingInput!]!
+}
+
+input UpdateRubricArchivedStateInput {
+	rubricId: ID!
+	archived: Boolean!
+}
+
+input UpdateRubricAssessmentReadStateInput {
+	rubricAssessmentId: ID!
+	read: Boolean!
+}
+
+input UpdateSpeedGraderSettingsInput {
+	courseId: ID
+	settings: JSON!
+}
+
+input UpdateSplitScreenViewDeeplyNestedAlertInput {
+	dismissed: Boolean!
+}
+
+input UpdateSubmissionGradeInput {
+	submissionId: ID!
+	"""
+	Canvas `grade` is a string ("85", "pass") — parity kept.
+	"""
+	grade: String
+	score: Float
+}
+
+input UpdateSubmissionGradeStatusInput {
+	submissionId: ID!
+	statusId: ID
+}
+
+input UpdateSubmissionStickerInput {
+	submissionId: ID!
+	sticker: Sticker
+}
+
+input UpdateSubmissionStudentEnteredScoreInput {
+	submissionId: ID!
+	enteredScore: Float
+}
+
+input UpdateSubmissionsReadStateInput {
+	submissionIds: [ID!]!
+	read: Boolean!
+}
+
+input UpdateUserDiscussionsSplitscreenViewInput {
+	enabled: Boolean!
+}
+
+input UpdateWidgetDashboardConfigInput {
+	widget: String!
+	layout: JSON
+	settings: JSON
+}
+
+input UpdateWidgetDashboardLayoutInput {
+	layout: JSON!
+}
+
+type UpdatedDiscussionEntry {
+	id: ID!
+	discussionTopicId: ID!
+	message: String
+	updatedAt: DateTime!
+}
+
+input UpsertCustomGradeStatusInput {
+	color: String!
+	name: String!
+	id: ID
+	appliesToSubmissions: Boolean
+	appliesToFinalGrade: Boolean
+	icon: String
+}
+
+input UpsertStandardGradeStatusInput {
+	color: String!
+	statusName: String!
+	id: ID
+	hidden: Boolean
+}
+
+scalar Url
+
+type User implements Node {
+	id: ID!
+	"""
+	Canvas `User._id` — the legacy canvas id.
+	
+	Canvas declares it on `Types::UserType` through
+	`Interfaces::LegacyIDInterface` (`app/graphql/types/user_type.rb:82`),
+	which is `field :_id, ID, "legacy canvas id", method: :id, null: false`
+	(`app/graphql/interfaces/legacy_id_interface.rb:22`) — the plain local
+	id, non-null (`schema.graphql`: `type User implements ...
+	LegacyIDInterface ... { _id: ID! }`). The port renders the plain local
+	id on `User.id` as well (the documented id deviation, `src/node.rs`).
+	"""
+	_id: ID!
+	name: String!
+	email: String!
+	sisUserId: String
+	sortableName: String!
+	avatarUrl: String
+	"""
+	Canvas `User.shortName` — `field :short_name, String, null: true`
+	(`app/graphql/types/user_type.rb:91-94`).
+	
+	Canvas answers the user's preferred name and falls back to the
+	user's name (`app/models/user.rb:1213-1215`, `super || name`); the
+	port reads the same `users.short_name` column (migration 0269) and
+	falls back the same way, so a user who picked a preferred name is
+	answered with it.
+	"""
+	shortName: String
+	createdAt: DateTime!
+	"""
+	Canvas `User.pronouns` (`app/graphql/types/user_type.rb:100`).
+	
+	The port's `users` table has no pronouns column, so it answers null.
+	"""
+	pronouns: String
+	"""
+	Canvas `User.sisId` (`app/graphql/types/user_type.rb:171-197`).
+	
+	Null for a caller without `read_sis`/`manage_sis`; the user's SIS id
+	for a caller with it.
+	"""
+	sisId: String
+	"""
+	Canvas `User.loginId` (`app/graphql/types/user_type.rb:262-284`).
+	
+	Null for a caller without `view_user_logins` on the course.
+	"""
+	loginId: String
+	"""
+	Canvas `User.enrollments` (`app/graphql/types/user_type.rb:284-298`).
+	
+	Canvas' resolver loads the user's enrollments and keeps the ones the
+	caller may read (`app/graphql/types/user_type.rb:293-296`): the
+	caller's own, or any the caller may read.
+	"""
+	enrollments(courseId: ID, excludeConcluded: Boolean, sort: EnrollmentsSortInputType): [Enrollment!]!
+	enrollmentsConnection(first: Int, after: String): EnrollmentConnection
+	"""
+	Canvas `User.conversationsConnection`
+	(`app/graphql/types/user_type.rb:431-435`).
+	
+	Canvas declares the `scope`, `filter` and `showHorizonConversations`
+	arguments (`user_type.rb:431-435`, resolved at `:437-490`), and the
+	pinned frontend document passes all three
+	(`ui/features/inbox/graphql/Queries.js`, `GetConversationsQuery`).
+	The port's resolver body is in `conversations.rs`.
+	
+	Canvas answers `nil` to a caller who is not the user the field
+	hangs off (`user_type.rb:441-443`), which is the port's own rule.
+	"""
+	conversationsConnection(first: Int, after: String, scope: String, filter: [String!], showHorizonConversations: Boolean): ConversationParticipantConnection
+	communicationChannels: [CommunicationChannel!]
+	notifications: [Notification!]
+	notificationPreferences: [NotificationPolicy!]
+}
+
+"""
+Relay connection for a course's users (Canvas `usersConnection`).
+"""
+type UserConnection {
+	edges: [UserEdge!]!
+	pageInfo: PageInfo!
+	"""
+	Canvas `UserConnection.nodes` — `nodes: [User]`.
+	
+	Canvas declares `nodes` on every relay connection
+	(`schema.graphql`: `edges: [UserEdge]`, `nodes: [User]`,
+	`pageInfo: PageInfo!`) and its `nodes` is the same list as
+	`edges`, so the port derives it from the edges.
+	"""
+	nodes: [User]
+}
+
+"""
+Relay connection edge: `edges { cursor node }`.
+"""
+type UserEdge {
+	cursor: String!
+	node: User!
+}
+
+type UserInboxLabelPayload {
+	inboxLabel: JSON
+	errors: [G3Error!]!
+}
+
+"""
+Canvas `ValidationErrorType` (`app/graphql/types/validation_error_type.rb`):
+`{ attribute: String (nullable), message: String! }`.
+"""
+type ValidationError {
+	attribute: String
+	message: String!
+}
+
+type WidgetDashboardPayload {
+	widgetDashboards: [JSON!]!
+	errors: [G3Error!]!
+}
+
+"""
+Directs the executor to include this field or fragment only when the `if` argument is true.
+"""
+directive @include(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
+"""
+Directs the executor to skip this field or fragment when the `if` argument is true.
+"""
+directive @skip(if: Boolean!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
+"""
+Provides a scalar specification URL for specifying the behavior of custom scalar types.
+"""
+directive @specifiedBy(url: String!) on SCALAR
+schema {
+	query: Query
+	mutation: Mutation
+}
