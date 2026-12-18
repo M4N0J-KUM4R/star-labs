@@ -1907,14 +1907,9 @@ async fn student_submissions_body(
     }
 
     let query = parse_student_submissions_query(raw_query)?;
-    let student_ids = resolve_requested_student_ids(
-        &state.db,
-        course_id,
-        auth,
-        can_view_all,
-        &query.student_ids,
-    )
-    .await?;
+    let student_ids =
+        resolve_requested_student_ids(&state.db, course_id, auth, can_view_all, &query.student_ids)
+            .await?;
     if student_ids.len() > MAX_STUDENTS_PER_REQUEST {
         return Err(ApiError::BadRequest("too many students".into()));
     }
