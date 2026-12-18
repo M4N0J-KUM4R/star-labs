@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0289",
- "next_available": "0290",
+ "max_merged": "0290",
+ "next_available": "0291",
  "reservations": {
   "0001": {
    "issue": null,
@@ -1014,6 +1014,11 @@
   "0289": {
    "issue": null,
    "note": "lane H (the accounts and groups lane): the groups and group categories with the SIS fields Canvas carries",
+   "status": "merged"
+  },
+  "0290": {
+   "issue": null,
+   "note": "the grading lane's status columns: a submission carries a sticker and a custom grade status in Canvas, and the port had nowhere to keep either",
    "status": "merged"
   }
  }
