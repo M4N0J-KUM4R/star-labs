@@ -2816,6 +2816,16 @@ async fn bulk_update_grades(
     // leak which assignments exist.
     require_course_permission(&state.db, auth.id, course_id, "manage_grades").await?;
 
+    // The port refuses a user that is not in the course with a 404
+    // (`ensure_user_in_course`), and it refuses BEFORE it writes a grade —
+    // so a refused request leaves every row alone.
+    for raw_user_id in grade_data.keys() {
+        let Ok(user_id) = raw_user_id.parse::<i64>() else {
+            continue;
+        };
+        ensure_user_in_course(&state.db, course_id, user_id).await?;
+    }
+
     // The assignment of the route is the only one the request grades: Canvas
     // wraps the payload in it (`app/controllers/submissions_api_controller.rb:1394-1396`:
     // `grade_data = { params[:assignment_id] => grade_data }`), and the keys
@@ -8673,13 +8683,26 @@ async fn apply_bulk_grade_data(
             let Ok(user_id) = raw_user_id.parse::<i64>() else {
                 continue;
             };
+            // The student has to be in the course, and in the section when
+            // the request is section scoped.
+            let in_course: Option<(i32,)> = sqlx::query_as(
+                "SELECT 1 FROM enrollments \
+                 WHERE course_id = $1 AND user_id = $2 \
+                   AND workflow_state <> 'deleted' LIMIT 1",
+            )
+            .bind(course_id)
+            .bind(user_id)
+            .fetch_optional(&state.db)
+            .await?;
+            if in_course.is_none() {
+                continue;
+            }
+
             // Canvas grades the STUDENTS the grader may see
             // (`app/models/submission.rb:3413-3415`:
             // `context.students_visible_to(grader, include: :inactive)`), so
-            // a teacher or an observer of the course is not graded. The
-            // student has to be in the course, and in the section when the
-            // request is section scoped.
-            let in_course: Option<(i32,)> = sqlx::query_as(
+            // a teacher or an observer of the course is not graded.
+            let is_student: Option<(i32,)> = sqlx::query_as(
                 "SELECT 1 FROM enrollments \
                  WHERE course_id = $1 AND user_id = $2 AND role = 'student' \
                    AND workflow_state <> 'deleted' LIMIT 1",
@@ -8688,7 +8711,7 @@ async fn apply_bulk_grade_data(
             .bind(user_id)
             .fetch_optional(&state.db)
             .await?;
-            if in_course.is_none() {
+            if is_student.is_none() {
                 continue;
             }
             if let Some(section_id) = section_id {
