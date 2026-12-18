@@ -734,6 +734,10 @@ async fn the_sticker_and_the_custom_grade_status_round_trip() {
     assert_eq!(status_code, 404, "{body}");
 
     // The rows this test made, so the shared database keeps no leftovers.
+    // The ORDER matters: the submission goes first, because the status is
+    // still referenced by it, and the status goes before the account, for
+    // the same reason.
+    cleanup(&pool, &prefix).await;
     sqlx::query("DELETE FROM custom_grade_statuses WHERE name IN ('Excelling', 'Foreign')")
         .execute(&pool)
         .await
@@ -743,6 +747,4 @@ async fn the_sticker_and_the_custom_grade_status_round_trip() {
         .execute(&pool)
         .await
         .expect("delete the foreign account");
-
-    cleanup(&pool, &prefix).await;
 }
