@@ -169,7 +169,7 @@ async fn seed_submission(
 ) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO submissions (assignment_id, user_id, score, workflow_state)
-         VALUES ($1, $2, $3::numeric, 'graded') RETURNING id",
+         VALUES ($1, $2, $3, 'graded') RETURNING id",
     )
     .bind(assignment_id)
     .bind(user_id)
