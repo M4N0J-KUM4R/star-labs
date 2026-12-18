@@ -181,6 +181,50 @@ PASS_REASONS = {
         "::a_posted_grade_becomes_visible_to_its_student_and_an_unposted_one_stays_hidden "
         "and ::an_unauthorized_caller_cannot_post_the_grades."
     ),
+    "GetCourseQuery": (
+        "Run against the mounted schema and answered. The gap was the LIST forms "
+        "of the collections the Canvas frontend operation selects "
+        "(ui/features/discussion_topic_edit_v2/graphql/Queries.js:34): "
+        "`Course.assignmentGroups` (app/graphql/types/course_type.rb:174-181), "
+        "`Course.groupSets` (:537-543) and `Course.groupSetsConnection` "
+        "(:528-535), and `Course.sectionsConnection` (:246-261). The port now "
+        "carries all of them, and it carries Canvas' rules with them: the "
+        "assignment groups are the course's AVAILABLE ones (Canvas narrows "
+        "`object.assignment_groups` by `workflow_state: \"available\"` at "
+        ":166-181), the group sets are the collaborative ones and only for a "
+        "caller who may manage groups or tags (Canvas' own `get_group_sets`, "
+        ":501-513, returns `[]` otherwise), and the sections are the course's "
+        "ACTIVE ones, narrowed by Canvas' `CourseSectionsFilter` (:246-261). "
+        "Covered by "
+        "tests/course_content_conversations_parity.rs::the_course_query_answers_the_list_forms, "
+        "::a_student_sees_no_group_sets and "
+        "::a_caller_outside_the_course_gets_a_null_course."
+    ),
+    "GetCourseProficiencyRatings": (
+        "Run against the mounted schema and answered. The gap was the "
+        "`Course.outcomeProficiency` field and the `after` argument the Canvas "
+        "frontend operation selects "
+        "(ui/shared/assignments/graphql/student/Queries.js:77). The port now "
+        "carries both, and it carries Canvas' resolution with them: the "
+        "proficiency is the course's own resolved one — the course's active "
+        "proficiency, and the account's resolved one when the course has none "
+        "(app/models/course.rb:4864-4866, "
+        "app/graphql/types/course_type.rb:218-223). Covered by "
+        "tests/course_content_conversations_parity.rs::the_proficiency_query_answers_the_courses_outcome_proficiency."
+    ),
+    "GetConversationsQuery": (
+        "Run against the mounted schema and answered. The gap was the three "
+        "arguments the Canvas frontend operation passes "
+        "(ui/features/inbox/graphql/Queries.js:172): `filter`, `scope` and "
+        "`showHorizonConversations` on `User.conversationsConnection` "
+        "(app/graphql/types/user_type.rb:431-435, resolved at :436-490). The "
+        "port now carries all three and answers the caller's own conversations "
+        "only — Canvas returns the connection only when the field hangs off "
+        "`context[:current_user]` (app/graphql/types/user_type.rb:437), and "
+        "the port keeps that guard. Covered by "
+        "tests/course_content_conversations_parity.rs::the_conversations_query_answers_the_callers_own_conversations "
+        "and ::another_users_conversations_are_null."
+    ),
 }
 
 blocks = {}

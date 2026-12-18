@@ -524,6 +524,51 @@ async fn manifest_pass_operations_are_answered() {
         .await;
     }
 
+    // The three operations the course-content lane closed. The probe
+    // measured all three ANSWERED against the mounted schema, and the
+    // manifest's verdicts are re-derived from that measurement, so the
+    // manifest records them as PASS and they are answered HERE too.
+    //
+    // The variables are the probe's own: `GetConversationsQuery` takes the
+    // caller's own user id (`$userID: ID!`,
+    // `ui/features/inbox/graphql/Queries.js`), and the port answers the
+    // conversations of the user the field hangs off
+    // (`app/graphql/types/user_type.rb:441-443`).
+    for (name, document, variables) in [
+        (
+            "GetCourseQuery",
+            GETCOURSEQUERY_DOCUMENT,
+            json!({ "courseId": course.to_string() }),
+        ),
+        (
+            "GetCourseProficiencyRatings",
+            GETCOURSEPROFICIENCYRATINGS_DOCUMENT,
+            json!({ "courseID": course.to_string(), "cursor": null }),
+        ),
+        (
+            "GetConversationsQuery",
+            GETCONVERSATIONSQUERY_DOCUMENT,
+            json!({
+                "userID": teacher.to_string(),
+                "filters": null,
+                "searchTerm": null,
+                "myConversations": false,
+                "includeAllConversations": false
+            }),
+        ),
+    ] {
+        assert_verdict(
+            &server,
+            &manifest,
+            &token,
+            name,
+            document,
+            variables,
+            Outcome::Answered,
+        )
+        .await;
+    }
+
     // GetStudentAssignment: the assignment the student screen shows, and the
     // submission that belongs to the caller.
     //
@@ -869,6 +914,13 @@ async fn manifest_pass_operations_are_answered() {
 
 /// The operations the manifest records as FAIL, run against the mounted
 /// schema: the port's schema must reject every one of them.
+///
+/// The list of FAIL entries is DERIVED FROM THE MANIFEST, not written down
+/// here. A manifest entry that records FAIL and has no case in this file
+/// would be a FAIL nobody checked, so the test refuses to pass until the
+/// case exists — the same rule the probe follows one file over
+/// (`tests/manifest_verdict_probe.rs`): the verdict is the truth, and every
+/// verdict is exercised.
 #[tokio::test]
 async fn manifest_fail_operations_are_rejected() {
     let Some((server, pool, prefix)) = setup().await else {
@@ -877,34 +929,74 @@ async fn manifest_fail_operations_are_rejected() {
     };
     let manifest: Value = serde_json::from_str(MANIFEST).expect("manifest is valid JSON");
 
+    // The operations the manifest records as FAIL.
+    let mut recorded: Vec<String> = manifest["operations"]
+        .as_array()
+        .expect("the manifest carries its operations")
+        .iter()
+        .filter(|e| e["verdict"].as_str() == Some("FAIL"))
+        .map(|e| {
+            e["operation"]
+                .as_str()
+                .expect("every operation carries a name")
+                .to_string()
+        })
+        .collect();
+    recorded.sort();
+
+    // The case for every FAIL entry. It is EMPTY while the manifest records
+    // no FAIL entry — the regenerated manifest answers all 24 operations —
+    // and a FAIL entry without a case here fails the assertion below.
+    let fail_operations: Vec<&str> = vec![];
+
+    let mut exercised: Vec<String> = fail_operations.iter().copied().map(String::from).collect();
+    exercised.sort();
+    assert_eq!(
+        recorded, exercised,
+        "every operation the manifest records as FAIL needs a case here, and every case here must be a FAIL entry"
+    );
+
+    if fail_operations.is_empty() {
+        // The manifest records no FAIL entry, so there is nothing for the
+        // port's schema to reject. The assertion above IS the check: a FAIL
+        // entry without a case fails it.
+        cleanup(&pool, &prefix).await;
+        return;
+    }
+
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let course = seed_course(&pool, &prefix, "ManifestCourse").await;
     seed_enrollment(&pool, teacher, course, "teacher").await;
     let token = auth(teacher, "teacher");
-
     let id = course.to_string();
-    let cases: Vec<(&str, &str, Value)> = vec![
-        (
-            "GetCourseQuery",
-            GETCOURSEQUERY_DOCUMENT,
-            json!({ "courseId": id }),
-        ),
-        (
-            "GetCourseProficiencyRatings",
-            GETCOURSEPROFICIENCYRATINGS_DOCUMENT,
-            json!({ "courseID": id, "cursor": null }),
-        ),
-        (
-            "GetConversationsQuery",
-            GETCONVERSATIONSQUERY_DOCUMENT,
-            json!({
-                "filters": null,
-                "searchTerm": null,
-                "myConversations": false,
-                "includeAllConversations": false
-            }),
-        ),
-    ];
+
+    // One case per FAIL entry, with the fixture's own ids. The arm that
+    // finds no case is the loud failure: a FAIL entry nobody can exercise
+    // is not a checked FAIL.
+    let cases: Vec<(&str, &str, Value)> = fail_operations
+        .iter()
+        .map(|name| {
+            let (document, variables) = match *name {
+                "GetCourseQuery" => (GETCOURSEQUERY_DOCUMENT, json!({ "courseId": id.as_str() })),
+                "GetCourseProficiencyRatings" => (
+                    GETCOURSEPROFICIENCYRATINGS_DOCUMENT,
+                    json!({ "courseID": id.as_str(), "cursor": null }),
+                ),
+                "GetConversationsQuery" => (
+                    GETCONVERSATIONSQUERY_DOCUMENT,
+                    json!({
+                        "userID": teacher.to_string(),
+                        "filters": null,
+                        "searchTerm": null,
+                        "myConversations": false,
+                        "includeAllConversations": false
+                    }),
+                ),
+                other => panic!("no case for the FAIL entry {other}"),
+            };
+            (*name, document, variables)
+        })
+        .collect();
 
     for (operation, document, variables) in cases {
         assert_verdict(
