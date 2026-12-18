@@ -2372,9 +2372,7 @@ async fn build_submission_entry(
     attachments: Vec<SubmissionAttachment>,
     query: &SubmissionListQuery,
     base_url: &str,
-    caller_id: i64,
-    caller_holds_grading_right: bool,
-    caller_is_course_student: bool,
+    caller: SubmissionCaller,
 ) -> Result<SubmissionJson, ApiError> {
     let submission_id = row.id;
     let user_id = row.user_id;
@@ -2388,15 +2386,7 @@ async fn build_submission_entry(
     if query.include_submission_comments {
         // Canvas' `comments_excluding_drafts_for`
         // (`app/models/submission.rb:3007-3014`).
-        let caller = CommentCaller {
-            can_read_grade: grade_visible_to_caller(
-                caller_holds_grading_right,
-                caller_id,
-                user_id,
-                posted_at,
-            ),
-            is_course_student: caller_is_course_student,
-        };
+        let caller = caller.for_submission(user_id, posted_at);
         entry.submission_comments = Some(
             submission_comments_json(pool, submission_id, base_url, Some(course_id), caller)
                 .await?,
@@ -2478,6 +2468,21 @@ type SubmissionCommentRow = (
     DateTime<Utc>,
 );
 
+/// Who is asking, and what the caller may read.
+///
+/// * `holds_grading_right` is the `manage_grades`/`view_all_grades` right on
+///   the course — the port's stand-in for Canvas'
+///   `assignment.user_can_read_grades?`
+///   (`canvas-src/app/models/abstract_assignment.rb:2230-2235`);
+/// * `is_course_student` is `Course#user_is_student?`, which counts a
+///   `StudentEnrollment` only.
+#[derive(Debug, Clone, Copy)]
+struct SubmissionCaller {
+    id: i64,
+    holds_grading_right: bool,
+    is_course_student: bool,
+}
+
 /// The two facts about a caller that Canvas' `Submission#comments_excluding_drafts_for`
 /// (`canvas-src/app/models/submission.rb:3007-3014`) reads to choose the
 /// comment set.
@@ -2487,6 +2492,27 @@ struct CommentCaller {
     can_read_grade: bool,
     /// `Course#user_is_student?` for the caller.
     is_course_student: bool,
+}
+
+impl SubmissionCaller {
+    /// Canvas' `Submission#user_can_read_grade?`
+    /// (`canvas-src/app/models/submission.rb:744-751`): the grader reads the
+    /// grade, and the submission's own student reads it once it is posted.
+    fn for_submission(
+        &self,
+        submission_user_id: i64,
+        posted_at: Option<NaiveDateTime>,
+    ) -> CommentCaller {
+        CommentCaller {
+            can_read_grade: grade_visible_to_caller(
+                self.holds_grading_right,
+                self.id,
+                submission_user_id,
+                posted_at,
+            ),
+            is_course_student: self.is_course_student,
+        }
+    }
 }
 
 /// Canvas `Course#user_is_student?` (`app/models/course.rb`): only a
@@ -3493,9 +3519,11 @@ async fn section_get_submission(
                 files,
                 &query,
                 &base_url,
-                auth.id,
-                caller_holds_grading_right,
-                is_course_student(&state.db, course_id, auth.id).await?,
+                SubmissionCaller {
+                    id: auth.id,
+                    holds_grading_right: caller_holds_grading_right,
+                    is_course_student: is_course_student(&state.db, course_id, auth.id).await?,
+                },
             )
             .await?;
             Ok(canvas_json_response(canvas_json(&entry)))
@@ -3890,9 +3918,11 @@ async fn list_submissions_for_context(
                 files,
                 query,
                 base_url,
-                caller_id,
-                true,
-                caller_is_course_student,
+                SubmissionCaller {
+                    id: caller_id,
+                    holds_grading_right: true,
+                    is_course_student: caller_is_course_student,
+                },
             )
             .await?,
         );

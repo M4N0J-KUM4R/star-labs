@@ -209,7 +209,7 @@ user_id
 
 ## `submissions`
 
-Rust columns: 37  ·  missing vs Canvas: **13**
+Rust columns: 38  ·  missing vs Canvas: **13**
 
 ```
 author_id
