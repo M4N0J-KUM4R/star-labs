@@ -50,6 +50,7 @@ use crate::{
     rubrics_api_json_list, Rubric, RubricApiRow, RubricAssessment, RubricAssociation,
     RubricImportResponse, RubricImportRow, UploadRubricRequest, UsedLocationAssignment,
     UsedLocationCourse, ASSESSMENT_COLUMNS, ASSOCIATION_COLUMNS, RUBRIC_API_COLUMNS,
+    RUBRIC_API_COLUMNS_QUALIFIED,
 };
 
 // ---------------------------------------------------------------------------
