@@ -171,7 +171,8 @@ async fn seed_assignment_group(pool: &PgPool, course_id: i64, name: &str) -> i64
 /// A graded submission with its grade released, shaped the way Canvas leaves
 /// one behind: the grade in Canvas' own text form (`submissions.grade`) and
 /// `posted_at` stamped, so the grade is out.
-async fn seed_submission(    pool: &PgPool,
+async fn seed_submission(
+    pool: &PgPool,
     assignment_id: i64,
     user_id: i64,
     score: f64,
@@ -1096,8 +1097,15 @@ async fn manifest_fail_operations_are_rejected() {
     // thing.
     let assignment = seed_assignment(&pool, course, "Manifest Assignment").await;
     let module = seed_module(&pool, course, "Manifest Module").await;
-    let module_item =
-        seed_module_item(&pool, module, "Assignment", assignment, "Manifest Module Item", 1).await;
+    let module_item = seed_module_item(
+        &pool,
+        module,
+        "Assignment",
+        assignment,
+        "Manifest Module Item",
+        1,
+    )
+    .await;
     let group = seed_assignment_group(&pool, course, "Manifest Group").await;
 
     // One case per FAIL entry, with the fixture's own ids. The arm that
