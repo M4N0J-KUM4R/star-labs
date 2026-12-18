@@ -205,6 +205,21 @@ All six lanes ended their first turn without opening a PR. Three of them banked 
 
 Lane 1 ran `cookie_tool normalize` by hand and left **37 recorded `.toml` files wildcarded plus 37 `.cookie` sidecars** in its working tree — shared corpus surface five other lanes were also working in. It was reverted before any commit, and the rule is now written down: [[recorded-corpus-keeps-canvas-answer]].
 
+### Wave 2, round 2 — lane status (in flight)
+
+Two lanes have opened PRs and are MERGEABLE; neither is merged, because no merge happens without the owner's authorization. The other four lanes are still running their round-2 turns, each banking commits as it goes.
+
+| Lane | Branch | PR | Head | Banked |
+|---|---|---|---|---|
+| 4 · Jobs and SIS | `sprint/p6-jobs-sis` | [#370](https://github.com/M4N0J-KUM4R/star-labs/pull/370) | `4baf55e8` | the SIS import queue (`star-jobs/src/sis_import.rs`) and the inventory's dangling reference — the lane's OWN first commit had regenerated the inventory while that file was still untracked, so the committed tree named a file it did not contain and `job_inventory.py check` would have failed; the lane found and fixed it |
+| 5 · GraphQL and UI | `sprint/p6-graphql-ui` | [#369](https://github.com/M4N0J-KUM4R/star-labs/pull/369) | `5111a70a` | the pinned frontend uses **364 GraphQL operations** and the manifest names 24. The 21 new operation documents (module, gradebook, external tools, rubric) are recorded, the probe writes each verdict to the CI log AS IT IS MEASURED (a panic on one operation would otherwise lose every measurement before it), and the operation walker was fixed to read the document instead of reporting false gaps it could not follow through inline fragments |
+| 1 · REST 500s | `sprint/p6-rest-500s` | — | — | the groups INT4→i64 `ColumnDecode` fix (`star-groups/src/lib.rs:3271`), CI in flight |
+| 2 · REST authz + 415 | `sprint/p6-rest-authz` | — | — | in flight |
+| 3 · Grading | `sprint/p6-grading` | — | — | in flight |
+| 6 · Production qualification | `sprint/p6-prod-qual` | — | — | in flight |
+
+**The twenty-four GraphQL operations that PASS are untouched.** Lane 5's PR changes no verdict: `tests/operations_manifest_integration.rs` still re-checks every one of them against the mounted schema.
+
 ## Work queue: finish the product, not just the first wave
 
 - [ ] INV-01 — Freeze the scope against the pin. Diff runtime Rails routes (REST, non-API/web, engines/mounts, aliases and verbs), actual GraphQL schema and operations, pages, mobile/public clients, jobs/schedules, integrations and flags against Rust. Reconcile contradictory “registered” inventories against the mounted routes. Append one named task per uncovered surface not already below; inventory gaps remain open until reconciled. External proprietary services need contract evidence or an explicit owner decision, never a fabricated replacement.
