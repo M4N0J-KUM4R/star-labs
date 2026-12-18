@@ -3495,7 +3495,7 @@ async fn group_context_grants(
     user_id: i64,
     permission: &str,
 ) -> Result<bool, ApiError> {
-    match (facts.course_id, facts.account_id) {
+    let granted = match (facts.course_id, facts.account_id) {
         (Some(course_id), _) => match permission {
             // The course policy's own rights are not in the permission
             // registry the port carries (`permissions_registry.rb` has no
@@ -3526,8 +3526,9 @@ async fn group_context_grants(
             )
             .await?
         }
-        _ => Ok(false),
-    }
+        _ => false,
+    };
+    Ok(granted)
 }
 
 /// Canvas' course policy grants `read` to anybody enrolled in the course
