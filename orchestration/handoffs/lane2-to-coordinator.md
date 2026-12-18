@@ -1,0 +1,178 @@
+# Lane 2 → coordinator: the group-wiki 403s are a SEED gap, and the port needs a group-scoped page table
+
+**From:** lane 2 (`sprint/p6-rest-authz`), wave 2, base `main` @ `8ae4a6cc`.
+**Pinned Canvas:** `1c9f0bb8013ed69c4f2efe11fd483025469b7e6c` (`canvas-src/`).
+
+## The short answer
+
+**The SEED is at fault for the recorded group page, and the port is at fault
+for a second, independent thing: the status it answers for a group page that
+does not exist.**
+
+The recorded request is for the group's front page, `url = "front-page"`,
+`page_id = 6`, body `"Parity group front page."`. The committed replay seed
+does not contain that row, so the port cannot answer the recording. The port's
+**403** is not Canvas' answer either: for the fixture the port IS seeded with,
+Canvas answers **404 `{"message":"page not found"}`** — the page lookup runs
+BEFORE the authorization. So there is nothing to "relax": the fix is the seed
+(on the coordinator's side) plus the port's group-page support (below).
+
+**No authorization was widened.** The port still refuses a caller without the
+group's read right, and the group's `read` right is still resolved the way
+Canvas resolves it.
+
+## The evidence
+
+### 1. The seed has no group page
+
+`migration/tools/parity/replay-seed.json`:
+
+| table | rows |
+|---|---|
+| `pages` | ONE row: `id 5, course_id 1, title "Front Page", body "Parity front page.", url "front-page"` — a **course** page |
+| `page_revisions` | ONE row: `id 1, page_id 5, revision_id 1` |
+
+There is no row `id 6`, and no `group_pages` table at all. The recorded case
+wants `page_id 6` with the body `"Parity group front page."`
+(`migration/rust/app-cases/http/wiki-pages-api-get-groups-pages-409.body`).
+
+### 2. The dump tool is what dropped it — and it drops the context type
+
+`migration/tools/parity/dump_oracle_seed.py`:
+
+* `:361-372` — the `pages` spec dumps Canvas' `wiki_pages` as
+  `id, context_id AS course_id, title, body, url, workflow_state,
+  editing_roles, <front_page>, created_at, updated_at`.
+  **`context_type` is not carried**, so a GROUP page (`context_type = "Group"`)
+  and a COURSE page (`context_type = "Course"`) are indistinguishable once
+  they are in the `pages` table — the group id would land in `course_id`.
+* `:413-414` — `KEEP_IDS = {..., "pages": [5], "page_revisions": [1]}`. The
+  group page (id 6) and its revision are **not** in the keep list, so they were
+  never dumped.
+
+So the seed gap is a DUMP-TOOL gap: the keep list was written for the course
+page, and the column mapping loses the context type.
+
+### 3. The port cannot hold a group page at all
+
+`migration/crates/star-db/migrations/0001_core_schema.sql:64-71`:
+
+```sql
+CREATE TABLE IF NOT EXISTS pages (
+    id         BIGSERIAL PRIMARY KEY,
+    course_id  BIGINT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    ...
+```
+
+`course_id` is `NOT NULL`, so a group page (no course) cannot be stored. That
+is why the port's group wiki routes are a deliberate "declined" stance today
+(`migration/crates/star-pages/src/lib.rs:1766-1895`).
+
+### 4. What Canvas answers for the fixture the port is seeded with
+
+`app/controllers/wiki_pages_api_controller.rb`:
+
+* `:185` `before_action :require_context` — resolves the group (404 if the
+  group does not exist). It does **not** check a permission.
+* `:186` `before_action :get_wiki_page` — finds the page, or BUILDS an empty
+  one.
+* `:187` `before_action :require_wiki_page` — **404
+  `{"message":"page not found"}`** when the page was not found
+  (`:776-784`).
+* `:451-454` `def show` — `authorized_action(@page, @current_user, :read)`,
+  the 403, and it runs **after** the 404.
+
+So with the seed as committed, Canvas answers **404 page not found** for
+`GET /api/v1/groups/1/pages/front-page`, and the port answers 403. The
+recording says 200 because it was taken against an oracle whose group 1 DID
+have that page.
+
+### 5. Canvas' authorization for the group page — for when the row is there
+
+* `app/models/wiki_page.rb:414-446` — the page's `read` policy:
+  `published? && wiki.grants_right?(user, session, :read)`.
+* `app/models/wiki.rb:143-176` — the Wiki's `:read` is
+  `context.grants_right?(user, session, :read)`, and for a group page the
+  Wiki's context is the **GROUP**.
+* `app/models/group.rb:662` — the Group's `:read` is
+  `!non_collaborative? && (context.is_a?(Account) || context&.grants_right?(user, session, :read) || false)`.
+  The seeded group 1 has `context_type "Course", context_id 1`
+  (`replay-seed.json`), so it is the course's `:read` that decides.
+* The replay actor is a **teacher in course 1** (`enrollments` row 9,
+  `TeacherEnrollment`, active) and an **admin of account 6**
+  (`account_users` row 1), so course 1 grants it `:read` and Canvas answers
+  **200**.
+
+**This is the same conclusion wave 1 reached** — the actor is an account
+admin — but it does not make the recorded page reproducible, because the
+recorded page is not in the fixture.
+
+## What the coordinator has to change (the seed side — NOT lane 2's files)
+
+`migration/tools/parity/` is shared, so lane 2 did not touch it. The change
+belongs in the DUMP TOOL and the seed must be re-dumped from it; hand-editing
+`replay-seed.json` is forbidden by the ledger.
+
+1. **`dump_oracle_seed.py` — carry the context type.** The `pages` spec must
+   keep `context_type` (and either the context id or a separate group id), so
+   a GROUP page is not dumped as a course page. The port's `pages` table has
+   `course_id NOT NULL`, so a group page needs its own table or a nullable
+   context id — see the port-side note below.
+2. **`dump_oracle_seed.py` — keep the group page.** `KEEP_IDS["pages"]` must
+   include `6`, and `KEEP_IDS["page_revisions"]` the revision of page 6 (the
+   recording's revision number is 1 — `wiki-pages-api-get-groups-pages-revisions-411`
+   asks for `/revisions/1` and the recorded body carries
+   `"revision_id": 1`).
+3. **Re-dump** `replay-seed.json` from the tool and commit the re-dumped
+   seed. The group page's row is: `id 6`, `group 1`, `title "Front Page"`,
+   `body "Parity group front page."`, `url "front-page"`,
+   `workflow_state "published"`, `editing_roles "teachers"`,
+   `front_page true`, `created_at`/`updated_at` `2026-11-27T12:16:10Z`
+   (`wiki-pages-api-get-groups-pages-409.body`).
+
+## What the PORT still needs (lane 2's side — the next step, not done here)
+
+The port cannot serve a group page until it can hold one, and its group wiki
+routes cannot answer the recorded 200 until it does. The work is:
+
+1. **A group-scoped page table** (migration `0291` is reserved for this lane).
+   The port's `pages.course_id` is `NOT NULL`, so the additive shape is a
+   separate table (e.g. `group_pages` + `group_page_revisions`) rather than
+   relaxing the course table — that keeps every course page query untouched.
+2. **Canvas' wiki page JSON shape for group pages.** The recorded body is
+   `wiki_page_json` (`lib/api/v1/wiki_page.rb:33-104`): `url, title,
+   created_at, editing_roles, page_id, last_edited_by, published,
+   hide_from_students, front_page, html_url, todo_date, publish_at,
+   updated_at, locked_for_user, body`. The port has no such typed body yet
+   (`last_edited_by` appears nowhere in the crates) and the body is compared
+   as TEXT, so it must be a typed struct in Canvas' key order.
+3. **The routes**, in Canvas' order (`require_context` → the page lookup →
+   `require_wiki_page`'s 404 → `authorized_action`'s 403):
+   `GET /groups/{id}/pages`, `GET /groups/{id}/pages/{url}`,
+   `GET .../revisions`, `GET .../revisions/{id}`, `GET .../revisions/latest`,
+   `POST .../revisions`, `PUT /groups/{id}/pages/{url}`,
+   `PUT /groups/{id}/front_page`.
+
+Until (1) and (2) land, the group wiki cases cannot pass **whatever the
+seed says** — and lane 2 did not make them pass by widening any permission.
+
+## The other 200→403 in this family: `files-get-folders-files`
+
+`GET /api/v1/folders/7/files` → Canvas 200 `[]`, port 403. Folder 7 is an
+**Account** folder (`context_type "Account", context_id 1` in the seed).
+Canvas' answer comes from `files#api_index`
+(`app/controllers/files_controller.rb:353-360`):
+`authorized_action(@folder, @current_user, :read_contents)`, and the Folder
+policy grants `:read_contents` when the CONTEXT grants `:read_files`
+(`app/models/folder.rb:603-617`) — an Account grants `:read_files` to its
+admins (`app/models/account.rb:1712-1738`).
+
+**The seed's `account_users` keeps ONE row** (`account_users` row 1: account 6,
+user 1, admin) while the seed's accounts are 1, 4, 5, 6 and 7
+(`dump_oracle_seed.py:98-106`, `:390`). If the oracle's account 1 had the
+replay actor as an AccountUser, the dump dropped it and the port cannot
+reproduce the 200. That is the same class as the group-page gap, and it needs
+the same look at the dump tool's keep list.
+
+Lane 2 did not change any of this; the port-side patch for the folder route
+is handed to lane 1 (see `lane2-to-lane1.md`).
