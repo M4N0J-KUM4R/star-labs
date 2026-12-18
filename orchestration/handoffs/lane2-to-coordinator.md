@@ -257,6 +257,71 @@ account-admin permission, Canvas' `assert_defaults`, and the `created` →
 `unpublished` workflow state). What is left is the seed's Default Term (id 6,
 root account) — lane 2 did not touch the seed.
 
+## One more port-wide deviation the 415 family hit: the bare `application/json`
+
+`files-post-files-capture` is Canvas' `head :not_found`
+(`app/controllers/files_controller.rb:1096-1100`): a **404 with an empty
+body**. The recorded answer carries `content-type: application/json` — the
+BARE media type, with no charset — while the port answers
+`application/json; charset=utf-8`.
+
+**This is not one case.** Four recorded cases carry the bare form
+(`files-post-files-capture`, `files-get-files-create-success`,
+`files-post-files-create-success`,
+`users-put-users-text-editor-preference`); the other 441 carry the charset
+form. Rails' `head` renders the bare type; `render json:` renders the type
+with the charset (`config/initializers/json.rb:24`).
+
+The port cannot reproduce the bare form today, and the fix is NOT a one-liner
+in a handler: `star-canvas-response`'s middleware rewrites EVERY JSON content
+type to the charset form
+(`migration/crates/star-canvas-response/src/lib.rs:717-727`,
+`canvas_content_type`), and axum's `Json` responses set the bare type — so
+leaving the handler's content type alone would break the 441 cases that pass
+today. The rule that would reproduce Canvas is the one the middleware can
+actually see: **a JSON answer with an EMPTY body keeps the bare media type
+(a `head`), and a JSON answer with a body carries the charset (a `render`)**.
+The middleware buffers the body, so it knows which of the two it is.
+
+Lane 2 did not make that change: `star-canvas-response` is not in this lane's
+file ownership, and the rule touches every answer the port gives. It is
+written up here for the coordinator to route.
+
+Lane 2's part of the capture case IS done: the route answers 404 with an
+empty body and the API content type, so it is not mistaken for Canvas' HTML
+error page (`text/html`, `cache-control: no-store`).
+
+## TWO more seed gaps the fresh replay report named
+
+Both are cases lane 2 fixed on the port side, and both now fail on ONE field
+that the seed cannot carry:
+
+* **`courses-put-courses-settings`** — the port's answer differs from the
+  recording in exactly one field: `use_default_discussion_settings` (the
+  recording says `false`, the port says `true`). The port's
+  `CourseSettings::default()` is the value a course with NO settings row
+  gets, and **the seed carries no `course_settings` table**, so course 1's
+  settings are the defaults rather than the recorded row. The seed's
+  `courses` rows already point at their term (6) and the recording's
+  settings answer names the rest — the dump has to carry the row.
+* **`external-tools-put-courses-external-tools`** — the port's answer differs
+  in exactly one field: `custom_fields` (the recording says `null`, the port
+  says `{}`). The seed's `external_tools` spec has no `custom_fields`
+  column, so the port's row gets the column default
+  (`custom_fields JSONB NOT NULL DEFAULT '{}'::jsonb`,
+  `migration/crates/star-db/migrations/0085_external_tools.sql:35`) — Canvas's
+  own column has the same default
+  (`db/migrate/20101210192618_init_canvas_db.rb:3426`), but the ORACLE's tool
+  row carried a NULL, which the recording shows. Reproducing it needs the
+  dump to carry the column AND the port's column to be nullable (the port's
+  `ExternalToolRow.custom_fields` is a non-`Option` `Value`, so a NULL would
+  not decode).
+
+**The pattern is the same in all three cases:** the dump keeps the tables the
+recorded **requests** read, and a recorded **response** can depend on a row
+the request never names — the account's Default Term, the course's settings,
+the tool's custom fields, the group's wiki page.
+
 ## The OTHER 200→403 in this family: `files-get-folders-files`
 
 `GET /api/v1/folders/7/files` → Canvas 200 `[]`, port 403. Folder 7 is an
