@@ -65,6 +65,9 @@ pub mod account_report;
 // The course content export queue: the canonical enqueue entry point and the
 // one place that holds Canvas' tag for the export job.
 pub mod course_export;
+// The SIS import queue: the canonical enqueue entry point and the one place
+// that holds Canvas' tag for the SIS import job.
+pub mod sis_import;
 
 pub use account_report::{
     account_report_handler, account_report_id, account_report_strand, enqueue_account_report,
@@ -73,6 +76,10 @@ pub use account_report::{
 pub use course_export::{
     content_export_handler, content_export_id, enqueue_content_export, CONTENT_EXPORT_JOB_TAG,
     CONTENT_EXPORT_MAX_ATTEMPTS,
+};
+pub use sis_import::{
+    enqueue_sis_import, sis_import_batch_id, sis_import_handler, sis_import_singleton,
+    SIS_IMPORT_JOB_TAG, SIS_IMPORT_MAX_ATTEMPTS,
 };
 
 // ---------------------------------------------------------------------------
