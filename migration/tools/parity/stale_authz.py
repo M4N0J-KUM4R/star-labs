@@ -418,6 +418,9 @@ def compare(args) -> int:
             "rails": rails,
             "rust": rust,
             "both_backends_agree": agree,
+            "differs_from_canvas": (
+                [name for name, answer in (("rails", rails), ("rust", rust))
+                 if not answer.get("matches_canvas", True)]),
             "differences": differences,
         })
 
@@ -430,10 +433,12 @@ def compare(args) -> int:
         "result": "matches_canvas" if failures == 0 else "differs",
     }
     for verdict in verdicts:
-        print("%-16s rails=%s rust=%s result=%s"
+        rails = verdict.get("rails") or {}
+        rust = verdict.get("rust") or {}
+        print("%-16s rails=%s %r | rust=%s %r | result=%s"
               % (verdict.get("state"),
-                 (verdict.get("rails") or {}).get("status"),
-                 (verdict.get("rust") or {}).get("status"),
+                 rails.get("status"), rails.get("message"),
+                 rust.get("status"), rust.get("message"),
                  verdict.get("result")))
         for difference in verdict.get("differences", []):
             print("    %s" % difference)
