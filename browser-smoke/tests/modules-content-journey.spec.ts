@@ -172,13 +172,14 @@ test.describe('the module journey — course content', () => {
       'the published ones (app/views/context_modules/_content_next.html.erb:184) ' +
       'while the port lists every module that is not deleted ' +
       '(star_modules::load_modules)',
-  )(async ({ page }) => {
-    await login(page, PILOT_BASE_URL, STUDENT_EMAIL);
-    await page.goto(`${PILOT_BASE_URL}/courses/${COURSE_ID}`);
-    await expect(
-      page.locator('.context_module_name', { hasText: DRAFT_MODULE }),
-    ).toHaveCount(0);
-  });
+    async ({ page }) => {
+      await login(page, PILOT_BASE_URL, STUDENT_EMAIL);
+      await page.goto(`${PILOT_BASE_URL}/courses/${COURSE_ID}`);
+      await expect(
+        page.locator('.context_module_name', { hasText: DRAFT_MODULE }),
+      ).toHaveCount(0);
+    },
+  );
 
   test('a user from another tenant cannot read the course', async ({ page }) => {
     await login(page, PILOT_BASE_URL, OUTSIDER_EMAIL);
