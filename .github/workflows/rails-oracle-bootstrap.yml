@@ -346,6 +346,9 @@ jobs:
   # ---------------------------------------------------------------------------
   oracle-equivalence:
     name: Compare the candidate and the live oracle against the recorded case
+    permissions:
+      actions: read
+      contents: read
     # The comparison needs a case to compare. A dispatch without one is not a
     # failure: it is a run with nothing to do, and it must not make the pull
     # request look red.
@@ -470,16 +473,25 @@ jobs:
           # self-reported address has to be provably unable to decide either.
           python3 -m unittest discover -s tools/parity -p 'test_byte_order_parity.py'
 
+      - name: Reuse an already verified main release
+        id: release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/restore_release.py
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.release.outputs.restored != 'true'
         with:
           targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
+        if: steps.release.outputs.restored != 'true'
         with:
           workspaces: migration -> target
           shared-key: release-glibc
           save-if: false
 
       - name: Build the migration binary
+        if: steps.release.outputs.restored != 'true'
         working-directory: migration
         run: cargo build --locked --release --bin star-http
 

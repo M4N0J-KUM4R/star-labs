@@ -46,7 +46,7 @@ name: Performance evidence
 #    reads none of that environment's settings: it builds both tiers in
 #    the job. The Rails tier is the pinned Canvas booted in the job from
 #    the same committed fixture the candidate is seeded from; the Rust
-#    tier is the binary built in the job. Both answer over the runner's
+#    tier is the release candidate built once in this run. Both answer over the runner's
 #    own loopback, so the two tiers' paths are of the same shape, and the
 #    driver checks that before it publishes anything.
 #
@@ -76,6 +76,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'tools/ci/restore_release.py'
+      - 'tools/ci/tests/test_restore_release.py'
       - 'migration/tools/parity/perf_bench.py'
       - 'migration/tools/parity/equivalence_check.py'
       - 'migration/tools/parity/test_perf_bench.py'
@@ -87,6 +89,8 @@ on:
       - '.github/workflows/performance-evidence.yml'
   pull_request:
     paths:
+      - 'tools/ci/restore_release.py'
+      - 'tools/ci/tests/test_restore_release.py'
       - 'migration/tools/parity/perf_bench.py'
       - 'migration/tools/parity/equivalence_check.py'
       - 'migration/tools/parity/test_perf_bench.py'
@@ -115,7 +119,58 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  candidate:
+    name: Prepare one benchmark candidate
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test exact-release selection and verification
+        run: python3 -m unittest discover -s tools/ci/tests -p test_restore_release.py
+      - name: Reuse an already verified main release
+        id: release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/restore_release.py
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.release.outputs.restored != 'true'
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        if: steps.release.outputs.restored != 'true'
+        with:
+          workspaces: migration -> target
+          shared-key: release-glibc
+          save-if: false
+      - name: Build the locked release on cache miss
+        if: steps.release.outputs.restored != 'true'
+        working-directory: migration
+        run: cargo build --locked --release --bin star-http
+      - name: Identify the release executable
+        working-directory: migration
+        run: |
+          set -euo pipefail
+          cd target/release
+          sha256sum star-http > candidate.sha256
+          printf '%s\n' "$GITHUB_SHA" > candidate.commit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: performance-candidate-${{ github.sha }}
+          path: |
+            migration/target/release/star-http
+            migration/target/release/candidate.sha256
+            migration/target/release/candidate.commit
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+
   evidence:
+    needs: candidate
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     defaults:
@@ -137,6 +192,21 @@ jobs:
           --health-retries 30
     steps:
       - uses: actions/checkout@v4
+      - name: Require the candidate build
+        env:
+          BUILD_RESULT: ${{ needs.candidate.result }}
+        run: test "$BUILD_RESULT" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: performance-candidate-${{ github.sha }}
+          path: migration/target/release
+      - name: Verify benchmark commit and checksum
+        working-directory: migration/target/release
+        run: |
+          set -euo pipefail
+          test "$(cat candidate.commit)" = "$GITHUB_SHA"
+          sha256sum -c candidate.sha256
+          chmod 755 star-http
 
       - name: Gate the measurement core
         # the benchmark's own regression tests: correct-only counting,
@@ -156,10 +226,7 @@ jobs:
         # the stub-upstream proof: 23 checks, no port needed
         run: python3 tools/parity/perf_bench.py self-test
 
-      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build the migration binary
-        run: cargo build --locked --release --bin star-http
 
       - name: Start the port and seed the replay database
         env:
@@ -256,14 +323,15 @@ jobs:
 
 
   compare:
+    needs: candidate
     # The fair comparison: the pinned Canvas and this branch's candidate,
     # measured through the shipped edge, in this job, over paths of the
     # same shape.
     #
     # The two tiers are here on purpose. The Rails tier is the pinned
     # Canvas booted in this job from the same committed fixture the
-    # candidate is seeded from, and the Rust tier is the binary built in
-    # this job. Both answer over the runner's own loopback, through the
+    # candidate is seeded from, and the Rust tier is the release candidate built once
+    # in this run. Both answer over the runner's own loopback, through the
     # same shipped edge, at the same concurrency, with the same request
     # mix, against data that a live parity verdict proves to be the same
     # data.
@@ -284,7 +352,7 @@ jobs:
     # It fails when it measures nothing, and it fails when it cannot
     # publish a comparison: an `incomplete` or a `not-comparable` run is
     # never published as a green run.
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: performance-staging
@@ -332,6 +400,21 @@ jobs:
       STAR_REPLAY_SEED_DISPOSABLE: "1"
     steps:
       - uses: actions/checkout@v4
+      - name: Require the candidate build
+        env:
+          BUILD_RESULT: ${{ needs.candidate.result }}
+        run: test "$BUILD_RESULT" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: performance-candidate-${{ github.sha }}
+          path: migration/target/release
+      - name: Verify benchmark commit and checksum
+        working-directory: migration/target/release
+        run: |
+          set -euo pipefail
+          test "$(cat candidate.commit)" = "$GITHUB_SHA"
+          sha256sum -c candidate.sha256
+          chmod 755 star-http
 
       - name: Gate the measurement core
         # the benchmark's own regression tests: correct-only counting,
@@ -455,10 +538,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx-light
 
-      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build the migration binary
-        run: cargo build --locked --release --bin star-http
 
       - name: Start the port and seed the replay database
         run: |
@@ -634,7 +714,8 @@ jobs:
 
 
   strict-release:
-    if: github.event_name == 'workflow_dispatch' && inputs.strict_release
+    needs: candidate
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.strict_release }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Configure performance-staging with required reviewers, restrict its
@@ -660,6 +741,21 @@ jobs:
         if: github.ref != 'refs/heads/main'
         run: exit 1
       - uses: actions/checkout@v4
+      - name: Require the candidate build
+        env:
+          BUILD_RESULT: ${{ needs.candidate.result }}
+        run: test "$BUILD_RESULT" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: performance-candidate-${{ github.sha }}
+          path: migration/target/release
+      - name: Verify benchmark commit and checksum
+        working-directory: migration/target/release
+        run: |
+          set -euo pipefail
+          test "$(cat candidate.commit)" = "$GITHUB_SHA"
+          sha256sum -c candidate.sha256
+          chmod 755 star-http
         if: github.ref == 'refs/heads/main'
       - name: Preflight the strict release inputs
         # Offline, and first: the endpoint, the credential and the
@@ -677,11 +773,7 @@ jobs:
         run: |
           python3 tools/parity/equivalence_check.py --strict-preflight \
             --url http://127.0.0.1:8099 --token "$STAR_REPLAY_TOKEN"
-      - uses: dtolnay/rust-toolchain@stable
-        if: github.ref == 'refs/heads/main'
-      - name: Build release binary
-        if: github.ref == 'refs/heads/main'
-        run: cargo build --locked --release --bin star-http
+
       - name: Start and seed the local Rust replay fixture
         if: github.ref == 'refs/heads/main'
         env:
