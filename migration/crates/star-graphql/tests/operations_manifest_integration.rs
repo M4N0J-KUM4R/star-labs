@@ -147,8 +147,8 @@ async fn seed_module_item(
     .bind(module_id)
     .bind(item_type)
     .bind(item_id)
-    .bind(title)
     .bind(position)
+    .bind(title)
     .fetch_one(pool)
     .await
     .expect("seed module item")
