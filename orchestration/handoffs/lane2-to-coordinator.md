@@ -3,6 +3,50 @@
 **From:** lane 2 (`sprint/p6-rest-authz`), wave 2, base `main` @ `8ae4a6cc`.
 **Pinned Canvas:** `1c9f0bb8013ed69c4f2efe11fd483025469b7e6c` (`canvas-src/`).
 
+## The PROOF: the live oracle, booted with the committed seed, does not answer 200 either
+
+Lane 2 ran the pinned Canvas live, against the committed seed, for this case:
+
+* workflow run: `rails-oracle-bootstrap.yml`, `case=wiki-pages-api-get-groups-pages-409.toml`
+* run: **https://github.com/M4N0J-KUM4R/star-labs/actions/runs/50383100122**
+* artifact `oracle-equivalence.json`:
+
+```json
+{ "case": "wiki-pages-api-get-groups-pages-409",
+  "verdicts": [
+    { "backend": "Rust",         "status": 403, "result": "mismatch" },
+    { "backend": "Rails",        "status": 404, "result": "mismatch" },
+    { "backend": "Rust-vs-Rails","status": 403, "result": "mismatch",
+      "differences": ["status: different",
+                      "$: missing fields ['status'], extra fields []",
+                      "$.errors[0].message: different"] }
+  ] }
+```
+
+Three ways, one answer:
+
+| side | status for `GET /api/v1/groups/1/pages/front-page` |
+|---|---|
+| the **recording** (the corpus) | **200**, with the page body |
+| the **live Rails oracle** (the pinned Canvas, the committed seed) | **404** |
+| the **port** | **403** |
+
+**The recording is not reproducible from the committed fixture — by the port OR
+by the oracle.** The oracle's own seed summary says why
+(`artifacts/rails-oracle-bootstrap-55/seed-summary.json`): the oracle's seeder
+**skips** the `pages`, `page_revisions`, `groups`, `group_categories` and
+`group_memberships` tables ("the pilot listing case does not read this table"),
+so the oracle has neither the group page nor the group, and Canvas answers its
+generic `404 {"errors":[{"message":"The specified resource does not exist."}]}`.
+
+The PORT's fixture is richer than the oracle's (the port seeds every table in
+`replay-seed.json`), so the port HAS group 1 — but still not the page. For the
+port's own fixture, Canvas answers **404 `{"message":"page not found"}`**
+(the page lookup precedes the authorization,
+`app/controllers/wiki_pages_api_controller.rb:187` and `:776-784`), and the
+port answers 403. So the port is wrong in a second, independent way — and
+that part IS a port fix.
+
 ## The short answer
 
 **The SEED is at fault for the recorded group page, and the port is at fault
@@ -155,6 +199,22 @@ routes cannot answer the recorded 200 until it does. The work is:
 
 Until (1) and (2) land, the group wiki cases cannot pass **whatever the
 seed says** — and lane 2 did not make them pass by widening any permission.
+
+### The one port-side change in this family that lane 2 did NOT make, and why
+
+For the fixture the port IS seeded with, Canvas answers **404
+`{"message":"page not found"}`** for a group page that does not exist, and the
+port answers **403**. That is a real port defect and it is small: the group
+wiki READ routes (`show`, `revisions`, `show_revision`, `revisions/latest`)
+should resolve the page first and answer the 404, and only then authorize.
+
+Lane 2 left it alone on purpose. The port's schema holds no group page at
+all, so the route would answer 404 for EVERY caller — including a caller who
+may not read the group — and the "denied side" could then no longer be told
+apart from the "allowed side" (both 404). Canvas draws that line with a page
+that exists; the port has none. Changing the 403 to a 404 without the
+group-page table would make the port's answer less precise, not more, so the
+table (1) and the body shape (2) come first.
 
 ## The other 200→403 in this family: `files-get-folders-files`
 
