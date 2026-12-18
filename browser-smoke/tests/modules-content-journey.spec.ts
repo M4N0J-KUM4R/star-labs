@@ -66,7 +66,7 @@ const STUDENT_EMAIL = 'modules-student@test.local';
 const OUTSIDER_EMAIL = 'modules-outsider@test.local';
 const PASSWORD = 'SmokeTest-123!';
 
-const COURSE_ID = 995101; // "Modules Smoke Course" — tenant A
+const COURSE_ID = 999101; // "Modules Smoke Course" — tenant A
 const COURSE_NAME = 'Modules Smoke Course';
 const PUBLISHED_MODULE = 'Modules Published Module';
 const SECOND_MODULE = 'Modules Second Module';
