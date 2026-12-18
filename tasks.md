@@ -205,20 +205,22 @@ All six lanes ended their first turn without opening a PR. Three of them banked 
 
 Lane 1 ran `cookie_tool normalize` by hand and left **37 recorded `.toml` files wildcarded plus 37 `.cookie` sidecars** in its working tree — shared corpus surface five other lanes were also working in. It was reverted before any commit, and the rule is now written down: [[recorded-corpus-keeps-canvas-answer]].
 
-### Wave 2, round 2 — lane status at the coordinator's last read
+### Wave 2, round 2 — lane state at the coordinator's last read
 
-Every lane commits and pushes as it goes, so a provider failure costs progress, not work. **No lane is merged: no merge happens without the owner's authorization.**
+Every lane commits and pushes as it goes, so a provider failure costs progress, not work. **No lane is merged: no merge happens without the owner's authorization.** All six branches are on the remote; three PRs are open and MERGEABLE.
 
-| Lane | Branch | PR | Head | Banked |
-|---|---|---|---|---|
-| 4 · Jobs and SIS | `sprint/p6-jobs-sis` | [#370](https://github.com/M4N0J-KUM4R/star-labs/pull/370) | `01193f80` | the SIS import queue (`star-jobs/src/sis_import.rs`), the `CourseReport#run_report` handler (it was `queued_only` with NO worker handler, so the report row never reached a terminal state and no file was delivered), and the repair of the dangling inventory reference the lane's OWN first commit introduced — `job_inventory.py check` would have failed on the committed tree |
-| 5 · GraphQL and UI | `sprint/p6-graphql-ui` | [#369](https://github.com/M4N0J-KUM4R/star-labs/pull/369) | `273d6ced` | the pinned frontend uses **364 GraphQL operations** and the manifest names 24. The 21 new operation documents (module, gradebook, external tools, rubric) are recorded; the probe writes each verdict to the CI log AS IT IS MEASURED, so one panicking operation cannot lose every measurement before it; the operation walker was repaired to read the document instead of reporting false gaps it could not follow through inline fragments; the MOUNTED SCHEMA'S OWN SDL is now the source of truth |
-| 6 · Production qualification | `sprint/p6-prod-qual` | — | `46955425` | the three byte classes measured SEPARATELY (key order, HTML escaping, timestamp precision) and the stale-authorization fallback proved live; the front door now answers 404 and never 405, and forwards `OriginalUri` rather than `parts.uri` (traps front-door-delegation / front-door-original-path) |
-| 1 · REST 500s | `sprint/p6-rest-500s` | — | `b7ce0048` | the groups INT4→i64 `ColumnDecode` fix at `star-groups/src/lib.rs:3271` — sqlx's `i64` Type impl does not override `compatible`, so an INT4 literal decoded as i64 raises |
-| 3 · Grading | `sprint/p6-grading` | — | `a3e8f8c7` | an EMPTY marker commit only — no deliverable yet; the lane is still working |
-| 2 · REST authz + 415 | `sprint/p6-rest-authz` | — | — | not yet banked; the coordinator steered it to commit and push before continuing |
+| Lane | Branch | PR | Banked |
+|---|---|---|---|
+| 2 · REST authz + 415 | `sprint/p6-rest-authz` | [#371](https://github.com/M4N0J-KUM4R/star-labs/pull/371) | **the 415 family, the mechanism stated: Canvas reads `params[:xyz]` out of whatever the client sent and answers with its own status, while axum's `Json<T>` answers 415 BEFORE the handler runs, so the permission check that would have produced Canvas' status never happens.** The fix is the sanctioned `ApiJson<T>`, applied across 14 routes in five crates: `star-courses` (create, update, settings, preview_html, link_validation, quizzes), `star-lti` (external tools put, lti registrations post/put/bind), `star-outcomes` (404 — the outcome group is not in that account), `star-files` (capture — 404 with an EMPTY body) |
+| 4 · Jobs and SIS | `sprint/p6-jobs-sis` | [#370](https://github.com/M4N0J-KUM4R/star-labs/pull/370) | the SIS import queue (`star-jobs/src/sis_import.rs`), the `CourseReport#run_report` handler (it was `queued_only` with NO worker handler, so the report row never reached a terminal state and no file was delivered), and the repair of the dangling inventory reference the lane's OWN first commit introduced — `job_inventory.py check` would have failed on the committed tree |
+| 5 · GraphQL and UI | `sprint/p6-graphql-ui` | [#369](https://github.com/M4N0J-KUM4R/star-labs/pull/369) | the manifest records the frontend's other **21** operations and the MOUNTED SCHEMA'S OWN SDL is now the walker's source of truth. The pinned frontend uses **364 GraphQL operations** and the manifest named 24. The probe writes each verdict to the CI log AS IT IS MEASURED, so one panicking operation cannot lose every measurement before it; the walker was repaired to read the document instead of reporting false gaps it could not follow through inline fragments; the rustfmt the CI gate asked for was applied |
+| 1 · REST 500s | `sprint/p6-rest-500s` | — | the groups INT4→i64 `ColumnDecode` fix at `star-groups/src/lib.rs:3271` (sqlx's `i64` Type impl does not override `compatible`, so an INT4 literal decoded as i64 raises); the group's rights rendered the way Canvas' policy renders them; and a handoff recording that **the seed's sequences are behind its own explicit ids** — the seed is shared, so the lane wrote the required change into a handoff instead of editing it |
+| 6 · Production qualification | `sprint/p6-prod-qual` | — | the three byte classes measured SEPARATELY (key order, HTML escaping, timestamp precision) and the stale-authorization fallback proved live; the front door now answers 404 and never 405 and forwards `OriginalUri` rather than `parts.uri` (traps front-door-delegation / front-door-original-path); and the live comparison on `8ae4a6cc` with the parity verdict that gates it |
+| 3 · Grading | `sprint/p6-grading` | — | the comments a caller may read, the way Canvas decides it |
 
 **The twenty-four GraphQL operations that PASS are untouched.** Lane 5's PR changes no verdict: `tests/operations_manifest_integration.rs` still re-checks every one of them against the mounted schema.
+
+**CI state when the coordinator last read it:** #370 23 pass / 2 fail, #371 19 pass / 3 fail, #369 10 pass / 2 fail with 11 still running, #368 7 pass / 4 pending. The failures are the lanes' own to finish — the shard and test jobs plus, on #369, the format gate.
 
 ## Work queue: finish the product, not just the first wave
 
