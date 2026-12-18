@@ -21,8 +21,8 @@ verdict, not a passing one.
 | Canvas capabilities (controllers with API routes) | 222 |
 | Capabilities with a recorded answer | 30 |
 | Capabilities with no recorded answer | 192 |
-| Recorded cases the port reproduces | 313 |
-| Recorded cases the port does not reproduce | 139 |
+| Recorded cases the port reproduces | 314 |
+| Recorded cases the port does not reproduce | 138 |
 | Recorded cases not attributed to a capability | 24 |
 
 ## Every capability
@@ -114,7 +114,7 @@ verdict, not a passing one.
 | grading_standards_api | app/controllers/grading_standards_api_controller.rb | star-grading-standards | 10 | 0 | 0 | 0 | not covered by the corpus |
 | group_categories | app/controllers/group_categories_controller.rb | star-groups | 15 | 17 | 11 | 6 | differs — body $.progress (missing key) ×2, body $[0].progress (missing key) ×1 |
 | group_memberships | app/controllers/group_memberships_controller.rb | star-groups | 9 | 1 | 0 | 1 | differs |
-| groups | app/controllers/groups_controller.rb | star-groups | 16 | 19 | 13 | 6 | differs — header cache-control ×3, body ×3 |
+| groups | app/controllers/groups_controller.rb | star-groups | 16 | 19 | 14 | 5 | differs — header cache-control ×3, body ×3 |
 | history | app/controllers/history_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | immersive_reader | app/controllers/immersive_reader_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | inst_access_tokens | app/controllers/inst_access_tokens_controller.rb | star-auth | 1 | 0 | 0 | 0 | not covered by the corpus |
