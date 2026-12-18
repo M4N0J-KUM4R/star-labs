@@ -1301,42 +1301,89 @@ fn score_text(score: f64) -> String {
     format!("{score}")
 }
 
-/// Apply a submission update to the row, the way Canvas' `grade_student`
-/// does (`app/models/abstract_assignment.rb:2503-2585`).
+/// Canvas `AbstractAssignment#post_manually?`
+/// (`app/models/abstract_assignment.rb:4335-4340`): the assignment's OWN post
+/// policy wins, and the course's default policy is the fallback
+/// (`effective_post_policy` is `post_policy || course.default_post_policy`).
+///
+/// The policy is a row of the `post_policies` table (migration 0225), and
+/// Canvas creates one for every assignment
+/// (`app/models/abstract_assignment.rb:4646-4655`).
+async fn assignment_posts_manually(
+    pool: &PgPool,
+    assignment_id: i64,
+    course_id: i64,
+) -> Result<bool, ApiError> {
+    let row: Option<(bool,)> = sqlx::query_as(
+        r#"
+        SELECT post_manually
+        FROM post_policies
+        WHERE assignment_id = $1 OR (course_id = $2 AND assignment_id IS NULL)
+        ORDER BY CASE WHEN assignment_id = $1 THEN 0 ELSE 1 END
+        LIMIT 1
+        "#,
+    )
+    .bind(assignment_id)
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|(manually,)| manually).unwrap_or(false))
+}
+
+/// Write the grade, the way Canvas' `save_grade_to_submission` writes it
+/// (`app/models/abstract_assignment.rb:2503-2585`).
 ///
 /// * a score stores the score, its text form as the grade, the grader and
 ///   the graded timestamp, and moves the submission to `graded`;
 /// * grading always writes `excused = false`, because the setter turns a
 ///   falsey value into false (`app/models/submission.rb:2996-3003`);
-/// * an excuse stores `excused = true` and clears the score and the grade.
-async fn write_submission_update(
+/// * an excuse stores `excused = true` and clears the score and the grade;
+/// * `posted_at` is written ONLY when the assignment does not post by hand:
+///   Canvas sets it `unless submission.posted_at.present? || post_manually?`
+///   (`app/models/abstract_assignment.rb:2549-2550`), so a manually posted
+///   assignment keeps the grade away from the student until it is posted.
+///
+/// Canvas creates the submission when it is not there
+/// (`find_or_create_submission`, `app/models/abstract_assignment.rb:2591`),
+/// so the write is an upsert on `(assignment_id, user_id)` — the unique index
+/// Canvas' own schema carries
+/// (`canvas-src/db/migrate/20101210192618_init_canvas_db.rb:4905`).
+async fn write_grade(
     pool: &PgPool,
     assignment_id: i64,
     user_id: i64,
     grader_id: i64,
-    update: SubmissionUpdate,
+    grade: SubmissionGrade,
+    posts_manually: bool,
 ) -> Result<(), ApiError> {
-    match update.grade {
+    match grade {
         SubmissionGrade::Nothing => {}
         SubmissionGrade::Score(score) => {
             sqlx::query(
                 r#"
-                UPDATE submissions
-                SET score = $3,
-                    grade = $4,
+                INSERT INTO submissions
+                    (assignment_id, user_id, score, grade, excused, graded_at,
+                     posted_at, grader_id, workflow_state)
+                VALUES ($1, $2, $3, $4, false, now(),
+                        CASE WHEN $5 THEN NULL ELSE now() END, $6, 'graded')
+                ON CONFLICT (assignment_id, user_id) DO UPDATE
+                SET score = EXCLUDED.score,
+                    grade = EXCLUDED.grade,
                     excused = false,
                     graded_at = now(),
-                    posted_at = COALESCE(posted_at, now()),
-                    grader_id = $5,
+                    posted_at = CASE WHEN $5 THEN submissions.posted_at
+                                     ELSE COALESCE(submissions.posted_at, now()) END,
+                    grader_id = EXCLUDED.grader_id,
                     workflow_state = 'graded',
                     updated_at = now()
-                WHERE assignment_id = $1 AND user_id = $2
                 "#,
             )
             .bind(assignment_id)
             .bind(user_id)
             .bind(score)
             .bind(score_text(score))
+            .bind(posts_manually)
             .bind(grader_id)
             .execute(pool)
             .await?;
@@ -1344,13 +1391,15 @@ async fn write_submission_update(
         SubmissionGrade::Clear => {
             sqlx::query(
                 r#"
-                UPDATE submissions
+                INSERT INTO submissions
+                    (assignment_id, user_id, score, grade, excused, grader_id)
+                VALUES ($1, $2, NULL, NULL, false, $3)
+                ON CONFLICT (assignment_id, user_id) DO UPDATE
                 SET score = NULL,
                     grade = NULL,
                     excused = false,
-                    grader_id = $3,
+                    grader_id = EXCLUDED.grader_id,
                     updated_at = now()
-                WHERE assignment_id = $1 AND user_id = $2
                 "#,
             )
             .bind(assignment_id)
@@ -1362,25 +1411,54 @@ async fn write_submission_update(
         SubmissionGrade::Excuse => {
             sqlx::query(
                 r#"
-                UPDATE submissions
+                INSERT INTO submissions
+                    (assignment_id, user_id, score, grade, excused, graded_at,
+                     posted_at, grader_id, workflow_state)
+                VALUES ($1, $2, NULL, NULL, true, now(),
+                        CASE WHEN $3 THEN NULL ELSE now() END, $4, 'graded')
+                ON CONFLICT (assignment_id, user_id) DO UPDATE
                 SET score = NULL,
                     grade = NULL,
                     excused = true,
                     graded_at = now(),
-                    posted_at = COALESCE(posted_at, now()),
-                    grader_id = $3,
+                    posted_at = CASE WHEN $3 THEN submissions.posted_at
+                                     ELSE COALESCE(submissions.posted_at, now()) END,
+                    grader_id = EXCLUDED.grader_id,
                     workflow_state = 'graded',
                     updated_at = now()
-                WHERE assignment_id = $1 AND user_id = $2
                 "#,
             )
             .bind(assignment_id)
             .bind(user_id)
+            .bind(posts_manually)
             .bind(grader_id)
             .execute(pool)
             .await?;
         }
     }
+    Ok(())
+}
+
+/// Apply a submission update to the row, the way Canvas' `grade_student`
+/// does (`app/models/abstract_assignment.rb:2503-2585`).
+async fn write_submission_update(
+    pool: &PgPool,
+    assignment_id: i64,
+    user_id: i64,
+    grader_id: i64,
+    update: SubmissionUpdate,
+    course_id: i64,
+) -> Result<(), ApiError> {
+    let posts_manually = assignment_posts_manually(pool, assignment_id, course_id).await?;
+    write_grade(
+        pool,
+        assignment_id,
+        user_id,
+        grader_id,
+        update.grade,
+        posts_manually,
+    )
+    .await?;
 
     // Canvas applies the status keys AFTER the grade
     // (`canvas-src/app/controllers/submissions_api_controller.rb:963-996`):
@@ -2706,57 +2784,25 @@ async fn bulk_update_grades(
     // (`app/controllers/submissions_api_controller.rb:1388-1391`).
     let grade_data = parse_grade_data(&body)?;
 
-    ensure_assignment_in_course(&state.db, course_id, assignment_id).await?;
-
-    // Canvas `SubmissionsApiController#update_grades` -> `manage_grades`.
+    // Canvas `SubmissionsApiController#update_grades` -> `manage_grades`
+    // (`app/controllers/submissions_api_controller.rb:1401-1405`). The right
+    // is checked BEFORE the assignment is resolved, so the answer does not
+    // leak which assignments exist.
     require_course_permission(&state.db, auth.id, course_id, "manage_grades").await?;
 
-    for (raw_user_id, entry) in grade_data {
-        let user_id: i64 = raw_user_id
-            .parse()
-            .map_err(|_| ApiError::BadRequest("invalid grade_data user id".into()))?;
-        ensure_user_in_course(&state.db, course_id, user_id).await?;
-
-        let score = match entry.get("posted_grade") {
-            Some(value) => parse_grade_value(value)?,
-            None => match entry.get("excuse").and_then(|value| value.as_bool()) {
-                Some(true) => None,
-                _ => continue,
-            },
-        };
-
-        let graded_at = if score.is_some() {
-            Some(Utc::now())
-        } else {
-            None
-        };
-        let workflow_state = if score.is_some() {
-            "graded"
-        } else {
-            "submitted"
-        };
-        sqlx::query(
-            r#"
-            INSERT INTO submissions
-                (assignment_id, user_id, score, graded_at, grader_id, workflow_state)
-            VALUES ($1, $2, $3, $4, $5, $6)
-            ON CONFLICT (assignment_id, user_id) DO UPDATE
-            SET score = EXCLUDED.score,
-                graded_at = EXCLUDED.graded_at,
-                grader_id = EXCLUDED.grader_id,
-                workflow_state = EXCLUDED.workflow_state,
-                updated_at = now()
-            "#,
-        )
-        .bind(assignment_id)
-        .bind(user_id)
-        .bind(score)
-        .bind(graded_at)
-        .bind(auth.id)
-        .bind(workflow_state)
-        .execute(&state.db)
-        .await?;
-    }
+    // The assignment of the route is the only one the request grades: Canvas
+    // wraps the payload in it (`app/controllers/submissions_api_controller.rb:1394-1396`:
+    // `grade_data = { params[:assignment_id] => grade_data }`), and the keys
+    // inside are the USER ids.
+    apply_bulk_grade_data(
+        &state,
+        &auth,
+        course_id,
+        None,
+        Some(assignment_id),
+        &grade_data,
+    )
+    .await?;
 
     // Simplified synchronous Progress (see doc comment): the work is already
     // done when the response is returned.
@@ -3977,7 +4023,15 @@ async fn update_submission(
     .await?;
 
     let update = resolve_submission_update(payload)?;
-    write_submission_update(&state.db, assignment_id, user_id, auth.id, update).await?;
+    write_submission_update(
+        &state.db,
+        assignment_id,
+        user_id,
+        auth.id,
+        update,
+        course_id,
+    )
+    .await?;
 
     // The caller reads the grade in the answer like Canvas'
     // `Submission#user_can_read_grade?`: the grader passed the `manage_grades`
@@ -8523,8 +8577,15 @@ async fn apply_bulk_grade_data(
         }
     }
 
+    // Canvas resolves the assignments FIRST and refuses the whole request
+    // before it grades anything
+    // (`app/controllers/submissions_api_controller.rb:1399-1417`): an
+    // assignment that is not published answers the unauthorized action, and
+    // an assignment that does not exist answers the 400 — in that order, and
+    // neither of them writes a grade.
     let mut unknown_assignments: Vec<i64> = Vec::new();
     let mut unpublished = false;
+    let mut resolved: Vec<(i64, &serde_json::Map<String, serde_json::Value>)> = Vec::new();
 
     for (target_assignment, user_grades) in pairs {
         let row: Option<(String,)> = sqlx::query_as(
@@ -8541,88 +8602,22 @@ async fn apply_bulk_grade_data(
             }
             continue;
         };
-        // Canvas only grades published assignments.
+        // Canvas only grades published assignments
+        // (`app/models/submission.rb:3400-3408`): an assignment that is not
+        // published makes the whole progress fail.
         if workflow_state != "published" {
             unpublished = true;
             continue;
         }
-
-        for (raw_user_id, grade) in user_grades {
-            let Ok(user_id) = raw_user_id.parse::<i64>() else {
-                continue;
-            };
-            // The student has to be in the course, and in the section when the
-            // request is section scoped.
-            let in_course: Option<(i32,)> = sqlx::query_as(
-                "SELECT 1 FROM enrollments \
-                 WHERE course_id = $1 AND user_id = $2 AND workflow_state <> 'deleted' LIMIT 1",
-            )
-            .bind(course_id)
-            .bind(user_id)
-            .fetch_optional(&state.db)
-            .await?;
-            if in_course.is_none() {
-                continue;
-            }
-            if let Some(section_id) = section_id {
-                let in_section: Option<(i32,)> = sqlx::query_as(
-                    "SELECT 1 FROM enrollments \
-                     WHERE course_section_id = $1 AND user_id = $2 \
-                       AND workflow_state <> 'deleted' LIMIT 1",
-                )
-                .bind(section_id)
-                .bind(user_id)
-                .fetch_optional(&state.db)
-                .await?;
-                if in_section.is_none() {
-                    continue;
-                }
-            }
-
-            let score = match grade.get("posted_grade") {
-                Some(value) => parse_grade_value(value)?,
-                None => match grade.get("excuse").and_then(|value| value.as_bool()) {
-                    Some(true) => None,
-                    _ => continue,
-                },
-            };
-
-            let graded_at = if score.is_some() {
-                Some(Utc::now())
-            } else {
-                None
-            };
-            let workflow_state = if score.is_some() {
-                "graded"
-            } else {
-                "submitted"
-            };
-            sqlx::query(
-                r#"
-                INSERT INTO submissions
-                    (assignment_id, user_id, score, graded_at, grader_id, workflow_state)
-                VALUES ($1, $2, $3, $4, $5, $6)
-                ON CONFLICT (assignment_id, user_id) DO UPDATE
-                SET score = EXCLUDED.score,
-                    graded_at = EXCLUDED.graded_at,
-                    grader_id = EXCLUDED.grader_id,
-                    workflow_state = EXCLUDED.workflow_state,
-                    updated_at = now()
-                "#,
-            )
-            .bind(target_assignment)
-            .bind(user_id)
-            .bind(score)
-            .bind(graded_at)
-            .bind(auth.id)
-            .bind(workflow_state)
-            .execute(&state.db)
-            .await?;
-        }
+        resolved.push((target_assignment, user_grades));
     }
 
-    // Canvas checks the rights before it reports the unknown assignments, so
-    // that the error does not leak which assignments exist.
+    // Canvas refuses the whole request before it grades anything: the
+    // unauthorized action for an assignment that is not published, and the
+    // 400 for an assignment that does not exist
+    // (`app/controllers/submissions_api_controller.rb:1401-1417`). The
+    // rights are checked before the ids are reported, so the error does not
+    // leak which assignments exist.
     if unpublished {
         return Err(ApiError::Forbidden);
     }
@@ -8636,6 +8631,132 @@ async fn apply_bulk_grade_data(
             "Some assignments could not be found: ( {ids} )"
         )));
     }
+
+    for (target_assignment, user_grades) in resolved {
+        // Canvas' `save_grade_to_submission` publishes the grade only when the
+        // assignment does not post by hand
+        // (`app/models/abstract_assignment.rb:2549-2550`).
+        let posts_manually =
+            assignment_posts_manually(&state.db, target_assignment, course_id).await?;
+
+        for (raw_user_id, grade) in user_grades {
+            let Ok(user_id) = raw_user_id.parse::<i64>() else {
+                continue;
+            };
+            // Canvas grades the STUDENTS the grader may see
+            // (`app/models/submission.rb:3413-3415`:
+            // `context.students_visible_to(grader, include: :inactive)`), so
+            // a teacher or an observer of the course is not graded. The
+            // student has to be in the course, and in the section when the
+            // request is section scoped.
+            let in_course: Option<(i32,)> = sqlx::query_as(
+                "SELECT 1 FROM enrollments \
+                 WHERE course_id = $1 AND user_id = $2 AND role = 'student' \
+                   AND workflow_state <> 'deleted' LIMIT 1",
+            )
+            .bind(course_id)
+            .bind(user_id)
+            .fetch_optional(&state.db)
+            .await?;
+            if in_course.is_none() {
+                continue;
+            }
+            if let Some(section_id) = section_id {
+                let in_section: Option<(i32,)> = sqlx::query_as(
+                    "SELECT 1 FROM enrollments \
+                     WHERE course_section_id = $1 AND user_id = $2 \
+                       AND role = 'student' AND workflow_state <> 'deleted' LIMIT 1",
+                )
+                .bind(section_id)
+                .bind(user_id)
+                .fetch_optional(&state.db)
+                .await?;
+                if in_section.is_none() {
+                    continue;
+                }
+            }
+
+            // Canvas reads `posted_grade` and `excuse` out of the entry
+            // (`app/models/submission.rb:3432-3440`), and writes the grade
+            // through `grade_student` — the same write the single submission
+            // update does, so the score, the GRADE TEXT, the excuse, the
+            // grader, the graded timestamp, the posted timestamp and the
+            // workflow state are the ones Canvas writes.
+            //
+            // Canvas grades when the entry carries EITHER key
+            // (`app/models/submission.rb:3428-3429`:
+            // `user_data.key?(:posted_grade) || user_data.key?(:excuse)`), and
+            // `compute_grade_and_score` turns a blank grade into a nil grade
+            // and a nil score (`app/models/abstract_assignment.rb:1775-1786`).
+            let submission_grade = if let Some(value) = grade.get("posted_grade") {
+                match parse_grade_value(value)? {
+                    Some(score) => SubmissionGrade::Score(score),
+                    None => SubmissionGrade::Clear,
+                }
+            } else if let Some(excuse) = grade.get("excuse").and_then(|value| value.as_bool()) {
+                if excuse {
+                    SubmissionGrade::Excuse
+                } else {
+                    SubmissionGrade::Clear
+                }
+            } else {
+                SubmissionGrade::Nothing
+            };
+
+            if submission_grade != SubmissionGrade::Nothing {
+                write_grade(
+                    &state.db,
+                    target_assignment,
+                    user_id,
+                    auth.id,
+                    submission_grade,
+                    posts_manually,
+                )
+                .await?;
+            }
+
+            // The comment of a bulk update, with Canvas' hidden flag
+            // (`app/models/submission.rb:3460-3470`):
+            // `hidden: assignment.post_manually? && !submission.comments_posted?`.
+            let Some(text_comment) = grade
+                .get("text_comment")
+                .and_then(|value| value.as_str())
+                .filter(|text| !text.is_empty())
+            else {
+                continue;
+            };
+            let comments_posted: bool = sqlx::query_scalar(
+                r#"
+                SELECT EXISTS (
+                    SELECT 1 FROM submissions
+                    WHERE assignment_id = $1 AND user_id = $2
+                      AND (posted_at IS NOT NULL OR posted_comments_at IS NOT NULL)
+                )
+                "#,
+            )
+            .bind(target_assignment)
+            .bind(user_id)
+            .fetch_one(&state.db)
+            .await?;
+            sqlx::query(
+                r#"
+                INSERT INTO submission_comments
+                    (submission_id, author_id, comment, hidden)
+                SELECT id, $3, $4, $5
+                FROM submissions
+                WHERE assignment_id = $1 AND user_id = $2
+                "#,
+            )
+            .bind(target_assignment)
+            .bind(user_id)
+            .bind(auth.id)
+            .bind(text_comment)
+            .bind(posts_manually && !comments_posted)
+            .execute(&state.db)
+            .await?;
+        }
+    }
+
     Ok(())
 }
 
