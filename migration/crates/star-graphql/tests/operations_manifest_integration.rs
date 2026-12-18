@@ -117,11 +117,61 @@ async fn seed_assignment(pool: &PgPool, course_id: i64, title: &str) -> i64 {
     .expect("seed assignment")
 }
 
+/// A module in the course, the way Canvas leaves one behind.
+async fn seed_module(pool: &PgPool, course_id: i64, name: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO modules (course_id, name, position, workflow_state) \
+         VALUES ($1,$2,1,'active') RETURNING id",
+    )
+    .bind(course_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("seed module")
+}
+
+/// A module item pointing at one piece of course content.
+async fn seed_module_item(
+    pool: &PgPool,
+    module_id: i64,
+    item_type: &str,
+    item_id: i64,
+    title: &str,
+    position: i32,
+) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO module_items \
+         (module_id, item_type, item_id, position, title, indent, workflow_state) \
+         VALUES ($1,$2,$3,$4,$5,0,'active') RETURNING id",
+    )
+    .bind(module_id)
+    .bind(item_type)
+    .bind(item_id)
+    .bind(title)
+    .bind(position)
+    .fetch_one(pool)
+    .await
+    .expect("seed module item")
+}
+
+/// An assignment group — the gradebook's own grouping of a course's
+/// assignments.
+async fn seed_assignment_group(pool: &PgPool, course_id: i64, name: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO assignment_groups (course_id, name, position, workflow_state) \
+         VALUES ($1,$2,1,'available') RETURNING id",
+    )
+    .bind(course_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("seed assignment group")
+}
+
 /// A graded submission with its grade released, shaped the way Canvas leaves
 /// one behind: the grade in Canvas' own text form (`submissions.grade`) and
 /// `posted_at` stamped, so the grade is out.
-async fn seed_submission(
-    pool: &PgPool,
+async fn seed_submission(    pool: &PgPool,
     assignment_id: i64,
     user_id: i64,
     score: f64,
@@ -351,6 +401,48 @@ async fn manifest_pass_operations_are_answered() {
         "GetAssignmentGroupsQuery",
         GETASSIGNMENTGROUPSQUERY_DOCUMENT,
         json!({ "courseId": course.to_string() }),
+        Outcome::Answered,
+    )
+    .await;
+
+    // The three operations the pinned frontend uses that the first manifest
+    // did not cover and that the mounted schema DOES answer.
+    //
+    // GetCourseTeacherQuery is the teacher's course view: the course's name
+    // and its two module-visibility settings, resolved through
+    // legacyNode(_id:, type: Course).
+    assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GetCourseTeacherQuery",
+        GETCOURSETEACHERQUERY_DOCUMENT,
+        json!({ "courseId": course.to_string() }),
+        Outcome::Answered,
+    )
+    .await;
+
+    // GradebookAssignmentGroupsQuery and GradebookSectionsQuery are the
+    // gradebook's own listing reads: the assignment groups of the course
+    // with their rules, and the sections of the course.
+    assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GradebookAssignmentGroupsQuery",
+        GRADEBOOKASSIGNMENTGROUPSQUERY_DOCUMENT,
+        json!({ "courseId": course.to_string(), "cursor": null }),
+        Outcome::Answered,
+    )
+    .await;
+
+    assert_verdict(
+        &server,
+        &manifest,
+        &token,
+        "GradebookSectionsQuery",
+        GRADEBOOKSECTIONSQUERY_DOCUMENT,
+        json!({ "courseId": course.to_string(), "cursor": null }),
         Outcome::Answered,
     )
     .await;
@@ -944,10 +1036,35 @@ async fn manifest_fail_operations_are_rejected() {
         .collect();
     recorded.sort();
 
-    // The case for every FAIL entry. It is EMPTY while the manifest records
-    // no FAIL entry — the regenerated manifest answers all 24 operations —
-    // and a FAIL entry without a case here fails the assertion below.
-    let fail_operations: Vec<&str> = vec![];
+    // The case for every FAIL entry. The manifest's first 24 entries were
+    // all PASS, so this list was empty; the eighteen entries below are the
+    // operations the PINNED FRONTEND uses that the mounted schema cannot
+    // answer, and a FAIL entry without a case here fails the assertion
+    // below.
+    //
+    // Each one is run here against the mounted schema, with the fixture's
+    // own ids, and the port's schema must REJECT it — so a FAIL entry is a
+    // checked failure, not a claim.
+    let fail_operations: Vec<&str> = vec![
+        "GetModulesQuery",
+        "GetModulesStudentQuery",
+        "GetModuleItemsQuery",
+        "GetModuleItemsStudentQuery",
+        "GetModuleItemTitlesQuery",
+        "GetCourseStudentQuery",
+        "GetModuleSequence",
+        "GetCourseModulesForPeerReviews",
+        "ReorderModuleItems",
+        "GetExternalToolsQuery",
+        "GradebookAssignmentsQuery",
+        "GradebookEnrollmentsQuery",
+        "GradebookSubmissionsQuery",
+        "Gradebook__GetAssignments",
+        "Gradebook__GetAssignmentGroups",
+        "Gradebook__GetEnrollments",
+        "Gradebook__GetUsers",
+        "GetAssignmentRubricAssessments",
+    ];
 
     let mut exercised: Vec<String> = fail_operations.iter().copied().map(String::from).collect();
     exercised.sort();
@@ -970,6 +1087,19 @@ async fn manifest_fail_operations_are_rejected() {
     let token = auth(teacher, "teacher");
     let id = course.to_string();
 
+    // The module journey's fixture: a module with one item pointing at a
+    // real assignment, and the gradebook's own assignment group.
+    //
+    // Every id below is the SEEDED one. A literal id would measure the
+    // variable and not the port: the schema rejects an unknown id with a
+    // different error, and the FAIL entry would then be asserting the wrong
+    // thing.
+    let assignment = seed_assignment(&pool, course, "Manifest Assignment").await;
+    let module = seed_module(&pool, course, "Manifest Module").await;
+    let module_item =
+        seed_module_item(&pool, module, "Assignment", assignment, "Manifest Module Item", 1).await;
+    let group = seed_assignment_group(&pool, course, "Manifest Group").await;
+
     // One case per FAIL entry, with the fixture's own ids. The arm that
     // finds no case is the loud failure: a FAIL entry nobody can exercise
     // is not a checked FAIL.
@@ -977,20 +1107,85 @@ async fn manifest_fail_operations_are_rejected() {
         .iter()
         .map(|name| {
             let (document, variables) = match *name {
-                "GetCourseQuery" => (GETCOURSEQUERY_DOCUMENT, json!({ "courseId": id.as_str() })),
-                "GetCourseProficiencyRatings" => (
-                    GETCOURSEPROFICIENCYRATINGS_DOCUMENT,
-                    json!({ "courseID": id.as_str(), "cursor": null }),
+                "GetModulesQuery" => (
+                    GETMODULESQUERY_DOCUMENT,
+                    json!({ "courseId": id.as_str(), "cursor": null }),
                 ),
-                "GetConversationsQuery" => (
-                    GETCONVERSATIONSQUERY_DOCUMENT,
+                "GetModulesStudentQuery" => (
+                    GETMODULESSTUDENTQUERY_DOCUMENT,
+                    json!({ "courseId": id.as_str(), "cursor": null }),
+                ),
+                "GetModuleItemsQuery" => (
+                    GETMODULEITEMSQUERY_DOCUMENT,
+                    json!({ "moduleId": module.to_string(), "cursor": null, "first": 100 }),
+                ),
+                "GetModuleItemsStudentQuery" => (
+                    GETMODULEITEMSSTUDENTQUERY_DOCUMENT,
+                    json!({ "moduleId": module.to_string(), "cursor": null, "first": 100 }),
+                ),
+                "GetModuleItemTitlesQuery" => (
+                    GETMODULEITEMTITLESQUERY_DOCUMENT,
+                    json!({ "moduleId": module.to_string() }),
+                ),
+                "GetCourseStudentQuery" => (
+                    GETCOURSESTUDENTQUERY_DOCUMENT,
+                    json!({ "courseId": id.as_str() }),
+                ),
+                "GetModuleSequence" => (
+                    GETMODULESEQUENCE_DOCUMENT,
+                    json!({ "moduleItemId": module_item.to_string() }),
+                ),
+                "GetCourseModulesForPeerReviews" => (
+                    GETCOURSEMODULESFORPEERREVIEWS_DOCUMENT,
+                    json!({ "courseId": id.as_str(), "cursor": null }),
+                ),
+                "ReorderModuleItems" => (
+                    REORDERMODULEITEMS_DOCUMENT,
                     json!({
-                        "userID": teacher.to_string(),
-                        "filters": null,
-                        "searchTerm": null,
-                        "myConversations": false,
-                        "includeAllConversations": false
+                        "input": {
+                            "courseId": id.as_str(),
+                            "moduleId": module.to_string(),
+                            "itemIds": [module_item.to_string()],
+                            "oldModuleId": null,
+                            "targetPosition": 1
+                        }
                     }),
+                ),
+                "GetExternalToolsQuery" => (
+                    GETEXTERNALTOOLSQUERY_DOCUMENT,
+                    json!({ "courseId": id.as_str(), "after": null }),
+                ),
+                "GradebookAssignmentsQuery" => (
+                    GRADEBOOKASSIGNMENTSQUERY_DOCUMENT,
+                    json!({ "courseId": id.as_str(), "cursor": null }),
+                ),
+                "GradebookEnrollmentsQuery" => (
+                    GRADEBOOKENROLLMENTSQUERY_DOCUMENT,
+                    json!({ "courseId": id.as_str(), "cursor": null }),
+                ),
+                "GradebookSubmissionsQuery" => (
+                    GRADEBOOKSUBMISSIONSQUERY_DOCUMENT,
+                    json!({ "courseId": id.as_str(), "cursor": null }),
+                ),
+                "Gradebook__GetAssignments" => (
+                    GRADEBOOK__GETASSIGNMENTS_DOCUMENT,
+                    json!({ "assignmentGroupId": group.to_string(), "gradingPeriodId": null, "after": null }),
+                ),
+                "Gradebook__GetAssignmentGroups" => (
+                    GRADEBOOK__GETASSIGNMENTGROUPS_DOCUMENT,
+                    json!({ "after": null, "courseId": id.as_str() }),
+                ),
+                "Gradebook__GetEnrollments" => (
+                    GRADEBOOK__GETENROLLMENTS_DOCUMENT,
+                    json!({ "after": null, "courseId": id.as_str(), "userIds": null }),
+                ),
+                "Gradebook__GetUsers" => (
+                    GRADEBOOK__GETUSERS_DOCUMENT,
+                    json!({ "after": null, "courseId": id.as_str(), "first": 100, "userIds": null }),
+                ),
+                "GetAssignmentRubricAssessments" => (
+                    GETASSIGNMENTRUBRICASSESSMENTS_DOCUMENT,
+                    json!({ "assignmentId": assignment.to_string() }),
                 ),
                 other => panic!("no case for the FAIL entry {other}"),
             };
@@ -1275,12 +1470,33 @@ async fn every_manifest_entry_is_exercised() {
         "SearchOutcomeAlignmentsQuery",
         "SaveAssignment",
         "CreateSubmission",
+        "GetCourseTeacherQuery",
+        "GradebookAssignmentGroupsQuery",
+        "GradebookSectionsQuery",
         // FAIL
         "GetAssignments",
         "GetCourseQuery",
         "GetCourseProficiencyRatings",
         "GetConversationsQuery",
         "getCoursePeopleQuery",
+        "GetModulesQuery",
+        "GetModulesStudentQuery",
+        "GetModuleItemsQuery",
+        "GetModuleItemsStudentQuery",
+        "GetModuleItemTitlesQuery",
+        "GetCourseStudentQuery",
+        "GetModuleSequence",
+        "GetCourseModulesForPeerReviews",
+        "ReorderModuleItems",
+        "GetExternalToolsQuery",
+        "GradebookAssignmentsQuery",
+        "GradebookEnrollmentsQuery",
+        "GradebookSubmissionsQuery",
+        "Gradebook__GetAssignments",
+        "Gradebook__GetAssignmentGroups",
+        "Gradebook__GetEnrollments",
+        "Gradebook__GetUsers",
+        "GetAssignmentRubricAssessments",
     ];
 
     let listed: Vec<&str> = operations

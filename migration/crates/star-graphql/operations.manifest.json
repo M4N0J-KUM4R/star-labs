@@ -22,11 +22,11 @@
     "UNVERIFIED": "The operation has NOT been run against the mounted schema. No claim is made about the port's answer."
   },
   "summary": {
-    "total": 24,
-    "PASS": 24,
-    "FAIL": 0,
+    "total": 45,
+    "PASS": 27,
+    "FAIL": 18,
     "UNVERIFIED": 0,
-    "note": "Run against the mounted schema and answered: GetAssignmentGroupsQuery, GetCourseName, GetGroupQuery, GetInternalSettings, GetAssignments, GetAssignmentsQuery, GetQuizzesQuery, GetFilesQuery, GetPagesQuery, GetCourseFolders, GetCourseQuery, GetCourseUserQuery, GetCourseProficiencyRatings, GetAccountOutcomeProficiency, LearningOutcomesGroupQuery, SearchOutcomeAlignmentsQuery, SaveAssignment, CreateSubmission, PostAssignmentGrades, GetConversationsQuery, GetStudentAssignment, GetSubmissionByAssignmentQuery, GetDiscussionsQuery, getCoursePeopleQuery. Each PASS entry names, in its own reason, what the port carries and where Canvas answers it. The 0 FAIL entries are unchanged and each still names the exact remaining gap — the field, argument or type the frontend asks for that the mounted schema still does not have. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
+    "note": "Every entry was run against the mounted schema at /api/graphql by tests/manifest_verdict_probe.rs and its verdict is re-checked there on every run. Run against the mounted schema and answered: GetAssignmentGroupsQuery, GetCourseName, GetGroupQuery, GetInternalSettings, GetAssignments, GetAssignmentsQuery, GetQuizzesQuery, GetFilesQuery, GetPagesQuery, GetCourseFolders, GetCourseQuery, GetCourseUserQuery, GetCourseProficiencyRatings, GetAccountOutcomeProficiency, LearningOutcomesGroupQuery, SearchOutcomeAlignmentsQuery, SaveAssignment, CreateSubmission, PostAssignmentGrades, GetConversationsQuery, GetStudentAssignment, GetSubmissionByAssignmentQuery, GetDiscussionsQuery, getCoursePeopleQuery, GetCourseTeacherQuery, GradebookAssignmentGroupsQuery, GradebookSectionsQuery. Each PASS entry names, in its own reason, what the port carries and where Canvas answers it. The 18 FAIL entries are unchanged and each still names the exact remaining gap — the field, argument or type the frontend asks for that the mounted schema still does not have — together with the pinned Canvas source that does have it. The verdict of every entry is re-checked against the mounted schema by tests/operations_manifest_integration.rs."
   },
   "operations": [
     {
@@ -244,6 +244,245 @@
       "backend": "canvas-rails",
       "verdict": "PASS",
       "reason": "Run against the mounted schema and answered. The gap was the roster's own fields: User.sisId, User.loginId, User.pronouns and User.enrollments, with the Enrollment fields the operation selects (_id, type, lastActivityAt, totalActivityTime, canBeRemoved, sisRole, htmlUrl, associatedUser, section -- app/graphql/types/user_type.rb and app/graphql/types/enrollment_type.rb). The port now carries them, and it carries Canvas' own gates: sisId is null for a caller without read_sis (app/graphql/types/user_type.rb:171-197), loginId is null for a caller without view_user_logins (app/graphql/types/user_type.rb:262-284), the KEY IS STILL THERE in both cases, and the roster itself is null for a caller who is not in the course while an enrolled STUDENT reads it, because read_roster IS the class list (app/graphql/types/course_type.rb:320-326). Compared BYTE FOR BYTE with what a disposable Canvas running the pinned source answered, for a teacher, a student, a TA and a caller outside the course, including the third SIS state: a caller WITH the right and no value reads a present-and-null sisId. Covered by tests/frontend_parity_integration.rs::the_course_roster_answers_as_canvas_answers_it, ::the_roster_sis_fields_follow_the_rights and ::the_roster_is_null_for_a_caller_outside_the_course."
+    },
+    {
+      "operation": "GetModulesQuery",
+      "kind": "query",
+      "frontend_file": "ui/shared/graphql/persistedQueries/GetModulesQuery.graphql",
+      "journey": "module/teacher-module-list",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's teacher module list asks for the module's own progress shape, and the port's Module type carries only the name, the position and the items.",
+      "canvas_reference": "Canvas answers the six missing fields on `type Module` (canvas-src/schema.graphql:6684): `unlockAt` (app/graphql/types/module_type.rb:123), `requireSequentialProgress` (:130), `completionRequirements` (:132), `requirementCount` (:139), `progression` (:188) and `hasActiveOverrides` (:200).",
+      "reason": "Run against the mounted schema and rejected. Module has no completionRequirements, hasActiveOverrides, progression, requireSequentialProgress, requirementCount, unlockAt fields. The frontend's teacher module list asks for the module's own progress shape, and the port's Module type carries only the name, the position and the items. Canvas answers the six missing fields on `type Module` (canvas-src/schema.graphql:6684): `unlockAt` (app/graphql/types/module_type.rb:123), `requireSequentialProgress` (:130), `completionRequirements` (:132), `requirementCount` (:139), `progression` (:188) and `hasActiveOverrides` (:200)."
+    },
+    {
+      "operation": "GetModulesStudentQuery",
+      "kind": "query",
+      "frontend_file": "ui/shared/graphql/persistedQueries/GetModulesStudentQuery.graphql",
+      "journey": "module/student-module-list",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's student module list asks for the same progress shape as the teacher's and for the student's own submission statistics, and the port's Module type carries neither.",
+      "canvas_reference": "Canvas answers the six missing fields on `type Module` (canvas-src/schema.graphql:6684): `unlockAt` (app/graphql/types/module_type.rb:123), `requireSequentialProgress` (:130), `completionRequirements` (:132), `requirementCount` (:139), `progression` (:188) and `submissionStatistics` (:167).",
+      "reason": "Run against the mounted schema and rejected. Module has no completionRequirements, progression, requireSequentialProgress, requirementCount, submissionStatistics, unlockAt fields. The frontend's student module list asks for the same progress shape as the teacher's and for the student's own submission statistics, and the port's Module type carries neither. Canvas answers the six missing fields on `type Module` (canvas-src/schema.graphql:6684): `unlockAt` (app/graphql/types/module_type.rb:123), `requireSequentialProgress` (:130), `completionRequirements` (:132), `requirementCount` (:139), `progression` (:188) and `submissionStatistics` (:167)."
+    },
+    {
+      "operation": "GetModuleItemsQuery",
+      "kind": "query",
+      "frontend_file": "ui/shared/graphql/persistedQueries/GetModuleItemsQuery.graphql",
+      "journey": "module/teacher-module-items",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's teacher module-item list spreads one fragment over every kind of content a module item can point at, and the port's `ModuleItemInterface` union has ONE member where Canvas has TEN, so the document cannot be answered at all.",
+      "canvas_reference": "Canvas declares ten implementers of `ModuleItemInterface` (canvas-src/schema.graphql:659 Assignment, :4072 Discussion, :4863 ExternalTool, :5003 ExternalUrl, :5032 File, :6801 ModuleExternalTool, :8144 Page, :8315 PeerReviewSubAssignment, :9496 Quiz, :10483 SubHeader); the port's union is `union ModuleItemInterface = Assignment` (migration/crates/star-graphql/tools/mounted_schema.graphql). The ModuleItem fields the frontend also selects are Canvas' `url` (app/graphql/types/module_item_type.rb:61), `moduleItemUrl` (:161), `newTab` (:73), `masteryPaths` (:175), `next` (:84) and `previous` (:115).",
+      "reason": "Run against the mounted schema and rejected. ? has no Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"Discussion\", Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"ExternalTool\", Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"File\", Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"Page\", Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"Quiz\" fields; Assignment has no assignedToDates, canDuplicate, canManageAssignTo, canUnpublish, graded, isLockedByMasterCourse, isNewQuiz, title fields; Discussion has no assignedToDates, assignment, canDuplicate, canManageAssignTo, canUnpublish, checkpoints, graded, isLockedByMasterCourse, lockAt, replyToEntryRequiredCount, submissionsConnection, todoDate fields; ExternalTool has no canUnpublish, graded fields; File has no canDuplicate, canUnpublish, graded, isLockedByMasterCourse fields; ModuleItem has no moduleItemUrl, newTab, url fields; Page has no canDuplicate, canManageAssignTo, canUnpublish, graded, isLockedByMasterCourse fields; Quiz has no assignedToDates, canDuplicate, canManageAssignTo, canUnpublish, graded, isLockedByMasterCourse fields; QuizSubmission has no _id, cachedDueDate, missing fields; Submission has no cachedDueDate, missing fields; Assignment.assignmentOverrides takes no first argument; Assignment.dueAt takes no applyOverrides argument; Assignment.lockAt takes no applyOverrides argument; Assignment.unlockAt takes no applyOverrides argument; Quiz.submissionsConnection takes no filter argument; the schema has no ExternalUrl, ModuleExternalTool, SubHeader types. The frontend's teacher module-item list spreads one fragment over every kind of content a module item can point at, and the port's `ModuleItemInterface` union has ONE member where Canvas has TEN, so the document cannot be answered at all. Canvas declares ten implementers of `ModuleItemInterface` (canvas-src/schema.graphql:659 Assignment, :4072 Discussion, :4863 ExternalTool, :5003 ExternalUrl, :5032 File, :6801 ModuleExternalTool, :8144 Page, :8315 PeerReviewSubAssignment, :9496 Quiz, :10483 SubHeader); the port's union is `union ModuleItemInterface = Assignment` (migration/crates/star-graphql/tools/mounted_schema.graphql). The ModuleItem fields the frontend also selects are Canvas' `url` (app/graphql/types/module_item_type.rb:61), `moduleItemUrl` (:161), `newTab` (:73), `masteryPaths` (:175), `next` (:84) and `previous` (:115)."
+    },
+    {
+      "operation": "GetModuleItemsStudentQuery",
+      "kind": "query",
+      "frontend_file": "ui/shared/graphql/persistedQueries/GetModuleItemsStudentQuery.graphql",
+      "journey": "module/student-module-items",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's student module-item list spreads the same fragments over every kind of content, and the port's `ModuleItemInterface` union has one member where Canvas has ten.",
+      "canvas_reference": "Canvas declares ten implementers of `ModuleItemInterface` (canvas-src/schema.graphql:659 Assignment, :4072 Discussion, :4863 ExternalTool, :5003 ExternalUrl, :5032 File, :6801 ModuleExternalTool, :8144 Page, :8315 PeerReviewSubAssignment, :9496 Quiz, :10483 SubHeader); the port's union is `union ModuleItemInterface = Assignment`. The ModuleItem fields the frontend also selects are Canvas' `url` (app/graphql/types/module_item_type.rb:61), `newTab` (:73), `masteryPaths` (:175).",
+      "reason": "Run against the mounted schema and rejected. ? has no Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"Discussion\", Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"ExternalTool\", Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"File\", Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"Page\", Fragment cannot be spread here as objects of type \"ModuleItemInterface\" can never be of type \"Quiz\" fields; Assignment has no isNewQuiz, title fields; Discussion has no checkpoints, graded, lockAt, replyToEntryRequiredCount, submissionsConnection, todoDate fields; ModuleItem has no masteryPaths, newTab, url fields; QuizSubmission has no _id, cachedDueDate, missing fields; Submission has no cachedDueDate, missing fields; Quiz.submissionsConnection takes no filter argument; the schema has no ExternalUrl, ModuleExternalTool, SubHeader types. The frontend's student module-item list spreads the same fragments over every kind of content, and the port's `ModuleItemInterface` union has one member where Canvas has ten. Canvas declares ten implementers of `ModuleItemInterface` (canvas-src/schema.graphql:659 Assignment, :4072 Discussion, :4863 ExternalTool, :5003 ExternalUrl, :5032 File, :6801 ModuleExternalTool, :8144 Page, :8315 PeerReviewSubAssignment, :9496 Quiz, :10483 SubHeader); the port's union is `union ModuleItemInterface = Assignment`. The ModuleItem fields the frontend also selects are Canvas' `url` (app/graphql/types/module_item_type.rb:61), `newTab` (:73), `masteryPaths` (:175)."
+    },
+    {
+      "operation": "GetModuleItemTitlesQuery",
+      "kind": "query",
+      "frontend_file": "ui/shared/graphql/persistedQueries/GetModuleItemTitlesQuery.graphql",
+      "journey": "module/module-item-titles",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's module-item title list selects the assignment's new-quiz flag, and the port's Assignment type does not carry it.",
+      "canvas_reference": "Canvas declares `isNewQuiz` on the Assignment (app/graphql/types/assignment_type.rb:974, `field :is_new_quiz, Boolean, null: false`).",
+      "reason": "Run against the mounted schema and rejected. Assignment has no isNewQuiz field. The frontend's module-item title list selects the assignment's new-quiz flag, and the port's Assignment type does not carry it. Canvas declares `isNewQuiz` on the Assignment (app/graphql/types/assignment_type.rb:974, `field :is_new_quiz, Boolean, null: false`)."
+    },
+    {
+      "operation": "GetCourseStudentQuery",
+      "kind": "query",
+      "frontend_file": "ui/shared/graphql/persistedQueries/GetCourseStudentQuery.graphql",
+      "journey": "module/student-course-view",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's student course view asks for the course's own submission statistics, and the port's Course type does not carry them.",
+      "canvas_reference": "Canvas declares `submissionStatistics` on the Course (app/graphql/types/course_type.rb:628, `field :submission_statistics, SubmissionStatisticsType, ... null: true`).",
+      "reason": "Run against the mounted schema and rejected. Course has no submissionStatistics field. The frontend's student course view asks for the course's own submission statistics, and the port's Course type does not carry them. Canvas declares `submissionStatistics` on the Course (app/graphql/types/course_type.rb:628, `field :submission_statistics, SubmissionStatisticsType, ... null: true`)."
+    },
+    {
+      "operation": "GetCourseTeacherQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/queriesTeacher/useCourseTeacher.ts",
+      "journey": "module/teacher-course-view",
+      "backend": "star-graphql",
+      "verdict": "PASS",
+      "port_note": "Run against the mounted schema and answered. The port answers it verbatim: `legacyNode(_id:, type: Course)` resolves the course for an enrolled actor, and `... on Course` answers `name` and `settings` with the course's two module-visibility settings, `showStudentOnlyModuleId` and `showTeacherOnlyModuleId`. The walker's independent check of the mounted schema's own SDL finds no gap in this document, and the operation returns data for the actor it was run as.",
+      "canvas_reference": "Canvas declares the two settings on `CourseSettings` (app/graphql/types/course_settings_type.rb:176 `show_teacher_only_module_id` and :181 `show_student_only_module_id`) and `name` on the Course (app/graphql/types/course_type.rb).",
+      "reason": "Run against the mounted schema and answered. The port answers it verbatim: `legacyNode(_id:, type: Course)` resolves the course for an enrolled actor, and `... on Course` answers `name` and `settings` with the course's two module-visibility settings, `showStudentOnlyModuleId` and `showTeacherOnlyModuleId`. The walker's independent check of the mounted schema's own SDL finds no gap in this document, and the operation returns data for the actor it was run as."
+    },
+    {
+      "operation": "GetModuleSequence",
+      "kind": "query",
+      "frontend_file": "ui/shared/assignments/graphql/common/Queries.ts",
+      "journey": "module/sequence-footer",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's module sequence footer asks for the item's previous and next module items, and the port's ModuleItem type carries neither.",
+      "canvas_reference": "Canvas declares `next` (app/graphql/types/module_item_type.rb:84) and `previous` (:115) on the ModuleItem.",
+      "reason": "Run against the mounted schema and rejected. ModuleItem has no next, previous fields. The frontend's module sequence footer asks for the item's previous and next module items, and the port's ModuleItem type carries neither. Canvas declares `next` (app/graphql/types/module_item_type.rb:84) and `previous` (:115) on the ModuleItem."
+    },
+    {
+      "operation": "GetCourseModulesForPeerReviews",
+      "kind": "query",
+      "frontend_file": "ui/features/module_student_view_peer_reviews/graphql/Queries.ts",
+      "journey": "module/peer-reviews",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's peer-review view asks for the assignment's peer-review shape, and the port's Assignment type carries none of it.",
+      "canvas_reference": "Canvas declares `peerReviews` (app/graphql/types/assignment_type.rb:408), `assessmentRequestsForCurrentUser` (:413) and `peerReviewSubAssignment` on the Assignment.",
+      "reason": "Run against the mounted schema and rejected. Assignment has no assessmentRequestsForCurrentUser, peerReviewSubAssignment, peerReviews fields. The frontend's peer-review view asks for the assignment's peer-review shape, and the port's Assignment type carries none of it. Canvas declares `peerReviews` (app/graphql/types/assignment_type.rb:408), `assessmentRequestsForCurrentUser` (:413) and `peerReviewSubAssignment` on the Assignment."
+    },
+    {
+      "operation": "ReorderModuleItems",
+      "kind": "mutation",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/mutations/useReorderModuleItemsGQL.ts",
+      "journey": "module/reorder-items",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's drag-and-drop reorder sends the target position and reads back the module it moved into, and the port's input type has no `targetPosition` and its payload has no `module`, `oldModule` or `errors`.",
+      "canvas_reference": "Canvas declares `targetPosition` on `input ReorderModuleItemsInput` (canvas-src/schema.graphql:9786) and `errors`, `module` and `oldModule` on `type ReorderModuleItemsPayload` (:9797); the Ruby is app/graphql/mutations/reorder_module_items.rb:28 (`argument :target_position, Integer, required: false`) and :30-33.",
+      "reason": "Run against the mounted schema and rejected. G1SuccessPayload has no errors, module, oldModule fields; ReorderModuleItemsInput has no targetPosition field. The frontend's drag-and-drop reorder sends the target position and reads back the module it moved into, and the port's input type has no `targetPosition` and its payload has no `module`, `oldModule` or `errors`. Canvas declares `targetPosition` on `input ReorderModuleItemsInput` (canvas-src/schema.graphql:9786) and `errors`, `module` and `oldModule` on `type ReorderModuleItemsPayload` (:9797); the Ruby is app/graphql/mutations/reorder_module_items.rb:28 (`argument :target_position, Integer, required: false`) and :30-33."
+    },
+    {
+      "operation": "GetExternalToolsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts",
+      "journey": "course-content/external-tools",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's external-tools list filters the connection and reads the per-placement menu entries, and the port's connection takes no filter and its placements type carries a list instead of the menu keys.",
+      "canvas_reference": "Canvas declares the `filter` argument on the external-tools connection and the per-placement keys on `type Placements` (canvas-src/schema.graphql:8851: `assignmentSelection`, `courseAssignmentsMenu`, `editorButton`, `linkSelection`, `moduleIndexMenuModal`, `moduleMenuModal`, `resourceSelection`); the port's `ExternalToolPlacements` is a container of a `placements` list.",
+      "reason": "Run against the mounted schema and rejected. ExternalToolPlacements has no assignmentSelection, courseAssignmentsMenu, linkSelection, moduleIndexMenuModal, moduleMenuModal fields; Course.externalToolsConnection takes no filter argument. The frontend's external-tools list filters the connection and reads the per-placement menu entries, and the port's connection takes no filter and its placements type carries a list instead of the menu keys. Canvas declares the `filter` argument on the external-tools connection and the per-placement keys on `type Placements` (canvas-src/schema.graphql:8851: `assignmentSelection`, `courseAssignmentsMenu`, `editorButton`, `linkSelection`, `moduleIndexMenuModal`, `moduleMenuModal`, `resourceSelection`); the port's `ExternalToolPlacements` is a container of a `placements` list."
+    },
+    {
+      "operation": "GradebookAssignmentsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx",
+      "journey": "grading/individual-gradebook-assignments",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's individual gradebook asks for the assignment's grading policy fields, and the port's Assignment type carries none of them.",
+      "canvas_reference": "Canvas declares them on the Assignment (app/graphql/types/assignment_type.rb:494 `anonymize_students`, :711 `post_manually`, :887 `checkpoints`, and `anonymous_grading`, `moderated_grading_enabled`, `in_closed_grading_period` and `peer_review_sub_assignment`).",
+      "reason": "Run against the mounted schema and rejected. Assignment has no anonymizeStudents, anonymousGrading, checkpoints, inClosedGradingPeriod, moderatedGradingEnabled, peerReviewSubAssignment, postManually fields. The frontend's individual gradebook asks for the assignment's grading policy fields, and the port's Assignment type carries none of them. Canvas declares them on the Assignment (app/graphql/types/assignment_type.rb:494 `anonymize_students`, :711 `post_manually`, :887 `checkpoints`, and `anonymous_grading`, `moderated_grading_enabled`, `in_closed_grading_period` and `peer_review_sub_assignment`)."
+    },
+    {
+      "operation": "GradebookAssignmentGroupsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx",
+      "journey": "grading/individual-gradebook-assignment-groups",
+      "backend": "star-graphql",
+      "verdict": "PASS",
+      "port_note": "Run against the mounted schema and answered. The port answers it verbatim: `course(id:)` resolves the course, `assignmentGroupsConnection(after:, first:)` returns the groups with `_id`, `name`, `groupWeight`, `rules { dropHighest dropLowest }`, `sisId`, `state` and `position`, and the relay `pageInfo` carries `hasNextPage` and `endCursor`. The walker's independent check of the mounted schema's own SDL finds no gap in this document.",
+      "canvas_reference": "Canvas declares `groupWeight` and `rules` on the AssignmentGroup (app/graphql/types/assignment_group_type.rb:48 and :51) and `dropLowest`/`dropHighest` on `AssignmentGroupRules` (app/graphql/types/assignment_group_rules_type.rb:26 and :31).",
+      "reason": "Run against the mounted schema and answered. The port answers it verbatim: `course(id:)` resolves the course, `assignmentGroupsConnection(after:, first:)` returns the groups with `_id`, `name`, `groupWeight`, `rules { dropHighest dropLowest }`, `sisId`, `state` and `position`, and the relay `pageInfo` carries `hasNextPage` and `endCursor`. The walker's independent check of the mounted schema's own SDL finds no gap in this document."
+    },
+    {
+      "operation": "GradebookEnrollmentsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx",
+      "journey": "grading/individual-gradebook-enrollments",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's individual gradebook filters the enrollment connection and reads the enrollment's user and section, and the port's connection takes no filter and its Enrollment type carries neither field.",
+      "canvas_reference": "Canvas declares the `filter` argument on the enrollment connection and `user` and `courseSectionId` on the Enrollment (canvas-src/schema.graphql:4722).",
+      "reason": "Run against the mounted schema and rejected. Enrollment has no courseSectionId, user fields; Course.enrollmentsConnection takes no filter argument. The frontend's individual gradebook filters the enrollment connection and reads the enrollment's user and section, and the port's connection takes no filter and its Enrollment type carries neither field. Canvas declares the `filter` argument on the enrollment connection and `user` and `courseSectionId` on the Enrollment (canvas-src/schema.graphql:4722)."
+    },
+    {
+      "operation": "GradebookSectionsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx",
+      "journey": "grading/individual-gradebook-sections",
+      "backend": "star-graphql",
+      "verdict": "PASS",
+      "port_note": "Run against the mounted schema and answered. The port answers it verbatim: `course(id:)` resolves the course, `sectionsConnection(first:, after:)` returns the sections with `_id` and `name`, and the relay `pageInfo` carries `hasNextPage` and `endCursor`. The walker's independent check of the mounted schema's own SDL finds no gap in this document.",
+      "canvas_reference": "Canvas declares `sections_connection` on the Course (app/graphql/types/course_type.rb:246, `field :sections_connection, SectionType.connection_type, null: false`).",
+      "reason": "Run against the mounted schema and answered. The port answers it verbatim: `course(id:)` resolves the course, `sectionsConnection(first:, after:)` returns the sections with `_id` and `name`, and the relay `pageInfo` carries `hasNextPage` and `endCursor`. The walker's independent check of the mounted schema's own SDL finds no gap in this document."
+    },
+    {
+      "operation": "GradebookSubmissionsQuery",
+      "kind": "query",
+      "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx",
+      "journey": "grading/individual-gradebook-submissions",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's individual gradebook reads the course's submissions through a filtered connection, and the port's Course type has no `submissionsConnection` at all.",
+      "canvas_reference": "Canvas declares the submission connection on the Course (canvas-src/schema.graphql) and the filtered submission fields (`grade`, `score`, `assignmentId`, `redoRequest`, `submittedAt`, `userId`, `state`, `gradingPeriodId`, `excused`) on the Submission (canvas-src/schema.graphql:10503).",
+      "reason": "Run against the mounted schema and rejected. Course has no submissionsConnection field; Query.course takes no after, filter, first arguments. The frontend's individual gradebook reads the course's submissions through a filtered connection, and the port's Course type has no `submissionsConnection` at all. Canvas declares the submission connection on the Course (canvas-src/schema.graphql) and the filtered submission fields (`grade`, `score`, `assignmentId`, `redoRequest`, `submittedAt`, `userId`, `state`, `gradingPeriodId`, `excused`) on the Submission (canvas-src/schema.graphql:10503)."
+    },
+    {
+      "operation": "Gradebook__GetAssignments",
+      "kind": "query",
+      "frontend_file": "ui/features/gradebook/react/default_gradebook/stores/graphql/assignments/getAssignmentsQuery.ts",
+      "journey": "grading/default-gradebook-assignments",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's default gradebook reads the assignment group's assignments through a filtered connection and selects the full assignment shape, including the peer-review sub-assignment, and the port carries neither the filter nor most of the fields.",
+      "canvas_reference": "Canvas declares the `filter` argument on the assignment-group connection and the assignment fields on the Assignment (app/graphql/types/assignment_type.rb:494 `anonymize_students`, :711 `post_manually`, :887 `checkpoints`); `PeerReviewSubAssignment` is a type of its own (canvas-src/schema.graphql:8314).",
+      "reason": "Run against the mounted schema and rejected. Assignment has no anonymizeStudents, anonymousGrading, anonymousInstructorAnnotations, assignmentVisibility, checkpoints, dueDateRequired, gradedSubmissionsExist, gradingStandardId, hasRubric, hasSubAssignments, importantDates, moderatedGradingEnabled, moduleItems, muted, newQuizzesAnonymousParticipants, onlyVisibleToOverrides, peerReviewSubAssignment, peerReviews, postManually, postToSis, visibleToEveryone fields; PeerReviewSubAssignment has no allowedAttempts, allowedExtensions, anonymizeStudents, anonymousGrading, anonymousInstructorAnnotations, assignmentGroupId, assignmentVisibility, checkpoints, dueDateRequired, gradeGroupStudentsIndividually, gradedSubmissionsExist, gradesPublished, gradingStandardId, gradingType, groupCategoryId, hasRubric, hasSubAssignments, hasSubmittedSubmissions, htmlUrl, importantDates, lockAt, moderatedGradingEnabled, moduleItems, muted, newQuizzesAnonymousParticipants, omitFromFinalGrade, onlyVisibleToOverrides, peerReviews, position, postManually, postToSis, published, state, submissionTypes, unlockAt, visibleToEveryone fields; Assignment.dueAt takes no applyOverrides argument; Assignment.lockAt takes no applyOverrides argument; Assignment.unlockAt takes no applyOverrides argument; AssignmentGroup.assignmentsConnection takes no filter argument; PeerReviewSubAssignment.dueAt takes no applyOverrides argument. The frontend's default gradebook reads the assignment group's assignments through a filtered connection and selects the full assignment shape, including the peer-review sub-assignment, and the port carries neither the filter nor most of the fields. Canvas declares the `filter` argument on the assignment-group connection and the assignment fields on the Assignment (app/graphql/types/assignment_type.rb:494 `anonymize_students`, :711 `post_manually`, :887 `checkpoints`); `PeerReviewSubAssignment` is a type of its own (canvas-src/schema.graphql:8314)."
+    },
+    {
+      "operation": "Gradebook__GetAssignmentGroups",
+      "kind": "query",
+      "frontend_file": "ui/features/gradebook/react/default_gradebook/stores/graphql/assignmentGroups/getAssignmentGroupsQuery.ts",
+      "journey": "grading/default-gradebook-assignment-groups",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's default gradebook reads the assignment group's rules and selects `neverDrop` as an object, but the port declares `neverDrop` as a scalar id, so the document is invalid.",
+      "canvas_reference": "Canvas declares `neverDrop` on `AssignmentGroupRules` as `[Assignment!]` (canvas-src/schema.graphql:1376), so the frontend's `neverDrop { _id }` is a selection on the item type.",
+      "reason": "Run against the mounted schema and rejected. the port's `neverDrop` is a `ID` and the document selects subfields of it. The frontend's default gradebook reads the assignment group's rules and selects `neverDrop` as an object, but the port declares `neverDrop` as a scalar id, so the document is invalid. Canvas declares `neverDrop` on `AssignmentGroupRules` as `[Assignment!]` (canvas-src/schema.graphql:1376), so the frontend's `neverDrop { _id }` is a selection on the item type."
+    },
+    {
+      "operation": "Gradebook__GetEnrollments",
+      "kind": "query",
+      "frontend_file": "ui/features/gradebook/react/default_gradebook/stores/graphql/enrollments/getEnrollmentsQuery.ts",
+      "journey": "grading/default-gradebook-enrollments",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's default gradebook filters the enrollment connection and selects `role` as an object with `_id` and `name`, but the port declares `role` as a scalar string, so the document is invalid.",
+      "canvas_reference": "Canvas declares `role` as the `EnrollmentRole` object (app/graphql/types/enrollment_type.rb:153, `field :role, EnrollmentRoleType, null: true`; canvas-src/schema.graphql:4804 `type EnrollmentRole { _id: ID name: String }`).",
+      "reason": "Run against the mounted schema and rejected. Enrollment has no course, courseSectionId, endAt, enrollmentState, grades, limitPrivilegesToCourseSection, sisSectionId, startAt fields; Course.enrollmentsConnection takes no filter argument; the port's `role` is a `String` and the document selects subfields of it. The frontend's default gradebook filters the enrollment connection and selects `role` as an object with `_id` and `name`, but the port declares `role` as a scalar string, so the document is invalid. Canvas declares `role` as the `EnrollmentRole` object (app/graphql/types/enrollment_type.rb:153, `field :role, EnrollmentRoleType, null: true`; canvas-src/schema.graphql:4804 `type EnrollmentRole { _id: ID name: String }`)."
+    },
+    {
+      "operation": "Gradebook__GetUsers",
+      "kind": "query",
+      "frontend_file": "ui/features/gradebook/react/default_gradebook/stores/graphql/users/getUsersQuery.ts",
+      "journey": "grading/default-gradebook-users",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's default gradebook reads the users' names, their integration ids and their group memberships, and the port's User type carries none of the four.",
+      "canvas_reference": "Canvas declares `firstName`, `lastName`, `integrationId` and `groupMemberships` on the User (canvas-src/schema.graphql:12503).",
+      "reason": "Run against the mounted schema and rejected. User has no firstName, groupMemberships, integrationId, lastName fields. The frontend's default gradebook reads the users' names, their integration ids and their group memberships, and the port's User type carries none of the four. Canvas declares `firstName`, `lastName`, `integrationId` and `groupMemberships` on the User (canvas-src/schema.graphql:12503)."
+    },
+    {
+      "operation": "GetAssignmentRubricAssessments",
+      "kind": "query",
+      "frontend_file": "ui/features/gradebook/react/default_gradebook/queries/Queries.ts",
+      "journey": "grading/rubric-assessments",
+      "backend": "star-graphql",
+      "verdict": "FAIL",
+      "port_note": "The frontend's rubric panel reads the assignment's rubric assessment, and the port's Assignment type carries only the self-assessment flag.",
+      "canvas_reference": "Canvas declares `rubricAssessment` on the Assignment (app/graphql/types/assignment_type.rb:452, `field :rubric_assessment, AssignmentRubricAssessmentType, null: true`).",
+      "reason": "Run against the mounted schema and rejected. Assignment has no rubricAssessment field. The frontend's rubric panel reads the assignment's rubric assessment, and the port's Assignment type carries only the self-assessment flag. Canvas declares `rubricAssessment` on the Assignment (app/graphql/types/assignment_type.rb:452, `field :rubric_assessment, AssignmentRubricAssessmentType, null: true`)."
+    }
+  ],
+  "negative_findings": [
+    {
+      "area": "quiz",
+      "finding": "The pinned Canvas frontend uses NO GraphQL for the quiz journey, so there is no quiz operation to record. The quiz feature directories contain no GraphQL query, mutation or fragment — the quiz journey is REST and server-rendered UI.",
+      "evidence": "canvas-src/ui/features/quiz*, canvas-src/ui/features/new_quizzes and canvas-src/ui/features/quizzes* contain no GraphQL client call; the only GraphQL the frontend sends for quizzes is GetQuizzesQuery (ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts:321), which lists quizzes as MODULE ITEMS and is recorded above — it is not the quiz-taking journey.",
+      "consequence": "The quiz journey is a UI/REST parity question and belongs to the browser journeys, not to this manifest. Recording a quiz operation here would have invented a surface the pin does not have."
     }
   ]
 }
