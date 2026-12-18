@@ -59,7 +59,7 @@ use crate::handlers::{JobCtx, JobError};
 
 // The tags live in the crate that enqueues the jobs — `star-jobs` — so that
 // the producer and this handler cannot drift apart.
-use star_jobs::{HIDE_SUBMISSIONS_TAG, POST_SUBMISSIONS_TAG, PROCESS_BULK_UPDATE_TAG};
+use star_jobs::PROCESS_BULK_UPDATE_TAG;
 
 /// The assignment a grading job works on.
 ///
@@ -487,6 +487,7 @@ fn bulk_grades(payload: &Value) -> Result<Vec<BulkGrade>, JobError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use star_jobs::{HIDE_SUBMISSIONS_TAG, POST_SUBMISSIONS_TAG};
 
     #[test]
     fn the_registry_runs_the_tags_of_this_module() {
