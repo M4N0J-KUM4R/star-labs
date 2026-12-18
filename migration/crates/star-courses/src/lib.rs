@@ -471,15 +471,21 @@ pub fn course_json(row: &CourseJsonRow, base_url: &str, variant: CourseJsonVaria
 }
 
 /// Valid course workflow states (Canvas API v1).
-/// Canvas' course workflow states.
 ///
-/// `app/models/course.rb:1898-1912` declares the states the `Workflow` gem
-/// (`gems/workflow/lib/workflow.rb:117-156`) drives: `created` is the
-/// INITIAL state, and `claimed`, `available`, `completed` and `deleted` are
-/// the rest. `unpublished` is NOT a stored state — it is what the API
-/// REPORTS for `created` and `claimed` (`api_state`, `course.rb:1934-1938`).
-const COURSE_WORKFLOW_STATES: &[&str] =
-    &["created", "claimed", "available", "completed", "deleted"];
+/// Canvas' course workflow declares the states the `Workflow` gem drives
+/// (`app/models/course.rb:1898-1912`): `created` is the INITIAL state, and
+/// `claimed`, `available`, `completed` and `deleted` are the rest.
+/// `unpublished` is NOT one of Canvas' stored states — it is what the API
+/// REPORTS for `created` and `claimed` (`api_state`, `course.rb:1934-1938`) —
+/// but the port's own course-settings UI stores it, so it stays accepted.
+const COURSE_WORKFLOW_STATES: &[&str] = &[
+    "created",
+    "claimed",
+    "available",
+    "unpublished",
+    "completed",
+    "deleted",
+];
 /// Request to create a course.
 ///
 /// Canvas parses `params[:course]`, which is absent when the request carries
@@ -822,6 +828,12 @@ const MAX_ACCOUNT_TREE_DEPTH: i64 = 10;
 
 /// Check if a user is an account admin for the given account or any parent
 /// account in the chain (same semantics as star-accounts).
+///
+/// The membership must be an ADMIN membership: Canvas gives the account
+/// permissions — and with them `create_courses`
+/// (`app/models/account.rb:1741-1742`) — to the `AccountAdmin` role, not to a
+/// plain account member. The port's `account_users.role = 'admin'` is that
+/// role (`star-permissions/src/rules.rs:90`).
 async fn check_account_admin(
     pool: &PgPool,
     user_id: i64,
@@ -842,7 +854,7 @@ async fn check_account_admin(
         depth += 1;
 
         let row: Option<(i32,)> = sqlx::query_as(
-            r#"SELECT 1 FROM account_users WHERE account_id = $1 AND user_id = $2 LIMIT 1"#,
+            r#"SELECT 1 FROM account_users WHERE account_id = $1 AND user_id = $2 AND role = 'admin' LIMIT 1"#,
         )
         .bind(id)
         .bind(user_id)
@@ -1255,7 +1267,10 @@ async fn create_course_in_account(
     // other `methods:` attributes.
     let mut body = course_json(&row, &request_base_url(&headers), CourseJsonVariant::Show);
     apply_sis_rights(&state, &auth, &mut body, &row).await?;
-    Ok(course_response(&body, StatusCode::CREATED))
+    // Canvas renders the new course with `render json: course_json(...)` and
+    // NO status (`canvas-src/app/controllers/courses_controller.rb:1052-1074`),
+    // so the answer is a plain 200, not a 201.
+    Ok(course_response(&body, StatusCode::OK))
 }
 
 /// The enrollments Canvas carries in a course body.
