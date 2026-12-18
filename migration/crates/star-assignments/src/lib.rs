@@ -1454,12 +1454,13 @@ async fn render_submission_update(
     // Canvas renders the answer through the same serializer, so a student
     // who only commented does not learn an unposted grade from the update
     // answer either (`Submission#user_can_read_grade?`).
-    if !grade_visible_to_caller(
+    let can_read_grade = grade_visible_to_caller(
         caller_holds_grading_right,
         caller_id,
         submission_user_id,
         posted_at,
-    ) {
+    );
+    if !can_read_grade {
         entry.hide_unread_grade();
     }
 
@@ -1471,8 +1472,14 @@ async fn render_submission_update(
 
     // The action's own include list is `submission_comments`
     // (`app/controllers/submissions_api_controller.rb:1046`).
-    entry.submission_comments =
-        Some(submission_comments_json(&state.db, submission_id, base_url, Some(course_id)).await?);
+    let caller = CommentCaller {
+        can_read_grade,
+        is_course_student: is_course_student(&state.db, course_id, caller_id).await?,
+    };
+    entry.submission_comments = Some(
+        submission_comments_json(&state.db, submission_id, base_url, Some(course_id), caller)
+            .await?,
+    );
     entry.all_submissions = vec![all];
     Ok(entry)
 }
@@ -2135,12 +2142,13 @@ async fn get_student_submission(
     // to students on muted assignments").
     let caller_holds_grading_right =
         auth.id != user_id || holds_grading_right(&state.db, auth.id, course_id).await?;
-    if !grade_visible_to_caller(
+    let can_read_grade = grade_visible_to_caller(
         caller_holds_grading_right,
         auth.id,
         submission_user_id,
         posted_at,
-    ) {
+    );
+    if !can_read_grade {
         entry.hide_unread_grade();
     }
 
@@ -2149,8 +2157,18 @@ async fn get_student_submission(
             Some(submission_history_json(&state.db, submission_id, course_id, &base_url).await?);
     }
     if query.include_submission_comments {
+        // Canvas' `comments_excluding_drafts_for`
+        // (`app/models/submission.rb:3007-3014`): a caller who may read the
+        // grade and is not a student of the course reads the submission's
+        // comments, hidden ones included; everybody else reads the visible
+        // ones only.
+        let caller = CommentCaller {
+            can_read_grade,
+            is_course_student: is_course_student(&state.db, course_id, auth.id).await?,
+        };
         entry.submission_comments = Some(
-            submission_comments_json(&state.db, submission_id, &base_url, Some(course_id)).await?,
+            submission_comments_json(&state.db, submission_id, &base_url, Some(course_id), caller)
+                .await?,
         );
     }
     if query.include_rubric_assessment {
@@ -2276,9 +2294,13 @@ async fn build_submission_entry(
     attachments: Vec<SubmissionAttachment>,
     query: &SubmissionListQuery,
     base_url: &str,
+    caller_id: i64,
+    caller_holds_grading_right: bool,
+    caller_is_course_student: bool,
 ) -> Result<SubmissionJson, ApiError> {
     let submission_id = row.id;
     let user_id = row.user_id;
+    let posted_at = row.posted_at;
     let mut entry = SubmissionJson::from_row(row, course_id, attachments, base_url);
 
     if query.include_submission_history {
@@ -2286,8 +2308,21 @@ async fn build_submission_entry(
             Some(submission_history_json(pool, submission_id, course_id, base_url).await?);
     }
     if query.include_submission_comments {
-        entry.submission_comments =
-            Some(submission_comments_json(pool, submission_id, base_url, Some(course_id)).await?);
+        // Canvas' `comments_excluding_drafts_for`
+        // (`app/models/submission.rb:3007-3014`).
+        let caller = CommentCaller {
+            can_read_grade: grade_visible_to_caller(
+                caller_holds_grading_right,
+                caller_id,
+                user_id,
+                posted_at,
+            ),
+            is_course_student: caller_is_course_student,
+        };
+        entry.submission_comments = Some(
+            submission_comments_json(pool, submission_id, base_url, Some(course_id), caller)
+                .await?,
+        );
     }
     if query.include_rubric_assessment {
         entry.rubric_assessment = Some(rubric_assessment_json(pool, submission_id).await?);
@@ -2365,30 +2400,91 @@ type SubmissionCommentRow = (
     DateTime<Utc>,
 );
 
+/// The two facts about a caller that Canvas' `Submission#comments_excluding_drafts_for`
+/// (`canvas-src/app/models/submission.rb:3007-3014`) reads to choose the
+/// comment set.
+#[derive(Debug, Clone, Copy)]
+struct CommentCaller {
+    /// `Submission#user_can_read_grade?` for this submission.
+    can_read_grade: bool,
+    /// `Course#user_is_student?` for the caller.
+    is_course_student: bool,
+}
+
+/// Canvas `Course#user_is_student?` (`app/models/course.rb`): only a
+/// `StudentEnrollment` makes the caller a student. The port's
+/// `enrollments.role` carries the same distinction — an observer is a
+/// `StudentViewEnrollment` in Canvas and is not a student there either.
+async fn is_course_student(pool: &PgPool, course_id: i64, user_id: i64) -> Result<bool, ApiError> {
+    let row: Option<(i32,)> = sqlx::query_as(
+        r#"
+        SELECT 1 FROM enrollments
+        WHERE course_id = $1 AND user_id = $2 AND role = 'student'
+          AND workflow_state <> 'deleted'
+        LIMIT 1
+        "#,
+    )
+    .bind(course_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.is_some())
+}
+
 /// The `submission_comments` include.
 ///
 /// Canvas' rule is `Submission#comments_excluding_drafts_for`
-/// (`canvas-src/app/models/submission.rb:3007`): a caller who may read the
-/// grade sees the submission's comments, and a draft is never one of them.
-/// The port's `submission_comments` table has no `draft` column — the
-/// importer's vocabulary is `workflow_state` — so a row that is not deleted
-/// is a published comment, which is what this filter says.
+/// (`canvas-src/app/models/submission.rb:3007-3014`):
+///
+/// ```text
+/// comments = if user_can_read_grade?(user) && course.present? && !course.user_is_student?(user)
+///              submission_comments            # every comment of the submission
+///            else
+///              visible_submission_comments    # published AND visible AND for the final grade
+///            end
+/// comments.published                          # a draft is never one of them
+/// ```
+///
+/// * `submission_comments` is the association
+///   (`app/models/submission.rb:161`): `where(provisional_grade_id: nil)`,
+///   so a provisional comment is never in the set;
+/// * `visible_submission_comments` (`:150-152`) is
+///   `published.visible.for_final_grade`, so a HIDDEN comment is not in the
+///   set either — and the grader branch above is the only one that sees a
+///   hidden comment;
+/// * `published` is `draft: false` (`app/models/submission_comment.rb:89`),
+///   so a draft is never in the set at all.
+///
+/// The port's `submission_comments` table carries the `draft` column
+/// (migration 0283), the `provisional_grade_id` column (migration 0108) and
+/// the `hidden` column (migration 0292), so the whole rule is answerable.
 async fn submission_comments_json(
     pool: &PgPool,
     submission_id: i64,
     base_url: &str,
     course_id: Option<i64>,
+    caller: CommentCaller,
 ) -> Result<Vec<SubmissionCommentJson>, ApiError> {
+    // The grader branch: the caller may read the grade and is not a student
+    // of the course, so it reads the submission's comments — the hidden ones
+    // included. Everybody else reads the visible ones.
+    let reads_hidden = course_id.is_some() && caller.can_read_grade && !caller.is_course_student;
     let rows: Vec<SubmissionCommentRow> = sqlx::query_as(
         r#"
             SELECT c.id, c.author_id, u.name, c.comment, c.edited_at, c.created_at
             FROM submission_comments c
             LEFT JOIN users u ON u.id = c.author_id
-            WHERE c.submission_id = $1 AND c.workflow_state <> 'deleted'
+            WHERE c.submission_id = $1
+              AND c.provisional_grade_id IS NULL
+              AND c.draft = false
+              AND ($2 OR c.hidden = false)
+              AND c.workflow_state <> 'deleted'
             ORDER BY c.created_at ASC, c.id ASC
             "#,
     )
     .bind(submission_id)
+    .bind(reads_hidden)
     .fetch_all(pool)
     .await?;
     let mut comments = Vec::with_capacity(rows.len());
@@ -3301,6 +3397,7 @@ async fn section_list_submissions(
         Some(section_id),
         &query,
         &base_url,
+        auth.id,
     )
     .await?;
 
@@ -3322,6 +3419,11 @@ async fn section_get_submission(
     if auth.id != user_id && !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
+    // The caller reads the grade when the caller is the student themself (the
+    // grade is theirs) or when the caller holds the grading right; the
+    // comment include follows the same rule
+    // (`Submission#comments_excluding_drafts_for`).
+    let caller_holds_grading_right = auth.id != user_id;
 
     let query = parse_include_query(raw_query.as_deref());
     let row: Option<SubmissionRow> = sqlx::query_as(&format!(
@@ -3338,8 +3440,18 @@ async fn section_get_submission(
                 .await
                 .unwrap_or_default();
             let files = attachments.remove(&row.id).unwrap_or_default();
-            let entry =
-                build_submission_entry(&state.db, row, course_id, files, &query, &base_url).await?;
+            let entry = build_submission_entry(
+                &state.db,
+                row,
+                course_id,
+                files,
+                &query,
+                &base_url,
+                auth.id,
+                caller_holds_grading_right,
+                is_course_student(&state.db, course_id, auth.id).await?,
+            )
+            .await?;
             Ok(canvas_json_response(canvas_json(&entry)))
         }
         None => {
@@ -3641,9 +3753,16 @@ async fn course_list_submissions(
     require_grading_right(&state.db, auth.id, course_id).await?;
 
     let query = parse_include_query(raw_query.as_deref());
-    let entries =
-        list_submissions_for_context(&state, course_id, assignment_id, None, &query, &base_url)
-            .await?;
+    let entries = list_submissions_for_context(
+        &state,
+        course_id,
+        assignment_id,
+        None,
+        &query,
+        &base_url,
+        auth.id,
+    )
+    .await?;
     Ok(canvas_json_response(canvas_json(&entries)))
 }
 
@@ -3661,6 +3780,7 @@ async fn list_submissions_for_context(
     section_id: Option<i64>,
     query: &SubmissionListQuery,
     base_url: &str,
+    caller_id: i64,
 ) -> Result<Vec<SubmissionJson>, ApiError> {
     // Canvas' `student_enrollments` scope is the context's students
     // (`app/models/course.rb`, `app/models/section.rb`).
@@ -3707,12 +3827,29 @@ async fn list_submissions_for_context(
 
     let submission_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     let mut attachments = load_submission_attachments(&state.db, &submission_ids).await?;
+    // The route needs the grading right (`require_grading_right`), so the
+    // caller reads the grades — and the comments, hidden ones included,
+    // unless the caller is a student of the course
+    // (`Submission#comments_excluding_drafts_for`).
+    let caller_is_course_student = is_course_student(&state.db, course_id, caller_id).await?;
 
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
         let files = attachments.remove(&row.id).unwrap_or_default();
-        entries
-            .push(build_submission_entry(&state.db, row, course_id, files, query, base_url).await?);
+        entries.push(
+            build_submission_entry(
+                &state.db,
+                row,
+                course_id,
+                files,
+                query,
+                base_url,
+                caller_id,
+                true,
+                caller_is_course_student,
+            )
+            .await?,
+        );
     }
     Ok(entries)
 }
