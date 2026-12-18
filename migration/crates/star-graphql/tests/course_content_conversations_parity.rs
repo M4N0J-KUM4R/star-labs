@@ -785,8 +785,10 @@ async fn the_courses_own_scale_wins_over_the_account_chains() {
     .await
     .expect("seed child account");
 
-    // The account chain's scale, at 80 points.
-    let chain_proficiency: i64 = sqlx::query_scalar(
+    // The account chain's scale, at 80 points. It carries NO rating, so if
+    // the port answered IT, the ratings list above would be EMPTY — the
+    // rating that answers is the course's own.
+    let _chain_proficiency: i64 = sqlx::query_scalar(
         "INSERT INTO outcome_proficiencies (context_type, context_id, mastery_points, workflow_state) \
          VALUES ('Account', $1, 80, 'active') RETURNING id",
     )
@@ -864,9 +866,6 @@ async fn the_courses_own_scale_wins_over_the_account_chains() {
         json!("#0000ff"),
         "the course's own scale's rating answers, not the account chain's: {body}"
     );
-    // The account chain's scale is NOT what answered: its rating was never
-    // seeded, so the account's scale would carry no ratings at all.
-    let _ = chain_proficiency;
 }
 
 /// Canvas `Course.outcomeProficiency` — the course's own scale answers ONLY
