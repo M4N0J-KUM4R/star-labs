@@ -8,7 +8,10 @@ checks both halves:
 
 * a path the port does not own comes from the upstream, headers and body
   and all;
-* a path the port does own is answered by the port itself.
+* a path the port does own is answered by the port itself;
+* a path the port KNOWS, asked for with a method it does not own, goes to
+  the upstream too -- with Canvas' 404 and not axum's 405, and with the
+  ORIGINAL path (`OriginalUri`), not the nested one (`parts.uri`).
 
 Without an origin the port must not delegate: the same path answers 404 and
 the upstream is never called.
@@ -35,11 +38,23 @@ MARKER_VALUE = "the-front-door-delegated-this"
 PROBE_PATH = "/api/v1/front_door_probe/does-not-exist"
 OWNED_PATH = "/health"
 
+# A path the port OWNS, asked for with a method it does NOT own. Canvas has
+# no `patch "courses/:id"` in its API-v1 block (canvas-src/config/routes.rb),
+# so Canvas answers 404 -- Rails' routing error, not a method error. A port
+# that answered 405 here would be answering a question Canvas never asks.
+#
+# `docs/knowledge/traps/front-door-delegation.md` names the trap: axum's
+# `method_not_allowed_fallback` has to be the same handler as the fallback,
+# or the cutover turns every unknown method into a 405 the client never saw
+# from Canvas.
+METHOD_PROBE_PATH = "/api/v1/courses/1"
+METHOD_PROBE = "PATCH"
+
 
 class MockCanvas(http.server.BaseHTTPRequestHandler):
     """A stand-in for the Canvas instance the front door delegates to."""
 
-    def do_GET(self):  # noqa: N802 - the http.server API
+    def _delegate(self):
         body = json.dumps({"delegated": self.path}).encode()
         self.send_response(200)
         self.send_header(MARKER_HEADER, MARKER_VALUE)
@@ -47,6 +62,35 @@ class MockCanvas(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _routing_error(self):
+        """What Canvas answers for a path it does not serve.
+
+        Rails' routing error is a 404, and the message names the path the
+        request came in with. The path is the evidence that the front door
+        forwarded the ORIGINAL path.
+        """
+        body = json.dumps({"error": "Routing Error", "delegated": self.path}).encode()
+        self.send_response(404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802 - the http.server API
+        self._delegate()
+
+    def do_POST(self):  # noqa: N802
+        self._routing_error()
+
+    def do_PUT(self):  # noqa: N802
+        self._routing_error()
+
+    def do_PATCH(self):  # noqa: N802
+        self._routing_error()
+
+    def do_DELETE(self):  # noqa: N802
+        self._routing_error()
 
     def log_message(self, *args):  # noqa: A003 - silence the access log
         pass
@@ -78,9 +122,14 @@ def get(url: str, headers: dict[str, str] | None = None):
     are case-insensitive and the proxy writes them lowercased, so a lookup
     has to be case-insensitive too.
     """
-    request = urllib.request.Request(url, headers=headers or {})
+    return request(url, "GET", headers)
+
+
+def request(url: str, method: str, headers: dict[str, str] | None = None):
+    """Send one request and return its status, its headers and its body."""
+    req = urllib.request.Request(url, headers=headers or {}, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(req, timeout=10) as response:
             return response.status, response.headers, response.read().decode()
     except urllib.error.HTTPError as error:
         return error.code, error.headers, error.read().decode()
@@ -126,7 +175,39 @@ def main() -> int:
         if headers.get(MARKER_HEADER) == MARKER_VALUE:
             failures.append(f"the port delegated {OWNED_PATH}, which it owns")
 
-        # 3. without an origin the port does not delegate.
+        # 3. a path the port KNOWS, asked for with a method it does not own,
+        #    goes to Canvas -- and Canvas' answer is a 404, never a 405.
+        #
+        #    Two things are proved at once. The status is the upstream's 404
+        #    and not axum's 405, so the method-not-allowed fallback really
+        #    is the delegation. And the upstream received the ORIGINAL path
+        #    (`/api/v1/courses/1`), not the nested one (`/courses/1`), so the
+        #    front door forwards `OriginalUri` and not `parts.uri`.
+        status, headers, body = request(
+            f"http://127.0.0.1:{port}{METHOD_PROBE_PATH}", METHOD_PROBE)
+        if status == 405:
+            failures.append(
+                f"the port answered 405 for {METHOD_PROBE} {METHOD_PROBE_PATH}; "
+                "Canvas answers 404 for a method it does not serve"
+            )
+        elif status != 404:
+            failures.append(
+                f"the port answered {status} for {METHOD_PROBE} "
+                f"{METHOD_PROBE_PATH}, expected Canvas' 404"
+            )
+        else:
+            try:
+                delegated = json.loads(body).get("delegated")
+            except json.JSONDecodeError:
+                delegated = None
+            if delegated != METHOD_PROBE_PATH:
+                failures.append(
+                    f"the upstream received {delegated!r}, expected the "
+                    f"original path {METHOD_PROBE_PATH!r}: the front door "
+                    "forwarded the nested path, not OriginalUri"
+                )
+
+        # 4. without an origin the port does not delegate.
         env.pop("STAR_CANVAS_ORIGIN")
         plain_port = free_port()
         env["STAR_PORT"] = str(plain_port)
@@ -143,6 +224,16 @@ def main() -> int:
                 elif status != 404:
                     failures.append(
                         f"without an origin the port answered {status}, expected 404"
+                    )
+                # And a known path with an unknown method is still a 404
+                # without an origin, not a 405.
+                status, headers, body = request(
+                    f"http://127.0.0.1:{plain_port}{METHOD_PROBE_PATH}",
+                    METHOD_PROBE)
+                if status != 404:
+                    failures.append(
+                        f"without an origin the port answered {status} for "
+                        f"{METHOD_PROBE} {METHOD_PROBE_PATH}, expected 404"
                     )
         finally:
             plain.terminate()
