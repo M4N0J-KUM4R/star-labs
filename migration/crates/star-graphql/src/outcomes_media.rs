@@ -466,9 +466,39 @@ pub(crate) async fn fetch_account_outcome_proficiency(
 /// (`app/models/course.rb:4864-4866`): `outcome_proficiency&.active? ?
 /// outcome_proficiency : account&.resolved_outcome_proficiency`.
 ///
-/// The field itself belongs to the `Course` object, which is declared in
-/// `src/lib.rs` — the coordinator's file — so this resolver has no caller
-/// until that field lands.
+/// The rule is the SAME SHAPE at both levels, and the port implements it as
+/// such:
+///
+/// 1. The COURSE's OWN active scale wins. `Course#outcome_proficiency` is
+///    `has_one :outcome_proficiency, as: :context`
+///    (`app/models/course.rb:321`), so the course's own row is the one with
+///    `context_type = 'Course'` and `context_id = course.id`. Canvas' `&.active?`
+///    is the workflow state (`app/models/course.rb:4864`), so only an ACTIVE
+///    own scale wins; an inactive one falls through to the account.
+/// 2. Otherwise the ACCOUNT chain answers, and there the same shape holds at
+///    each level: `Account#resolved_outcome_proficiency`
+///    (`app/models/account.rb:256-267`) is the account's OWN active scale,
+///    else the parent's, recursively. So the nearest ancestor account with
+///    an active scale wins, which is what the recursive walk answers.
+///
+/// The third Canvas branch — `elsif feature_enabled?(:account_level_mastery_scales)`
+/// → `OutcomeProficiency.find_or_create_default!(self)`
+/// (`app/models/account.rb:262-263`) — is NOT reproduced, and it is not
+/// reachable in the measured environment:
+///
+/// * The feature is `state: hidden` with no environment override
+///   (`config/feature_flags/outcomes_feature_flags.yml`), so Canvas reads it
+///   as OFF in every environment, and the oracle seeds no `feature_flags`
+///   row. Canvas therefore takes the `nil` branch there, which is what the
+///   port answers.
+/// * The branch is a WRITE: `find_or_create_default!` CREATES the account's
+///   default scale (`app/models/outcome_proficiency.rb:108-129`). This
+///   resolver is a read on a read-only GraphQL layer, so it cannot create
+///   it — the same deviation the port already records for Canvas'
+///   `LearningOutcomeGroup.find_or_create_root` below.
+/// * The port's GraphQL layer has no feature-flag machinery at all (no
+///   `star-features` dependency in `Cargo.toml`), so the flag cannot even be
+///   evaluated here.
 #[allow(dead_code)]
 pub(crate) async fn fetch_course_outcome_proficiency(
     pool: &PgPool,
@@ -485,14 +515,32 @@ pub(crate) async fn fetch_course_outcome_proficiency(
             SELECT p.id, p.parent_account_id, ch.depth + 1
               FROM accounts p
               JOIN chain ch ON p.id = ch.parent_account_id
+        ),
+        candidates AS (
+            -- Canvas' FIRST branch (`course.rb:4864`): the course's OWN
+            -- active scale, `context_type = 'Course'`.
+            SELECT p.id, p.context_id, p.context_type, p.mastery_points,
+                   0 AS priority, 0 AS depth
+              FROM outcome_proficiencies p
+             WHERE p.context_id = $1
+               AND p.context_type = 'Course'
+               AND p.workflow_state = 'active'
+            UNION ALL
+            -- Canvas' SECOND branch (`account.rb:256-267`): the account
+            -- chain, where each account's OWN active scale wins before the
+            -- walk recurses up — so the NEAREST ancestor with an active
+            -- scale answers.
+            SELECT p.id, p.context_id, p.context_type, p.mastery_points,
+                   1 AS priority, c.depth
+              FROM chain c
+              JOIN outcome_proficiencies p
+                ON p.context_id = c.id
+               AND p.context_type = 'Account'
+             WHERE p.workflow_state = 'active'
         )
-        SELECT p.id, p.context_id, p.context_type, p.mastery_points
-          FROM chain c
-          JOIN outcome_proficiencies p
-            ON p.context_id = c.id
-           AND p.context_type = 'Account'
-         WHERE p.workflow_state = 'active'
-         ORDER BY c.depth
+        SELECT id, context_id, context_type, mastery_points
+          FROM candidates
+         ORDER BY priority, depth
          LIMIT 1
         "#,
     )

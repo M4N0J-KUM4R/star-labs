@@ -34,8 +34,11 @@
 //! 6. **The outcome proficiency.** `GetCourseProficiencyRatings` asks for
 //!    `Course.outcomeProficiency` (`course_type.rb:218-223`), which Canvas
 //!    answers from `course.resolved_outcome_proficiency`
-//!    (`app/models/course.rb:4864-4866`) — the account chain's first
-//!    proficiency scale.
+//!    (`app/models/course.rb:4864-4866`): the COURSE's own active scale
+//!    first, and the account chain's scale otherwise — the same shape at
+//!    both levels. Both directions are proven here: the course's own scale
+//!    wins over the account chain's, and a course scale that is not active
+//!    falls through to the account chain.
 //! 7. **The key order.** Canvas answers the fields of an object in the
 //!    order the query selects them, and the parity corpus compares the
 //!    answer BYTE FOR BYTE, so the order is part of the contract. The
@@ -734,6 +737,269 @@ async fn the_proficiency_query_answers_the_courses_outcome_proficiency() {
             "pageInfo",
             "nodes",
         ],
+    );
+}
+
+/// Canvas `Course.outcomeProficiency` — the course's OWN active scale wins
+/// over the account chain's.
+///
+/// Canvas `course.resolved_outcome_proficiency` (`app/models/course.rb:4864-4866`)
+/// is `outcome_proficiency&.active? ? outcome_proficiency :
+/// account&.resolved_outcome_proficiency`, so the COURSE's own scale is
+/// consulted FIRST, and only then does the account chain answer. The
+/// course's own row is `context_type = 'Course'`
+/// (`app/models/course.rb:321`, `has_one :outcome_proficiency, as: :context`).
+///
+/// This case proves the FIRST branch: with a scale on the course AND one on
+/// the account, Canvas answers the COURSE's.
+#[tokio::test]
+async fn the_courses_own_scale_wins_over_the_account_chains() {
+    let Some((server, pool, prefix)) = setup().await else {
+        eprintln!("DATABASE_URL is not set; skipping the course-scale parity test");
+        return;
+    };
+    let teacher = seed_user(
+        &pool,
+        &prefix,
+        "OwnScaleTeacher",
+        "OwnScaleTeacher",
+        "teacher",
+    )
+    .await;
+
+    let parent_account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (name, parent_account_id, workflow_state) \
+         VALUES ($1, NULL, 'active') RETURNING id",
+    )
+    .bind(format!("{prefix}-OwnScaleParentAccount"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed parent account");
+    let child_account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (name, parent_account_id, workflow_state) \
+         VALUES ($1, $2, 'active') RETURNING id",
+    )
+    .bind(format!("{prefix}-OwnScaleChildAccount"))
+    .bind(parent_account)
+    .fetch_one(&pool)
+    .await
+    .expect("seed child account");
+
+    // The account chain's scale, at 80 points.
+    let chain_proficiency: i64 = sqlx::query_scalar(
+        "INSERT INTO outcome_proficiencies (context_type, context_id, mastery_points, workflow_state) \
+         VALUES ('Account', $1, 80, 'active') RETURNING id",
+    )
+    .bind(parent_account)
+    .fetch_one(&pool)
+    .await
+    .expect("seed the account chain's proficiency");
+
+    let course: i64 = sqlx::query_scalar(
+        "INSERT INTO courses (name, course_code, account_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(format!("{prefix}-OwnScaleCourse"))
+    .bind(format!("{prefix}-OwnScaleCourse"))
+    .bind(child_account)
+    .fetch_one(&pool)
+    .await
+    .expect("seed course");
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+
+    // The COURSE's own scale, at 55 points — the one Canvas answers.
+    let own_proficiency: i64 = sqlx::query_scalar(
+        "INSERT INTO outcome_proficiencies (context_type, context_id, mastery_points, workflow_state) \
+         VALUES ('Course', $1, 55, 'active') RETURNING id",
+    )
+    .bind(course)
+    .fetch_one(&pool)
+    .await
+    .expect("seed the course's own proficiency");
+    sqlx::query(
+        "INSERT INTO outcome_proficiency_ratings \
+         (outcome_proficiency_id, description, points, mastery, color, workflow_state) \
+         VALUES ($1, 'Exceeds', 55, true, '#0000ff', 'active')",
+    )
+    .bind(own_proficiency)
+    .execute(&pool)
+    .await
+    .expect("seed the course scale's rating");
+
+    let (body, value) = gql(
+        &server,
+        &auth(teacher, "teacher"),
+        GETCOURSEPROFICIENCYRATINGS_DOCUMENT,
+        json!({ "courseID": course.to_string(), "cursor": null }),
+    )
+    .await;
+    assert!(
+        value.get("errors").is_none(),
+        "the port must ANSWER the proficiency query, not reject it: {body}"
+    );
+    let proficiency_value = &value["data"]["course"]["outcomeProficiency"];
+    assert!(
+        proficiency_value.is_object(),
+        "the course's outcome proficiency must be answered: {body}"
+    );
+    // The course's OWN scale answers, not the account chain's: its rating is
+    // the one seeded on the course's proficiency row. The account chain's
+    // scale carries NO ratings, so an empty list here is the wrong answer.
+    let ratings = proficiency_value["proficiencyRatingsConnection"]["nodes"]
+        .as_array()
+        .expect("the scale's ratings nodes")
+        .clone();
+    assert_eq!(
+        ratings.len(),
+        1,
+        "the course's own scale answers, and it carries its rating: {body}"
+    );
+    assert_eq!(ratings[0]["description"], json!("Exceeds"), "{body}");
+    assert_eq!(
+        ratings[0]["points"],
+        json!(55.0),
+        "the course's own scale's rating answers, not the account chain's: {body}"
+    );
+    assert_eq!(
+        ratings[0]["color"],
+        json!("#0000ff"),
+        "the course's own scale's rating answers, not the account chain's: {body}"
+    );
+    // The account chain's scale is NOT what answered: its rating was never
+    // seeded, so the account's scale would carry no ratings at all.
+    let _ = chain_proficiency;
+}
+
+/// Canvas `Course.outcomeProficiency` — the course's own scale answers ONLY
+/// while it is ACTIVE.
+///
+/// Canvas `course.resolved_outcome_proficiency` (`app/models/course.rb:4864-4866`)
+/// is `outcome_proficiency&.active? ? outcome_proficiency :
+/// account&.resolved_outcome_proficiency`: the `&.active?` guard means a
+/// course scale that is NOT active does NOT win, and the account chain
+/// answers instead.
+///
+/// This is the other direction of the case above: the course HAS a scale
+/// row, but it is deleted, so Canvas answers the account's.
+#[tokio::test]
+async fn a_deleted_course_scale_falls_through_to_the_account_chain() {
+    let Some((server, pool, prefix)) = setup().await else {
+        eprintln!("DATABASE_URL is not set; skipping the course-scale parity test");
+        return;
+    };
+    let teacher = seed_user(
+        &pool,
+        &prefix,
+        "DeletedScaleTeacher",
+        "DeletedScaleTeacher",
+        "teacher",
+    )
+    .await;
+
+    let parent_account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (name, parent_account_id, workflow_state) \
+         VALUES ($1, NULL, 'active') RETURNING id",
+    )
+    .bind(format!("{prefix}-DeletedScaleParentAccount"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed parent account");
+    let child_account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (name, parent_account_id, workflow_state) \
+         VALUES ($1, $2, 'active') RETURNING id",
+    )
+    .bind(format!("{prefix}-DeletedScaleChildAccount"))
+    .bind(parent_account)
+    .fetch_one(&pool)
+    .await
+    .expect("seed child account");
+
+    // The account chain's scale, at 80 points — the one Canvas answers here.
+    let chain_proficiency: i64 = sqlx::query_scalar(
+        "INSERT INTO outcome_proficiencies (context_type, context_id, mastery_points, workflow_state) \
+         VALUES ('Account', $1, 80, 'active') RETURNING id",
+    )
+    .bind(parent_account)
+    .fetch_one(&pool)
+    .await
+    .expect("seed the account chain's proficiency");
+    sqlx::query(
+        "INSERT INTO outcome_proficiency_ratings \
+         (outcome_proficiency_id, description, points, mastery, color, workflow_state) \
+         VALUES ($1, 'Exceeds', 80, true, '#00ff00', 'active')",
+    )
+    .bind(chain_proficiency)
+    .execute(&pool)
+    .await
+    .expect("seed the account scale's rating");
+
+    let course: i64 = sqlx::query_scalar(
+        "INSERT INTO courses (name, course_code, account_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(format!("{prefix}-DeletedScaleCourse"))
+    .bind(format!("{prefix}-DeletedScaleCourse"))
+    .bind(child_account)
+    .fetch_one(&pool)
+    .await
+    .expect("seed course");
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+
+    // The course's own scale, DELETED — so Canvas' `&.active?` guard does
+    // not pass and the account chain answers.
+    let own_proficiency: i64 = sqlx::query_scalar(
+        "INSERT INTO outcome_proficiencies (context_type, context_id, mastery_points, workflow_state) \
+         VALUES ('Course', $1, 55, 'deleted') RETURNING id",
+    )
+    .bind(course)
+    .fetch_one(&pool)
+    .await
+    .expect("seed the course's deleted proficiency");
+    sqlx::query(
+        "INSERT INTO outcome_proficiency_ratings \
+         (outcome_proficiency_id, description, points, mastery, color, workflow_state) \
+         VALUES ($1, 'Exceeds', 55, true, '#0000ff', 'active')",
+    )
+    .bind(own_proficiency)
+    .execute(&pool)
+    .await
+    .expect("seed the deleted course scale's rating");
+
+    let (body, value) = gql(
+        &server,
+        &auth(teacher, "teacher"),
+        GETCOURSEPROFICIENCYRATINGS_DOCUMENT,
+        json!({ "courseID": course.to_string(), "cursor": null }),
+    )
+    .await;
+    assert!(
+        value.get("errors").is_none(),
+        "the port must ANSWER the proficiency query, not reject it: {body}"
+    );
+    let proficiency_value = &value["data"]["course"]["outcomeProficiency"];
+    assert!(
+        proficiency_value.is_object(),
+        "the course's outcome proficiency must be answered: {body}"
+    );
+    // The ACCOUNT CHAIN's scale answers: the course's own row is deleted, so
+    // Canvas' `&.active?` guard does not pass.
+    let ratings = proficiency_value["proficiencyRatingsConnection"]["nodes"]
+        .as_array()
+        .expect("the scale's ratings nodes")
+        .clone();
+    assert_eq!(
+        ratings.len(),
+        1,
+        "the account chain's scale answers, and it carries its rating: {body}"
+    );
+    assert_eq!(ratings[0]["description"], json!("Exceeds"), "{body}");
+    assert_eq!(
+        ratings[0]["points"],
+        json!(80.0),
+        "the account chain's scale answers, not the course's deleted one: {body}"
+    );
+    assert_eq!(
+        ratings[0]["color"],
+        json!("#00ff00"),
+        "the account chain's scale answers, not the course's deleted one: {body}"
     );
 }
 
