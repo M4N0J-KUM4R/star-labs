@@ -245,13 +245,24 @@ async fn claim_all(
 ///
 /// The bulk update's context is the **course** and the assignment is in the
 /// payload (`canvas-src/app/models/submission.rb:3387`), so the handler is
-/// what says which assignment a row is about.
+/// what says which assignment a row is about. The bulk update carries no
+/// single assignment — its grades each name one — so the first grade names
+/// the row.
 fn job_assignment_id(job: &star_worker::ClaimedJob) -> Option<i64> {
     let handler = job.handler.as_deref()?;
     let (_tag, payload) = star_worker::parse_handler(handler).ok()?;
-    payload
+    if let Some(id) = payload
         .get("assignment_id")
         .and_then(serde_json::Value::as_i64)
+    {
+        return Some(id);
+    }
+    payload
+        .get("grades")?
+        .as_array()?
+        .first()?
+        .get("assignment_id")?
+        .as_i64()
 }
 
 /// Claim the job of one assignment, and only that one.
