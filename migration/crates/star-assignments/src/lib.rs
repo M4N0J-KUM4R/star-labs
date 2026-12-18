@@ -189,6 +189,12 @@ struct SubmissionRow {
     /// `value != false` (`lib/api/v1/submission.rb:288-290`), so a NULL
     /// column reads true.
     grade_matches_current_submission: Option<bool>,
+    /// Canvas' `sticker` — the sticker a teacher put on the submission
+    /// (`SUBMISSION_JSON_FIELDS`, `canvas-src/lib/api/v1/submission.rb:216-241`).
+    sticker: Option<String>,
+    /// Canvas' `custom_grade_status_id` — the custom grade status a teacher
+    /// picked (`canvas-src/app/models/submission.rb:144`).
+    custom_grade_status_id: Option<i64>,
     /// The row's `updated_at`, which is what Canvas' `submitted_at` falls
     /// back to (`canvas-src/app/models/submission.rb:1594-1595`).
     updated_at: DateTime<Utc>,
@@ -248,8 +254,8 @@ impl SubmissionJson {
             extra_attempts: row.extra_attempts,
             posted_at: row.posted_at.map(submission_json::canvas_naive_time),
             redo_request: row.redo_request,
-            sticker: None,
-            custom_grade_status_id: None,
+            sticker: row.sticker,
+            custom_grade_status_id: row.custom_grade_status_id,
             late: row.late,
             missing: row.missing,
             seconds_late: row.seconds_late,
@@ -323,6 +329,8 @@ const SUBMISSION_SELECT: &str = r#"
            s.grader_id,
            s.submission_type,
            s.workflow_state,
+           s.sticker,
+           s.custom_grade_status_id,
            CASE
                WHEN s.excused IS TRUE THEN false
                WHEN s.late_policy_status IS NOT NULL THEN (s.late_policy_status = 'late')
@@ -1230,6 +1238,30 @@ struct SubmissionUpdate {
     /// Canvas reads the key only when it is there
     /// (`canvas-src/app/controllers/submissions_api_controller.rb:915-919`).
     late_policy_status: Option<Option<String>>,
+    /// `submission[sticker]` — three-state, the way the parameter itself is:
+    /// absent (the key is not in the request, nothing is written), present
+    /// and null (the sticker is cleared), present and a value (the sticker is
+    /// stored).
+    ///
+    /// Canvas reads the key only when it is there
+    /// (`canvas-src/app/controllers/submissions_api_controller.rb:963-964`).
+    sticker: Option<Option<String>>,
+    /// `submission[custom_grade_status_id]` — the custom grade status a
+    /// teacher picked.
+    ///
+    /// Canvas FINDS the status by id
+    /// (`canvas-src/app/controllers/submissions_api_controller.rb:975-977`), so
+    /// a NULL id is a 404 there and NOT a "clear": only ABSENT leaves the
+    /// status alone.
+    custom_grade_status_id: Option<Option<i64>>,
+    /// `submission[seconds_late_override]` — the seconds-late a teacher
+    /// overrides.
+    ///
+    /// Canvas writes it only when the submission's late policy status is
+    /// "late" and the value is present
+    /// (`canvas-src/app/controllers/submissions_api_controller.rb:985-987`),
+    /// so a NULL value is not written at all.
+    seconds_late_override: Option<Option<i64>>,
 }
 
 /// Read the grade out of a `submissions_api#update` body.
@@ -1245,6 +1277,9 @@ fn resolve_submission_update(payload: &serde_json::Value) -> Result<SubmissionUp
         return Ok(SubmissionUpdate {
             grade: SubmissionGrade::Nothing,
             late_policy_status: None,
+            sticker: None,
+            custom_grade_status_id: None,
+            seconds_late_override: None,
         });
     };
 
@@ -1258,6 +1293,36 @@ fn resolve_submission_update(payload: &serde_json::Value) -> Result<SubmissionUp
         Some(_) => return Err(ApiError::BadRequest("invalid late_policy_status".into())),
     };
 
+    // Canvas reads `sticker` when the key is there
+    // (`canvas-src/app/controllers/submissions_api_controller.rb:963-964`),
+    // and a sticker is a string.
+    let sticker = match inner.get("sticker") {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::String(text)) => Some(Some(text.clone())),
+        Some(serde_json::Value::Number(number)) => Some(Some(number.to_string())),
+        Some(_) => return Err(ApiError::BadRequest("invalid sticker".into())),
+    };
+
+    // Canvas FINDS the custom grade status by id
+    // (`canvas-src/app/controllers/submissions_api_controller.rb:975-977`),
+    // so a NULL id is not found either.
+    let custom_grade_status_id = match inner.get("custom_grade_status_id") {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(value) => Some(Some(json_id(value).ok_or_else(|| {
+            ApiError::BadRequest("invalid custom_grade_status_id".into())
+        })?)),
+    };
+
+    let seconds_late_override = match inner.get("seconds_late_override") {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(value) => Some(Some(json_id(value).ok_or_else(|| {
+            ApiError::BadRequest("invalid seconds_late_override".into())
+        })?)),
+    };
+
     if inner
         .get("excuse")
         .and_then(|value| value.as_bool())
@@ -1266,6 +1331,9 @@ fn resolve_submission_update(payload: &serde_json::Value) -> Result<SubmissionUp
         return Ok(SubmissionUpdate {
             grade: SubmissionGrade::Excuse,
             late_policy_status,
+            sticker,
+            custom_grade_status_id,
+            seconds_late_override,
         });
     }
 
@@ -1289,6 +1357,9 @@ fn resolve_submission_update(payload: &serde_json::Value) -> Result<SubmissionUp
     Ok(SubmissionUpdate {
         grade,
         late_policy_status,
+        sticker,
+        custom_grade_status_id,
+        seconds_late_override,
     })
 }
 
@@ -1311,6 +1382,7 @@ fn score_text(score: f64) -> String {
 /// * an excuse stores `excused = true` and clears the score and the grade.
 async fn write_submission_update(
     pool: &PgPool,
+    course_id: i64,
     assignment_id: i64,
     user_id: i64,
     grader_id: i64,
@@ -1383,37 +1455,148 @@ async fn write_submission_update(
     }
 
     // Canvas applies the status keys AFTER the grade
-    // (`canvas-src/app/controllers/submissions_api_controller.rb:963-996`):
-    // `late_policy_status` is stored on the submission, and it is written
-    // whether or not the request carried a grade.
+    // (`canvas-src/app/controllers/submissions_api_controller.rb:963-996`),
+    // and the block runs when one of `late_policy_status`,
+    // `seconds_late_override` or `custom_grade_status_id` is in the request,
+    // OR when `sticker` is (`:963-964`).
     //
-    // `custom_grade_status_id` and `sticker` are read by the same block, but
-    // the port's `submissions` table has no column for either of them (the
-    // `custom_grade_status_id` column the importer brought over belongs to
-    // `scores`), so the port cannot store them. That gap belongs to the
-    // schema, not to this route.
-    if let Some(late_policy_status) = update.late_policy_status {
-        sqlx::query(
-            r#"
-            UPDATE submissions
-            SET late_policy_status = $3,
-                grader_id = $4,
-                updated_at = now()
-            WHERE assignment_id = $1 AND user_id = $2
-            "#,
-        )
-        .bind(assignment_id)
-        .bind(user_id)
-        // `Some(None)` clears the status and `Some(Some(v))` stores it; the
-        // outer `None` never reaches here, so a status that was not in the
-        // request is not written at all.
-        .bind(late_policy_status.as_deref())
-        .bind(grader_id)
-        .execute(pool)
-        .await?;
+    // Canvas' rules, as the port implements them:
+    //
+    // * `custom_grade_status_id` WINS over `late_policy_status`: Canvas finds
+    //   the status in the context's account and writes it in an `if/elsif`
+    //   (`:975-984`), so a request that carries both writes ONLY the custom
+    //   status.
+    // * a `custom_grade_status_id` that is not one of the course's root
+    //   account's ACTIVE statuses is a 404 (`:975-977`), and so is a NULL
+    //   one, because Canvas FINDS the status by id.
+    // * `seconds_late_override` is written only when the submission's late
+    //   policy status is "late" AFTER the branch above, and the value is
+    //   present (`:985-987`).
+    // * `sticker` is written on its own (`:988`), and a status key also
+    //   sets the grader (`:989`).
+    let late_policy_status_present = update.late_policy_status.is_some();
+    let late_policy_status_value = update.late_policy_status.clone().flatten();
+    let sticker_present = update.sticker.is_some();
+    let sticker_value = update.sticker.clone().flatten();
+    let custom_status_present = update.custom_grade_status_id.is_some();
+    let seconds_late_override_present = update.seconds_late_override.is_some();
+
+    let custom_status_id = match update.custom_grade_status_id {
+        None => None,
+        Some(status_id) => {
+            let status_id = status_id.ok_or(ApiError::NotFound)?;
+            if !custom_grade_status_is_the_courses(pool, status_id, course_id).await? {
+                return Err(ApiError::NotFound);
+            }
+            Some(status_id)
+        }
+    };
+
+    let status_key_present =
+        late_policy_status_present || custom_status_present || seconds_late_override_present;
+    if !status_key_present && !sticker_present {
+        return Ok(());
     }
 
+    // The late policy status the submission CARRIES after the branch above:
+    // the new one when it is written, the one the row has otherwise.
+    let current_late_policy_status: Option<String> = sqlx::query_scalar(
+        "SELECT late_policy_status FROM submissions WHERE assignment_id = $1 AND user_id = $2",
+    )
+    .bind(assignment_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    let effective_late_policy_status = if custom_status_id.is_none() {
+        match late_policy_status_value.clone() {
+            Some(value) => Some(value),
+            None => current_late_policy_status,
+        }
+    } else {
+        current_late_policy_status
+    };
+
+    // Canvas writes the seconds-late override only when the submission is
+    // late and the value is present
+    // (`canvas-src/app/controllers/submissions_api_controller.rb:985-987`).
+    let seconds_late_override = match update.seconds_late_override.clone().flatten() {
+        Some(value) if effective_late_policy_status.as_deref() == Some("late") => Some(value),
+        _ => None,
+    };
+
+    sqlx::query(
+        r#"
+        UPDATE submissions
+        SET late_policy_status = CASE WHEN $5 THEN $4 ELSE late_policy_status END,
+            custom_grade_status_id = CASE WHEN $7 THEN $6 ELSE custom_grade_status_id END,
+            seconds_late_override = CASE WHEN $9 THEN $8 ELSE seconds_late_override END,
+            sticker = CASE WHEN $11 THEN $10 ELSE sticker END,
+            grader_id = CASE WHEN $3 THEN $12 ELSE grader_id END,
+            updated_at = now()
+        WHERE assignment_id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(assignment_id)
+    .bind(user_id)
+    // A status key sets the grader (`canvas-src/app/controllers/submissions_api_controller.rb:989`);
+    // the sticker alone does not.
+    .bind(status_key_present)
+    // `Some(None)` clears the status and `Some(Some(v))` stores it; the
+    // outer `None` never reaches here, so a status that was not in the
+    // request is not written at all.
+    .bind(late_policy_status_value)
+    .bind(late_policy_status_present && custom_status_id.is_none())
+    .bind(custom_status_id)
+    .bind(custom_status_id.is_some())
+    .bind(seconds_late_override)
+    .bind(seconds_late_override.is_some())
+    .bind(sticker_value)
+    .bind(sticker_present)
+    .bind(grader_id)
+    .execute(pool)
+    .await?;
+
     Ok(())
+}
+
+/// Whether a custom grade status is one of the course's root account's
+/// ACTIVE statuses.
+///
+/// Canvas' `Course#custom_grade_statuses` is
+/// `has_many :custom_grade_statuses, -> { active }, through: :root_account`
+/// (`canvas-src/app/models/course.rb:283`), and the update action FINDS the
+/// status in that scope
+/// (`canvas-src/app/controllers/submissions_api_controller.rb:975-977`), so a
+/// status that is deleted, or that belongs to another account, is not found
+/// — a 404.
+///
+/// The root account is Canvas' own: an account whose `root_account_id` is 0
+/// IS the root (`canvas-src/app/models/account.rb:854-872`), and otherwise
+/// the root is the account its `root_account_id` names.
+async fn custom_grade_status_is_the_courses(
+    pool: &PgPool,
+    status_id: i64,
+    course_id: i64,
+) -> Result<bool, ApiError> {
+    let found: Option<(i32,)> = sqlx::query_as(
+        r#"
+        SELECT 1
+          FROM custom_grade_statuses status
+          JOIN accounts course_account
+            ON course_account.id = (SELECT c.account_id FROM courses c WHERE c.id = $2)
+         WHERE status.id = $1
+           AND status.workflow_state = 'active'
+           AND status.root_account_id = COALESCE(
+                 (SELECT root.id FROM accounts root WHERE root.id = course_account.root_account_id),
+                 course_account.id)
+        "#,
+    )
+    .bind(status_id)
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
 }
 
 /// Canvas' `submissions_api#update` answer
@@ -3840,7 +4023,15 @@ async fn update_submission(
     .await?;
 
     let update = resolve_submission_update(payload)?;
-    write_submission_update(&state.db, assignment_id, user_id, auth.id, update).await?;
+    write_submission_update(
+        &state.db,
+        course_id,
+        assignment_id,
+        user_id,
+        auth.id,
+        update,
+    )
+    .await?;
 
     // The caller reads the grade in the answer like Canvas'
     // `Submission#user_can_read_grade?`: the grader passed the `manage_grades`
