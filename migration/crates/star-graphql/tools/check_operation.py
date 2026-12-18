@@ -245,10 +245,56 @@ class Checker:
             )
 
 
+def manifest_check(manifest_path: Path, schema: Schema) -> int:
+    """Every operation the manifest records as PASS must have no gap.
+
+    This is the static half of the manifest's truth. The live half is the
+    probe (`tests/manifest_verdict_probe.rs`), which RUNS each operation
+    against the mounted schema. The two must agree: an operation the
+    manifest records as PASS, and that the mounted schema answers, cannot
+    have a field the schema does not have. When it does, one of the two is
+    wrong, and the walker reports which.
+
+    A FAIL entry is not checked here: the whole point of a FAIL entry is
+    that the schema is missing something.
+    """
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    documents = load_documents()
+    checker = Checker(schema)
+    failures = 0
+    checked = 0
+    for entry in manifest.get("operations", []):
+        if entry.get("verdict") != "PASS":
+            continue
+        name = entry["operation"]
+        const = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
+        body = documents.get(const)
+        if body is None:
+            print(f"{name}: FAIL — the manifest records PASS but the document is not generated")
+            failures += 1
+            continue
+        problems = checker.check(body)
+        checked += 1
+        if problems:
+            failures += 1
+            print(f"{name}: FAIL — the manifest records PASS but the schema is missing:")
+            for p in problems:
+                print(f"    - {p}")
+    print(f"{checked} PASS operation(s) walked against the mounted schema, {failures} disagreement(s)")
+    return 1 if failures else 0
+
+
 def main() -> None:
     schema, source = load_schema()
     documents = load_documents()
-    names = sys.argv[1:]
+    args = sys.argv[1:]
+    if args and args[0] == "--manifest-check":
+        manifest = HERE.parent / "operations.manifest.json"
+        if len(args) > 1:
+            manifest = Path(args[1])
+        print(f"schema source: {source}")
+        raise SystemExit(manifest_check(manifest, schema))
+    names = args
     if names == ["--all"]:
         names = sorted(documents)
     print(f"schema source: {source}")

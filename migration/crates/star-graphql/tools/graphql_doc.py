@@ -351,13 +351,13 @@ class _Parser:
         if self.at("("):
             # A parenthesised argument list, as a directive carries.
             self.take()
-            while not self.at(")"):
+            while not self.at(")") and self.cur.kind != "eof":
                 self.skip_value()
             self.expect(")")
             return
         if self.at("{"):
             self.take()
-            while not self.at("}"):
+            while not self.at("}") and self.cur.kind != "eof":
                 self.skip_value()
             self.expect("}")
             return
@@ -365,6 +365,10 @@ class _Parser:
             self.take()
             return
         if self.cur.kind == "name":
+            self.take()
+            return
+        if self.at("!") or self.at("]") or self.at("["):
+            # A type marker: `Boolean!`, `[String!]`.
             self.take()
             return
         raise GraphQLSyntaxError(f"unexpected {self.cur.value!r} at {self.cur.pos}")
@@ -572,11 +576,11 @@ def base_type(type_text: str) -> str:
 
 def parse_sdl(text: str) -> Schema:
     """Read a schema from SDL text."""
-    parser = _Parser(text)
+    parser = _Parser(_strip_descriptions(text))
     schema = Schema()
     while parser.cur.kind != "eof":
-        if parser.at('"'):
-            # A description block: it is read and dropped.
+        if parser.cur.kind == "string":
+            # A description that survived the strip; read and drop it.
             parser.take()
             continue
         if parser.cur.kind != "name":
@@ -606,12 +610,14 @@ def parse_sdl(text: str) -> Schema:
             if parser.at("="):
                 parser.take()
                 while True:
-                    if parser.at("|"):
-                        parser.take()
-                        continue
                     if parser.cur.kind != "name":
                         break
                     members.append(parser.take().value)
+                    # The member list ends at the last name: the next token is
+                    # a name only when another member follows a `|`.
+                    if not parser.at("|"):
+                        break
+                    parser.take()
             schema.unions[name] = members
         elif keyword == "enum":
             name = parser.expect_name()
@@ -635,22 +641,68 @@ def parse_sdl(text: str) -> Schema:
             parser.parse_directives()
             schema.scalars.add(name)
         elif keyword == "schema":
-            parser.expect_name()
+            # `schema { query: Query mutation: Mutation }` — the root map.
+            # The name is optional.
+            if parser.cur.kind == "name":
+                parser.take()
             parser.parse_directives()
             _skip_braced(parser)
-        elif keyword in ("directive", "extend"):
-            # Directives and extensions carry nothing this walker needs.
+        elif keyword == "directive":
+            # `directive @name(args) on A | B` — the walker needs none of it,
+            # but it must be READ so the next definition starts in the right
+            # place.
+            if parser.at("@"):
+                parser.take()
             parser.expect_name()
-            while parser.cur.kind != "eof" and not parser.at("{"):
-                if parser.at("("):
-                    parser.skip_value()
-                else:
+            if parser.at("("):
+                parser.skip_value()
+            if parser.cur.kind == "name" and parser.cur.value == "on":
+                parser.take()
+                while True:
+                    if parser.cur.kind != "name":
+                        break
                     parser.take()
-            if parser.at("{"):
-                _skip_braced(parser)
+                    # The list ends at the last name: a name follows only
+                    # when another member comes after a `|`.
+                    if not parser.at("|"):
+                        break
+                    parser.take()
+        elif keyword == "extend":
+            # An extension adds fields to a type the walker already has.
+            if parser.cur.kind == "name":
+                parser.take()
+            if parser.cur.kind == "name":
+                parser.take()
+            parser.parse_directives()
+            _skip_braced(parser)
         else:
             raise GraphQLSyntaxError(f"unknown SDL keyword {keyword!r}")
     return schema
+
+
+def _strip_descriptions(text: str) -> str:
+    """Remove the block-string description blocks from an SDL.
+
+    async-graphql prints the port's own doc comments as SDL descriptions.
+    They carry no type information, and their text can hold anything — a
+    brace, a quote — so they are removed before the SDL is read. The
+    newlines are kept so the line structure survives.
+    """
+    fence = '"' * 3
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith(fence, i):
+            end = text.find(fence, i + 3)
+            if end < 0:
+                break
+            out.append("\n" * text.count("\n", i, end + 3))
+            i = end + 3
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
 
 
 def _skip_braced(parser: _Parser) -> None:
@@ -675,9 +727,10 @@ def _parse_fields(parser: _Parser, input_type: bool = False) -> dict[str, FieldD
         return out
     parser.expect("{")
     while not parser.at("}"):
-        if parser.cur.kind == "name" and parser.peek().kind == "string":
-            # A description attached to the next field.
+        if parser.cur.kind == "string":
+            # A description on the next field; read and drop it.
             parser.take()
+            continue
         if parser.cur.kind != "name":
             parser.take()
             continue
