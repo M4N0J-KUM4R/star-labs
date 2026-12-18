@@ -30,9 +30,11 @@
       "kind": "progress_process_job",
       "options": {},
       "port": {
-        "enqueued_by": [],
-        "handler": null,
-        "status": "absent"
+        "enqueued_by": [
+          "migration/crates/star-jobs/src/grading.rs"
+        ],
+        "handler": "crate::grading::hide_submissions(ctx).await",
+        "status": "implemented"
       },
       "tag": "AbstractAssignment#hide_submissions"
     },
@@ -82,9 +84,11 @@
       "kind": "progress_process_job",
       "options": {},
       "port": {
-        "enqueued_by": [],
-        "handler": null,
-        "status": "absent"
+        "enqueued_by": [
+          "migration/crates/star-jobs/src/grading.rs"
+        ],
+        "handler": "crate::grading::post_submissions(ctx).await",
+        "status": "implemented"
       },
       "tag": "AbstractAssignment#post_submissions"
     },
@@ -2439,9 +2443,11 @@
       "kind": "progress_process_job",
       "options": {},
       "port": {
-        "enqueued_by": [],
-        "handler": null,
-        "status": "absent"
+        "enqueued_by": [
+          "migration/crates/star-jobs/src/grading.rs"
+        ],
+        "handler": "crate::grading::process_bulk_update(ctx).await",
+        "status": "implemented"
       },
       "tag": "Submission#process_bulk_update"
     },
@@ -2715,12 +2721,15 @@
   ],
   "port_handlers": {
     "implemented": {
+      "AbstractAssignment#hide_submissions": "crate::grading::hide_submissions(ctx).await",
+      "AbstractAssignment#post_submissions": "crate::grading::post_submissions(ctx).await",
       "AccountReport#delete_account_report_rows": "delete_account_report_rows(ctx).await",
       "AccountReport#run_report": "crate::account_report::run_report(ctx).await",
       "ContentExport#export": "crate::course_export::export_content(ctx).await",
       "ContentMigration#import_content": "crate::course_copy::import_content(ctx).await",
       "CourseReport#run_report": "crate::course_report::run_report(ctx).await",
-      "OutcomeImport::run": "outcome_import_run(ctx).await"
+      "OutcomeImport::run": "outcome_import_run(ctx).await",
+      "Submission#process_bulk_update": "crate::grading::process_bulk_update(ctx).await"
     },
     "not_implemented": [
       "AccountNotification#create_alert",

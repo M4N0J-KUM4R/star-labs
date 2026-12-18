@@ -123,9 +123,21 @@ pub async fn dispatch(ctx: &JobCtx<'_>) -> Result<(), JobError> {
         // the registry's unit test keeps the two in step.
         "ContentMigration#import_content" => crate::course_copy::import_content(ctx).await,
         // Canvas' tag for the course report:
-        // `handle_asynchronously :run_report`
-        // (`canvas-src/app/models/course_report.rb:34-37`).
+        // `progress.process_job(report, :run_report, ...)`
+        // (`canvas-src/app/controllers/course_reports_controller.rb:130-136`).
         "CourseReport#run_report" => crate::course_report::run_report(ctx).await,
+        // Canvas' tag for the grade posting:
+        // `progress.process_job(assignment, :post_submissions, ...)`
+        // (`canvas-src/app/graphql/mutations/post_assignment_grades.rb:73`).
+        "AbstractAssignment#post_submissions" => crate::grading::post_submissions(ctx).await,
+        // Canvas' tag for the grade hiding:
+        // `progress.process_job(assignment, :hide_submissions, ...)`
+        // (`canvas-src/app/graphql/mutations/hide_assignment_grades.rb:62`).
+        "AbstractAssignment#hide_submissions" => crate::grading::hide_submissions(ctx).await,
+        // Canvas' tag for the bulk grade update:
+        // `progress.process_job(self, :process_bulk_update, ...)`
+        // (`canvas-src/app/models/submission.rb:3387`).
+        "Submission#process_bulk_update" => crate::grading::process_bulk_update(ctx).await,
         other => Err(not_implemented(other)),
     }
 }

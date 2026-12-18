@@ -68,6 +68,9 @@ pub mod course_export;
 // The SIS import queue: the canonical enqueue entry point and the one place
 // that holds Canvas' tag for the SIS import job.
 pub mod sis_import;
+// The grading queue: the canonical enqueue entry points for the posting, the
+// hiding and the bulk update of the grades.
+pub mod grading;
 
 pub use account_report::{
     account_report_handler, account_report_id, account_report_strand, enqueue_account_report,
@@ -76,6 +79,11 @@ pub use account_report::{
 pub use course_export::{
     content_export_handler, content_export_id, enqueue_content_export, CONTENT_EXPORT_JOB_TAG,
     CONTENT_EXPORT_MAX_ATTEMPTS,
+};
+pub use grading::{
+    bulk_update_strand, enqueue_hide_submissions, enqueue_post_submissions,
+    enqueue_process_bulk_update, grading_handler, BulkGrade, GRADING_MAX_ATTEMPTS,
+    HIDE_SUBMISSIONS_TAG, POST_SUBMISSIONS_TAG, PROCESS_BULK_UPDATE_TAG,
 };
 pub use sis_import::{
     enqueue_sis_import, sis_import_batch_id, sis_import_handler, sis_import_singleton,
