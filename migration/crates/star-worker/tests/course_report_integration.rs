@@ -312,6 +312,16 @@ async fn claim_report_job(
     mine
 }
 
+/// A worker configuration with a short lease, so the recovery test does not
+/// have to wait minutes.
+fn worker_config(name: &str) -> star_worker::WorkerConfig {
+    star_worker::WorkerConfig {
+        worker_name: name.to_string(),
+        lease: Duration::from_secs(1),
+        ..star_worker::WorkerConfig::default()
+    }
+}
+
 /// Give a claimed row back: this test does not run another suite's work.
 async fn release(pool: &PgPool, job: &star_worker::ClaimedJob) {
     let _ = sqlx::query(
@@ -330,11 +340,7 @@ async fn release(pool: &PgPool, job: &star_worker::ClaimedJob) {
 /// before this test gets to it. The claim is retried for a while rather than
 /// failing the suite over a row another suite held for a moment.
 async fn run_report_job(pool: &PgPool, report_id: i64) {
-    let config = star_worker::WorkerConfig {
-        worker_name: "course-report-test".to_string(),
-        lease: Duration::from_secs(1),
-        ..star_worker::WorkerConfig::default()
-    };
+    let config = worker_config("course-report-test");
     for _ in 0..40 {
         if let Some(job) = claim_report_job(pool, &config, report_id).await {
             let outcome = star_worker::run_job(pool, &job).await;
@@ -404,6 +410,61 @@ async fn report_file(pool: &PgPool, report_id: i64) -> (i64, String, String, Opt
     .fetch_one(pool)
     .await
     .expect("the report delivered a file")
+}
+
+/// **Every** file the report delivered — the observable effect.
+///
+/// The count is the point: one report carries one file, however many times
+/// the job ran.
+async fn report_files(pool: &PgPool, report_id: i64) -> Vec<(i64, String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT id, filename, storage_key FROM files \
+          WHERE context_type = 'CourseReport' AND context_id = $1 ORDER BY id",
+    )
+    .bind(report_id)
+    .fetch_all(pool)
+    .await
+    .expect("read the report's files")
+}
+
+/// **Every** attachment the report owns.
+async fn report_attachments(pool: &PgPool, report_id: i64) -> Vec<(i64,)> {
+    sqlx::query_as(
+        "SELECT id FROM attachments \
+          WHERE context_type = 'CourseReport' AND context_id = $1 ORDER BY id",
+    )
+    .bind(report_id)
+    .fetch_all(pool)
+    .await
+    .expect("read the report's attachments")
+}
+
+/// The job row of a report: its id, its state and how many attempts it used.
+async fn report_job(pool: &PgPool, report_id: i64) -> Option<(i64, String, i32)> {
+    sqlx::query_as(
+        "SELECT id, workflow_state, attempts FROM jobs \
+          WHERE tag = $1 AND context_type = 'CourseReport' AND context_id = $2 \
+          ORDER BY id LIMIT 1",
+    )
+    .bind(COURSE_REPORT_TAG)
+    .bind(report_id)
+    .fetch_optional(pool)
+    .await
+    .expect("read the job row")
+}
+
+/// The ids of the reports the requests created, oldest first.
+async fn report_ids(pool: &PgPool, course_id: i64, teacher_id: i64) -> Vec<i64> {
+    sqlx::query_scalar(
+        "SELECT id FROM course_reports \
+          WHERE course_id = $1 AND user_id = $2 AND report_type = 'course_pace_docx' \
+          ORDER BY id",
+    )
+    .bind(course_id)
+    .bind(teacher_id)
+    .fetch_all(pool)
+    .await
+    .expect("the requests created reports")
 }
 
 /// The text of the DOCX the report wrote.
@@ -717,5 +778,507 @@ async fn two_sections_are_delivered_as_one_zip() {
         let part = star_worker::zip::entry_bytes(&entries, &entry.name).expect("the part");
         let text = document_text(part);
         assert!(text.contains("Course Name: Pace Course"), "{text}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The operational properties.
+//
+// A queue row is not an effect. These six tests are the claim that the
+// course report job delivers its file the way the rest of the port's worker
+// does: once, however many times the work is delivered, and it says so when
+// it cannot.
+// ---------------------------------------------------------------------------
+
+/// The content type of the report's file (`course_report.rs`).
+const DOCX_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/// A course with one section, one teacher and one paced assignment — the
+/// smallest course whose pace report has something to write.
+struct ReportFixture {
+    course_id: i64,
+    section_id: i64,
+    teacher_id: i64,
+}
+
+async fn seed_report_fixture(pool: &PgPool, prefix: &str) -> ReportFixture {
+    let account_id = seed_root_account(pool, prefix, "root").await;
+    let course_id = seed_course(
+        pool,
+        prefix,
+        account_id,
+        "Pace Course",
+        Some("2026-01-05 00:00:00"),
+    )
+    .await;
+    let section_id = seed_section(pool, course_id, "Section One", None).await;
+
+    let teacher_id = seed_user(pool, prefix, "teacher", "teacher").await;
+    seed_enrollment(pool, course_id, teacher_id, None, "teacher").await;
+
+    let student_id = seed_user(pool, prefix, "student", "student").await;
+    seed_enrollment(pool, course_id, student_id, Some(section_id), "student").await;
+
+    let (_, module_item_id) =
+        seed_module_with_assignment(pool, course_id, "First Assignment").await;
+    seed_pace(pool, course_id, account_id, module_item_id, 2).await;
+
+    ReportFixture {
+        course_id,
+        section_id,
+        teacher_id,
+    }
+}
+
+#[tokio::test]
+async fn two_competing_workers_produce_one_report_file() {
+    let Some(harness) = setup().await else {
+        return;
+    };
+    let _guard = WORKER.lock().await;
+    let pool = &harness.pool;
+    let prefix = harness.prefix.clone();
+
+    let fixture = seed_report_fixture(pool, &prefix).await;
+
+    let _ = request_report(
+        &harness,
+        fixture.teacher_id,
+        fixture.course_id,
+        Some(fixture.section_id),
+    )
+    .await;
+    let report_id = report_id(pool, fixture.course_id, fixture.teacher_id).await;
+    let job = report_job(pool, report_id)
+        .await
+        .expect("the request queued a job");
+
+    let worker_a = worker_config("worker-a");
+    let worker_b = worker_config("worker-b");
+
+    // The first worker takes the row; the second one gets nothing, because the
+    // claim is `FOR UPDATE SKIP LOCKED`.
+    let first = star_worker::claim(pool, star_worker::Queue::Jobs, &worker_a)
+        .await
+        .expect("worker a claims");
+    let second = star_worker::claim(pool, star_worker::Queue::Jobs, &worker_b)
+        .await
+        .expect("worker b claims");
+    assert!(
+        first.iter().any(|claimed| claimed.id == job.0),
+        "the first worker takes the row"
+    );
+    assert!(
+        !second.iter().any(|claimed| claimed.id == job.0),
+        "the second worker does not get the same row: {second:?}"
+    );
+
+    // The rows of another suite are given back.
+    for other in first.iter().filter(|claimed| claimed.id != job.0) {
+        release(pool, other).await;
+    }
+    for other in second.iter() {
+        release(pool, other).await;
+    }
+
+    let claimed = first
+        .into_iter()
+        .find(|claimed| claimed.id == job.0)
+        .expect("the row");
+    let outcome = star_worker::run_job(pool, &claimed).await;
+    star_worker::finish(pool, &claimed, outcome, &worker_a)
+        .await
+        .expect("finish");
+
+    // A duplicate delivery of the same work must not produce a second file.
+    let outcome = star_worker::run_job(pool, &claimed).await;
+    star_worker::finish(pool, &claimed, outcome, &worker_a)
+        .await
+        .expect("finish the duplicate");
+
+    let files = report_files(pool, report_id).await;
+    assert_eq!(files.len(), 1, "two workers, one file: {files:?}");
+    let attachments = report_attachments(pool, report_id).await;
+    assert_eq!(
+        attachments.len(),
+        1,
+        "two workers, one attachment: {attachments:?}"
+    );
+
+    let (state, progress, attachment_id, _, _) = report_row(pool, report_id).await;
+    let message = report_message(pool, report_id).await;
+    assert_eq!(state, "complete", "the report is complete: {message:?}");
+    assert_eq!(progress, Some(100));
+    assert!(attachment_id.is_some(), "the report holds its attachment");
+
+    // The one file is the one the owner downloads.
+    let (file_id, filename, _, storage_key) = report_file(pool, report_id).await;
+    assert_eq!(filename, "Section One_Section_Pace.docx");
+    assert!(storage_key.is_some(), "the file names its bytes");
+    let response = harness
+        .files
+        .get(&format!("/files/{file_id}/download"))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(fixture.teacher_id, "teacher"),
+        )
+        .await;
+    assert_eq!(response.status_code(), 200, "the owner downloads the file");
+    let text = document_text(&response.into_bytes().to_vec());
+    assert!(text.contains("Course Name: Pace Course"), "{text}");
+}
+
+#[tokio::test]
+async fn a_job_claimed_by_a_killed_worker_is_recovered_after_the_lease() {
+    let Some(harness) = setup().await else {
+        return;
+    };
+    let _guard = WORKER.lock().await;
+    let pool = &harness.pool;
+    let prefix = harness.prefix.clone();
+
+    let fixture = seed_report_fixture(pool, &prefix).await;
+
+    let _ = request_report(
+        &harness,
+        fixture.teacher_id,
+        fixture.course_id,
+        Some(fixture.section_id),
+    )
+    .await;
+    let report_id = report_id(pool, fixture.course_id, fixture.teacher_id).await;
+    let job = report_job(pool, report_id)
+        .await
+        .expect("the request queued a job");
+
+    // The worker claims the row and dies: the row stays locked.
+    let dead = worker_config("dead-worker");
+    let claimed = star_worker::claim(pool, star_worker::Queue::Jobs, &dead)
+        .await
+        .expect("the dead worker claims");
+    assert!(
+        claimed.iter().any(|claimed| claimed.id == job.0),
+        "the dead worker took the row"
+    );
+    for other in claimed.iter().filter(|claimed| claimed.id != job.0) {
+        release(pool, other).await;
+    }
+    let locked_by: Option<String> = sqlx::query_scalar("SELECT locked_by FROM jobs WHERE id = $1")
+        .bind(job.0)
+        .fetch_one(pool)
+        .await
+        .expect("read the lock");
+    assert_eq!(locked_by.as_deref(), Some("dead-worker"));
+
+    // While the claim is alive, no other worker takes the row.
+    let other = worker_config("live-worker");
+    let taken = star_worker::claim(pool, star_worker::Queue::Jobs, &other)
+        .await
+        .expect("the live worker claims");
+    assert!(
+        !taken.iter().any(|claimed| claimed.id == job.0),
+        "a live claim is not taken over"
+    );
+    for other_row in taken.iter() {
+        release(pool, other_row).await;
+    }
+
+    // After the lease the row is recovered.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    let taken = star_worker::claim(pool, star_worker::Queue::Jobs, &other)
+        .await
+        .expect("the live worker claims again");
+    for other_row in taken.iter().filter(|claimed| claimed.id != job.0) {
+        release(pool, other_row).await;
+    }
+    let row = taken
+        .into_iter()
+        .find(|claimed| claimed.id == job.0)
+        .expect("the expired claim is recovered");
+
+    let outcome = star_worker::run_job(pool, &row).await;
+    star_worker::finish(pool, &row, outcome, &other)
+        .await
+        .expect("finish");
+
+    let (state, _, _, _, _) = report_row(pool, report_id).await;
+    let message = report_message(pool, report_id).await;
+    assert_eq!(
+        state, "complete",
+        "the recovered job produced the file: {message:?}"
+    );
+    let files = report_files(pool, report_id).await;
+    assert_eq!(files.len(), 1, "the recovery leaves one file: {files:?}");
+}
+
+#[tokio::test]
+async fn a_failing_report_stops_at_its_limit_and_is_kept_for_inspection() {
+    let Some(harness) = setup().await else {
+        return;
+    };
+    let _guard = WORKER.lock().await;
+    let pool = &harness.pool;
+
+    // A job row that names no report: the work can never run.
+    let job: i64 = sqlx::query_scalar(
+        "INSERT INTO jobs (tag, workflow_state, progress, context_type, context_id) \
+         VALUES ($1, 'queued', 0, 'CourseReport', NULL) RETURNING id",
+    )
+    .bind(COURSE_REPORT_TAG)
+    .fetch_one(pool)
+    .await
+    .expect("enqueue a job without a report");
+
+    let config = worker_config("failing-worker");
+    let claimed = star_worker::claim(pool, star_worker::Queue::Jobs, &config)
+        .await
+        .expect("claim");
+    for other in claimed.iter().filter(|claimed| claimed.id != job) {
+        release(pool, other).await;
+    }
+    let row = claimed
+        .into_iter()
+        .find(|claimed| claimed.id == job)
+        .expect("the row");
+
+    let outcome = star_worker::run_job(pool, &row).await;
+    star_worker::finish(pool, &row, outcome, &config)
+        .await
+        .expect("finish");
+
+    // The job used up its attempts and the failed row is kept for inspection.
+    let state: (
+        String,
+        i32,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT workflow_state, attempts, last_error, failed_at FROM jobs WHERE id = $1",
+    )
+    .bind(job)
+    .fetch_one(pool)
+    .await
+    .expect("the job row is kept");
+    assert_eq!(state.0, "failed");
+    assert_eq!(
+        state.1, 1,
+        "Canvas' report job runs once (max_attempts: 1, progress.rb:125)"
+    );
+    assert!(state.3.is_some(), "the failed row carries failed_at");
+    let error = state.2.expect("the failure is recorded");
+    assert!(
+        error.contains("no course report id"),
+        "the error names the reason: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_job_whose_report_is_gone_is_destroyed() {
+    let Some(harness) = setup().await else {
+        return;
+    };
+    let _guard = WORKER.lock().await;
+    let pool = &harness.pool;
+
+    // A job for a report that does not exist.
+    let job: i64 = sqlx::query_scalar(
+        "INSERT INTO jobs (tag, workflow_state, progress, context_type, context_id) \
+         VALUES ($1, 'queued', 0, 'CourseReport', $2) RETURNING id",
+    )
+    .bind(COURSE_REPORT_TAG)
+    .bind(424_242_i64)
+    .fetch_one(pool)
+    .await
+    .expect("enqueue a job for a report that is gone");
+
+    let config = worker_config("discarding-worker");
+    let claimed = star_worker::claim(pool, star_worker::Queue::Jobs, &config)
+        .await
+        .expect("claim");
+    for other in claimed.iter().filter(|claimed| claimed.id != job) {
+        release(pool, other).await;
+    }
+    let row = claimed
+        .into_iter()
+        .find(|claimed| claimed.id == job)
+        .expect("the row");
+
+    let outcome = star_worker::run_job(pool, &row).await;
+    star_worker::finish(pool, &row, outcome, &config)
+        .await
+        .expect("finish");
+
+    // Canvas destroys the row (`on_max_failures`), it does not keep it.
+    let left: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT workflow_state, last_error FROM jobs WHERE id = $1")
+            .bind(job)
+            .fetch_optional(pool)
+            .await
+            .expect("read the job row");
+    assert!(
+        left.is_none(),
+        "the job row is destroyed, not kept for inspection: {left:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_interrupted_report_is_retried_without_a_second_file() {
+    let Some(harness) = setup().await else {
+        return;
+    };
+    let _guard = WORKER.lock().await;
+    let pool = &harness.pool;
+    let prefix = harness.prefix.clone();
+
+    let fixture = seed_report_fixture(pool, &prefix).await;
+
+    let _ = request_report(
+        &harness,
+        fixture.teacher_id,
+        fixture.course_id,
+        Some(fixture.section_id),
+    )
+    .await;
+    let report_id = report_id(pool, fixture.course_id, fixture.teacher_id).await;
+
+    // The interrupted run left the attachment and the file row behind but
+    // never stored the bytes.
+    let filename = "Section One_Section_Pace.docx";
+    let attachment_id: i64 = sqlx::query_scalar(
+        "INSERT INTO attachments (context_id, context_type, size, content_type, filename, \
+                                 uuid, display_name, created_at, updated_at, workflow_state, \
+                                 user_id, file_state, md5, modified_at, category, \
+                                 visibility_level) \
+         VALUES ($1, 'CourseReport', 0, $2, $3, gen_random_uuid()::text, $3, now(), now(), \
+                 'available', $4, 'available', '', now(), 'uncategorized', 'inherit') \
+         RETURNING id",
+    )
+    .bind(report_id)
+    .bind(DOCX_CONTENT_TYPE)
+    .bind(filename)
+    .bind(fixture.teacher_id)
+    .fetch_one(pool)
+    .await
+    .expect("leave the interrupted attachment");
+
+    sqlx::query(
+        "INSERT INTO files (course_id, uploader_id, filename, display_name, content_type, \
+                            size, folder, file_state, context_type, context_id, \
+                            attachment_id, modified_at) \
+         VALUES ($1, $2, $3, $3, $4, 0, 'unfiled', 'available', 'CourseReport', $5, $6, now())",
+    )
+    .bind(fixture.course_id)
+    .bind(fixture.teacher_id)
+    .bind(filename)
+    .bind(DOCX_CONTENT_TYPE)
+    .bind(report_id)
+    .bind(attachment_id)
+    .execute(pool)
+    .await
+    .expect("leave the interrupted file row");
+
+    run_report_job(pool, report_id).await;
+
+    let files = report_files(pool, report_id).await;
+    assert_eq!(
+        files.len(),
+        1,
+        "the retry reuses the file row of the interrupted run: {files:?}"
+    );
+    assert!(files[0].2.is_some(), "the bytes are stored now");
+    let attachments = report_attachments(pool, report_id).await;
+    assert_eq!(
+        attachments.len(),
+        1,
+        "the retry reuses the attachment of the interrupted run: {attachments:?}"
+    );
+
+    let (state, _, attachment_id, _, _) = report_row(pool, report_id).await;
+    let message = report_message(pool, report_id).await;
+    assert_eq!(state, "complete", "the report is complete: {message:?}");
+    assert_eq!(
+        attachment_id,
+        Some(attachments[0].0),
+        "the report holds the attachment it already had"
+    );
+
+    // The bytes are the report's own: the owner downloads the DOCX.
+    let (file_id, _, _, _) = report_file(pool, report_id).await;
+    let response = harness
+        .files
+        .get(&format!("/files/{file_id}/download"))
+        .add_header(
+            axum::http::header::AUTHORIZATION,
+            auth(fixture.teacher_id, "teacher"),
+        )
+        .await;
+    assert_eq!(response.status_code(), 200, "the owner downloads the file");
+    let text = document_text(&response.into_bytes().to_vec());
+    assert!(text.contains("First Assignment"), "{text}");
+}
+
+#[tokio::test]
+async fn a_repeated_request_does_not_duplicate_the_report_file() {
+    let Some(harness) = setup().await else {
+        return;
+    };
+    let _guard = WORKER.lock().await;
+    let pool = &harness.pool;
+    let prefix = harness.prefix.clone();
+
+    let fixture = seed_report_fixture(pool, &prefix).await;
+
+    // Canvas creates a new report for every request
+    // (`canvas-src/app/controllers/course_reports_controller.rb:130`), so the
+    // request is not deduplicated — but the effect of one report stays one
+    // file.
+    let _ = request_report(
+        &harness,
+        fixture.teacher_id,
+        fixture.course_id,
+        Some(fixture.section_id),
+    )
+    .await;
+    let _ = request_report(
+        &harness,
+        fixture.teacher_id,
+        fixture.course_id,
+        Some(fixture.section_id),
+    )
+    .await;
+
+    let ids = report_ids(pool, fixture.course_id, fixture.teacher_id).await;
+    assert_eq!(ids.len(), 2, "two requests, two reports: {ids:?}");
+
+    let config = worker_config("repeat-worker");
+    for id in &ids {
+        let claimed = claim_report_job(pool, &config, *id)
+            .await
+            .expect("the request queued a job");
+        let outcome = star_worker::run_job(pool, &claimed).await;
+        star_worker::finish(pool, &claimed, outcome, &config)
+            .await
+            .expect("finish");
+
+        // Running the work again changes nothing.
+        let outcome = star_worker::run_job(pool, &claimed).await;
+        star_worker::finish(pool, &claimed, outcome, &config)
+            .await
+            .expect("finish the duplicate");
+    }
+
+    // One file per report.
+    for id in &ids {
+        let files = report_files(pool, *id).await;
+        assert_eq!(files.len(), 1, "one file per report: {files:?}");
+        let attachments = report_attachments(pool, *id).await;
+        assert_eq!(
+            attachments.len(),
+            1,
+            "one attachment per report: {attachments:?}"
+        );
+        let (state, _, _, _, _) = report_row(pool, *id).await;
+        assert_eq!(state, "complete");
     }
 }
