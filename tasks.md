@@ -218,6 +218,17 @@ Every lane commits and pushes as it goes, so a provider failure costs progress, 
 | 6 · Production qualification | `sprint/p6-prod-qual` | — | the three byte classes measured SEPARATELY (key order, HTML escaping, timestamp precision) and the stale-authorization fallback proved live; the front door now answers 404 and never 405 and forwards `OriginalUri` rather than `parts.uri` (traps front-door-delegation / front-door-original-path); and the live comparison on `8ae4a6cc` with the parity verdict that gates it |
 | 3 · Grading | `sprint/p6-grading` | — | the comments a caller may read, the way Canvas decides it |
 
+**The wave's commit inventory at the coordinator's last read — 30 commits across six branches, all pushed:**
+
+| Lane | Commits | The work beyond what the table above records |
+|---|---:|---|
+| 1 · REST 500s | 4 | the group's CONTEXT MATCH has to yield a bool, not a `Result` — the second `ColumnDecode`-class defect in the same family |
+| 2 · REST authz + 415 | 1 | the 415 family across 14 routes; the group's group-wiki 403 question is still open |
+| 3 · Grading | 5 | **the bulk grade update writes what Canvas writes**; the posting stamp is a boolean the SQL can read; the lane's own migration numbers reserved (`0292`/`0293`) |
+| 4 · Jobs and SIS | 5 | **the three grading jobs, and the queue row a dead worker left** (a job that was enqueued with no handler and is now picked up); the course report delivers ONE file and says where the job is queued; the clippy the lint run named — the bytes are bound, not copied |
+| 5 · GraphQL and UI | 9 | **the browser module journey — the course content a teacher and a student read**; the module item seed binds its position in the wrong slot; the SDL guard test needs a `static` lifetime |
+| 6 · Production qualification | 6 | **the sequences are checked BEFORE the new write, and the run says what it is not**; the lane's receipt with every citation checked against the pin; the stale-authorization probe **found a real divergence and says which side** |
+
 **The twenty-four GraphQL operations that PASS are untouched.** Lane 5's PR changes no verdict: `tests/operations_manifest_integration.rs` still re-checks every one of them against the mounted schema.
 
 **CI state when the coordinator last read it:** #370 23 pass / 2 fail, #371 19 pass / 3 fail, #369 10 pass / 2 fail with 11 still running, #368 7 pass / 4 pending. The failures are the lanes' own to finish — the shard and test jobs plus, on #369, the format gate.
