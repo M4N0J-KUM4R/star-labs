@@ -3268,8 +3268,12 @@ async fn get_group_permissions(
     } else {
         false
     };
+    // The literal is cast: Postgres would read a bare `1` as INT4 and the
+    // port decodes the value as INT8, which sqlx refuses
+    // (`mismatched types; Rust type `i64` (as SQL type `INT8`) is not
+    // compatible with SQL type `INT4`).
     let is_member = sqlx::query_scalar::<_, i64>(
-        "SELECT 1 FROM group_memberships WHERE group_id = $1 AND user_id = $2 AND workflow_state != 'deleted' LIMIT 1"
+        "SELECT 1::BIGINT FROM group_memberships WHERE group_id = $1 AND user_id = $2 AND workflow_state != 'deleted' LIMIT 1"
     )
     .bind(group_id)
     .bind(auth.id)
