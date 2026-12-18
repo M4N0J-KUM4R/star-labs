@@ -120,8 +120,13 @@ impl Conversation {
     /// %w[Course Group].include?(context_type)`), and star-lbs
     /// conversations have no course or group context (migration 0020 is a
     /// direct-message inbox), so Canvas' own rule answers TRUE here.
-    async fn can_reply(&self) -> bool {
-        true
+    ///
+    /// Canvas declares the field NULLABLE — `field :can_reply, Boolean,
+    /// null: true` (`app/graphql/types/conversation_type.rb:29`,
+    /// `schema.graphql:2061`) — so the port's answer is an `Option` and not
+    /// a `Boolean!`.
+    async fn can_reply(&self) -> Option<bool> {
+        Some(true)
     }
 
     /// Canvas `Conversation.conversationMessagesConnection`
@@ -363,23 +368,6 @@ impl ConversationMessageConnection {
 // ---------------------------------------------------------------------------
 // Connection fetches
 // ---------------------------------------------------------------------------
-
-/// Canvas `User.conversationsConnection` without the `scope`, `filter` and
-/// `show_horizon_conversations` arguments.
-///
-/// This is the shape `User.conversationsConnection` has in the port today
-/// (`src/lib.rs`). It is kept as a thin wrapper over
-/// `fetch_user_conversations_page_scoped` so the port keeps compiling while
-/// the `scope` / `filter` / `show_horizon_conversations` arguments are added
-/// to the field; when they are, this wrapper goes away with them.
-pub(crate) async fn fetch_user_conversations_page(
-    pool: &PgPool,
-    user_id: i64,
-    first: Option<i32>,
-    after: Option<&str>,
-) -> Result<ConversationParticipantConnection, async_graphql::Error> {
-    fetch_user_conversations_page_scoped(pool, user_id, None, None, None, first, after).await
-}
 
 /// Fetch one page of a user's conversation participations
 /// (`User.conversationsConnection`, user_type.rb:431): `LIMIT first+1`
