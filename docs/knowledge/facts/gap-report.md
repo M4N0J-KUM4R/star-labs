@@ -19,7 +19,7 @@ Canvas something.
 | Permissions declared | 160 | 160 | **0** |
 | Models with a table | 351 | 32 | **319** |
 | Columns missing (models with a table) | — | — | **438** |
-| GraphQL types | 621 | 263 | **415** |
+| GraphQL types | 621 | 265 | **413** |
 | GraphQL query fields | 28 | 32 | **0** |
 | GraphQL mutations | 100 | 103 | **0** |
 | Behavioural cases passing | 476 recorded | 322 pass / 154 fail | **154** |
@@ -634,7 +634,7 @@ started_at
 
 ## GraphQL
 
-- **types**: 206/621 (33.2%) — 415 missing
+- **types**: 208/621 (33.5%) — 413 missing
 - **queries**: 28/28 (100.0%) — 0 missing
 - **mutations**: 100/100 (100.0%) — 0 missing
 
