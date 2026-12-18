@@ -3,7 +3,7 @@
 //! Implements Canvas-style rubrics API with teacher-based access control.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -39,6 +39,150 @@ pub struct Rubric {
     pub workflow_state: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Canvas `Api::V1::Rubric#rubric_json`
+/// (`canvas-src/lib/api/v1/rubric.rb:49-56`).
+///
+/// The fields are `API_ALLOWED_RUBRIC_OUTPUT_FIELDS`
+/// (`canvas-src/lib/api/v1/rubric.rb:27-43`) and the replay compares the body
+/// as TEXT, so the order is the one Canvas writes:
+/// `id, title, context_id, context_type, points_possible, reusable, public,
+/// read_only, free_form_criterion_comments, hide_score_total, data,
+/// rating_order, button_display`.
+#[derive(Debug, Clone, Serialize)]
+pub struct RubricApiJson {
+    pub id: i64,
+    pub title: String,
+    /// Canvas' `context_id` — the course or the account the rubric belongs to.
+    pub context_id: i64,
+    /// Canvas' `context_type`.
+    pub context_type: String,
+    pub points_possible: f64,
+    pub reusable: Option<bool>,
+    pub public: Option<bool>,
+    pub read_only: Option<bool>,
+    pub free_form_criterion_comments: Option<bool>,
+    pub hide_score_total: Option<bool>,
+    /// Canvas' `data` — the criteria of the rubric, as JSON
+    /// (`canvas-src/app/models/rubric.rb:77` serializes the column).
+    pub data: Option<Vec<CanvasCriterion>>,
+    pub rating_order: String,
+    pub button_display: String,
+}
+
+/// A criterion in Canvas' `data` shape
+/// (`canvas-src/app/models/rubric.rb:481-520`): the fields in the order
+/// Canvas writes them.
+///
+/// Canvas mints the criterion id itself (`unique_item_id`,
+/// `canvas-src/app/models/rubric.rb:349-356`) — `"<rubric id>_<random>"` —
+/// and the port keeps its own integer ids, so the port renders its id as
+/// the string Canvas renders.
+#[derive(Debug, Clone, Serialize)]
+pub struct CanvasCriterion {
+    pub description: String,
+    pub long_description: Option<String>,
+    pub points: f64,
+    pub id: String,
+    pub criterion_use_range: bool,
+    pub generated: bool,
+    pub ratings: Vec<CanvasCriterionRating>,
+}
+
+/// A rating in Canvas' `data` shape
+/// (`canvas-src/app/models/rubric.rb:440-448`).
+#[derive(Debug, Clone, Serialize)]
+pub struct CanvasCriterionRating {
+    pub description: String,
+    pub long_description: Option<String>,
+    pub points: f64,
+    pub criterion_id: String,
+    pub id: String,
+}
+
+/// The row the API shape is built from.
+#[derive(Debug, sqlx::FromRow)]
+pub struct RubricApiRow {
+    id: i64,
+    course_id: i64,
+    title: String,
+    points_possible: f64,
+    reusable: Option<bool>,
+    public: Option<bool>,
+    read_only: Option<bool>,
+    free_form_criterion_comments: Option<bool>,
+    hide_score_total: Option<bool>,
+    rating_order: String,
+    button_display: String,
+}
+
+/// The columns of the API shape, in one place.
+pub const RUBRIC_API_COLUMNS: &str = "id, course_id, title, points_possible, reusable, \
+     \"public\", read_only, free_form_criterion_comments, hide_score_total, \
+     rating_order, button_display";
+
+/// The Canvas bodies of a list of rubric rows, with their criteria.
+pub async fn rubrics_api_json_list(
+    state: &AppState,
+    rows: Vec<RubricApiRow>,
+) -> Result<Vec<RubricApiJson>, ApiError> {
+    let rubric_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+    let criteria = load_criteria_for_rubrics(&state.db, &rubric_ids).await?;
+    let empty: Vec<CriterionResponse> = Vec::new();
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let row_criteria = criteria.get(&row.id).unwrap_or(&empty);
+            rubric_api_json(row, row_criteria)
+        })
+        .collect())
+}
+
+/// Build Canvas' rubric body out of the row and the rubric's criteria.
+pub fn rubric_api_json(row: RubricApiRow, criteria: &[CriterionResponse]) -> RubricApiJson {
+    RubricApiJson {
+        id: row.id,
+        title: row.title,
+        context_id: row.course_id,
+        context_type: "Course".to_string(),
+        points_possible: row.points_possible,
+        reusable: row.reusable,
+        public: row.public,
+        read_only: row.read_only,
+        free_form_criterion_comments: row.free_form_criterion_comments,
+        hide_score_total: row.hide_score_total,
+        data: if criteria.is_empty() {
+            None
+        } else {
+            Some(criteria.iter().map(canvas_criterion).collect())
+        },
+        rating_order: row.rating_order,
+        button_display: row.button_display,
+    }
+}
+
+/// One criterion in Canvas' `data` shape.
+fn canvas_criterion(criterion: &CriterionResponse) -> CanvasCriterion {
+    CanvasCriterion {
+        description: criterion.description.clone(),
+        long_description: None,
+        points: criterion.points,
+        id: criterion.id.to_string(),
+        criterion_use_range: false,
+        generated: false,
+        ratings: criterion
+            .ratings
+            .iter()
+            .map(|rating| CanvasCriterionRating {
+                description: rating.description.clone(),
+                long_description: None,
+                points: rating.points,
+                criterion_id: criterion.id.to_string(),
+                id: rating.id.to_string(),
+            })
+            .collect(),
+    }
 }
 
 /// Rubric criterion record.
@@ -376,24 +520,11 @@ async fn check_teacher_or_admin(
 // ---------------------------------------------------------------------------
 
 /// Fetch full rubric with all criteria and ratings nested.
-async fn fetch_rubric_with_nested(
+/// The criteria of one rubric, with their ratings, in Canvas' order.
+pub async fn load_criteria(
     pool: &PgPool,
     rubric_id: i64,
-) -> Result<Option<RubricResponse>, ApiError> {
-    let rubric: Option<Rubric> = sqlx::query_as(
-        r#"
-        SELECT id, course_id, title, points_possible, workflow_state, created_at, updated_at
-        FROM rubrics WHERE id = $1
-        "#,
-    )
-    .bind(rubric_id)
-    .fetch_optional(pool)
-    .await?;
-
-    let Some(rubric) = rubric else {
-        return Ok(None);
-    };
-
+) -> Result<Vec<CriterionResponse>, ApiError> {
     let criteria: Vec<RubricCriterion> = sqlx::query_as(
         r#"
         SELECT id, rubric_id, description, points, position, created_at, updated_at
@@ -434,6 +565,42 @@ async fn fetch_rubric_with_nested(
             ratings: ratings_response,
         });
     }
+
+    Ok(criteria_response)
+}
+
+/// The criteria of several rubrics, grouped by rubric id.
+pub async fn load_criteria_for_rubrics(
+    pool: &PgPool,
+    rubric_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, Vec<CriterionResponse>>, ApiError> {
+    let mut grouped: std::collections::HashMap<i64, Vec<CriterionResponse>> =
+        std::collections::HashMap::new();
+    for rubric_id in rubric_ids {
+        grouped.insert(*rubric_id, load_criteria(pool, *rubric_id).await?);
+    }
+    Ok(grouped)
+}
+
+async fn fetch_rubric_with_nested(
+    pool: &PgPool,
+    rubric_id: i64,
+) -> Result<Option<RubricResponse>, ApiError> {
+    let rubric: Option<Rubric> = sqlx::query_as(
+        r#"
+        SELECT id, course_id, title, points_possible, workflow_state, created_at, updated_at
+        FROM rubrics WHERE id = $1
+        "#,
+    )
+    .bind(rubric_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(rubric) = rubric else {
+        return Ok(None);
+    };
+
+    let criteria_response = load_criteria(pool, rubric_id).await?;
 
     Ok(Some(RubricResponse {
         id: rubric.id,
@@ -558,37 +725,54 @@ async fn list_course_rubrics(
         return Err(ApiError::Forbidden);
     }
 
-    let rows: Vec<Rubric> = sqlx::query_as(
+    // Canvas answers the rubrics of the CONTEXT
+    // (`@context.rubrics.active`,
+    // `canvas-src/app/controllers/rubrics_api_controller.rb:280`) through
+    // `rubric_json` (`canvas-src/lib/api/v1/rubric.rb:49-56`).
+    let rows: Vec<RubricApiRow> = sqlx::query_as(&format!(
         r#"
-        SELECT id, course_id, title, points_possible, workflow_state, created_at, updated_at
-        FROM rubrics
+        SELECT {RUBRIC_API_COLUMNS} FROM rubrics
         WHERE course_id = $1 AND workflow_state != 'deleted'
         ORDER BY created_at ASC
-        "#,
-    )
+        "#
+    ))
     .bind(course_id)
     .fetch_all(&state.db)
     .await?;
 
-    Ok(Json(rows))
+    Ok(Json(rubrics_api_json_list(&state, rows).await?))
 }
 
 /// GET /rubrics/{id}  → 200
-/// Returns full rubric with nested criteria + ratings.
+///
+/// Canvas answers `rubric_json(rubric, @current_user, session, ...)`
+/// (`canvas-src/app/controllers/rubrics_api_controller.rb:303`), and the
+/// fields are `API_ALLOWED_RUBRIC_OUTPUT_FIELDS`
+/// (`canvas-src/lib/api/v1/rubric.rb:27-43`). The criteria ride in `data`;
+/// the `criteria` key only appears when the request asks for
+/// `style=full` (`canvas-src/lib/api/v1/rubric.rb:52`).
 async fn get_rubric(
     State(state): State<AppState>,
     Path(rubric_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<RubricResponse>, ApiError> {
-    let rubric = fetch_rubric_with_nested(&state.db, rubric_id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+) -> Result<Json<RubricApiJson>, ApiError> {
+    let row: Option<RubricApiRow> = sqlx::query_as(&format!(
+        "SELECT {RUBRIC_API_COLUMNS} FROM rubrics WHERE id = $1"
+    ))
+    .bind(rubric_id)
+    .fetch_optional(&state.db)
+    .await?;
 
-    if !check_teacher_or_admin(&state.db, auth.id, rubric.course_id, &auth).await? {
+    let Some(row) = row else {
+        return Err(ApiError::NotFound);
+    };
+
+    if !check_teacher_or_admin(&state.db, auth.id, row.course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
 
-    Ok(Json(rubric))
+    let criteria = load_criteria(&state.db, rubric_id).await?;
+    Ok(Json(rubric_api_json(row, &criteria)))
 }
 
 /// PUT /rubrics/{id}  → 200
@@ -1258,8 +1442,9 @@ async fn upsert_course_association(
 async fn list_used_locations(
     State(state): State<AppState>,
     Path((course_id, rubric_id)): Path<(i64, i64)>,
+    RawQuery(raw): RawQuery,
     auth: AuthUser,
-) -> Result<Json<Vec<UsedLocationCourse>>, ApiError> {
+) -> Result<Response, ApiError> {
     // Canvas checks `manage_rubrics` on the course *before* it looks the
     // rubric up (`app/controllers/rubrics_api_controller.rb:293`), so a
     // caller without the right gets 403 even for a missing rubric.
@@ -1308,7 +1493,73 @@ async fn list_used_locations(
         }
     }
 
-    Ok(Json(locations))
+    Ok((
+        StatusCode::OK,
+        [(
+            header::LINK,
+            used_locations_link_header(
+                &format!("/api/v1/courses/{course_id}/rubrics/{rubric_id}/used_locations"),
+                raw.as_deref(),
+            ),
+        )],
+        Json(locations),
+    )
+        .into_response())
+}
+
+/// Canvas' `Link` header for the rubric used locations.
+///
+/// Canvas paginates the used locations with
+/// `Api.paginate(scope, self, rubric_used_locations_pagination_url(rubric),
+/// per_page: 100)` (`canvas-src/app/controllers/rubrics_api_controller.rb:512-517`),
+/// and that URL is a PATH helper
+/// (`canvas-src/lib/api/v1/rubric.rb:66-75`) — so the link carries
+/// `include_host=true` and NO host, the page size is 100, and the relations
+/// come out in `PAGINATION_PARAMS` order (`canvas-src/lib/api.rb:509`):
+/// current, next, prev, first, last.
+fn used_locations_link_header(path: &str, raw_query: Option<&str>) -> String {
+    let params = parse_query_params(raw_query);
+    let page = params
+        .get("page")
+        .cloned()
+        .unwrap_or_else(|| "1".to_string());
+    let per_page = params
+        .get("per_page")
+        .and_then(|value| value.parse::<u32>().ok())
+        .map(|value| value.clamp(1, 100))
+        .unwrap_or(100);
+    let url = format!("{path}?include_host=true&page={page}&per_page={per_page}");
+
+    let mut links: Vec<String> = vec![format!("<{url}>; rel=\"current\"")];
+    if let Ok(number) = page.parse::<u32>() {
+        if number > 1 {
+            let previous = format!(
+                "{path}?include_host=true&page={}&per_page={per_page}",
+                number - 1
+            );
+            links.push(format!("<{previous}>; rel=\"prev\""));
+        }
+    }
+    let first = format!("{path}?include_host=true&page=1&per_page={per_page}");
+    links.push(format!("<{first}>; rel=\"first\""));
+    links.push(format!("<{url}>; rel=\"last\""));
+    links.join(",")
+}
+
+/// The query parameters of a request, as a map.
+fn parse_query_params(raw_query: Option<&str>) -> std::collections::HashMap<String, String> {
+    let mut params = std::collections::HashMap::new();
+    for pair in raw_query.unwrap_or_default().split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        params.insert(key.to_string(), value.to_string());
+    }
+    params
 }
 
 /// POST /courses/{courseId}/rubric_associations  → 200
@@ -1763,14 +2014,18 @@ fn csv_escape(value: &str) -> String {
 }
 
 fn csv_response(filename: &str, body: String) -> Response {
+    // Canvas' `send_data` writes the attachment disposition in BOTH forms —
+    // the plain one and the RFC 5987 one — and the binary transfer encoding
+    // (`canvas-src/app/controllers/rubrics_api_controller.rb:350-357`).
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "text/csv".to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{filename}\""),
+                format!("attachment; filename=\"{filename}\"; filename*=UTF-8''{filename}"),
             ),
+            (header::CONTENT_TRANSFER_ENCODING, "binary".to_string()),
         ],
         body,
     )

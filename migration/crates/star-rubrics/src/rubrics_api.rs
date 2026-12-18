@@ -46,10 +46,11 @@ use star_auth::AuthUser;
 use star_common::{ApiError, ApiJson, AppState};
 
 use crate::{
-    check_teacher_or_admin, create_rubric_import, fetch_rubric_with_nested, is_admin, Rubric,
-    RubricAssessment, RubricAssociation, RubricImportResponse, RubricImportRow,
+    check_teacher_or_admin, create_rubric_import, fetch_rubric_with_nested, is_admin,
+    load_criteria_for_rubrics, rubric_api_json, CriterionResponse, Rubric, RubricApiJson,
+    RubricApiRow, RubricAssessment, RubricAssociation, RubricImportResponse, RubricImportRow,
     UploadRubricRequest, UsedLocationAssignment, UsedLocationCourse, ASSESSMENT_COLUMNS,
-    ASSOCIATION_COLUMNS,
+    ASSOCIATION_COLUMNS, RUBRIC_API_COLUMNS,
 };
 
 // ---------------------------------------------------------------------------
@@ -668,23 +669,37 @@ pub async fn list_account_rubrics(
         return Ok(reject);
     }
 
-    // Canvas `Rubric.active` excludes archived, deleted and draft rubrics.
-    let rows: Vec<Rubric> = sqlx::query_as(
+    // Canvas answers the rubrics of the CONTEXT
+    // (`@context.rubrics.active`,
+    // `canvas-src/app/controllers/rubrics_api_controller.rb:280`): for an
+    // ACCOUNT that is the rubrics the ACCOUNT owns — NOT the rubrics of the
+    // courses it owns (that is the scope `#show` uses, through the
+    // associations at `:295`, and the scope `#download_rubrics` uses at
+    // `:387`).
+    //
+    // The port's rubrics are COURSE-scoped: the `rubrics` table carries a
+    // `course_id` and not Canvas' `context_id`/`context_type`, so the port
+    // reaches the rubrics of the courses the account owns — the scope its
+    // own account rubric reads use. That is a KNOWN DIVERGENCE from the
+    // recorded answer (which is the empty list, because the recorded
+    // account owns no rubric of its own); it is reported in the lane's PR
+    // and it needs the schema change (Canvas' context columns) to close.
+    let rows: Vec<RubricApiRow> = sqlx::query_as(&format!(
         r#"
-        SELECT r.id, r.course_id, r.title, r.points_possible, r.workflow_state,
-               r.created_at, r.updated_at
-        FROM rubrics r
+        SELECT {RUBRIC_API_COLUMNS} FROM rubrics r
         JOIN courses c ON c.id = r.course_id
         WHERE c.account_id = $1
           AND r.workflow_state NOT IN ('archived', 'deleted', 'draft')
         ORDER BY r.created_at ASC, r.id ASC
-        "#,
-    )
+        "#
+    ))
     .bind(account_id)
     .fetch_all(&state.db)
     .await?;
 
-    Ok((StatusCode::OK, Json(rows)).into_response())
+    let out = rubrics_api_json_list(&state, rows).await?;
+
+    Ok((StatusCode::OK, Json(out)).into_response())
 }
 
 /// GET /accounts/{accountId}/rubrics/{id}  → 200
@@ -918,24 +933,28 @@ pub async fn account_rubrics_by_import_id(
         return Ok((StatusCode::OK, Json(Vec::<Rubric>::new())).into_response());
     };
 
-    let rows: Vec<Rubric> = sqlx::query_as(
+    // Canvas answers `rubrics_json` (`canvas-src/lib/api/v1/rubric.rb:45-47`),
+    // the same shape the rubric list answers.
+    let rows: Vec<RubricApiRow> = sqlx::query_as(&format!(
         r#"
-        SELECT r.id, r.course_id, r.title, r.points_possible, r.workflow_state,
-               r.created_at, r.updated_at
-        FROM rubrics r
+        SELECT {RUBRIC_API_COLUMNS} FROM rubrics r
         JOIN courses c ON c.id = r.course_id
         WHERE c.account_id = $1
           AND r.rubric_imports_id = $2
           AND r.workflow_state <> 'deleted'
         ORDER BY r.created_at ASC, r.id ASC
-        "#,
-    )
+        "#
+    ))
     .bind(account_id)
     .bind(import_id)
     .fetch_all(&state.db)
     .await?;
 
-    Ok((StatusCode::OK, Json(rows)).into_response())
+    Ok((
+        StatusCode::OK,
+        Json(rubrics_api_json_list(&state, rows).await),
+    )
+        .into_response())
 }
 
 /// GET /courses/{courseId}/rubrics/upload/{id}/rubrics  → 200
@@ -954,22 +973,25 @@ pub async fn course_rubrics_by_import_id(
         return Ok((StatusCode::OK, Json(Vec::<Rubric>::new())).into_response());
     };
 
-    let rows: Vec<Rubric> = sqlx::query_as(
+    let rows: Vec<RubricApiRow> = sqlx::query_as(&format!(
         r#"
-        SELECT id, course_id, title, points_possible, workflow_state, created_at, updated_at
-        FROM rubrics
+        SELECT {RUBRIC_API_COLUMNS} FROM rubrics
         WHERE course_id = $1
           AND rubric_imports_id = $2
           AND workflow_state <> 'deleted'
         ORDER BY created_at ASC, id ASC
-        "#,
-    )
+        "#
+    ))
     .bind(course_id)
     .bind(import_id)
     .fetch_all(&state.db)
     .await?;
 
-    Ok((StatusCode::OK, Json(rows)).into_response())
+    Ok((
+        StatusCode::OK,
+        Json(rubrics_api_json_list(&state, rows).await),
+    )
+        .into_response())
 }
 
 // ---------------------------------------------------------------------------

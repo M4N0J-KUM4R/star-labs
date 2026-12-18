@@ -193,16 +193,14 @@ sis_import_id
 
 ## `rubrics`
 
-Rust columns: 19  ·  missing vs Canvas: **9**
+Rust columns: 22  ·  missing vs Canvas: **7**
 
 ```
 account_id
 attachment_id
-button_display
 data
 error_count
 progress
-rating_order
 root_account_id
 user_id
 ```
@@ -247,7 +245,7 @@ needs_grading_count
 type
 ```
 
-**Total missing columns across these tables: 150.**
+**Total missing columns across these tables: 148.**
 
 To close one: add an idempotent migration in
 `migration/crates/star-db/migrations/` (never edit an existing one),
