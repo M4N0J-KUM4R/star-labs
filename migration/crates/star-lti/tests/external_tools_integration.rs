@@ -489,7 +489,9 @@ async fn update_and_delete_course_tool() {
     seed_enrollment(&pool, teacher_id, course_id, "teacher").await;
     seed_enrollment(&pool, student_id, course_id, "student").await;
 
-    // Student cannot update
+    // A tool that is not in this course is a 404: Canvas looks the tool up
+    // BEFORE it authorizes the request
+    // (`canvas-src/app/controllers/external_tools_controller.rb:1638-1640`).
     let resp = update_course_tool(
         &server,
         course_id,
@@ -498,7 +500,7 @@ async fn update_and_delete_course_tool() {
         json!({ "name": "Hacked" }),
     )
     .await;
-    assert_eq!(resp.status_code(), 403);
+    assert_eq!(resp.status_code(), 404);
 
     // Create a tool
     let resp = create_course_tool(
@@ -511,6 +513,18 @@ async fn update_and_delete_course_tool() {
     assert_eq!(resp.status_code(), 200);
     let tool: Value = resp.json();
     let tool_id = tool["id"].as_i64().unwrap();
+
+    // The tool IS in the course now, so the student's request is refused by
+    // the permission check.
+    let resp = update_course_tool(
+        &server,
+        course_id,
+        tool_id,
+        &auth(student_id, "student"),
+        json!({ "name": "Hacked" }),
+    )
+    .await;
+    assert_eq!(resp.status_code(), 403);
 
     // Update it
     let resp = update_course_tool(
@@ -558,7 +572,9 @@ async fn update_and_delete_account_tool() {
     let outsider_id = seed_user(&pool, &prefix, "outsider", "student").await;
     seed_account_user(&pool, account_id, admin_id).await;
 
-    // Non-admin cannot update
+    // A tool that is not in this account is a 404: Canvas looks the tool up
+    // BEFORE it authorizes the request
+    // (`canvas-src/app/controllers/external_tools_controller.rb:1638-1640`).
     let resp = update_account_tool(
         &server,
         account_id,
@@ -567,7 +583,7 @@ async fn update_and_delete_account_tool() {
         json!({ "name": "Nope" }),
     )
     .await;
-    assert_eq!(resp.status_code(), 403);
+    assert_eq!(resp.status_code(), 404);
 
     // Create tool
     let resp = server
@@ -578,6 +594,18 @@ async fn update_and_delete_account_tool() {
     assert_eq!(resp.status_code(), 200);
     let tool: Value = resp.json();
     let tool_id = tool["id"].as_i64().unwrap();
+
+    // The tool IS in this account now, so a non-admin is refused by the
+    // permission check.
+    let resp = update_account_tool(
+        &server,
+        account_id,
+        tool_id,
+        &auth(outsider_id, "student"),
+        json!({ "name": "Nope" }),
+    )
+    .await;
+    assert_eq!(resp.status_code(), 403);
 
     // Update
     let resp = update_account_tool(

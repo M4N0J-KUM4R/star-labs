@@ -63,7 +63,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 
 use star_auth::AuthUser;
-use star_common::{ApiError, AppState};
+use star_common::{ApiError, ApiJson, AppState};
 
 mod ags_auth;
 mod ags_results;
@@ -335,7 +335,13 @@ fn includes_from(raw: Option<&str>) -> Includes {
 }
 
 /// Body for `POST /accounts/{accountId}/lti_registrations`.
-#[derive(Debug, Deserialize)]
+///
+/// Every field is optional: Canvas reads `params[:configuration]` and
+/// `params[:overlay]` out of whatever the client sent, and a request with no
+/// body at all is a valid request that Canvas answers with its own
+/// `400` ("configuration is missing",
+/// `registrations_controller.rb:2296`).
+#[derive(Debug, Default, Deserialize)]
 pub struct CreateRegistrationRequest {
     pub name: Option<String>,
     pub admin_nickname: Option<String>,
@@ -380,7 +386,7 @@ pub struct UpdateRegistrationRequest {
 
 /// Body for `POST .../lti_registrations/{id}/bind` — Canvas requires
 /// `workflow_state` to be exactly `on` or `off` (:1747-1780).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct BindRequest {
     pub workflow_state: Option<String>,
 }
@@ -641,8 +647,12 @@ pub(crate) async fn find_registration_in_account(
         .fetch_optional(pool)
         .await?;
         if site_admin != Some(row.account_id) {
-            return Err(ApiError::BadRequest(
-                "registration does not belong to account".to_string(),
+            // Canvas renders `render json: { errors: "registration does not belong to account" }`
+            // (`registrations_controller.rb:2301`): the `errors` value is a
+            // STRING, not the port's usual array of `{message}` objects.
+            return Err(ApiError::canvas_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "errors": "registration does not belong to account" }),
             ));
         }
     }
@@ -1053,17 +1063,24 @@ async fn create_registration(
     State(state): State<AppState>,
     Path(account_id): Path<i64>,
     auth: AuthUser,
-    Json(payload): Json<CreateRegistrationRequest>,
+    ApiJson(payload): ApiJson<CreateRegistrationRequest>,
 ) -> Result<Response, ApiError> {
     require_account(&state.db, account_id).await?;
     if !can_manage_account(&state.db, &auth, account_id).await? {
         return Err(ApiError::Forbidden);
     }
 
+    // Canvas requires the configuration PARAM, and a missing parameter is
+    // Rails' `ActionController::ParameterMissing`, which the API rescues
+    // into `400 { "errors": [ { "message": "configuration is missing" } ] }`
+    // (`app/controllers/application_controller.rb:2307-2308`). It is NOT the
+    // 422 the configuration VALIDATION errors use
+    // (`registrations_controller.rb:2149-2151`).
     let Some(configuration) = payload.configuration else {
-        return Ok(configuration_errors(vec![
-            "configuration is required".to_string()
-        ]));
+        return Err(ApiError::canvas_json(
+            StatusCode::BAD_REQUEST,
+            json!({ "errors": [{ "message": "configuration is missing" }] }),
+        ));
     };
     if !configuration.is_object() {
         return Ok(configuration_errors(vec![
@@ -1759,7 +1776,7 @@ async fn update_registration_scoped(
     State(state): State<AppState>,
     Path((account_id, id)): Path<(i64, i64)>,
     auth: AuthUser,
-    Json(payload): Json<UpdateRegistrationRequest>,
+    ApiJson(payload): ApiJson<UpdateRegistrationRequest>,
 ) -> Result<Response, ApiError> {
     let registration = find_registration_in_account(&state.db, id, account_id).await?;
     require_registration_permission(&state.db, &auth, &registration).await?;
@@ -1951,7 +1968,7 @@ async fn bind_registration(
     State(state): State<AppState>,
     Path((account_id, registration_id)): Path<(i64, i64)>,
     auth: AuthUser,
-    Json(payload): Json<BindRequest>,
+    ApiJson(payload): ApiJson<BindRequest>,
 ) -> Result<Response, ApiError> {
     require_account(&state.db, account_id).await?;
     if !can_manage_account(&state.db, &auth, account_id).await? {

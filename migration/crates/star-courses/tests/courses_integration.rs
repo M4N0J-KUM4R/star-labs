@@ -136,6 +136,20 @@ async fn seed_account(pool: &PgPool, prefix: &str, name: &str) -> i64 {
     .expect("seed account")
 }
 
+/// Make a user an admin of an account, the way Canvas' `account_users` does.
+///
+/// `create_courses` is an ACCOUNT permission
+/// (`canvas-src/app/models/account.rb:1741-1742`), so a course can only be
+/// created by somebody the account admits as an admin.
+async fn seed_account_admin(pool: &PgPool, user_id: i64, account_id: i64) {
+    sqlx::query("INSERT INTO account_users (account_id, user_id, role) VALUES ($1, $2, 'admin')")
+        .bind(account_id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .expect("seed account admin");
+}
+
 /// Give a user a teacher enrollment in a course. Course-scoped teacher
 /// permissions (update course, manage enrollments) require an actual
 /// teacher enrollment, not only a global users.role value.
@@ -262,7 +276,7 @@ fn our_courses<'a>(page: &'a Value, prefix: &str) -> Vec<&'a Value> {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn create_course_as_teacher_returns_201_with_canvas_json_and_persists() {
+async fn create_course_by_an_account_admin_returns_200_with_canvas_json_and_persists() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -271,6 +285,7 @@ async fn create_course_as_teacher_returns_201_with_canvas_json_and_persists() {
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let account = seed_account(&pool, &prefix, "NewCourseAccount").await;
     let code = format!("{prefix}-NewCourse");
+    seed_account_admin(&pool, teacher, account).await;
 
     let resp = server
         .post(&format!("/accounts/{account}/courses"))
@@ -285,7 +300,10 @@ async fn create_course_as_teacher_returns_201_with_canvas_json_and_persists() {
         }))
         .await;
 
-    assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
+    // Canvas renders the created course with `render json: course_json(...)`
+    // and NO status (`canvas-src/app/controllers/courses_controller.rb:1052`),
+    // so the answer is a plain 200.
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
     let id = body["id"].as_i64().expect("course id");
 
@@ -297,7 +315,10 @@ async fn create_course_as_teacher_returns_201_with_canvas_json_and_persists() {
     // (`syllabus_body` arrives only with `include[]=syllabus_body`).
     assert_eq!(body["name"], "Rust 101");
     assert_eq!(body["course_code"], code);
-    assert_eq!(body["workflow_state"], "available", "default state");
+    // A new course is born in the workflow state `created`
+    // (`canvas-src/app/models/course.rb:1898-1899`) and the API reports that
+    // as `unpublished` (`api_state`, `course.rb:1934-1938`).
+    assert_eq!(body["workflow_state"], "unpublished", "default state");
     assert_eq!(body["start_at"], "2026-01-10T09:00:00Z");
     assert_eq!(body["end_at"], "2026-05-01T17:00:00Z");
     assert!(
@@ -332,7 +353,7 @@ async fn create_course_as_teacher_returns_201_with_canvas_json_and_persists() {
     let (name, ccode, desc, ws) = row.expect("course row");
     assert_eq!(
         (name.as_str(), ccode.as_str(), ws.as_str()),
-        ("Rust 101", code.as_str(), "available")
+        ("Rust 101", code.as_str(), "created")
     );
     assert_eq!(desc.as_deref(), Some("Intro to Rust"));
 
@@ -366,9 +387,41 @@ async fn create_course_as_admin_succeeds() {
         .json(&json!({ "name": "Admin Course", "course_code": format!("{prefix}-AdminCourse") }))
         .await;
 
-    assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
     assert_eq!(body["name"], "Admin Course");
+
+    cleanup(&pool, &prefix).await;
+}
+
+#[tokio::test]
+async fn create_course_by_a_teacher_who_is_not_an_account_admin_is_403() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    // `create_courses` is an ACCOUNT permission
+    // (`canvas-src/app/models/account.rb:1741-1742`), so being a teacher
+    // somewhere is not enough: the account must admit the caller as an admin.
+    let teacher = seed_user(&pool, &prefix, "CourseTeacher", "teacher").await;
+    let account = seed_account(&pool, &prefix, "TeacherTargetAccount").await;
+
+    let resp = server
+        .post(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
+        .json(&json!({ "name": "Hack 101", "course_code": format!("{prefix}-Hack101") }))
+        .await;
+
+    assert_eq!(resp.status_code(), 403, "body: {}", resp.text());
+
+    // Nothing was created.
+    let rows: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM courses WHERE account_id = $1")
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows.0, 0, "a refused create writes nothing");
 
     cleanup(&pool, &prefix).await;
 }
@@ -403,7 +456,7 @@ async fn create_course_as_student_is_403() {
 }
 
 #[tokio::test]
-async fn create_course_blank_name_is_422() {
+async fn create_course_blank_name_becomes_the_unnamed_course() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -411,20 +464,26 @@ async fn create_course_blank_name_is_422() {
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let account = seed_account(&pool, &prefix, "NoNameAccount").await;
+    seed_account_admin(&pool, teacher, account).await;
 
+    // Canvas fills the blanks itself (`Course#assert_defaults`,
+    // `canvas-src/app/models/course.rb:1527-1538`): a blank name becomes
+    // "Unnamed Course" and the course code is derived from it.
     let resp = server
         .post(&format!("/accounts/{account}/courses"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "name": "   ", "course_code": format!("{prefix}-NoName") }))
         .await;
 
-    assert_eq!(resp.status_code(), 422, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(body["name"], "Unnamed Course");
 
     cleanup(&pool, &prefix).await;
 }
 
 #[tokio::test]
-async fn create_course_blank_course_code_is_422() {
+async fn create_course_blank_course_code_is_derived_from_the_name() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -432,14 +491,20 @@ async fn create_course_blank_course_code_is_422() {
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let account = seed_account(&pool, &prefix, "BlankCodeAccount").await;
+    seed_account_admin(&pool, teacher, account).await;
 
+    // `Course#assert_defaults`: an empty course code is derived from the
+    // name — the first word, plus the first following word that carries a
+    // digit (`canvas-src/app/models/course.rb:1531-1537`).
     let resp = server
         .post(&format!("/accounts/{account}/courses"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "name": "Some Course", "course_code": "" }))
         .await;
 
-    assert_eq!(resp.status_code(), 422, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(body["course_code"], "Some");
 
     cleanup(&pool, &prefix).await;
 }
@@ -452,17 +517,16 @@ async fn create_course_invalid_workflow_state_is_422() {
     };
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
-
-    // Canvas courses are born 'unpublished'/'created'; this crate rejects
-    // those states (documented deviation — see test header).
     let account = seed_account(&pool, &prefix, "StateAccount").await;
+    seed_account_admin(&pool, teacher, account).await;
+
     let resp = server
         .post(&format!("/accounts/{account}/courses"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({
             "name": "State Course",
             "course_code": format!("{prefix}-StateCourse"),
-            "workflow_state": "created"
+            "workflow_state": "not-a-state"
         }))
         .await;
 
@@ -476,12 +540,41 @@ async fn create_course_invalid_workflow_state_is_422() {
     cleanup(&pool, &prefix).await;
 }
 
+#[tokio::test]
+async fn create_course_with_no_body_is_the_unnamed_course() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let admin = seed_user(&pool, &prefix, "Admin", "admin").await;
+    let account = seed_account(&pool, &prefix, "EmptyBodyAccount").await;
+
+    // The recorded corpus sends NO body and NO content type at all
+    // (`migration/rust/app-cases/http/courses-post-accounts-courses.toml`).
+    // Canvas answers that with the course "Unnamed Course" and the course
+    // code "Unnamed" — `Course#assert_defaults`,
+    // `canvas-src/app/models/course.rb:1527-1538`.
+    let resp = server
+        .post(&format!("/accounts/{account}/courses"))
+        .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
+        .await;
+
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    assert_eq!(body["name"], "Unnamed Course");
+    assert_eq!(body["course_code"], "Unnamed");
+    assert_eq!(body["workflow_state"], "unpublished");
+
+    cleanup(&pool, &prefix).await;
+}
+
 // ---------------------------------------------------------------------------
 // POST /accounts/{id}/courses — the account must exist (Canvas answers 404)
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn create_course_via_account_alias_returns_201_and_sets_account_id() {
+async fn create_course_via_account_alias_returns_200_and_sets_account_id() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -489,6 +582,7 @@ async fn create_course_via_account_alias_returns_201_and_sets_account_id() {
 
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let account = seed_account(&pool, &prefix, "AliasAccount").await;
+    seed_account_admin(&pool, teacher, account).await;
     let code = format!("{prefix}-AliasCourse");
 
     let resp = server
@@ -501,12 +595,12 @@ async fn create_course_via_account_alias_returns_201_and_sets_account_id() {
         }))
         .await;
 
-    assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let body: Value = resp.json();
     let id = body["id"].as_i64().expect("course id");
     assert_eq!(body["name"], "Alias 101");
     assert_eq!(body["course_code"], code);
-    assert_eq!(body["workflow_state"], "available", "default state");
+    assert_eq!(body["workflow_state"], "unpublished", "default state");
 
     // The row is owned by the requested account.
     let row: (Option<i64>,) = sqlx::query_as("SELECT account_id FROM courses WHERE id = $1")
@@ -1137,7 +1231,7 @@ async fn update_course_invalid_workflow_state_is_422() {
     let resp = server
         .put(&format!("/courses/{course}"))
         .add_header(axum::http::header::AUTHORIZATION, auth(admin, "admin"))
-        .json(&json!({ "workflow_state": "claimed" }))
+        .json(&json!({ "workflow_state": "not-a-state" }))
         .await;
 
     assert_eq!(resp.status_code(), 422, "body: {}", resp.text());
@@ -1930,15 +2024,18 @@ async fn full_lifecycle_create_update_enroll_unenroll_delete() {
     let teacher = seed_user(&pool, &prefix, "Teacher", "teacher").await;
     let student = seed_user(&pool, &prefix, "Student", "student").await;
 
-    // 1. Teacher creates a course in an account (auto teacher enrollment).
+    // 1. An account admin creates a course in an account (auto teacher
+    //    enrollment). `create_courses` is an ACCOUNT permission
+    //    (`canvas-src/app/models/account.rb:1741-1742`).
     let code = format!("{prefix}-Lifecycle");
     let lifecycle_account = seed_account(&pool, &prefix, "LifecycleAccount").await;
+    seed_account_admin(&pool, teacher, lifecycle_account).await;
     let resp = server
         .post(&format!("/accounts/{lifecycle_account}/courses"))
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .json(&json!({ "name": "Lifecycle 101", "course_code": code, "workflow_state": "unpublished" }))
         .await;
-    assert_eq!(resp.status_code(), 201, "body: {}", resp.text());
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
     let course: Value = resp.json();
     let course_id = course["id"].as_i64().expect("course id");
     assert_eq!(course["workflow_state"], "unpublished");

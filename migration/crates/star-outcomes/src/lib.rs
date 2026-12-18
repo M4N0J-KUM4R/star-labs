@@ -1776,7 +1776,7 @@ async fn link_outcome_by_group_id_in_account(
     State(state): State<AppState>,
     Path((account_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-    Json(payload): Json<LinkOutcome>,
+    ApiJson(payload): ApiJson<LinkOutcome>,
 ) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);
