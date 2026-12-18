@@ -519,7 +519,6 @@ async fn check_teacher_or_admin(
 // Nested response builders
 // ---------------------------------------------------------------------------
 
-/// Fetch full rubric with all criteria and ratings nested.
 /// The criteria of one rubric, with their ratings, in Canvas' order.
 pub async fn load_criteria(
     pool: &PgPool,
@@ -582,6 +581,7 @@ pub async fn load_criteria_for_rubrics(
     Ok(grouped)
 }
 
+/// Fetch full rubric with all criteria and ratings nested.
 async fn fetch_rubric_with_nested(
     pool: &PgPool,
     rubric_id: i64,
