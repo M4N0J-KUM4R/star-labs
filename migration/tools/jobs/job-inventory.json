@@ -317,8 +317,8 @@
     },
     {
       "defined_at": "app/models/account_report.rb:131",
-      "effect": "the report's CSV file and the attachment that holds it, the report's terminal state ",
-      "effect_source": "(complete / error) and the user's notification (Report Generated or Report Generation Failed)",
+      "effect": "the report's CSV file and the attachment that holds it, the report's terminal state (complete / error) and the user's notification (Report Generated or Report Generation Failed)",
+      "effect_source": "canvas-src/gems/plugins/account_reports/lib/account_reports.rb:256-287",
       "effect_status": "described",
       "enqueue_sites": [
         "app/models/account_report.rb:131"
@@ -1674,8 +1674,8 @@
     },
     {
       "defined_at": "lib/lti/content_item_util.rb:40",
-      "effect": "the LTI callback is sent to the tool's callback URL; the method is a runtime argument, so the ",
-      "effect_source": "tag is only known when the job runs",
+      "effect": "the LTI callback is sent to the tool's callback URL; the method is a runtime argument, so the tag is only known when the job runs",
+      "effect_source": "canvas-src/gems/canvas_http/lib/canvas_http.rb:83-97",
       "effect_status": "described",
       "enqueue_sites": [
         "lib/lti/content_item_util.rb:40"
@@ -2035,8 +2035,8 @@
     },
     {
       "defined_at": "config/initializers/periodic_jobs.rb:68",
-      "effect": "every periodic entry of the schedule is enqueued through this one dispatch; the method is a ",
-      "effect_source": "runtime argument, so the tag is only known when the job runs",
+      "effect": "every periodic entry of the schedule is enqueued through this one dispatch; the method is a runtime argument, so the tag is only known when the job runs",
+      "effect_source": "canvas-src/config/initializers/periodic_jobs.rb:61-69",
       "effect_status": "described",
       "enqueue_sites": [
         "config/initializers/periodic_jobs.rb:68"
@@ -2274,7 +2274,7 @@
     {
       "defined_at": "app/models/sis_batch.rb:953",
       "effect": "the SIS import's enrollment states are restored (the enrollment state rows are written)",
-      "effect_source": "canvas-src/app/models/sis_batch.rb:953-985",
+      "effect_source": "canvas-src/app/models/sis_batch.rb:963-986",
       "effect_status": "described",
       "enqueue_sites": [
         "app/models/sis_batch.rb:953"
@@ -2290,16 +2290,18 @@
     },
     {
       "defined_at": "app/models/sis_batch.rb:181",
-      "effect": "the SIS batches of the account are imported: the users, courses, sections and enrollments are ",
-      "effect_source": "written, the batch's state becomes imported, and the errors report is written as a downloadable file",
+      "effect": "the SIS batches of the account are imported: the users, courses, sections and enrollments are written, the batch's state becomes imported, and the errors report is written as a downloadable file",
+      "effect_source": "canvas-src/app/models/sis_batch.rb:268-289",
       "effect_status": "described",
       "enqueue_sites": [],
       "kind": "class_method",
       "options": {},
       "port": {
-        "enqueued_by": [],
+        "enqueued_by": [
+          "migration/crates/star-jobs/src/sis_import.rs"
+        ],
         "handler": null,
-        "status": "absent"
+        "status": "queued_only"
       },
       "tag": "SisBatch.process_all_for_account"
     },
@@ -2341,8 +2343,8 @@
     },
     {
       "defined_at": "app/models/submission.rb:1535",
-      "effect": "the submission is sent to the plagiarism service it uses (Turnitin or Vericite); the method is ",
-      "effect_source": "a runtime argument, so the tag is only known when the job runs",
+      "effect": "the submission is sent to the plagiarism service it uses (Turnitin or Vericite); the method is a runtime argument, so the tag is only known when the job runs",
+      "effect_source": "canvas-src/app/models/submission.rb:1522-1536",
       "effect_status": "described",
       "enqueue_sites": [
         "app/models/submission.rb:1535"

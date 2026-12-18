@@ -144,6 +144,17 @@ PERIODIC_CRON = re.compile(
 # A continuation line of a statement: an option name and its value.
 OPTION_LINE = re.compile(r"^\s+[a-z_]+:\s")
 
+# The pinned source of an effect: `canvas-src/<path>:<line>` or
+# `canvas-src/<path>:<first>-<last>`.
+#
+# An effect entry is a PAIR — (the effect, the pinned source). A sentence that
+# was split across the two halves leaves the second half in the source cell,
+# and the markdown writer then emits a row with an extra column: the effect
+# cell ends mid-sentence and the rest of it lands in the "effect source"
+# column. The shape of the source is therefore checked, so a split sentence
+# fails the check instead of quietly producing a broken table.
+EFFECT_SOURCE = re.compile(r"^canvas-src/\S+:\d+(-\d+)?$")
+
 # `class Foo` / `module Foo` at the left margin.
 CLASS_DECL = re.compile(r"^(?P<indent>\s*)(?:class|module)\s+(?P<name>[A-Z][\w:]*)")
 
@@ -932,6 +943,11 @@ def build(canvas: pathlib.Path) -> dict:
     }
 
 
+def cell(value: str) -> str:
+    """A markdown table cell: a pipe inside the text would end the cell."""
+    return value.replace("|", "\\|")
+
+
 def render_markdown(inventory: dict) -> str:
     lines = [
         "# The job inventory of the pinned Canvas",
@@ -957,10 +973,10 @@ def render_markdown(inventory: dict) -> str:
             "| `{tag}` | {kind} | `{where}` | {enqueued} | {effect} | `{source}` | **{status}** |".format(
                 tag=entry["tag"],
                 kind=entry["kind"],
-                where=entry["defined_at"],
+                where=cell(entry["defined_at"]),
                 enqueued=enqueued,
-                effect=entry["effect"] or "—",
-                source=entry["effect_source"] or "—",
+                effect=cell(entry["effect"] or "—"),
+                source=cell(entry["effect_source"] or "—"),
                 status=entry["port"]["status"],
             )
         )
@@ -971,8 +987,8 @@ def render_markdown(inventory: dict) -> str:
     lines.append("|---|---|---|---|---|")
     for entry in inventory["scheduled"]:
         lines.append(
-            f"| `{entry['name']}` | `{entry['cron']}` | `{entry['defined_at']}` | "
-            f"{entry['effect'] or '—'} | `{entry['effect_source'] or '—'}` |"
+            f"| `{entry['name']}` | `{entry['cron']}` | `{cell(entry['defined_at'])}` | "
+            f"{cell(entry['effect'] or '—')} | `{cell(entry['effect_source'] or '—')}` |"
         )
     lines.append("")
     lines.append("## Tags the port has that the pinned Canvas does not name")
@@ -1038,6 +1054,24 @@ def check() -> int:
     for entry in committed["scheduled"]:
         if not entry.get("effect"):
             problems.append(f"{entry['name']}: the inventory does not name the effect of the entry")
+
+    # Every effect names the pinned source that produces it. A source that is
+    # not a `canvas-src/<path>:<lines>` reference means the effect sentence was
+    # split across the two halves of the entry and the table cell is broken.
+    for entry in committed["jobs"]:
+        source = entry.get("effect_source")
+        if entry.get("effect") and not (source and EFFECT_SOURCE.match(source)):
+            problems.append(
+                f"{entry['tag']}: the effect source {source!r} is not a pinned "
+                f"`canvas-src/<path>:<lines>` reference"
+            )
+    for entry in committed["scheduled"]:
+        source = entry.get("effect_source")
+        if entry.get("effect") and not (source and EFFECT_SOURCE.match(source)):
+            problems.append(
+                f"{entry['name']}: the effect source {source!r} is not a pinned "
+                f"`canvas-src/<path>:<lines>` reference"
+            )
 
     if problems:
         print("::error::the job inventory does not match the port's job surface")

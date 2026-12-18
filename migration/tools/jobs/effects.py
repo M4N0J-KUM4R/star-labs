@@ -91,8 +91,9 @@ JOB_EFFECTS: dict[str, tuple[str, str]] = {
         "canvas-src/app/models/account_report.rb:187-192",
     ),
     "AccountReport#run_report": (
-        "the report's CSV file and the attachment that holds it, the report's terminal state ",
+        "the report's CSV file and the attachment that holds it, the report's terminal state "
         "(complete / error) and the user's notification (Report Generated or Report Generation Failed)",
+        "canvas-src/gems/plugins/account_reports/lib/account_reports.rb:256-287",
     ),
     "AccountReports::ReportHelper#run_account_report_runner": (
         "the parallel report's rows are written into account_report_rows and the report's file is assembled",
@@ -407,8 +408,9 @@ JOB_EFFECTS: dict[str, tuple[str, str]] = {
         "canvas-src/lib/lti/asset_processor_tii_migration_worker.rb:40-80",
     ),
     "Lti::ContentItemUtil#<dynamic>": (
-        "the LTI callback is sent to the tool's callback URL; the method is a runtime argument, so the ",
+        "the LTI callback is sent to the tool's callback URL; the method is a runtime argument, so the "
         "tag is only known when the job runs",
+        "canvas-src/gems/canvas_http/lib/canvas_http.rb:83-97",
     ),
     "Lti::LogoutService::Runner": (
         "the LTI logout is performed (the tool's logout session is ended)",
@@ -491,8 +493,9 @@ JOB_EFFECTS: dict[str, tuple[str, str]] = {
         "canvas-src/app/services/outcomes/account_outcome_rollup_orchestrator.rb:76-110",
     ),
     "PeriodicJobs#<dynamic>": (
-        "every periodic entry of the schedule is enqueued through this one dispatch; the method is a ",
+        "every periodic entry of the schedule is enqueued through this one dispatch; the method is a "
         "runtime argument, so the tag is only known when the job runs",
+        "canvas-src/config/initializers/periodic_jobs.rb:61-69",
     ),
     "Plannable#update_associated_planner_overrides": (
         "the planner overrides of the record are written",
@@ -548,11 +551,12 @@ JOB_EFFECTS: dict[str, tuple[str, str]] = {
     ),
     "SisBatch#restore_states_for_batch": (
         "the SIS import's enrollment states are restored (the enrollment state rows are written)",
-        "canvas-src/app/models/sis_batch.rb:953-985",
+        "canvas-src/app/models/sis_batch.rb:963-986",
     ),
     "SisBatch.process_all_for_account": (
-        "the SIS batches of the account are imported: the users, courses, sections and enrollments are ",
+        "the SIS batches of the account are imported: the users, courses, sections and enrollments are "
         "written, the batch's state becomes imported, and the errors report is written as a downloadable file",
+        "canvas-src/app/models/sis_batch.rb:268-289",
     ),
     "SmartSearch#index_course": (
         "the course's documents are indexed for search (the search rows are written)",
@@ -567,8 +571,9 @@ JOB_EFFECTS: dict[str, tuple[str, str]] = {
         "canvas-src/app/models/split_users.rb:530-550",
     ),
     "Submission#<dynamic>": (
-        "the submission is sent to the plagiarism service it uses (Turnitin or Vericite); the method is ",
+        "the submission is sent to the plagiarism service it uses (Turnitin or Vericite); the method is "
         "a runtime argument, so the tag is only known when the job runs",
+        "canvas-src/app/models/submission.rb:1522-1536",
     ),
     "Submission#check_turnitin_status": (
         "the submission's Turnitin status is checked and stored",
