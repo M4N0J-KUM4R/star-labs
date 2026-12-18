@@ -589,7 +589,7 @@ async fn put_raw(server: &TestServer, token: &str, path: &str, body: &Value) -> 
         .add_header(axum::http::header::AUTHORIZATION, token)
         .json(body)
         .await;
-    let status = resp.status_code();
+    let status = resp.status_code().as_u16();
     let text = resp.text();
     (status, text)
 }

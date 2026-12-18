@@ -1520,7 +1520,7 @@ async fn write_submission_update(
     // Canvas writes the seconds-late override only when the submission is
     // late and the value is present
     // (`canvas-src/app/controllers/submissions_api_controller.rb:985-987`).
-    let seconds_late_override = match update.seconds_late_override.clone().flatten() {
+    let seconds_late_override = match update.seconds_late_override.flatten() {
         Some(value) if effective_late_policy_status.as_deref() == Some("late") => Some(value),
         _ => None,
     };
