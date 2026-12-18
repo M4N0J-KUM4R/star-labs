@@ -250,6 +250,19 @@ pub async fn resolve_bearer(
         return Ok(None);
     }
 
+    // Whether the API-path access-token lookup named no row at all.
+    //
+    // Canvas looks at the access token only when a token string was
+    // PRESENT (`lib/authentication_methods.rb:152`): `if token_string`. A
+    // bearer that names no row is therefore an invalid credential, not an
+    // absent one, and Canvas refuses it with "Invalid access token."
+    // (`lib/authentication_methods.rb:157`,
+    // `app/controllers/application_controller.rb:2303-2305`). The port has
+    // to remember that, because the port ALSO accepts its own signed
+    // session token — a credential Canvas has no counterpart for — and the
+    // lookup falls through to it before the bearer is refused.
+    let mut presented_without_row = false;
+
     if access_token::is_api_request(path) {
         match access_token::credential(db, secret, token).await? {
             Some(access_token::TokenCredential::Usable(auth)) => {
@@ -274,11 +287,10 @@ pub async fn resolve_bearer(
             Some(access_token::TokenCredential::Unusable) => {
                 return Err(access_token::invalid_access_token());
             }
-            // No `access_tokens` row names this token. Canvas would answer
-            // "Invalid access token." here (`lib/authentication_methods.rb:157`),
-            // but the port also accepts its own signed session token, so the
-            // lookup falls through to it before the token is refused.
-            None => {}
+            // No `access_tokens` row names this token. The port's own
+            // signed session token is still accepted below, so the refusal
+            // waits for that check to fail.
+            None => presented_without_row = true,
         }
     }
 
@@ -286,6 +298,14 @@ pub async fn resolve_bearer(
     // Verified against the shared secret from app state. No environment
     // fallback: the secret is injected once at startup.
     let Some(claims) = verify_token(token, secret) else {
+        if presented_without_row {
+            // A credential was presented and nothing accepted it: no
+            // `access_tokens` row names it and it is not the port's own
+            // session token. Canvas refuses such a bearer with
+            // "Invalid access token." — not with the anonymous 401 the port
+            // gives a request that carried no credential at all.
+            return Err(access_token::invalid_access_token());
+        }
         return Ok(None);
     };
 
