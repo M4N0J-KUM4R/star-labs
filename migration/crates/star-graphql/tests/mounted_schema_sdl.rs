@@ -25,7 +25,7 @@ fn mounted_sdl() -> String {
 }
 
 /// The committed copy's SDL, without the header line.
-fn committed_sdl() -> &str {
+fn committed_sdl() -> &'static str {
     COMMITTED
         .split_once('\n')
         .map(|(_, rest)| rest)
