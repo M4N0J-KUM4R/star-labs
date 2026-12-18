@@ -10,7 +10,7 @@ dump's own SQL.
 
 For every table in `replay-seed.json` it prints one line:
 
-    table          rows  identical  mapped  different  missing
+    table          rows  identical  mapped  stale  different
 
 * **identical** - the seed's row is the oracle's row, field for field.
 * **mapped** - the difference is a type mapping the port's schema requires:
@@ -18,10 +18,16 @@ For every table in `replay-seed.json` it prints one line:
   `role` columns, the global outcome group's scope, a nullable boolean.
   Every mapping is declared in `MAPPINGS` below, so a mapping that is not
   declared is reported as a difference.
+* **stale** - the oracle has moved on since the recording, so the seed keeps
+  the value the recording was captured against. Declared in `STALE` (per
+  column) and `STALE_ROWS` (per row).
 * **different** - the value was rewritten. That is the class of thing this
   audit exists to catch.
-* **missing** - the seed carries fewer rows than the oracle holds for the
-  ids the dump keeps. A deliberate subset is named in `SUBSETS`.
+* **missing** - the ORACLE carries fewer rows than the seed: the seed holds a
+  row the oracle does not have. The probes delete rows the recording had, and
+  an oracle seeded from this fixture can leave rows out on purpose, so a
+  missing row is reported and never fails the audit. A table the seed
+  deliberately carries fewer rows of is named in `SUBSETS`.
 
 Usage:
     python3 tools/parity/audit_seed.py
@@ -236,6 +242,40 @@ STALE: dict[tuple[str, str], str] = {
     ("submissions", "submitted_at"): "the oracle's timestamps carry microseconds; the seed holds the recording's",
 }
 
+# A stale difference in ONE row, declared with that row's id.
+#
+# The per-column table above cannot say WHICH row a difference belongs to,
+# and for this one the row is the whole point: a per-column declaration would
+# excuse every row of the column, and this is a column the seed must keep
+# exact.
+#
+# Each entry below is a MEASUREMENT, not a guess:
+#
+# * `enrollments` row 12's `workflow_state` - the coordinator's measurement:
+#   the seed says `completed`, the oracle says `active`, and changing the
+#   seed to the oracle's value made the recorded
+#   `group-categories-get-group-categories-export` list an EXTRA member, so
+#   the recording saw the concluded enrollment and the oracle has since
+#   reactivated it (commit eb2fca80).
+#
+# A row the recording cannot resolve is left alone and reported, not guessed:
+# changing an unresolvable row is a coin flip that can break a case.
+#
+# The two `accounts` rows that used to be declared here are GONE, because they
+# are no longer exceptions - they are the same values. They were declared
+# against the CI oracle, whose seeding script did not carry the fixture's
+# accounts: it let `Account.default` and `Account.site_admin` mint Canvas'
+# own accounts at ids 1 and 2, so the fixture's ids 4 and 5 did not exist and
+# its id 1 was a different account. The seeding script now creates the
+# FIXTURE's accounts at the FIXTURE's ids and points the special-account
+# settings at the fixture's `Default Account` and `Site Admin`, so the CI
+# oracle's `accounts` table is 5 rows and 20 values the same - the same as
+# the recording environment's - and a declaration would excuse a difference
+# that is no longer there.
+STALE_ROWS: dict[tuple[str, int, str], str] = {
+    ("enrollments", 12, "workflow_state"): "the recording saw the concluded enrollment and the oracle has since reactivated it; the recorded group-categories export lists one member only, and 'active' would list two",
+}
+
 # A subset the seed deliberately carries, and why.
 SUBSETS: dict[str, str] = {
     "groups": "the account-6 cases read group 1; the oracle also holds groups 2-5 under account 4",
@@ -268,13 +308,25 @@ def audit_table(table: str, seed_rows: list[dict]) -> dict:
             # audit says so rather than failing on it.
             return {"state": "absent", "why": "the oracle holds no such table"}
         raise
-    oracle = {row["id"]: row for row in rows}
+    return audit_rows(table, seed_rows, rows)
+
+
+def audit_rows(table: str, seed_rows: list[dict], oracle_rows: list[dict]) -> dict:
+    """Classify every value of the seed against the oracle's rows.
+
+    This is the classification on its own, with the oracle's rows handed in,
+    so the lint can exercise it without an oracle: a class that is too wide
+    would let a rewritten value through, and only a check that runs can
+    catch that.
+    """
+    oracle = {row["id"]: row for row in oracle_rows}
     identical = mapped = stale = different = 0
     findings = []
+    missing = []
     for row in seed_rows:
         theirs = oracle.get(row["id"])
         if theirs is None:
-            findings.append((row["id"], "missing", None, None))
+            missing.append(row["id"])
             continue
         for column, value in row.items():
             if column not in theirs:
@@ -295,6 +347,13 @@ def audit_table(table: str, seed_rows: list[dict]) -> dict:
             if reason:
                 mapped += 1
                 continue
+            # The row's own class comes before the column's: a declaration
+            # about THIS row says more than one about every row of the
+            # column, and it is the row that was measured.
+            reason = STALE_ROWS.get((table, row["id"], column))
+            if reason:
+                stale += 1
+                continue
             reason = STALE.get((table, column))
             if reason:
                 stale += 1
@@ -310,6 +369,7 @@ def audit_table(table: str, seed_rows: list[dict]) -> dict:
         "mapped": mapped,
         "stale": stale,
         "different": different,
+        "missing": missing,
         "findings": findings,
     }
 
@@ -317,7 +377,7 @@ def audit_table(table: str, seed_rows: list[dict]) -> dict:
 def lint() -> list[str]:
     """The checks that need no oracle.
 
-    Three things the seed and the dump tool can be caught at without asking
+    Four things the seed and the dump tool can be caught at without asking
     Canvas anything:
 
     * a dump expression that branches on a row's id rewrites that row - the
@@ -326,7 +386,10 @@ def lint() -> list[str]:
     * a table the seed holds with no dump spec, or a column the seed holds
       that the spec does not, means the seed and the tool have drifted apart;
     * a class the audit declares for a column the seed does not hold is a
-      declaration that will never be checked.
+      declaration that will never be checked;
+    * a class that is wider than the cell it was measured on is a hole where
+      a rewritten value could hide, so every row-scoped declaration is
+      exercised against the seed itself (see `lint_blast_radius`).
     """
     problems: list[str] = []
     seed = json.loads(SEED.read_text(encoding="utf-8"))
@@ -359,6 +422,76 @@ def lint() -> list[str]:
             problems.append(
                 f"the audit declares a class for {table}.{column}, which the dump "
                 "tool's spec does not hold"
+            )
+    for (table, row_id, column) in STALE_ROWS:
+        if table not in seed:
+            problems.append(
+                f"the audit declares a class for {table}.{column}, which the seed "
+                "does not hold"
+            )
+            continue
+        if column not in set(dump.TABLES.get(table, {}).get("columns", [])):
+            problems.append(
+                f"the audit declares a class for {table}.{column}, which the dump "
+                "tool's spec does not hold"
+            )
+            continue
+        if row_id not in {row.get("id") for row in seed[table]["rows"]}:
+            problems.append(
+                f"the audit declares a class for {table} row {row_id}, which the "
+                "seed does not hold"
+            )
+    problems.extend(lint_blast_radius(seed))
+    return problems
+
+
+def lint_blast_radius(seed: dict) -> list[str]:
+    """A class that is too wide would let a rewritten value through.
+
+    Every row-scoped declaration is checked against the seed itself, with no
+    oracle: the declared cell must be classified stale, and the SAME column
+    on a DIFFERENT row must still be classified a difference. A declaration
+    that excuses the whole column is a hole where a rewritten value could
+    hide, and this is the check that catches it.
+    """
+    problems: list[str] = []
+    invented = "a value the oracle does not hold"
+    for (table, row_id, column) in STALE_ROWS:
+        spec = seed.get(table)
+        if spec is None:
+            continue
+        rows = {row["id"]: row for row in spec["rows"]}
+        mine = rows.get(row_id)
+        if mine is None or column not in mine:
+            continue
+        theirs = dict(mine)
+        theirs[column] = invented
+        result = audit_rows(table, [mine], [theirs])
+        if not result["stale"]:
+            problems.append(
+                f"the audit's class for {table} row {row_id} {column} does not "
+                "cover that cell"
+            )
+        if result["different"]:
+            problems.append(
+                f"the audit's class for {table} row {row_id} {column} is not applied"
+            )
+        if (table, column) in MAPPINGS or (table, column) in STALE:
+            # The whole column is already excused on purpose, so there is no
+            # narrower blast radius to demand.
+            continue
+        other = next((row for row in spec["rows"]
+                      if row.get("id") != row_id and column in row), None)
+        if other is None:
+            continue
+        theirs = dict(other)
+        theirs[column] = invented
+        result = audit_rows(table, [other], [theirs])
+        if result["different"] != 1:
+            problems.append(
+                f"the audit's class for {table} row {row_id} {column} excuses every "
+                f"row of the column: a rewritten {column} on row {other['id']} would "
+                "pass"
             )
     return problems
 
@@ -404,6 +537,13 @@ def main(argv: list[str] | None = None) -> int:
         note = SUBSETS.get(table, "")
         print(f"{table:<26} {result['rows']:>5} {result['identical']:>6} "
               f"{result['mapped']:>7} {result['stale']:>6} {result['different']:>5}  {note}")
+        # A row the oracle does not hold is reported on its own line: the
+        # seed carries a row the oracle has not got, which is a fact about
+        # the oracle (the probes deleted rows, and an oracle seeded from
+        # this fixture leaves rows out on purpose) and never a failure.
+        if result["missing"]:
+            print(f"    {len(result['missing'])} row(s) the oracle does not hold: "
+                  + ", ".join(str(row_id) for row_id in result["missing"]))
         if result["different"]:
             problems += result["different"]
             print(f"    {result['different']} value(s) rewritten:")

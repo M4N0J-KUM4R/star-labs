@@ -1166,16 +1166,26 @@ async fn update_submission_grade(
             errors: submission_validation_errors(Some("grade"), "grade or score is required"),
         });
     }
+    // The grade string is stored next to the score, the way Canvas' own
+    // submission row carries both (`app/models/submission.rb`: `grade` is
+    // the string the grader typed, `score` is the number). The payload
+    // answers Canvas' `Types::SubmissionType`, whose `grade` field reads
+    // that column, so the string has to be there.
+    let grade: Option<String> = match &input.grade {
+        Some(grade) => Some(grade.trim().to_string()),
+        None => score.map(|score| format!("{}", score as i64)),
+    };
     let row: Option<SubmissionInsertRow> = sqlx::query_as(
         r#"
         UPDATE submissions
-        SET score = $2::numeric, updated_at = now()
+        SET score = $2::numeric, grade = $3, updated_at = now()
         WHERE id = $1
         RETURNING id
         "#,
     )
     .bind(sid)
     .bind(score)
+    .bind(grade)
     .fetch_optional(&gctx.pool)
     .await
     .map_err(db_err)?;

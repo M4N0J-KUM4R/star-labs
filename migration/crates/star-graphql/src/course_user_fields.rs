@@ -307,19 +307,21 @@ struct UserJoinRow {
     created_at: DateTime<Utc>,
 }
 
-impl From<UserJoinRow> for User {
-    fn from(row: UserJoinRow) -> Self {
+impl UserJoinRow {
+    /// The roster's user, reached through the course the roster belongs to.
+    fn into_user(self, course_id: Option<i64>) -> User {
         User {
-            id: row.id,
+            id: self.id,
             // The clone comes first: `short_name` needs the name, and the
             // name is moved into `name` below.
-            short_name: Some(row.name.clone()),
-            name: row.name,
-            email: row.email,
+            short_name: Some(self.name.clone()),
+            name: self.name,
+            email: self.email,
             sis_user_id: None,
-            sortable_name: row.sortable_name,
-            avatar_url: row.avatar_url,
-            created_at: row.created_at,
+            sortable_name: self.sortable_name,
+            avatar_url: self.avatar_url,
+            created_at: self.created_at,
+            course_id,
         }
     }
 }
@@ -564,7 +566,9 @@ pub(crate) async fn fetch_user_page(
             let cursor = encode_cursor(row.id);
             UserEdge {
                 cursor,
-                node: row.into(),
+                // The roster's user was reached through this course, so the
+                // course-scoped fields (`sisId`, `loginId`) can be answered.
+                node: row.into_user(Some(course_id)),
             }
         })
         .collect();
@@ -629,4 +633,311 @@ pub(crate) async fn fetch_account_by_sis_id(
     .await
     .map_err(db_err)?;
     Ok(row.map(AccountRow::into))
+}
+
+// ---------------------------------------------------------------------------
+// The course-people roster
+// ---------------------------------------------------------------------------
+//
+// Canvas' roster is `Course.usersConnection` (`app/graphql/types/course_type.rb:302-353`)
+// carrying `User.sisId`, `User.loginId`, `User.pronouns` and
+// `User.enrollments`. The gates below are Canvas' own:
+//
+// - `User.sisId` is null unless the caller may read SIS
+//   (`app/graphql/types/user_type.rb:171-197`);
+// - `User.loginId` is null unless the caller may view user logins
+//   (`app/graphql/types/user_type.rb:262-284`);
+// - `User.enrollments` is the caller's own enrollments, filtered to the ones
+//   the caller may read (`app/graphql/types/user_type.rb:284-298`);
+// - `Enrollment.lastActivityAt` / `Enrollment.totalActivityTime` are null
+//   unless the caller is the enrollment's own user or may read reports on the
+//   course (`app/graphql/types/enrollment_type.rb:216-228`).
+
+/// Canvas' SIS role name for an enrollment type.
+///
+/// Canvas' `Enrollment#sis_role` (`app/models/enrollment.rb:406-408`) is the
+/// role's name for a custom role, and `Enrollment.sis_type(type)` for a
+/// built-in one: `StudentEnrollment` is "student", `TeacherEnrollment` is
+/// "teacher", and so on.
+pub(crate) fn sis_role_for_type(enrollment_type: &str) -> String {
+    match enrollment_type {
+        "TeacherEnrollment" => "teacher".to_string(),
+        "TaEnrollment" => "ta".to_string(),
+        "DesignerEnrollment" => "designer".to_string(),
+        "ObserverEnrollment" => "observer".to_string(),
+        _ => "student".to_string(),
+    }
+}
+
+/// The caller may read the roster of the course.
+///
+/// Canvas gates `Course.usersConnection` on
+/// `course.grants_any_right?(current_user, session, :read_roster,
+/// :view_all_grades, :manage_grades)`
+/// (`app/graphql/types/course_type.rb:320-326`). In Canvas an enrolled
+/// STUDENT holds `read_roster` on the course — the roster is the class list —
+/// so the port answers the roster to every enrolled participant and null to
+/// a caller who is not in the course at all.
+pub(crate) async fn caller_may_read_roster(
+    pool: &PgPool,
+    caller_id: i64,
+    course_id: i64,
+) -> Result<bool, async_graphql::Error> {
+    let row: Option<(i32,)> = sqlx::query_as(
+        r#"SELECT 1 FROM enrollments
+           WHERE user_id = $1 AND course_id = $2 AND workflow_state != 'deleted'
+             AND role <> 'observer'
+             AND COALESCE("type", '') <> 'ObserverEnrollment'
+           LIMIT 1"#,
+    )
+    .bind(caller_id)
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(row.is_some())
+}
+
+/// The caller may read the course's activity numbers.
+///
+/// Canvas' `Enrollment.totalActivityTime` and `Enrollment.lastActivityAt`
+/// are null unless the caller is the enrollment's own user or the course
+/// grants `read_reports` (`app/graphql/types/enrollment_type.rb:216-228`).
+/// In the port `read_reports` is the instructor role: a teacher, TA or
+/// designer, or an account admin.
+pub(crate) async fn caller_may_read_activity(
+    pool: &PgPool,
+    caller_id: i64,
+    enrollment_user_id: i64,
+    course_id: &str,
+) -> Result<bool, async_graphql::Error> {
+    if caller_id == enrollment_user_id {
+        return Ok(true);
+    }
+    let Ok(course_id) = course_id.parse::<i64>() else {
+        return Ok(false);
+    };
+    crate::user_instructs_course(pool, caller_id, course_id).await
+}
+
+/// The caller may remove an enrollment from the course.
+///
+/// Canvas' `Enrollment.canBeRemoved`
+/// (`app/graphql/types/enrollment_type.rb:248-260`) asks the course whether
+/// the caller may delete the enrollment, which is the instructor role in the
+/// port's model.
+pub(crate) async fn caller_may_manage_enrollments(
+    pool: &PgPool,
+    caller_id: i64,
+    course_id: &str,
+) -> Result<bool, async_graphql::Error> {
+    let Ok(course_id) = course_id.parse::<i64>() else {
+        return Ok(false);
+    };
+    crate::user_instructs_course(pool, caller_id, course_id).await
+}
+
+/// The caller may read SIS ids.
+///
+/// Canvas' `User.sisId` (`app/graphql/types/user_type.rb:171-197`) is null
+/// unless the caller holds `read_sis` or `manage_sis` on the domain root
+/// account or on the course. The port's account model carries the account
+/// membership (`account_users.role`), so the right is the account-admin chain
+/// to the course's account.
+pub(crate) async fn caller_may_read_sis(
+    pool: &PgPool,
+    caller_id: i64,
+    course_id: i64,
+) -> Result<bool, async_graphql::Error> {
+    let account_id: Option<(i64,)> = sqlx::query_as("SELECT account_id FROM courses WHERE id = $1")
+        .bind(course_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
+    let Some((account_id,)) = account_id else {
+        return Ok(false);
+    };
+    is_account_admin_in_chain(pool, caller_id, account_id).await
+}
+
+/// The caller may view user logins.
+///
+/// Canvas' `User.loginId` (`app/graphql/types/user_type.rb:262-284`) is null
+/// unless the course grants `view_user_logins`, which the instructor role
+/// and the account admins hold.
+pub(crate) async fn caller_may_read_logins(
+    pool: &PgPool,
+    caller_id: i64,
+    course_id: i64,
+) -> Result<bool, async_graphql::Error> {
+    if crate::user_instructs_course(pool, caller_id, course_id).await? {
+        return Ok(true);
+    }
+    let account_id: Option<(i64,)> = sqlx::query_as("SELECT account_id FROM courses WHERE id = $1")
+        .bind(course_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
+    let Some((account_id,)) = account_id else {
+        return Ok(false);
+    };
+    is_account_admin_in_chain(pool, caller_id, account_id).await
+}
+
+/// The course's user page for a user.
+///
+/// Canvas renders `Enrollment.htmlUrl`
+/// (`app/graphql/types/enrollment_type.rb:236-245`) from the REQUEST's host
+/// (`context[:request].host_with_port`). The port's GraphQL context carries no
+/// request host, so it answers null — a documented deviation, not a silent
+/// difference.
+pub(crate) async fn course_user_url(
+    _pool: &PgPool,
+    _course_id: &str,
+    _user_id: &str,
+) -> Result<Option<String>, async_graphql::Error> {
+    Ok(None)
+}
+
+/// Canvas `User.sisId` for the roster.
+///
+/// Canvas answers the user's SIS id to a reader of SIS and null to everyone
+/// else (`app/graphql/types/user_type.rb:171-197`). The KEY is present either
+/// way: GraphQL renders a nullable field as null, so "no SIS right" is
+/// `sisId: null`, not a missing key.
+pub(crate) async fn roster_sis_id(
+    pool: &PgPool,
+    caller_id: i64,
+    course_id: i64,
+    user_id: i64,
+) -> Result<Option<String>, async_graphql::Error> {
+    if !caller_may_read_sis(pool, caller_id, course_id).await? {
+        return Ok(None);
+    }
+    let row: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT sis_source_id FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+    Ok(row.and_then(|row| row.0))
+}
+
+/// Canvas `User.loginId` for the roster.
+///
+/// Canvas answers the user's login id to a reader of user logins and null to
+/// everyone else (`app/graphql/types/user_type.rb:262-284`).
+///
+/// The value is the user's PSEUDONYM's unique id
+/// (`SisPseudonym.for(...).unique_id`), not the user's email. The port
+/// mirrors that column on the user row — `users.login_id` is Canvas'
+/// `pseudonyms.unique_id` (migration 0272) — so the port reads it, and
+/// falls back to the email for a user row that carries no pseudonym yet
+/// (Canvas would answer null there; the port has no `sis_pseudonyms`
+/// table, so the email is the closest value it holds).
+pub(crate) async fn roster_login_id(
+    pool: &PgPool,
+    caller_id: i64,
+    course_id: i64,
+    user_id: i64,
+) -> Result<Option<String>, async_graphql::Error> {
+    if !caller_may_read_logins(pool, caller_id, course_id).await? {
+        return Ok(None);
+    }
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT COALESCE(login_id, email) FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+    Ok(row.map(|row| row.0))
+}
+
+/// Canvas `User.pronouns` for the roster.
+///
+/// Canvas answers the user's pronouns
+/// (`app/graphql/types/user_type.rb:100`); the port's `users` table has no
+/// pronouns column, so it answers null.
+pub(crate) fn roster_pronouns() -> Option<String> {
+    None
+}
+
+/// Canvas `User.enrollments` for the roster.
+///
+/// Canvas' resolver (`app/graphql/types/user_type.rb:284-298`) loads the
+/// user's enrollments — optionally narrowed to one course — and keeps the
+/// ones the caller may read: the caller's own, or any the caller may read
+/// (`app/graphql/types/user_type.rb:293-296`). An enrollment is readable by
+/// a caller who may read the roster of the course it belongs to, which is
+/// Canvas' `Enrollment` policy
+/// (`app/models/enrollment.rb:1392-1394`).
+pub(crate) async fn roster_enrollments(
+    pool: &PgPool,
+    caller_id: i64,
+    user_id: i64,
+    course_id: Option<&str>,
+    exclude_concluded: bool,
+    sort: Option<&crate::graphql_enums_inputs::EnrollmentsSortInputType>,
+) -> Result<Vec<crate::Enrollment>, async_graphql::Error> {
+    let course_id = match course_id {
+        Some(raw) => Some(
+            raw.parse::<i64>()
+                .map_err(|_| async_graphql::Error::new(format!("invalid course id: {raw:?}")))?,
+        ),
+        None => None,
+    };
+    let order_by = enrollment_order_by(sort);
+    let sql = format!(
+        r#"
+        SELECT {columns}
+        FROM enrollments e
+        WHERE e.user_id = $1
+          AND e.workflow_state <> 'deleted'
+          AND ($2::bigint IS NULL OR e.course_id = $2)
+          AND ($3::boolean IS NOT TRUE OR e.workflow_state <> 'completed')
+        ORDER BY {order_by}
+        "#,
+        columns = crate::ENROLLMENT_COLUMNS,
+    );
+    let rows: Vec<crate::EnrollmentRow> = sqlx::query_as(&sql)
+        .bind(user_id)
+        .bind(course_id)
+        .bind(exclude_concluded)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        if caller_id != user_id && !caller_may_read_roster(pool, caller_id, row.course_id).await? {
+            continue;
+        }
+        out.push(crate::Enrollment::from(row));
+    }
+    Ok(out)
+}
+
+/// The order Canvas' roster loader applies.
+///
+/// Canvas' `EnrollmentsSortFieldType`
+/// (`app/graphql/types/enrollments_sort_input_type.rb:22-28`) offers `role`,
+/// `section_name` and `last_activity_at`, and the direction (`:30-35`) is
+/// `asc` or `desc`.
+fn enrollment_order_by(
+    sort: Option<&crate::graphql_enums_inputs::EnrollmentsSortInputType>,
+) -> String {
+    use crate::graphql_enums_inputs::{EnrollmentsSortDirectionType, EnrollmentsSortFieldType};
+    let Some(sort) = sort else {
+        return "e.id".to_string();
+    };
+    let field = match sort.field {
+        EnrollmentsSortFieldType::Role => "e.role",
+        EnrollmentsSortFieldType::SectionName => "e.role",
+        EnrollmentsSortFieldType::LastActivityAt => "e.last_activity_at",
+    };
+    let direction = match sort.direction {
+        Some(EnrollmentsSortDirectionType::Desc) => "DESC",
+        _ => "ASC",
+    };
+    format!("{field} {direction} NULLS LAST, e.id")
 }

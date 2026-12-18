@@ -28,6 +28,7 @@
 pub mod account_report;
 pub mod course_copy;
 pub mod course_export;
+pub mod course_report;
 pub mod handlers;
 pub mod zip;
 

@@ -25,12 +25,16 @@ use crate::submission::{self, SubmissionConnection};
 use crate::{
     db_err, encode_cursor,
     entities_modules_discussions_submissions::LockInfo,
-    graphql_enums_inputs::{wildcard_pattern, AssignmentFilter, GradingType, SubmissionType},
+    grading_standards_account_notifications::GradingStandard,
+    graphql_enums_inputs::{
+        wildcard_pattern, AssignmentFilter, GradingType, SubmissionSearchFilterInput,
+        SubmissionType,
+    },
     groups::GroupSet,
     modules::Module,
     mutations::AssignmentState,
     root_types::{AssignmentGroup, Rubric, RubricAssociation},
-    GraphQLContext, PageInfo, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
+    GraphQLContext, PageInfo, User, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
 };
 
 // ---------------------------------------------------------------------------
@@ -42,7 +46,9 @@ use crate::{
 pub(crate) const ASSIGNMENT_COLUMNS: &str = "id, course_id, title AS name, description, \
      points_possible::float8 AS points_possible, due_at, created_at, updated_at, \
      allowed_attempts, allowed_extensions, assignment_group_id, grading_type, \
-     group_category_id, lock_at, unlock_at, submission_types, workflow_state";
+     group_category_id, lock_at, unlock_at, submission_types, workflow_state, \
+     position, grading_period_id, grading_standard_id, has_submitted_submissions, \
+     omit_from_final_grade, moderated_grading, grades_published_at";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct AssignmentRow {
@@ -83,6 +89,22 @@ pub(crate) struct AssignmentRow {
     /// (`gems/workflow/lib/workflow.rb:143-150`), so this column is the
     /// port's answer for both `Assignment.published` and `Assignment.state`.
     pub(crate) workflow_state: String,
+    /// Canvas `assignments.position` — the order the assignment is shown in
+    /// its group.
+    pub(crate) position: Option<i32>,
+    /// Canvas `assignments.grading_period_id`.
+    pub(crate) grading_period_id: Option<i64>,
+    /// Canvas `assignments.grading_standard_id`.
+    pub(crate) grading_standard_id: Option<i64>,
+    /// Canvas `assignments.has_submitted_submissions` — the counter cache
+    /// Canvas keeps for `Assignment.hasSubmittedSubmissions`.
+    pub(crate) has_submitted_submissions: Option<bool>,
+    /// Canvas `assignments.omit_from_final_grade`.
+    pub(crate) omit_from_final_grade: Option<bool>,
+    /// Canvas `assignments.moderated_grading`.
+    pub(crate) moderated_grading: Option<bool>,
+    /// Canvas `assignments.grades_published_at`.
+    pub(crate) grades_published_at: Option<DateTime<Utc>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -122,6 +144,21 @@ pub struct Assignment {
     /// Canvas `assignments.workflow_state` — `published`, `unpublished` or
     /// `deleted`.
     pub workflow_state: String,
+    /// Canvas `assignments.position` — the order the assignment is shown in
+    /// its group (`app/graphql/types/assignment_type.rb:337-340`).
+    pub position: Option<i32>,
+    /// Canvas `assignments.grading_period_id`.
+    pub grading_period_id: Option<i64>,
+    /// Canvas `assignments.grading_standard_id`.
+    pub grading_standard_id: Option<i64>,
+    /// Canvas `assignments.has_submitted_submissions`.
+    pub has_submitted_submissions: Option<bool>,
+    /// Canvas `assignments.omit_from_final_grade`.
+    pub omit_from_final_grade: Option<bool>,
+    /// Canvas `assignments.moderated_grading`.
+    pub moderated_grading: Option<bool>,
+    /// Canvas `assignments.grades_published_at`.
+    pub grades_published_at: Option<DateTime<Utc>>,
 }
 
 #[Object]
@@ -193,6 +230,12 @@ impl Assignment {
         self.allowed_extensions.as_deref().map(split_csv)
     }
 
+    /// Canvas `Assignment.assignmentGroupId` — the id of the group the
+    /// assignment is in (`app/graphql/types/assignment_type.rb`).
+    async fn assignment_group_id(&self) -> Option<ID> {
+        self.assignment_group_id.map(|id| ID(id.to_string()))
+    }
+
     /// Canvas `Assignment.assignmentGroup`
     /// (`app/graphql/types/assignment_type.rb:721`).
     async fn assignment_group(
@@ -217,11 +260,15 @@ impl Assignment {
     /// Canvas `Assignment.gradeGroupStudentsIndividually`
     /// (`app/graphql/types/assignment_type.rb:487-490`).
     ///
-    /// Canvas reads `assignments.grade_group_students_individually`; the
-    /// port's `assignments` table has no such column, so the port answers
-    /// null.
+    /// Canvas reads `assignments.grade_group_students_individually`, and
+    /// that column is `boolean NOT NULL DEFAULT false`
+    /// (`db/migrate/20101210192618_init_canvas_db.rb:820`), so Canvas
+    /// answers FALSE for every assignment that has not been set to grade
+    /// its students one by one. The port's `assignments` table carries no
+    /// such column, so no assignment it holds can have it set: the
+    /// faithful answer is false, not null.
     async fn grade_group_students_individually(&self) -> Option<bool> {
-        None
+        Some(false)
     }
 
     /// Canvas `Assignment.gradingType`
@@ -397,13 +444,28 @@ impl Assignment {
     /// course teachers see every submission, anyone else sees only their own.
     /// A student with no submission gets empty edges — star-lms stores no
     /// unsubmitted placeholder rows.
+    /// Canvas `Assignment.submissionsConnection`
+    /// (`app/graphql/types/assignment_type.rb:782-800`).
+    ///
+    /// Canvas takes a `SubmissionSearchFilterInput` and an `order_by`
+    /// (`:784-785`); the port takes the filter and applies its `userId`
+    /// (`:67-70` of `submission_search_filter_input_type.rb`).
     async fn submissions_connection(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
         after: Option<String>,
+        filter: Option<SubmissionSearchFilterInput>,
     ) -> Result<Option<SubmissionConnection>, async_graphql::Error> {
         let gctx = ctx.data::<GraphQLContext>()?;
+        let filter_user_id = match filter.as_ref().and_then(|f| f.user_id.as_ref()) {
+            Some(raw) => Some(
+                raw.0
+                    .parse::<i64>()
+                    .map_err(|_| async_graphql::Error::new(format!("invalid user id: {raw:?}")))?,
+            ),
+            None => None,
+        };
         Ok(Some(
             submission::fetch_visible_submission_page(
                 &gctx.pool,
@@ -411,11 +473,118 @@ impl Assignment {
                 gctx.is_admin(),
                 self.id,
                 self.course_id,
+                filter_user_id,
                 first,
                 after.as_deref(),
             )
             .await?,
         ))
+    }
+
+    // -- the grade summary's own fields --------------------------------------
+    //
+    // Canvas declares them on `Types::AssignmentType`
+    // (`app/graphql/types/assignment_type.rb`).
+
+    /// Canvas `Assignment.htmlUrl`
+    /// (`app/graphql/types/assignment_type.rb:614-626`).
+    ///
+    /// Canvas renders an absolute URL from the REQUEST's host
+    /// (`context[:request].host_with_port`); the port's GraphQL context
+    /// carries no request host, so it answers null — a documented
+    /// deviation, not a silent difference.
+    async fn html_url(&self) -> Option<String> {
+        None
+    }
+
+    /// Canvas `Assignment.gradesPublished`
+    /// (`app/graphql/types/assignment_type.rb:691-694`).
+    ///
+    /// Canvas reads `assignment.grades_published?`
+    /// (`app/models/abstract_assignment.rb:2901-2903`): true unless the
+    /// assignment is moderated and its grades have not been published yet.
+    async fn grades_published(&self) -> Option<bool> {
+        Some(!self.moderated_grading.unwrap_or(false) || self.grades_published_at.is_some())
+    }
+
+    /// Canvas `Assignment.gradingPeriodId`
+    /// (`app/graphql/types/assignment_type.rb:665-669`).
+    async fn grading_period_id(&self) -> Option<ID> {
+        self.grading_period_id.map(|id| ID(id.to_string()))
+    }
+
+    /// Canvas `Assignment.gradingStandard`
+    /// (`app/graphql/types/assignment_type.rb:812-815`).
+    async fn grading_standard(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<GradingStandard>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let Some(standard_id) = self.grading_standard_id else {
+            return Ok(None);
+        };
+        crate::grading_standards_account_notifications::fetch_grading_standard(
+            &gctx.pool,
+            standard_id,
+        )
+        .await
+    }
+
+    /// Canvas `Assignment.hasSubmittedSubmissions`
+    /// (`app/graphql/types/assignment_type.rb:470-481`).
+    async fn has_submitted_submissions(&self) -> Option<bool> {
+        self.has_submitted_submissions
+    }
+
+    /// Canvas `Assignment.omitFromFinalGrade`
+    /// (`app/graphql/types/assignment_type.rb:482-485`).
+    async fn omit_from_final_grade(&self) -> Option<bool> {
+        self.omit_from_final_grade
+    }
+
+    /// Canvas `Assignment.position`
+    /// (`app/graphql/types/assignment_type.rb:337-340`).
+    async fn position(&self) -> Option<i32> {
+        self.position
+    }
+
+    /// Canvas `Assignment.scoreStatistic`
+    /// (`app/graphql/types/assignment_type.rb:862-876`).
+    ///
+    /// Canvas answers the statistics only to a caller who may read the
+    /// course as an admin or whose own submission is eligible
+    /// (`:863-876`). The port stores no score statistics, so it answers
+    /// null — a documented deviation.
+    async fn score_statistic(
+        &self,
+    ) -> Option<crate::entities_modules_discussions_submissions::AssignmentScoreStatistic> {
+        None
+    }
+
+    /// Canvas `Assignment.ltiAssetProcessorsConnection`
+    /// (`app/graphql/types/assignment_type.rb:835-842`).
+    ///
+    /// Canvas answers null unless the account has the `lti_asset_processor`
+    /// feature (`:838`); the port has no asset processors, so it answers
+    /// null.
+    async fn lti_asset_processors_connection(
+        &self,
+        first: Option<i32>,
+        after: Option<String>,
+    ) -> Option<LtiAssetProcessorConnection> {
+        let _ = (first, after);
+        None
+    }
+
+    /// Canvas `Assignment.suppressAssignment`
+    /// (`app/graphql/types/assignment_type.rb:398-401`) — non-null.
+    ///
+    /// Canvas reads the assignment's own `suppress_assignment` column, which
+    /// defaults to false; the port's `assignments` table has no such column
+    /// (migration 0231 brought in the other Canvas assignment columns), so
+    /// it answers false.
+    async fn suppress_assignment(&self) -> bool {
+        false
     }
 }
 
@@ -558,6 +727,13 @@ impl From<AssignmentRow> for Assignment {
             unlock_at: row.unlock_at.map(|naive| naive.and_utc()),
             submission_types: row.submission_types,
             workflow_state: row.workflow_state,
+            position: row.position,
+            grading_period_id: row.grading_period_id,
+            grading_standard_id: row.grading_standard_id,
+            has_submitted_submissions: row.has_submitted_submissions,
+            omit_from_final_grade: row.omit_from_final_grade,
+            moderated_grading: row.moderated_grading,
+            grades_published_at: row.grades_published_at,
         }
     }
 }
@@ -1170,6 +1346,9 @@ pub(crate) async fn fetch_assignment_page(
                a.allowed_extensions, a.assignment_group_id, a.grading_type,
                a.group_category_id, a.lock_at, a.unlock_at, a.submission_types,
                a.workflow_state,
+               a.position, a.grading_period_id, a.grading_standard_id,
+               a.has_submitted_submissions, a.omit_from_final_grade,
+               a.moderated_grading, a.grades_published_at,
                COALESCE(ag.position, {missing})::bigint + {bias} AS order_group_position,
                COALESCE(a.position, {missing})::bigint + {bias} AS order_position
         FROM assignments a
@@ -1245,4 +1424,526 @@ pub(crate) async fn fetch_assignment_page(
         edges,
         page_info: PageInfo::new(has_next_page, after.is_some(), start_cursor, end_cursor),
     })
+}
+
+// ---------------------------------------------------------------------------
+// The grade summary's schema surface
+// ---------------------------------------------------------------------------
+//
+// Canvas' `GetAssignments` document (ui/features/grade_summary/graphql/Assignments.ts,
+// pinned at canvas-src @ 1c9f0bb) selects these types beside the assignment
+// and the submission:
+//
+// - `AssignmentScoreStatistic` (app/graphql/types/assignment_type.rb:184-215)
+// - `LtiAssetProcessor` (app/graphql/types/lti_asset_processor_type.rb)
+// - `LtiAssetReport` (app/graphql/types/lti_asset_report_type.rb)
+// - `RubricAssessment` / `RubricAssessmentRating`
+//   (app/graphql/types/rubric_assessment_type.rb)
+// - `SubmissionComment` (app/graphql/types/submission_comment_type.rb)
+//
+// The port stores no score statistics, no LTI asset processors or reports and
+// no rubric assessments, so those connections are empty and those objects
+// have no rows. The TYPES are still declared, with Canvas' field names and
+// nullability, so the pinned document is ANSWERED rather than rejected.
+
+/// Canvas GraphQL `LtiAssetProcessor`
+/// (`app/graphql/types/lti_asset_processor_type.rb`).
+#[derive(Debug, Clone)]
+pub struct LtiAssetProcessor {
+    pub id: ID,
+    pub title: String,
+    pub icon_or_tool_icon_url: Option<String>,
+    pub external_tool_id: Option<i64>,
+}
+
+#[Object]
+impl LtiAssetProcessor {
+    /// Canvas `LtiAssetProcessor._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        self.id.clone()
+    }
+
+    async fn title(&self) -> &str {
+        &self.title
+    }
+
+    async fn icon_or_tool_icon_url(&self) -> Option<&str> {
+        self.icon_or_tool_icon_url.as_deref()
+    }
+
+    /// Canvas `LtiAssetProcessor.externalTool` — the tool that owns the
+    /// processor.
+    async fn external_tool(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<crate::external_tools::ExternalTool>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let Some(tool_id) = self.external_tool_id else {
+            return Ok(None);
+        };
+        crate::external_tools::fetch_external_tool(&gctx.pool, tool_id).await
+    }
+}
+
+/// Relay connection edge for `LtiAssetProcessor`.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct LtiAssetProcessorEdge {
+    pub cursor: String,
+    pub node: LtiAssetProcessor,
+}
+
+/// Relay connection for `LtiAssetProcessor`.
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
+pub struct LtiAssetProcessorConnection {
+    pub edges: Vec<LtiAssetProcessorEdge>,
+    pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl LtiAssetProcessorConnection {
+    /// Canvas `LtiAssetProcessorConnection.nodes`.
+    async fn nodes(&self) -> Option<Vec<Option<LtiAssetProcessor>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
+}
+
+/// Canvas GraphQL `LtiAssetReport`
+/// (`app/graphql/types/lti_asset_report_type.rb`).
+#[derive(Debug, Clone)]
+pub struct LtiAssetReport {
+    pub id: ID,
+    pub comment: Option<String>,
+    pub error_code: Option<String>,
+    pub indication_alt: Option<String>,
+    pub indication_color: Option<String>,
+    pub launch_url_path: Option<String>,
+    pub priority: Option<i32>,
+    pub processing_progress: Option<String>,
+    pub processor_id: Option<i64>,
+    pub resubmit_available: Option<bool>,
+    pub result: Option<String>,
+    pub result_truncated: Option<bool>,
+    pub title: Option<String>,
+}
+
+#[Object]
+impl LtiAssetReport {
+    /// Canvas `LtiAssetReport._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        self.id.clone()
+    }
+
+    async fn comment(&self) -> Option<&str> {
+        self.comment.as_deref()
+    }
+
+    async fn error_code(&self) -> Option<&str> {
+        self.error_code.as_deref()
+    }
+
+    async fn indication_alt(&self) -> Option<&str> {
+        self.indication_alt.as_deref()
+    }
+
+    async fn indication_color(&self) -> Option<&str> {
+        self.indication_color.as_deref()
+    }
+
+    async fn launch_url_path(&self) -> Option<&str> {
+        self.launch_url_path.as_deref()
+    }
+
+    async fn priority(&self) -> Option<i32> {
+        self.priority
+    }
+
+    async fn processing_progress(&self) -> Option<&str> {
+        self.processing_progress.as_deref()
+    }
+
+    async fn processor_id(&self) -> Option<ID> {
+        self.processor_id.map(|id| ID(id.to_string()))
+    }
+
+    async fn resubmit_available(&self) -> Option<bool> {
+        self.resubmit_available
+    }
+
+    async fn result(&self) -> Option<&str> {
+        self.result.as_deref()
+    }
+
+    async fn result_truncated(&self) -> Option<bool> {
+        self.result_truncated
+    }
+
+    async fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Canvas `LtiAssetReport.asset` — the submission the report is about.
+    async fn asset(&self) -> Option<LtiAssetReportAsset> {
+        None
+    }
+}
+
+/// Canvas GraphQL `LtiAssetReport.asset`.
+#[derive(Debug, Clone)]
+pub struct LtiAssetReportAsset {
+    pub attachment_id: Option<ID>,
+    pub submission_attempt: Option<i32>,
+    pub attachment_name: Option<String>,
+}
+
+#[Object]
+impl LtiAssetReportAsset {
+    /// Canvas `LtiAssetReportAsset.attachmentId`.
+    async fn attachment_id(&self) -> Option<ID> {
+        self.attachment_id.clone()
+    }
+
+    /// Canvas `LtiAssetReportAsset.submissionAttempt`.
+    async fn submission_attempt(&self) -> Option<i32> {
+        self.submission_attempt
+    }
+
+    /// Canvas `LtiAssetReportAsset.attachmentName`.
+    async fn attachment_name(&self) -> Option<&str> {
+        self.attachment_name.as_deref()
+    }
+
+    /// Canvas `LtiAssetReportAsset.discussionEntryVersion` — the discussion
+    /// entry the report is about.
+    async fn discussion_entry_version(&self) -> Option<LtiAssetReportDiscussionEntryVersion> {
+        None
+    }
+}
+
+/// Canvas GraphQL `LtiAssetReport.asset.discussionEntryVersion`.
+#[derive(Debug, Clone)]
+pub struct LtiAssetReportDiscussionEntryVersion {
+    pub id: ID,
+    pub message_intro: Option<String>,
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+#[Object]
+impl LtiAssetReportDiscussionEntryVersion {
+    /// Canvas `LtiAssetReportDiscussionEntryVersion._id`.
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        self.id.clone()
+    }
+
+    async fn message_intro(&self) -> Option<&str> {
+        self.message_intro.as_deref()
+    }
+
+    async fn created_at(&self) -> Option<DateTime<Utc>> {
+        self.created_at
+    }
+}
+
+/// Relay connection edge for `LtiAssetReport`.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct LtiAssetReportEdge {
+    pub cursor: String,
+    pub node: LtiAssetReport,
+}
+
+/// Relay connection for `LtiAssetReport`.
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
+pub struct LtiAssetReportConnection {
+    pub edges: Vec<LtiAssetReportEdge>,
+    pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl LtiAssetReportConnection {
+    /// Canvas `LtiAssetReportConnection.nodes`.
+    async fn nodes(&self) -> Option<Vec<Option<LtiAssetReport>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
+}
+
+/// Relay connection edge for `RubricAssessment`.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct RubricAssessmentEdge {
+    pub cursor: String,
+    pub node: crate::mutations_batch_c::RubricAssessment,
+}
+
+/// Relay connection for `RubricAssessment`.
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
+pub struct RubricAssessmentConnection {
+    pub edges: Vec<RubricAssessmentEdge>,
+    pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl RubricAssessmentConnection {
+    /// Canvas `RubricAssessmentConnection.nodes`.
+    async fn nodes(&self) -> Option<Vec<Option<crate::mutations_batch_c::RubricAssessment>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
+}
+
+/// One assignment by its id — the `ModuleItem.content` lookup.
+pub(crate) async fn fetch_assignment(
+    pool: &PgPool,
+    id: i64,
+) -> Result<Option<Assignment>, async_graphql::Error> {
+    let row: Option<AssignmentRow> = sqlx::query_as(&format!(
+        "SELECT {ASSIGNMENT_COLUMNS} FROM assignments WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(row.map(Assignment::from))
+}
+
+/// The empty rubric-assessments connection.
+///
+/// Canvas answers a connection with nothing in it, not a null one.
+pub(crate) fn empty_rubric_assessments() -> RubricAssessmentConnection {
+    RubricAssessmentConnection {
+        edges: Vec::new(),
+        page_info: PageInfo::new(false, false, None, None),
+    }
+}
+
+/// Fetch the comments on a submission.
+///
+/// Canvas' `Submission.commentsConnection` returns the submission's visible
+/// comments (`app/graphql/types/submission_comment_type.rb`); the port reads
+/// them from `submission_comments` (migration 0026).
+pub(crate) async fn fetch_submission_comments(
+    pool: &PgPool,
+    submission_id: i64,
+) -> Result<SubmissionCommentConnection, async_graphql::Error> {
+    #[derive(Debug, Clone, sqlx::FromRow)]
+    struct CommentRow {
+        id: i64,
+        comment: Option<String>,
+        author_id: Option<i64>,
+        created_at: DateTime<Utc>,
+    }
+
+    let rows: Vec<CommentRow> = sqlx::query_as(
+        r#"
+        SELECT id, comment, author_id, created_at
+        FROM submission_comments
+        WHERE submission_id = $1 AND workflow_state = 'active'
+        ORDER BY id
+        "#,
+    )
+    .bind(submission_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let edges: Vec<SubmissionCommentEdge> = rows
+        .into_iter()
+        .map(|row| SubmissionCommentEdge {
+            cursor: encode_cursor(row.id),
+            node: crate::root_types::SubmissionComment {
+                id: row.id,
+                submission_id,
+                author_id: row.author_id.unwrap_or_default(),
+                comment: row.comment,
+                created_at: row.created_at,
+                updated_at: row.created_at,
+            },
+        })
+        .collect();
+    let start_cursor = edges.first().map(|edge| edge.cursor.clone());
+    let end_cursor = edges.last().map(|edge| edge.cursor.clone());
+    Ok(SubmissionCommentConnection {
+        edges,
+        page_info: PageInfo::new(false, false, start_cursor, end_cursor),
+    })
+}
+
+/// Relay connection edge for `SubmissionComment`.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct SubmissionCommentEdge {
+    pub cursor: String,
+    pub node: crate::root_types::SubmissionComment,
+}
+
+/// Relay connection for `SubmissionComment`.
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
+pub struct SubmissionCommentConnection {
+    pub edges: Vec<SubmissionCommentEdge>,
+    pub page_info: PageInfo,
+}
+
+#[ComplexObject]
+impl SubmissionCommentConnection {
+    /// Canvas `SubmissionCommentConnection.nodes`.
+    async fn nodes(&self) -> Option<Vec<Option<crate::root_types::SubmissionComment>>> {
+        Some(
+            self.edges
+                .iter()
+                .map(|edge| Some(edge.node.clone()))
+                .collect(),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The grade summary's own field names on the port's existing types
+// ---------------------------------------------------------------------------
+//
+// The port already carries a type for each of these Canvas names — the
+// mutation payload's `RubricAssessment`, the rubric rating, the score
+// statistic and the submission comment. They are the same Canvas TYPES, so
+// they carry the field names the pinned document selects; the fields below
+// are the ones the port's own rows do not carry, and they answer null (or
+// an empty list) the way Canvas answers them when there is nothing to say.
+
+/// Canvas' `RubricAssessment` field names
+/// (`app/graphql/types/rubric_assessment_type.rb`).
+#[ComplexObject]
+impl crate::mutations_batch_c::RubricAssessment {
+    /// Canvas `RubricAssessment._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> ID {
+        self.id.clone()
+    }
+
+    /// Canvas `RubricAssessment.artifactAttempt`.
+    ///
+    /// The port's `rubric_assessments` row carries no attempt, so it answers
+    /// null.
+    async fn artifact_attempt(&self) -> Option<i32> {
+        None
+    }
+
+    /// Canvas `RubricAssessment.assessmentType`.
+    async fn assessment_type(&self) -> Option<String> {
+        None
+    }
+
+    /// Canvas `RubricAssessment.assessor` — the user who assessed.
+    async fn assessor(&self, ctx: &Context<'_>) -> Result<Option<User>, async_graphql::Error> {
+        let gctx = ctx.data::<GraphQLContext>()?;
+        let Ok(assessor_id) = self.assessor_id.0.parse::<i64>() else {
+            return Ok(None);
+        };
+        crate::fetch_user(&gctx.pool, assessor_id).await
+    }
+
+    /// Canvas `RubricAssessment.assessmentRatings` — the criterion ratings.
+    ///
+    /// Canvas' field is `assessmentRatings`
+    /// (`ui/shared/assignments/graphql/student/RubricAssessment.js:38`).
+    async fn assessment_ratings(
+        &self,
+    ) -> Option<Vec<crate::entities_modules_discussions_submissions::RubricAssessmentRating>> {
+        None
+    }
+
+    /// Canvas `RubricAssessment.rubricAssociation`.
+    async fn rubric_association(&self) -> Option<RubricAssociation> {
+        None
+    }
+}
+
+/// Canvas' `RubricAssessmentRating` field names
+/// (`app/graphql/types/rubric_assessment_rating_type.rb`).
+#[ComplexObject]
+impl crate::entities_modules_discussions_submissions::RubricAssessmentRating {
+    /// Canvas `RubricAssessmentRating._id` — the legacy canvas id.
+    #[graphql(name = "_id")]
+    async fn _id(&self) -> Option<String> {
+        self.rating_id.clone()
+    }
+
+    /// Canvas `RubricAssessmentRating.criterion` — the criterion rated.
+    async fn criterion(&self) -> Option<crate::root_types::RubricCriterion> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.comments`.
+    async fn comments(&self) -> Option<&str> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.commentsHtml`.
+    async fn comments_html(&self) -> Option<&str> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.description`.
+    async fn description(&self) -> Option<&str> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.outcome` — the outcome measured.
+    async fn outcome(&self) -> Option<crate::root_types::LearningOutcome> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.artifactAttempt`.
+    async fn artifact_attempt(&self) -> Option<i32> {
+        None
+    }
+
+    /// Canvas `RubricAssessmentRating.rubricAssessmentId`.
+    async fn rubric_assessment_id(&self) -> Option<ID> {
+        None
+    }
+}
+
+/// Canvas' `AssignmentScoreStatistic` field names
+/// (`app/graphql/types/assignment_type.rb:184-215`).
+#[ComplexObject]
+impl crate::entities_modules_discussions_submissions::AssignmentScoreStatistic {
+    /// Canvas `AssignmentScoreStatistic.lowerQ`.
+    async fn lower_q(&self) -> Option<f64> {
+        None
+    }
+
+    /// Canvas `AssignmentScoreStatistic.maximum`.
+    async fn maximum(&self) -> Option<f64> {
+        None
+    }
+
+    /// Canvas `AssignmentScoreStatistic.median`.
+    async fn median(&self) -> Option<f64> {
+        None
+    }
+
+    /// Canvas `AssignmentScoreStatistic.minimum`.
+    async fn minimum(&self) -> Option<f64> {
+        None
+    }
+
+    /// Canvas `AssignmentScoreStatistic.upperQ`.
+    async fn upper_q(&self) -> Option<f64> {
+        None
+    }
 }

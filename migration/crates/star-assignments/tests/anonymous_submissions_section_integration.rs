@@ -484,16 +484,26 @@ async fn gradeable_students_allow_new_anonymous_id_hides_names_and_sorts_by_anon
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     let anonymous: Vec<Value> = anonymous.json();
+    // Canvas' `anonymous_user_display_json`
+    // (`canvas-src/lib/api/v1/user.rb:247-252`) is
+    // `{anonymous_id, avatar_image_url, display_name}` — the pseudonym, the
+    // DEFAULT FALLBACK avatar and the display name, in that order. It has no
+    // `id`, no `html_url` and no `pronouns`.
     let ids: Vec<&str> = anonymous
         .iter()
-        .map(|s| s["id"].as_str().unwrap_or_default())
+        .map(|s| s["anonymous_id"].as_str().unwrap_or_default())
         .collect();
     assert_eq!(ids, vec!["aa-anon", "zz-anon"], "{anonymous:?}");
     for entry in &anonymous {
         assert_eq!(entry["display_name"], "Student", "{anonymous:?}");
-        assert!(entry["avatar_image_url"].is_null(), "{anonymous:?}");
-        assert!(entry["html_url"].is_null(), "{anonymous:?}");
-        assert!(entry["pronouns"].is_null(), "{anonymous:?}");
+        let avatar = entry["avatar_image_url"].as_str().unwrap_or_default();
+        assert!(
+            avatar.ends_with("/images/messages/avatar-50.png"),
+            "{anonymous:?}"
+        );
+        assert!(entry.get("id").is_none(), "{anonymous:?}");
+        assert!(entry.get("html_url").is_none(), "{anonymous:?}");
+        assert!(entry.get("pronouns").is_none(), "{anonymous:?}");
     }
 
     // sort=name cannot sort by real name when names are hidden: Canvas falls
@@ -505,9 +515,11 @@ async fn gradeable_students_allow_new_anonymous_id_hides_names_and_sorts_by_anon
         .add_header(axum::http::header::AUTHORIZATION, auth(teacher, "teacher"))
         .await;
     let by_name: Vec<Value> = by_name.json();
+    // The pseudonym is the `anonymous_id` of Canvas' anonymous display
+    // (`canvas-src/lib/api/v1/user.rb:247`).
     let ids: Vec<&str> = by_name
         .iter()
-        .map(|s| s["id"].as_str().unwrap_or_default())
+        .map(|s| s["anonymous_id"].as_str().unwrap_or_default())
         .collect();
     assert_eq!(ids, vec!["zz-anon", "aa-anon"], "{by_name:?}");
 

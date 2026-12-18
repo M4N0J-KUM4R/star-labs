@@ -122,6 +122,10 @@ pub async fn dispatch(ctx: &JobCtx<'_>) -> Result<(), JobError> {
         // same string as `crate::course_copy::CONTENT_MIGRATION_IMPORT_TAG` —
         // the registry's unit test keeps the two in step.
         "ContentMigration#import_content" => crate::course_copy::import_content(ctx).await,
+        // Canvas' tag for the course report:
+        // `handle_asynchronously :run_report`
+        // (`canvas-src/app/models/course_report.rb:34-37`).
+        "CourseReport#run_report" => crate::course_report::run_report(ctx).await,
         other => Err(not_implemented(other)),
     }
 }

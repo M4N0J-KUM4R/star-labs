@@ -151,36 +151,59 @@ end
 # Accounts
 # ----------------------------------------------------------------------
 
-# Canvas' own bootstrap creates the default account and the site admin
-# account, and it does not create them with the ids the fixture names: the
-# fixture's ids came from the recording environment, which had three more
-# accounts before them. The account the recorded body pins is the parity
-# account, so that one gets an explicit id; the two special accounts keep the
-# ids Canvas gave them and the difference is recorded as a deviation.
+# The fixture's accounts, at the fixture's ids, with the fixture's names and
+# parents.
+#
+# `Account.default` and `Account.site_admin` do NOT resolve by name and they
+# do NOT take the lowest id. `get_special_account`
+# (`app/models/account.rb:2122-2153`) reads the SETTING that names the
+# account - `Setting.get("default_account_id")` - and mints a new account
+# only when that setting names nothing. What the oracle's DOMAIN root
+# account IS therefore decided by that setting, not by any account's name.
+#
+# In the recording environment the setting named 4 and 5
+# (`default_account_id=4`, `site_admin_account_id=5`) - the fixture's
+# `Default Account` and `Site Admin` - and the pseudonyms live in account 4,
+# because a bearer token only authenticates when its user owns a pseudonym in
+# the domain root account. An oracle whose setting names a different account
+# authenticates in a different account than the recording did, and its ids
+# are the ids of a different world.
+#
+# So the seed creates the FIXTURE's accounts at the FIXTURE's ids and points
+# the settings at the fixture's `Default Account` and `Site Admin` BEFORE
+# either is asked for. Asking first is what minted Canvas' own accounts at
+# ids 1 and 2 and left the fixture's ids 4 and 5 empty.
 def ensure_account(id:, name:, root_account_id: 0, parent_account_id: nil)
   account = Account.find_by(id: id)
   if account.nil?
     account = Account.new(id: id, name: name)
     account.root_account_id = root_account_id
-    account.parent_account_id = parent_account_id
     account.workflow_state = "registered"
     account.save!
     set_sequence("accounts", account.id)
-    return account
+  else
+    account.name = name
+    account.root_account_id = root_account_id
+    account.workflow_state = "registered"
+    account.save!
   end
 
-  account.name = name
-  account.root_account_id = root_account_id
-  account.parent_account_id = parent_account_id
-  account.workflow_state = "registered"
-  account.save!
+  # The parent is written with `update_column`, never through the model.
+  # Canvas refuses a parent that would put the account in its own chain
+  # (`account_chain_loop`, `app/models/account.rb:217` and `:1340-1348`), and
+  # the recording environment HELD such a row: account 7 hung under itself,
+  # and it was written a fraction of a second after the row was created
+  # (created 2026-11-26 20:21:17.234783, updated 20:21:17.514774). The
+  # fixture carries that parent, so the seed writes it the way the recording
+  # wrote it - around the validation - and the row it wrote is named.
+  if account.parent_account_id != parent_account_id
+    account.update_column(:parent_account_id, parent_account_id)
+    puts "[seed] account #{id} parent_account_id=#{parent_account_id} written " \
+         "around Canvas' account_chain_loop validation"
+  end
+
   account
 end
-
-default_account = Account.default(force_create: true)
-site_admin_account = Account.site_admin(force_create: true)
-raise "the default account is missing" unless default_account
-raise "the site admin account is missing" unless site_admin_account
 
 fixture_accounts = rows_of("accounts")
 fixture_by_id = fixture_accounts.each_with_object({}) { |row, out| out[row["id"]] = row }
@@ -188,19 +211,23 @@ fixture_by_id = fixture_accounts.each_with_object({}) { |row, out| out[row["id"]
 default_row = fixture_accounts.find { |row| row["name"] == "Default Account" }
 site_admin_row = fixture_accounts.find { |row| row["name"] == "Site Admin" }
 parity_row = fixture_by_id[PINNED["account_id"]]
+raise "the replay seed has no Default Account row" unless default_row
+raise "the replay seed has no Site Admin row" unless site_admin_row
 raise "the replay seed has no Parity Account row" unless parity_row
 
-if default_row && default_row["id"] != default_account.id
-  note_deviation("account Default Account",
-                 "Canvas created the default account as id #{default_account.id}; " \
-                 "the fixture names id #{default_row['id']}. The recorded body " \
-                 "does not carry the default account's id.")
-end
-if site_admin_row && site_admin_row["id"] != site_admin_account.id
-  note_deviation("account Site Admin",
-                 "Canvas created the site admin account as id #{site_admin_account.id}; " \
-                 "the fixture names id #{site_admin_row['id']}. The recorded body " \
-                 "does not carry the site admin account's id.")
+# The accounts come up in the order the recording environment held them, and
+# the ones that come AFTER the parity account are created after the roles are
+# pinned: every account that comes up creates a built-in role set, and the
+# two role ids the recording pins (43 and 44) have to stay free.
+ordered_accounts = fixture_accounts.sort_by { |row| row["id"] }
+parity_index = ordered_accounts.index { |row| row["id"] == PINNED["account_id"] }
+raise "the replay seed has no Parity Account row" if parity_index.nil?
+accounts_before_parity = ordered_accounts[0...parity_index]
+accounts_after_parity = ordered_accounts[(parity_index + 1)..] || []
+
+accounts_before_parity.each do |row|
+  ensure_account(id: row["id"], name: row["name"],
+                 parent_account_id: row["parent_account_id"])
 end
 
 # The parity account is its own root account: Canvas' root convention is
@@ -208,7 +235,21 @@ end
 # for the course, which only happens when account 6 resolves to itself. It
 # also has to be its own root for the account's AccountAdmin role to carry
 # the `:manage_sis` right the recorded body shows.
-parity_account = ensure_account(id: PINNED["account_id"], name: parity_row["name"])
+parity_account = ensure_account(id: PINNED["account_id"], name: parity_row["name"],
+                                parent_account_id: parity_row["parent_account_id"])
+
+# The two settings name the two special accounts, and they are pointed at the
+# FIXTURE's accounts before `Account.default` or `Account.site_admin` is
+# asked for. Neither is asked with `force_create: true`: a setting that
+# names nothing must FAIL the seed loudly rather than mint a second account
+# and leave the oracle answering a different world.
+Setting.set("default_account_id", default_row["id"])
+Setting.set("site_admin_account_id", site_admin_row["id"])
+
+default_account = Account.default
+site_admin_account = Account.site_admin
+raise "the default account is missing" unless default_account
+raise "the site admin account is missing" unless site_admin_account
 
 note_seed("default_account_id", default_account.id)
 note_seed("site_admin_account_id", site_admin_account.id)
@@ -266,23 +307,12 @@ raise "the parity account has no built-in TeacherEnrollment role" unless roles["
 note_seed("teacher_role_id", roles["TeacherEnrollment"].id)
 note_seed("student_role_id", roles["StudentEnrollment"].id)
 
-# The remaining fixture accounts are the recording environment's leftovers.
-# They carry no id the recorded case pins, so they are created best effort.
-# They are created after the role pinning on purpose: every account that
-# comes up creates a built-in role set, and the two role ids the recording
-# pins have to stay free.
-fixture_accounts.each do |row|
-  next if [default_row, site_admin_row, parity_row].include?(row)
-
-  if Account.find_by(id: row["id"])
-    note_deviation("account #{row['name']}",
-                   "id #{row['id']} is already taken by another account in this " \
-                   "database; the account is left as it is because no recorded " \
-                   "case pins it.")
-    next
-  end
-
-  ensure_account(id: row["id"], name: row["name"])
+# The accounts that come AFTER the parity account. They are created after
+# the role pinning on purpose: every account that comes up creates a built-in
+# role set, and the two role ids the recording pins have to stay free.
+accounts_after_parity.each do |row|
+  ensure_account(id: row["id"], name: row["name"],
+                 parent_account_id: row["parent_account_id"])
 end
 
 # ----------------------------------------------------------------------

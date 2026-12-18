@@ -546,6 +546,7 @@ pub struct ScheduledPost {
 /// Canvas `AssignmentScoreStatistic` (assignment_score_statistic_type.rb)
 /// — computed from submissions (mean/min/max + count).
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct AssignmentScoreStatistic {
     pub assignment_id: ID,
     pub mean: Option<f64>,
@@ -606,6 +607,7 @@ pub struct SubAssignmentSubmission {
 /// Canvas `RubricAssessmentRating` — one criterion's rating inside a
 /// RubricAssessment (data JSONB on 0023 rubric_assessments).
 #[derive(Debug, Clone, SimpleObject)]
+#[graphql(complex)]
 pub struct RubricAssessmentRating {
     pub criterion_id: String,
     pub points: Option<f64>,
@@ -712,42 +714,6 @@ pub struct UsageRights {
 // NOTE: the `ContentTag` / `ContentTagContent` / `ContentTagConnection`
 // types live in `root_types.rs` — they are the only ones in the schema
 // (they answer `LearningOutcomeGroup.outcomes`).
-
-/// Canvas `CourseSettings` (course_settings_type.rb; 0055
-/// course_settings JSONB on the course).
-#[derive(Debug, Clone)]
-pub struct CourseSettings {
-    pub course_id: i64,
-    pub settings: serde_json::Value,
-    pub updated_at: Option<DateTime<Utc>>,
-}
-
-#[Object]
-impl CourseSettings {
-    async fn course_id(&self) -> ID {
-        ID(self.course_id.to_string())
-    }
-
-    /// The raw settings map entries (key/value rows; Canvas exposes
-    /// individual typed fields — star-lbs keeps the JSONB shape).
-    async fn settings_map(&self) -> Vec<crate::graphql_enums_inputs::StringMapEntry> {
-        self.settings
-            .as_object()
-            .map(|o| {
-                o.iter()
-                    .map(|(k, v)| crate::graphql_enums_inputs::StringMapEntry {
-                        key: k.clone(),
-                        value: v.to_string(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    async fn updated_at(&self) -> Option<DateTime<Utc>> {
-        self.updated_at
-    }
-}
 
 /// Canvas `CourseRequirements` — completion requirements on the course.
 #[derive(Debug, Clone, SimpleObject)]

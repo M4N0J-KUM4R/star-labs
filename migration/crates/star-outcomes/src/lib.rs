@@ -135,6 +135,20 @@ pub struct LinkOutcomeToGroup {
     pub outcome_id: i64,
 }
 
+/// Request body for `POST /courses/{courseId}/outcome_groups/{groupId}/outcomes`.
+///
+/// Canvas links an existing outcome when `outcome_id` is present. Without it,
+/// Canvas builds the outcome from the request and renders the outcome's
+/// errors when it is invalid
+/// (`app/controllers/outcome_groups_api_controller.rb:517-551`).
+#[derive(Debug, Default, Deserialize)]
+pub struct LinkOutcomeToGroupRequest {
+    pub outcome_id: Option<i64>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub display_name: Option<String>,
+}
+
 /// Request body for `POST /outcome_groups/{id}/outcomes`.
 ///
 /// Canvas links an existing outcome when `outcome_id` is present. Without it,
@@ -1787,6 +1801,13 @@ async fn link_global_outcome_path(
     auth: AuthUser,
     payload: Option<Json<LinkOutcome>>,
 ) -> Result<(StatusCode, Json<OutcomeLinkJson>), ApiError> {
+    // Canvas checks `can_manage_outcomes` before it looks the group up
+    // (`app/controllers/outcome_groups_api_controller.rb:516-517`); the global
+    // scope is the site admin account's, where the right is the account admin
+    // right. A caller without it is refused before the group is resolved.
+    if !can_manage_outcomes(&auth) {
+        return Err(ApiError::Forbidden);
+    }
     let group = fetch_global_outcome_group(&state.db, group_id).await?;
     if !check_global_group_manage_access(&state.db, auth.id, &group, &auth).await? {
         return Err(ApiError::Forbidden);
@@ -2106,11 +2127,14 @@ async fn link_outcome_to_group(
     State(state): State<AppState>,
     Path((course_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-    ApiJson(payload): ApiJson<LinkOutcomeToGroup>,
+    ApiJson(payload): ApiJson<LinkOutcomeToGroupRequest>,
 ) -> Result<(StatusCode, Json<LearningOutcomeLink>), ApiError> {
     // Canvas checks `can_manage_outcomes` before it looks the group up
-    // (app/controllers/outcome_groups_api_controller.rb:512-514).
-    if !can_manage_outcomes(&auth) {
+    // (`app/controllers/outcome_groups_api_controller.rb:516-517`). On a course
+    // context that right belongs to the course's teachers
+    // (`app/models/role.rb`, TeacherEnrollment), so the port must not hold it
+    // on the global admin alone.
+    if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
 
@@ -2126,6 +2150,45 @@ async fn link_outcome_to_group(
         return Err(ApiError::NotFound);
     }
 
+    // Without an outcome id Canvas builds the outcome from the request and
+    // renders the outcome's errors when it is invalid
+    // (`app/controllers/outcome_groups_api_controller.rb:543-551`). Canvas'
+    // LearningOutcome carries the title in `short_description`
+    // (`app/models/learning_outcome.rb`), so the blank attribute is that one.
+    let outcome_id = match payload.outcome_id {
+        Some(outcome_id) => outcome_id,
+        None => {
+            let title = payload.title.as_deref().unwrap_or_default();
+            if title.trim().is_empty() {
+                return Err(ApiError::canvas_json(
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({
+                        "errors": {
+                            "short_description": [{
+                                "attribute": "short_description",
+                                "message": "can't be blank",
+                                "type": "blank",
+                            }]
+                        }
+                    }),
+                ));
+            }
+            let created: (i64,) = sqlx::query_as(
+                r#"
+                INSERT INTO learning_outcomes (title, description, display_name)
+                VALUES ($1, $2, $3)
+                RETURNING id
+                "#,
+            )
+            .bind(title)
+            .bind(payload.description.as_deref())
+            .bind(payload.display_name.as_deref())
+            .fetch_one(&state.db)
+            .await?;
+            created.0
+        }
+    };
+
     let row: LearningOutcomeLink = sqlx::query_as(
         r#"
         INSERT INTO outcome_links (outcome_id, outcome_group_id, context_type, context_id)
@@ -2135,7 +2198,7 @@ async fn link_outcome_to_group(
         RETURNING id, outcome_id, outcome_group_id, context_type, context_id, workflow_state
         "#,
     )
-    .bind(payload.outcome_id)
+    .bind(outcome_id)
     .bind(group_id)
     .bind(course_id)
     .fetch_one(&state.db)
@@ -2651,15 +2714,21 @@ async fn create_course_outcome_subgroup(
     auth: AuthUser,
     ApiJson(payload): ApiJson<CreateOutcomeGroup>,
 ) -> Result<(StatusCode, Json<OutcomeGroupJson>), ApiError> {
-    // Canvas' `manage_outcomes` check runs before the group lookup
-    // (app/controllers/outcome_groups_api_controller.rb:650-651).
-    if !can_manage_outcomes(&auth) {
+    // Canvas checks `can_manage_outcomes` before it looks the group up
+    // (`app/controllers/outcome_groups_api_controller.rb:651-652`). On a course
+    // context that right belongs to the course's teachers.
+    if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
 
     fetch_course_outcome_group(&state.db, course_id, group_id).await?;
+    // Canvas renders the bare string `"error"` when the child group does not
+    // save (`app/controllers/outcome_groups_api_controller.rb:657-660`).
     if payload.title.trim().is_empty() {
-        return Err(ApiError::Validation("title is required".into()));
+        return Err(ApiError::canvas_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!("error"),
+        ));
     }
 
     let row: LearningOutcomeGroup = sqlx::query_as(
