@@ -22,8 +22,8 @@ mod submission_json;
 use std::collections::{HashMap, HashSet};
 use submission_json::{
     canvas_json, canvas_json_response, AnonymousUserDisplay, AuthorJson, EmptyJson,
-    GradeableStudentBody, GradeableStudentJson, SubmissionCommentJson, SubmissionJson,
-    SubmissionSummaryJson, UserDisplay,
+    GradeableStudentBody, GradeableStudentJson, GroupedStudentSubmissions, SubmissionCommentJson,
+    SubmissionJson, SubmissionSummaryJson, UserDisplay,
 };
 
 // Server-rendered UI loaders + the shared grading write (star-ui, issue
@@ -610,16 +610,6 @@ fn grade_visible_to_caller(
         return posted_at.is_some();
     }
     false
-}
-
-/// Null the grade fields of a rendered submission for a caller who cannot
-/// read the grade (Canvas' muted/unposted answer to the submission's own
-/// student). `entered_score`/`entered_grade` are computed from the score
-/// (`Submission#entered_score`), so they hide with it.
-fn hide_unread_grade_fields(entry: &mut serde_json::Value) {
-    for key in ["score", "grade", "entered_score", "entered_grade"] {
-        entry[key] = serde_json::Value::Null;
-    }
 }
 
 async fn check_enrolled_or_admin(
@@ -1844,14 +1834,55 @@ async fn list_submissions(
 // Canvas submissions API (SubmissionsApiController)
 // ---------------------------------------------------------------------------
 
+/// The two shapes Canvas' `for_students` answers.
+///
+/// The flat list is one body per submission; the grouped list is one entry
+/// per student, in Canvas' order
+/// (`app/controllers/submissions_api_controller.rb:560`).
+enum StudentSubmissionsBody {
+    Flat(Vec<SubmissionJson>),
+    Grouped(Vec<GroupedStudentSubmissions>),
+}
+
+impl StudentSubmissionsBody {
+    /// The body as TEXT, in Canvas' key order.
+    fn into_response(self) -> Response {
+        match self {
+            Self::Flat(list) => canvas_json_response(canvas_json(&list)),
+            Self::Grouped(list) => canvas_json_response(canvas_json(&list)),
+        }
+    }
+}
+
+/// GET /courses/{courseId}/students/submissions — Canvas `for_students`.
+///
+/// The body is the TYPED structs, serialized straight to bytes: Canvas writes
+/// a submission's keys in the order its `submission_json` builds them
+/// (`lib/api/v1/submission.rb:32`) and the replay compares the body as TEXT,
+/// while a `serde_json::Value` holds a `serde_json::Map`, which is a
+/// `BTreeMap` in this workspace (`migration/Cargo.toml:63` does not turn on
+/// the `preserve_order` feature) and therefore comes out SORTED.
 async fn list_student_submissions(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
     auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let base_url = request_base_url(&headers);
+) -> Result<Response, ApiError> {
+    let body =
+        student_submissions_body(&state, course_id, raw_query.as_deref(), &headers, &auth).await?;
+    Ok(body.into_response())
+}
+
+/// The `for_students` body, in the shape the caller asked for.
+async fn student_submissions_body(
+    state: &AppState,
+    course_id: i64,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    auth: &AuthUser,
+) -> Result<StudentSubmissionsBody, ApiError> {
+    let base_url = request_base_url(headers);
     // Canvas `for_students`
     // (`app/controllers/submissions_api_controller.rb:384`) answers with the
     // caller's own submissions when they hold `read_grades`, and with 403
@@ -1875,11 +1906,11 @@ async fn list_student_submissions(
         return Err(ApiError::Forbidden);
     }
 
-    let query = parse_student_submissions_query(raw_query.as_deref())?;
+    let query = parse_student_submissions_query(raw_query)?;
     let student_ids = resolve_requested_student_ids(
         &state.db,
         course_id,
-        &auth,
+        auth,
         can_view_all,
         &query.student_ids,
     )
@@ -1948,33 +1979,30 @@ async fn list_student_submissions(
     };
 
     if !query.grouped {
-        let mut submissions: Vec<serde_json::Value> = Vec::new();
+        let mut submissions: Vec<SubmissionJson> = Vec::new();
         for row in rows {
             let files = attachments.remove(&row.id).unwrap_or_default();
             let (submission_user_id, posted_at) = (row.user_id, row.posted_at);
-            let rendered = SubmissionJson::from_row(row, course_id, files, &base_url);
-            let mut value =
-                serde_json::to_value(&rendered).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+            let mut rendered = SubmissionJson::from_row(row, course_id, files, &base_url);
             // `can_view_all` is the `manage_grades`/`view_all_grades` right;
             // a student reading their own submissions through the
             // `read_grades` path only reads a posted grade
             // (`Submission#user_can_read_grade?`).
             if !grade_visible_to_caller(can_view_all, auth.id, submission_user_id, posted_at) {
-                hide_unread_grade_fields(&mut value);
+                rendered.hide_unread_grade();
             }
-            append_provisional_grades_include(
+            rendered.provisional_grades = append_provisional_grades_include(
                 &state.db,
                 &moderated_includes,
                 rendered.id,
                 course_id,
                 auth.id,
-                &auth,
-                &mut value,
+                auth,
             )
             .await?;
-            submissions.push(value);
+            submissions.push(rendered);
         }
-        return Ok(Json(serde_json::json!(submissions)));
+        return Ok(StudentSubmissionsBody::Flat(submissions));
     }
 
     // Grouped mode ignores order/order_direction (Canvas) and includes
@@ -1995,44 +2023,42 @@ async fn list_student_submissions(
     .fetch_all(&state.db)
     .await?;
 
-    let mut submissions_by_user: HashMap<i64, Vec<serde_json::Value>> = HashMap::new();
+    let mut submissions_by_user: HashMap<i64, Vec<SubmissionJson>> = HashMap::new();
     for row in rows {
         let files = attachments.remove(&row.id).unwrap_or_default();
         let (submission_user_id, posted_at) = (row.user_id, row.posted_at);
-        let rendered = SubmissionJson::from_row(row, course_id, files, &base_url);
-        let mut value =
-            serde_json::to_value(&rendered).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        let mut rendered = SubmissionJson::from_row(row, course_id, files, &base_url);
         if !grade_visible_to_caller(can_view_all, auth.id, submission_user_id, posted_at) {
-            hide_unread_grade_fields(&mut value);
+            rendered.hide_unread_grade();
         }
-        append_provisional_grades_include(
+        rendered.provisional_grades = append_provisional_grades_include(
             &state.db,
             &moderated_includes,
             rendered.id,
             course_id,
             auth.id,
-            &auth,
-            &mut value,
+            auth,
         )
         .await?;
         submissions_by_user
             .entry(rendered.user_id)
             .or_default()
-            .push(value);
+            .push(rendered);
     }
 
-    let grouped: Vec<serde_json::Value> = grouped_student_ids
+    // Canvas builds the grouped entry as `{ user_id:, section_id:,
+    // submissions: [] }` (`app/controllers/submissions_api_controller.rb:560`),
+    // in THAT order.
+    let grouped: Vec<GroupedStudentSubmissions> = grouped_student_ids
         .into_iter()
-        .map(|user_id| {
-            serde_json::json!({
-                "user_id": user_id,
-                "section_id": serde_json::Value::Null,
-                "submissions": submissions_by_user.remove(&user_id).unwrap_or_default(),
-            })
+        .map(|user_id| GroupedStudentSubmissions {
+            user_id,
+            section_id: None,
+            submissions: submissions_by_user.remove(&user_id).unwrap_or_default(),
         })
         .collect();
 
-    Ok(Json(serde_json::json!(grouped)))
+    Ok(StudentSubmissionsBody::Grouped(grouped))
 }
 
 /// GET /courses/{courseId}/assignments/{assignmentId}/submissions/{userId} —
@@ -4669,13 +4695,12 @@ async fn append_provisional_grades_include(
     course_id: i64,
     current_user_id: i64,
     auth: &AuthUser,
-    value: &mut serde_json::Value,
-) -> Result<(), ApiError> {
+) -> Result<Option<serde_json::Value>, ApiError> {
     let Some(submission_id) = submission_id else {
-        return Ok(());
+        return Ok(None);
     };
     if moderated_includes.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let submission_ref: Option<ProvisionalSubmissionRef> = sqlx::query_as(
         r#"SELECT id, user_id, anonymous_id, submitted_at FROM submissions WHERE id = $1"#,
@@ -4684,7 +4709,7 @@ async fn append_provisional_grades_include(
     .fetch_optional(pool)
     .await?;
     let Some(submission_ref) = submission_ref else {
-        return Ok(());
+        return Ok(None);
     };
     // The submission's assignment must be one of the moderated ones.
     let assignment_id: Option<i64> =
@@ -4693,9 +4718,9 @@ async fn append_provisional_grades_include(
             .fetch_one(pool)
             .await?;
     let Some(assignment) = assignment_id.and_then(|id| moderated_includes.get(&id)) else {
-        return Ok(());
+        return Ok(None);
     };
-    value["provisional_grades"] = serde_json::json!(
+    Ok(Some(serde_json::json!(
         submission_provisional_grades_json(
             pool,
             course_id,
@@ -4705,8 +4730,7 @@ async fn append_provisional_grades_include(
             auth,
         )
         .await?
-    );
-    Ok(())
+    )))
 }
 
 /// Parse an id array (`student_ids[]`, `provisional_grade_ids[]`) from a
@@ -9005,7 +9029,7 @@ async fn section_for_students(
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
     auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let course_id = load_section_course(&state.db, section_id).await?;
 
     // Only the students of the section are visible in this context.
@@ -9017,32 +9041,29 @@ async fn section_for_students(
     .fetch_all(&state.db)
     .await?;
 
-    let Json(list) = list_student_submissions(
-        State(state),
-        Path(course_id),
-        RawQuery(raw_query),
-        headers,
-        auth,
-    )
-    .await?;
+    let body =
+        student_submissions_body(&state, course_id, raw_query.as_deref(), &headers, &auth).await?;
 
-    let filtered: Vec<serde_json::Value> = list
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| {
-                    item.get("user_id")
-                        .and_then(|value| value.as_i64())
-                        .map(|user_id| students.contains(&user_id))
-                        .unwrap_or(false)
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    // Canvas' context for this route is the SECTION
+    // (`app/controllers/submissions_api_controller.rb:384` reads `@section ||
+    // @context`), so only the section's students answer — in BOTH shapes.
+    // The grouped shape used to answer with an EMPTY ARRAY here, because the
+    // filter could not see a group's user id; it is now filtered the way
+    // Canvas filters it.
+    let body = match body {
+        StudentSubmissionsBody::Flat(list) => StudentSubmissionsBody::Flat(
+            list.into_iter()
+                .filter(|item| students.contains(&item.user_id))
+                .collect(),
+        ),
+        StudentSubmissionsBody::Grouped(list) => StudentSubmissionsBody::Grouped(
+            list.into_iter()
+                .filter(|item| students.contains(&item.user_id))
+                .collect(),
+        ),
+    };
 
-    Ok(Json(serde_json::Value::Array(filtered)))
+    Ok(body.into_response())
 }
 
 async fn section_create_submission_file(

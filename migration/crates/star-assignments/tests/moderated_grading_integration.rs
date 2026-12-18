@@ -257,6 +257,20 @@ async fn get_json(server: &TestServer, token: &str, path: &str) -> Value {
     resp.json()
 }
 
+/// The body as TEXT.
+///
+/// The replay compares a body as text, so a key order is part of the
+/// contract and a parsed `Value` cannot see it: `serde_json::Map` is a
+/// `BTreeMap` here, so a parsed body has its keys sorted.
+async fn get_text(server: &TestServer, token: &str, path: &str) -> String {
+    let resp = server
+        .get(path)
+        .add_header(axum::http::header::AUTHORIZATION, token)
+        .await;
+    assert_eq!(resp.status_code(), 200, "GET {path}: {}", resp.text());
+    resp.text()
+}
+
 async fn put_json(
     server: &TestServer,
     token: &str,
@@ -1691,6 +1705,174 @@ async fn for_students_index_includes_provisional_grades() {
     .await;
     let entries = listed.as_array().expect("array");
     assert!(entries[0].get("provisional_grades").is_none(), "{listed}");
+
+    cleanup(&pool, &prefix).await;
+}
+
+// ---------------------------------------------------------------------------
+// The key order of the students/submissions body
+// ---------------------------------------------------------------------------
+
+/// The positions of `keys` in `text`, in the order they appear.
+///
+/// The scan goes FORWARD: every key is looked for after the one before it,
+/// so a key that also appears inside another key (`"id"` inside
+/// `"assignment_id"`) cannot be mistaken for the top-level one — the search
+/// is for the quoted key, and `"assignment_id":` does not contain `"id":`.
+fn key_positions(text: &str, keys: &[&str]) -> Vec<usize> {
+    let mut positions = Vec::with_capacity(keys.len());
+    let mut from = 0usize;
+    for key in keys {
+        let at = text[from..]
+            .find(key)
+            .unwrap_or_else(|| panic!("{key} is not in the body after {from}: {text}"))
+            + from;
+        positions.push(at);
+        from = at + key.len();
+    }
+    positions
+}
+
+/// Canvas' key order for a submission, as the RECORDED body has it
+/// (`migration/rust/app-cases/http/submissions-api-get-courses-assignments-submissions.body`).
+const CANVAS_SUBMISSION_KEY_ORDER: &[&str] = &[
+    "\"id\"",
+    "\"user_id\"",
+    "\"url\"",
+    "\"score\"",
+    "\"grade\"",
+    "\"excused\"",
+    "\"attempt\"",
+    "\"submission_type\"",
+    "\"submitted_at\"",
+    "\"body\"",
+    "\"assignment_id\"",
+    "\"graded_at\"",
+    "\"grade_matches_current_submission\"",
+    "\"grader_id\"",
+    "\"workflow_state\"",
+    "\"late_policy_status\"",
+    "\"points_deducted\"",
+    "\"grading_period_id\"",
+    "\"cached_due_date\"",
+    "\"extra_attempts\"",
+    "\"posted_at\"",
+    "\"redo_request\"",
+    "\"sticker\"",
+    "\"custom_grade_status_id\"",
+    "\"late\"",
+    "\"missing\"",
+    "\"seconds_late\"",
+    "\"entered_grade\"",
+    "\"entered_score\"",
+    "\"preview_url\"",
+    "\"anonymous_id\"",
+];
+
+/// The `students/submissions` body carries CANVAS' KEY ORDER.
+///
+/// Canvas writes a submission's keys in the order its `submission_json`
+/// builds them (`canvas-src/lib/api/v1/submission.rb:32`, the
+/// `SUBMISSION_JSON_FIELDS` and `SUBMISSION_JSON_METHODS` constants at
+/// `:216-242`, and `preview_url` at `:292`), and the replay compares a body
+/// as TEXT (`rust-anything`'s `text_matches`, `src/app.rs:940`) — so the
+/// ORDER is part of the contract, not a detail.
+///
+/// THE RECORDED CORPUS CANNOT SEE THIS ROUTE: both of its cases are 403s, so
+/// a body that came out with its keys SORTED would pass the corpus and still
+/// differ from Canvas. A `serde_json::Map` is a `BTreeMap` in this workspace
+/// (`migration/Cargo.toml:63` does not turn on the `preserve_order`
+/// feature), so a body built with `json!` — or one that round-trips through
+/// a `serde_json::Value` — comes out sorted. This case is the one that sees
+/// it, and it fails such a body.
+#[tokio::test]
+async fn the_students_submissions_body_carries_canvass_key_order() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let teacher = seed_user(&pool, &prefix, "OrderTeacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "OrderStudent", "student").await;
+    let course = seed_course(&pool, &prefix, "OrderCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Essay", false, None, false).await;
+    seed_submission(&pool, assignment, student, "orderS").await;
+
+    let body = get_text(
+        &server,
+        &auth(teacher, "teacher"),
+        &format!(
+            "/courses/{course}/students/submissions?student_ids={student}&assignment_ids={assignment}"
+        ),
+    )
+    .await;
+
+    let positions = key_positions(&body, CANVAS_SUBMISSION_KEY_ORDER);
+    for pair in positions.windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "the body's keys are not in Canvas' order: {body}"
+        );
+    }
+    // The case can tell the two orders apart: Canvas' order is NOT the
+    // sorted one, so a body built with `json!` fails the assertion above.
+    let mut sorted = CANVAS_SUBMISSION_KEY_ORDER.to_vec();
+    sorted.sort();
+    assert_ne!(
+        CANVAS_SUBMISSION_KEY_ORDER,
+        sorted.as_slice(),
+        "the fixture cannot tell Canvas' order from the sorted one"
+    );
+
+    cleanup(&pool, &prefix).await;
+}
+
+/// The GROUPED `students/submissions` body carries Canvas' key order too.
+///
+/// Canvas builds the grouped entry as `{ user_id:, section_id:, submissions:
+/// [] }` (`canvas-src/app/controllers/submissions_api_controller.rb:560`), in
+/// THAT order.
+#[tokio::test]
+async fn the_grouped_students_submissions_body_carries_canvass_key_order() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let teacher = seed_user(&pool, &prefix, "GroupOrderTeacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "GroupOrderStudent", "student").await;
+    let course = seed_course(&pool, &prefix, "GroupOrderCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Essay", false, None, false).await;
+    seed_submission(&pool, assignment, student, "groupOrderS").await;
+
+    let body = get_text(
+        &server,
+        &auth(teacher, "teacher"),
+        &format!(
+            "/courses/{course}/students/submissions?grouped=true&student_ids={student}&assignment_ids={assignment}"
+        ),
+    )
+    .await;
+
+    let positions = key_positions(&body, &["\"user_id\"", "\"section_id\"", "\"submissions\""]);
+    for pair in positions.windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "the grouped body's keys are not in Canvas' order: {body}"
+        );
+    }
+    // And the submission inside it keeps Canvas' order too.
+    let submission_positions = key_positions(&body, CANVAS_SUBMISSION_KEY_ORDER);
+    for pair in submission_positions.windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "the grouped body's submission keys are not in Canvas' order: {body}"
+        );
+    }
 
     cleanup(&pool, &prefix).await;
 }

@@ -185,6 +185,26 @@ impl SubmissionJson {
     }
 }
 
+/// Canvas' GROUPED `for_students` entry — one per student.
+///
+/// Canvas builds it as `{ user_id: student.id, section_id:
+/// enrollment.course_section_id, submissions: [] }`
+/// (`canvas-src/app/controllers/submissions_api_controller.rb:560`), in THAT
+/// order, and fills `submissions` with the student's `submission_json`
+/// bodies.
+///
+/// The keys are a TYPED STRUCT and not a `json!` map: a
+/// `serde_json::Map` is a `BTreeMap` in this workspace
+/// (`migration/Cargo.toml:63` does not turn on the `preserve_order`
+/// feature), so a map would come out with its keys sorted — and the replay
+/// compares the body as TEXT.
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupedStudentSubmissions {
+    pub user_id: i64,
+    pub section_id: Option<i64>,
+    pub submissions: Vec<SubmissionJson>,
+}
+
 // ---------------------------------------------------------------------------
 // The comment list
 // ---------------------------------------------------------------------------
