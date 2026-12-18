@@ -122,6 +122,13 @@ pub const RUBRIC_API_COLUMNS: &str = "id, course_id, title, points_possible, reu
      \"public\", read_only, free_form_criterion_comments, hide_score_total, \
      rating_order, button_display";
 
+/// The columns of the API shape, QUALIFIED for a query that joins another
+/// table (`id` is in both `rubrics` and `courses`).
+pub const RUBRIC_API_COLUMNS_QUALIFIED: &str = "r.id, r.course_id, r.title, \
+     r.points_possible, r.reusable, r.\"public\", r.read_only, \
+     r.free_form_criterion_comments, r.hide_score_total, r.rating_order, \
+     r.button_display";
+
 /// The Canvas bodies of a list of rubric rows, with their criteria.
 pub async fn rubrics_api_json_list(
     state: &AppState,

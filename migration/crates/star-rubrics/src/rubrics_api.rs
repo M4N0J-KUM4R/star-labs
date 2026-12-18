@@ -685,7 +685,7 @@ pub async fn list_account_rubrics(
     // and it needs the schema change (Canvas' context columns) to close.
     let rows: Vec<RubricApiRow> = sqlx::query_as(&format!(
         r#"
-        SELECT {RUBRIC_API_COLUMNS} FROM rubrics r
+        SELECT {RUBRIC_API_COLUMNS_QUALIFIED} FROM rubrics r
         JOIN courses c ON c.id = r.course_id
         WHERE c.account_id = $1
           AND r.workflow_state NOT IN ('archived', 'deleted', 'draft')
@@ -936,7 +936,7 @@ pub async fn account_rubrics_by_import_id(
     // the same shape the rubric list answers.
     let rows: Vec<RubricApiRow> = sqlx::query_as(&format!(
         r#"
-        SELECT {RUBRIC_API_COLUMNS} FROM rubrics r
+        SELECT {RUBRIC_API_COLUMNS_QUALIFIED} FROM rubrics r
         JOIN courses c ON c.id = r.course_id
         WHERE c.account_id = $1
           AND r.rubric_imports_id = $2

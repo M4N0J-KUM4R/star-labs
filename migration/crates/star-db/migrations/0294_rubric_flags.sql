@@ -36,3 +36,19 @@ ALTER TABLE rubrics
     ADD COLUMN IF NOT EXISTS hide_score_total BOOLEAN,
     ADD COLUMN IF NOT EXISTS rating_order TEXT NOT NULL DEFAULT 'descending',
     ADD COLUMN IF NOT EXISTS button_display TEXT NOT NULL DEFAULT 'numeric';
+
+-- Migration 0231 added `reusable` and `public` WITHOUT a default, so the
+-- rows that carry them hold NULL — and the API answers the raw value
+-- (`canvas-src/lib/api/v1/rubric.rb:49-56`), while Canvas' own schema gives
+-- both a `default: false`
+-- (`canvas-src/db/migrate/20101210192618_init_canvas_db.rb:4565-4567`), so a
+-- row that does not set them carries FALSE.
+--
+-- The default is set here, so every row created from now on carries false
+-- the way Canvas' row does, and the rows that carry NULL are brought back to
+-- the value Canvas' schema gives them.
+ALTER TABLE rubrics ALTER COLUMN reusable SET DEFAULT false;
+ALTER TABLE rubrics ALTER COLUMN "public" SET DEFAULT false;
+
+UPDATE rubrics SET reusable = false WHERE reusable IS NULL;
+UPDATE rubrics SET "public" = false WHERE "public" IS NULL;
