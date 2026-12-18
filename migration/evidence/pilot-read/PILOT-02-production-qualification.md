@@ -341,6 +341,29 @@ one request: the status is the upstream's 404 and not axum's 405, and the
 upstream received the ORIGINAL path. Without an origin the same request must
 answer 404 too.
 
+**The measured result** — the lane's own replay run
+[50387131143](https://github.com/M4N0J-KUM4R/star-labs/actions/runs/50387131143)
+on `b07199a4`, conclusion `success`:
+
+| the check | the verdict |
+|---|---|
+| *Check the cutover front door* (the new 404-never-405 / OriginalUri probe) | **success** |
+| *Check the pilot edge (Rails by default)* | success |
+| *Check the staging front edge (the switch outside star-http)* | success |
+| *Prove the pilot posture behind the shipped edge* | **9 passed, 0 failed, 0 blocked** |
+| *Prove the pilot posture behind the shipped edge, started by systemd* | success |
+| *Prove the negative control: systemd splits an unquoted value* | success |
+
+The two proofs that matter for the rollback, from the artifact
+`pilot-posture-verdict/pilot-posture-verdict.json`:
+
+* **`the-stopped-candidate-fails-with-the-edge-502`** — "the edge's own 502,
+  the edge stamped rust, the stand-in Rails was consulted 0 times: the
+  failure was visible, never a silent answer from Rails";
+* **`the-rollback-answers-while-the-candidate-is-stopped`** — "the shipped
+  switch emptied the allowlist and the edge reloaded: the same URL was
+  answered by the stand-in Rails".
+
 **Not performed here:** the rehearsal is measured in CI (the replay job), on
 the candidate's own binary, built by GitHub Actions. This lane did not run a
 build, a test or a clippy locally, and did not deploy anything.
@@ -444,8 +467,25 @@ operational expectation is on the record rather than assumed.
 
 ## 6. The failing set
 
-See §7 — the replay report is regenerated from this lane's own run and
-committed byte-for-byte.
+**The delta is EMPTY, and it was measured on this lane's own run.**
+
+* **The run:** [50387131143](https://github.com/M4N0J-KUM4R/star-labs/actions/runs/50387131143)
+  — *Canvas parity replay*, on `b07199a4`, conclusion `success`. The artifact
+  `replay-report/replay-report.md` was downloaded and committed byte-for-byte
+  as `migration/rust/app-cases/replay-report.md` — never hand-written.
+* **The numbers:** `Passed: 322/476`, 154 failing, on both sides.
+* **The gate's own tool** (`migration/tools/parity/compare_replay.py`, the
+  one the workflow runs with the committed report read out of git):
+  *"the fresh run matches the committed report"*, exit 0.
+* **newly passing:** NONE.
+* **newly failing:** NONE.
+
+The bodies inside the report differ from the previous baseline only in this
+run's random ports and the seed's own timestamps — the values the report's
+own header says depend on the database it ran against. The SET of failing
+cases is the contract, and it is unchanged.
+
+The lane changes no crate and no corpus, so this is the expected report.
 
 ---
 
