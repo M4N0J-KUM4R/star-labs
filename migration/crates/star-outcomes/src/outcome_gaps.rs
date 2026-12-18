@@ -19,7 +19,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use star_auth::AuthUser;
-use star_common::{ApiError, AppState};
+use star_common::{ApiError, ApiJson, AppState};
 
 use crate::{
     account_exists, can_access_account, fetch_account_outcome_group,
@@ -95,7 +95,7 @@ pub(crate) async fn create_account_outcome_subgroup(
     State(state): State<AppState>,
     Path((account_id, group_id)): Path<(i64, i64)>,
     auth: AuthUser,
-    Json(payload): Json<CreateOutcomeGroup>,
+    ApiJson(payload): ApiJson<CreateOutcomeGroup>,
 ) -> Result<(StatusCode, Json<OutcomeGroupJson>), ApiError> {
     if !account_exists(&state.db, account_id).await? {
         return Err(ApiError::NotFound);

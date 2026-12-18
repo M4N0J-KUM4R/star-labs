@@ -29,8 +29,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use star_auth::AuthUser;
 use star_common::{ApiError, AppState};
@@ -95,91 +93,30 @@ async fn group_manage_access(
 // files — api_capture / update_word_count / rce_linked_file_instfs_ids
 // ---------------------------------------------------------------------------
 
-/// Capture file metadata (Canvas media capture params; `file` is the
-/// documented param, `attachment` the legacy alias).
-#[derive(Debug, Deserialize)]
-pub struct CaptureFileParams {
-    pub name: Option<String>,
-    pub filename: Option<String>,
-    pub display_name: Option<String>,
-    pub content_type: Option<String>,
-    pub size: Option<i64>,
-}
-
-/// Request body of POST /files/capture.
-#[derive(Debug, Deserialize)]
-pub struct CaptureRequest {
-    pub file: Option<CaptureFileParams>,
-    pub attachment: Option<CaptureFileParams>,
-}
-
-/// Captured attachment JSON — the user_files mirror of the crate's
-/// user-context file response (star-users POST /users/{userId}/files).
-#[derive(Debug, Serialize, sqlx::FromRow)]
-pub struct CapturedFileResponse {
-    pub id: i64,
-    pub user_id: i64,
-    pub folder: String,
-    pub filename: String,
-    pub display_name: String,
-    pub content_type: String,
-    pub size: i64,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
 /// Canvas: files#api_capture — POST /api/v1/files/capture (media capture
 /// upload).
 ///
-/// Stance: the crate is metadata-only and `files` is course-scoped, so a
-/// capture request (which carries no course) records the user-owned
-/// attachment in `user_files`, exactly like POST /users/{userId}/files.
-/// A body without a `file`/`attachment` parameter is Canvas' bad request.
-async fn api_capture(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Json(payload): Json<CaptureRequest>,
-) -> Result<Json<CapturedFileResponse>, ApiError> {
-    let params = payload
-        .file
-        .or(payload.attachment)
-        .ok_or_else(|| ApiError::BadRequest("must provide a file parameter".into()))?;
-
-    let filename = params
-        .filename
-        .or(params.name)
-        .map(|name| name.trim().to_string())
-        .unwrap_or_default();
-    if filename.is_empty() {
-        return Err(ApiError::BadRequest("filename is required".into()));
-    }
-
-    let display_name = params
-        .display_name
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| filename.clone());
-    let content_type = params
-        .content_type
-        .unwrap_or_else(|| "application/octet-stream".into());
-
-    let captured = sqlx::query_as::<_, CapturedFileResponse>(
-        r#"
-        INSERT INTO user_files (user_id, filename, display_name, content_type, size, folder)
-        VALUES ($1, $2, $3, $4, $5, 'unfiled')
-        RETURNING id, user_id, folder, filename, display_name, content_type,
-                  size, created_at, updated_at
-        "#,
-    )
-    .bind(auth.id)
-    .bind(&filename)
-    .bind(&display_name)
-    .bind(&content_type)
-    .bind(params.size.unwrap_or(0).max(0))
-    .fetch_one(&state.db)
-    .await?;
-
-    Ok(Json(captured))
+/// Canvas' FIRST line is the plugin gate
+/// (`app/controllers/files_controller.rb:1096-1100`):
+///
+/// ```ruby
+/// def api_capture
+///   unless InstFS.enabled?
+///     head :not_found
+///     return
+///   end
+/// ```
+///
+/// `InstFS.enabled?` is `Canvas::Plugin.find("inst_fs").enabled? && !!app_host
+/// && !!jwt_secret` (`canvas-src/lib/inst_fs.rb:26-29`). The port ships no
+/// `inst_fs` plugin, so the route is off, exactly as Canvas turns it off when
+/// the plugin is disabled — a **404 with an empty body**, because
+/// `head :not_found` renders no body at all. The recorded corpus holds that
+/// answer (`migration/rust/app-cases/http/files-post-files-capture.toml`:
+/// status 404, empty body), so the port must not answer with a captured
+/// attachment here.
+async fn api_capture() -> Result<Response, ApiError> {
+    Ok(StatusCode::NOT_FOUND.into_response())
 }
 
 // ---------------------------------------------------------------------------
