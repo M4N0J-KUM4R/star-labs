@@ -3381,23 +3381,26 @@ impl GroupPolicyFacts {
     }
 }
 
+/// The columns `load_group_policy_facts` reads off one group.
+type GroupPolicyRow = (
+    Option<i64>,
+    Option<i64>,
+    bool,
+    Option<i64>,
+    String,
+    Option<String>,
+    Option<String>,
+    bool,
+    bool,
+);
+
 /// Load the facts Canvas' group policy needs about one group and one caller.
 async fn load_group_policy_facts(
     pool: &PgPool,
     group_id: i64,
     user_id: i64,
 ) -> Result<GroupPolicyFacts, ApiError> {
-    let row: Option<(
-        Option<i64>,
-        Option<i64>,
-        bool,
-        Option<i64>,
-        String,
-        Option<String>,
-        Option<String>,
-        bool,
-        bool,
-    )> = sqlx::query_as(
+    let row: Option<GroupPolicyRow> = sqlx::query_as(
         r#"
         SELECT g.course_id,
                g.account_id,
