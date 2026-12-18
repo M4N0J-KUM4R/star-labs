@@ -3245,53 +3245,650 @@ async fn list_account_groups(
     Ok(Json(group_responses(&state.db, groups, &sis).await?))
 }
 
-/// GET /groups/{groupId}/permissions — return permission flags for current user
-async fn get_group_permissions(
-    State(state): State<AppState>,
-    Path(group_id): Path<i64>,
-    Query(_params): Query<PermissionsQuery>,
-    auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let group: Option<(i64, Option<i64>)> = sqlx::query_as(
-        "SELECT id, course_id FROM groups WHERE id = $1 AND workflow_state != 'deleted'",
+// ---------------------------------------------------------------------------
+// Group permissions — Canvas `Group`'s policy
+// ---------------------------------------------------------------------------
+
+/// The rights Canvas' `Group` policy declares, in the order
+/// `available_rights` yields them.
+///
+/// Canvas `Group`'s `set_policy` block (`app/models/group.rb:632-789`)
+/// declares the rights in this order, and `AdheresToPolicy::Policy#can`
+/// fills `available_rights` (a `Set`) in declaration order
+/// (`gems/adheres_to_policy/lib/adheres_to_policy/policy.rb:53-61`), so
+/// `rights_status` renders them in this order
+/// (`gems/adheres_to_policy/lib/adheres_to_policy/instance_methods.rb:44-49`).
+const GROUP_POLICY_RIGHTS: [&str; 37] = [
+    "participate",
+    "manage_calendar",
+    "manage_course_content_add",
+    "manage_course_content_edit",
+    "manage_course_content_delete",
+    "manage_files_add",
+    "manage_files_edit",
+    "manage_files_delete",
+    "manage_wiki_create",
+    "manage_wiki_delete",
+    "manage_wiki_update",
+    "post_to_forum",
+    "create_collaborations",
+    "create_forum",
+    "read_forum",
+    "read",
+    "read_announcements",
+    "read_roster",
+    "view_unpublished_items",
+    "read_files",
+    "send_messages",
+    "send_messages_all",
+    "moderate_forum",
+    "delete",
+    "manage",
+    "allow_course_admin_actions",
+    "manage_students",
+    "update",
+    "create",
+    "participate_as_student",
+    "join",
+    "leave",
+    "create_conferences",
+    "read_as_admin",
+    "read_sis",
+    "view_user_logins",
+    "read_email_addresses",
+];
+
+/// The body of `GET /groups/{groupId}/permissions`.
+///
+/// Canvas renders the group's rights with `rights_status`
+/// (`app/controllers/groups_controller.rb:1139-1145`): the group's
+/// available rights and whether the caller holds each one.
+///
+/// The replay compares bodies as TEXT, so Canvas' key order is part of the
+/// contract (`docs/knowledge/traps/serde-json-sorts-keys.md`) and
+/// `serde_json::Map` is a `BTreeMap` that would sort the keys. The order is
+/// therefore written out by hand, from `GROUP_POLICY_RIGHTS`.
+#[derive(Debug, Clone)]
+pub struct GroupPermissions(Vec<(String, bool)>);
+
+impl Serialize for GroupPermissions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, held) in &self.0 {
+            map.serialize_entry(name, held)?;
+        }
+        map.end()
+    }
+}
+
+/// What Canvas' `Group` policy needs to know about one group and one caller.
+///
+/// The fields are the ones the policy block reads
+/// (`app/models/group.rb:632-789`) and the group model's own predicates
+/// (`app/models/group.rb:171-186`, `:256-273`, `:890-903`, `:1003-1008`).
+struct GroupPolicyFacts {
+    /// The group's own id.
+    group_id: i64,
+    /// The group's course context, when it has one.
+    course_id: Option<i64>,
+    /// The group's account context, when it has one.
+    account_id: Option<i64>,
+    /// Canvas `groups.non_collaborative` (`app/models/group.rb:34`).
+    non_collaborative: bool,
+    /// Canvas `groups.leader_id` — the group's leader, if it has one.
+    leader_id: Option<i64>,
+    /// Canvas `groups.join_level`.
+    join_level: String,
+    /// The group category's role: "communities" or "student_organized".
+    category_role: Option<String>,
+    /// The group category's `self_signup` setting.
+    category_self_signup: Option<String>,
+    /// The caller holds an accepted membership of the group.
+    has_member: bool,
+    /// The caller holds an accepted membership of the group as a moderator.
+    has_moderator: bool,
+    /// The caller may participate in the group's context.
+    can_participate: bool,
+}
+
+impl GroupPolicyFacts {
+    /// Canvas `GroupCategory#communities?` (`app/models/group_category.rb:180`).
+    fn communities(&self) -> bool {
+        self.category_role.as_deref() == Some("communities")
+    }
+
+    /// Canvas `GroupCategory#allows_multiple_memberships?`
+    /// (`app/models/group_category.rb:196-198`).
+    fn allows_multiple_memberships(&self) -> bool {
+        matches!(
+            self.category_role.as_deref(),
+            Some("communities") | Some("student_organized")
+        )
+    }
+
+    /// Canvas `Group#free_association?` (`app/models/group.rb:212-214`).
+    ///
+    /// `auto_accept?` and `allow_join_request?` both require a category
+    /// that allows multiple memberships (`app/models/group.rb:171-179`).
+    fn free_association(&self, allow_self_signup: bool) -> bool {
+        let auto_or_request = self.allows_multiple_memberships()
+            && matches!(
+                self.join_level.as_str(),
+                "parent_context_auto_join" | "parent_context_request"
+            );
+        auto_or_request || allow_self_signup
+    }
+}
+
+/// Load the facts Canvas' group policy needs about one group and one caller.
+async fn load_group_policy_facts(
+    pool: &PgPool,
+    group_id: i64,
+    user_id: i64,
+) -> Result<GroupPolicyFacts, ApiError> {
+    let row: Option<(
+        Option<i64>,
+        Option<i64>,
+        bool,
+        Option<i64>,
+        String,
+        Option<String>,
+        Option<String>,
+        bool,
+        bool,
+    )> = sqlx::query_as(
+        r#"
+        SELECT g.course_id,
+               g.account_id,
+               g.non_collaborative,
+               g.leader,
+               g.join_level,
+               gc.role,
+               gc.self_signup,
+               EXISTS (
+                   SELECT 1 FROM group_memberships gm
+                   WHERE gm.group_id = g.id AND gm.user_id = $2
+                     AND gm.workflow_state = 'accepted'
+               ),
+               EXISTS (
+                   SELECT 1 FROM group_memberships gm
+                   WHERE gm.group_id = g.id AND gm.user_id = $2
+                     AND gm.workflow_state = 'accepted' AND gm.moderator
+               )
+        FROM groups g
+        LEFT JOIN group_categories gc ON gc.id = g.group_category_id
+        WHERE g.id = $1 AND g.workflow_state <> 'deleted'
+        "#,
     )
     .bind(group_id)
-    .fetch_optional(&state.db)
+    .bind(user_id)
+    .fetch_optional(pool)
     .await?;
-    let Some((_, course_id)) = group else {
+    let Some((
+        course_id,
+        account_id,
+        non_collaborative,
+        leader_id,
+        join_level,
+        role,
+        self_signup,
+        has_member,
+        has_moderator,
+    )) = row
+    else {
         return Err(ApiError::NotFound);
     };
 
-    let is_admin_user = is_admin(&auth);
-    let is_teacher = if let Some(cid) = course_id {
-        check_teacher_or_admin_for_course(&state.db, auth.id, cid, &auth).await?
+    // Canvas `Group#can_participate?` (`app/models/group.rb:890-903`): a
+    // communities group lets anybody participate, otherwise the caller has
+    // to be enrolled in the course, or a member of the account.
+    let can_participate = if role.as_deref() == Some("communities") {
+        true
+    } else if let Some(course_id) = course_id {
+        let enrolled: Option<(i32,)> = sqlx::query_as(
+            "SELECT 1 FROM enrollments WHERE user_id = $1 AND course_id = $2 \
+             AND workflow_state = 'active' LIMIT 1",
+        )
+        .bind(user_id)
+        .bind(course_id)
+        .fetch_optional(pool)
+        .await?;
+        enrolled.is_some()
+    } else if let Some(account_id) = account_id {
+        let member: Option<(i32,)> = sqlx::query_as(
+            "SELECT 1 FROM account_users WHERE user_id = $1 AND account_id = $2 \
+             AND workflow_state <> 'deleted' LIMIT 1",
+        )
+        .bind(user_id)
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await?;
+        member.is_some()
     } else {
         false
     };
-    // The literal is cast: Postgres would read a bare `1` as INT4 and the
-    // port decodes the value as INT8, which sqlx refuses
-    // (`mismatched types; Rust type `i64` (as SQL type `INT8`) is not
-    // compatible with SQL type `INT4`).
-    let is_member = sqlx::query_scalar::<_, i64>(
-        "SELECT 1::BIGINT FROM group_memberships WHERE group_id = $1 AND user_id = $2 AND workflow_state != 'deleted' LIMIT 1"
-    )
-    .bind(group_id)
-    .bind(auth.id)
-    .fetch_optional(&state.db)
-    .await?
-    .is_some();
 
-    Ok(Json(serde_json::json!({
-        "read_replies":    is_admin_user || is_teacher || is_member,
-        "post_messages":  is_admin_user || is_teacher || is_member,
-        "read_directory":  is_admin_user || is_teacher || is_member,
-        "manage_roster":   is_admin_user || is_teacher,
-        "modify_roster":   is_admin_user || is_teacher,
-        "delete":          is_admin_user || is_teacher,
-        "create_content":  is_admin_user || is_teacher || is_member,
-        "update_content":  is_admin_user || is_teacher || is_member,
-        "delete_content":  is_admin_user || is_teacher || is_member,
-    })))
+    Ok(GroupPolicyFacts {
+        group_id,
+        course_id,
+        account_id,
+        non_collaborative,
+        leader_id,
+        join_level,
+        category_role: role,
+        category_self_signup: self_signup,
+        has_member,
+        has_moderator,
+        can_participate,
+    })
+}
+
+/// Does the group's context grant `permission` to the caller?
+///
+/// Canvas asks the group's CONTEXT, not the group
+/// (`app/models/group.rb:662-787`): `context.grants_right?(user, session,
+/// :permission)`. The context is the group's course or account.
+async fn group_context_grants(
+    pool: &PgPool,
+    facts: &GroupPolicyFacts,
+    user_id: i64,
+    permission: &str,
+) -> Result<bool, ApiError> {
+    match (facts.course_id, facts.account_id) {
+        (Some(course_id), _) => match permission {
+            // The course policy's own rights are not in the permission
+            // registry the port carries (`permissions_registry.rb` has no
+            // `read`, `read_as_admin` or `participate_as_student`), so they
+            // are resolved from the enrollment, the way the port resolves
+            // the course permissions today (`star-courses/src/lib.rs:3404`).
+            "read" => course_right_read(pool, user_id, course_id).await?,
+            "read_as_admin" => course_right_read_as_admin(pool, user_id, course_id).await?,
+            "participate_as_student" => {
+                course_right_participate_as_student(pool, user_id, course_id).await?
+            }
+            _ => {
+                star_permissions::check::can(
+                    pool,
+                    user_id,
+                    &star_permissions::PermissionContext::Course { course_id },
+                    permission,
+                )
+                .await?
+            }
+        },
+        (None, Some(account_id)) => {
+            star_permissions::check::can(
+                pool,
+                user_id,
+                &star_permissions::PermissionContext::Account { account_id },
+                permission,
+            )
+            .await?
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Canvas' course policy grants `read` to anybody enrolled in the course
+/// (`app/models/course.rb:2160-2196`: the active-admin block, the student
+/// block and the prior-users block all grant it).
+async fn course_right_read(pool: &PgPool, user_id: i64, course_id: i64) -> Result<bool, ApiError> {
+    let enrolled: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM enrollments WHERE user_id = $1 AND course_id = $2 \
+         AND workflow_state IN ('active', 'completed') LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(enrolled.is_some())
+}
+
+/// Canvas' course policy grants `read_as_admin` to an active admin of the
+/// course — a teacher, TA or designer (`app/models/course.rb:2139-2153`).
+async fn course_right_read_as_admin(
+    pool: &PgPool,
+    user_id: i64,
+    course_id: i64,
+) -> Result<bool, ApiError> {
+    let admin: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM enrollments WHERE user_id = $1 AND course_id = $2 \
+         AND role IN ('teacher', 'ta', 'designer') \
+         AND workflow_state = 'active' LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(admin.is_some())
+}
+
+/// Canvas' course policy grants `participate_as_student` to a student
+/// (`app/models/course.rb:2183-2187`: the student-view block).
+async fn course_right_participate_as_student(
+    pool: &PgPool,
+    user_id: i64,
+    course_id: i64,
+) -> Result<bool, ApiError> {
+    let student: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM enrollments WHERE user_id = $1 AND course_id = $2 \
+         AND role = 'student' AND workflow_state = 'active' LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(course_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(student.is_some())
+}
+
+/// The rights the caller holds on the group.
+///
+/// This is the port's reading of Canvas' `Group` policy block
+/// (`app/models/group.rb:632-789`), right for right. The order of the
+/// conditions below follows the policy, and each right is the OR of every
+/// condition that grants it.
+async fn group_policy_rights(
+    pool: &PgPool,
+    facts: &GroupPolicyFacts,
+    user_id: i64,
+) -> Result<HashMap<&'static str, bool>, ApiError> {
+    let mut rights: HashMap<&'static str, bool> = HashMap::new();
+    let mut set = |name: &'static str, held: bool| {
+        let entry = rights.entry(name).or_insert(false);
+        *entry = *entry || held;
+    };
+
+    // The base block (`app/models/group.rb:639-654`): a member of a
+    // collaborative group who may participate holds these.
+    let base = !facts.non_collaborative && facts.has_member && facts.can_participate;
+    for name in [
+        "participate",
+        "manage_calendar",
+        "manage_course_content_add",
+        "manage_course_content_edit",
+        "manage_course_content_delete",
+        "manage_files_add",
+        "manage_files_edit",
+        "manage_files_delete",
+        "manage_wiki_create",
+        "manage_wiki_delete",
+        "manage_wiki_update",
+        "post_to_forum",
+        "create_collaborations",
+        "create_forum",
+    ] {
+        set(name, base);
+    }
+
+    // The additional block (`app/models/group.rb:662-787`) only applies
+    // when the group is collaborative and its context can be read.
+    let account_context = facts.course_id.is_none() && facts.account_id.is_some();
+    let context_read = group_context_grants(pool, facts, user_id, "read").await?;
+    let additional = !facts.non_collaborative && (account_context || context_read);
+
+    // `manage_groups_add`, `manage_groups_manage` and `manage_groups_delete`
+    // are the context's rights (`app/models/group.rb:710-740`).
+    let manage_groups_add =
+        additional && group_context_grants(pool, facts, user_id, "manage_groups_add").await?;
+    let manage_groups_manage =
+        additional && group_context_grants(pool, facts, user_id, "manage_groups_manage").await?;
+    let manage_groups_delete =
+        additional && group_context_grants(pool, facts, user_id, "manage_groups_delete").await?;
+
+    // A member of a collaborative group may read the group's own content
+    // (`app/models/group.rb:665-671`).
+    let member_reads = additional && facts.has_member;
+    set("read_forum", member_reads);
+    set("read", member_reads);
+    set("read_announcements", member_reads);
+    set("read_roster", member_reads);
+    set("view_unpublished_items", member_reads);
+    set("read_files", member_reads);
+
+    // Messages (`app/models/group.rb:672-687`): in an account context a
+    // member may send them, otherwise the context must grant them.
+    let may_message = additional
+        && (if account_context {
+            facts.has_member
+        } else {
+            group_context_grants(pool, facts, user_id, "send_messages").await?
+                || group_context_grants(pool, facts, user_id, "send_messages_all").await?
+        });
+    set("send_messages", may_message);
+    set("send_messages_all", may_message);
+
+    // Moderating the forum needs the context's right too
+    // (`app/models/group.rb:688-690`).
+    set(
+        "moderate_forum",
+        additional
+            && facts.has_member
+            && group_context_grants(pool, facts, user_id, "moderate_forum").await?,
+    );
+
+    // A moderator holds the group's own management rights
+    // (`app/models/group.rb:691-696`).
+    let moderator = additional && facts.has_moderator;
+    set("delete", moderator);
+    set("manage", moderator);
+    set("allow_course_admin_actions", moderator);
+    set("manage_students", moderator);
+    set("update", moderator);
+
+    // The leader may update the group (`app/models/group.rb:697-700`).
+    set("update", additional && facts.leader_id == Some(user_id));
+
+    // `manage_groups_manage` is the context's right to manage the group
+    // (`app/models/group.rb:716-740`).
+    for name in [
+        "read",
+        "update",
+        "create_collaborations",
+        "manage",
+        "allow_course_admin_actions",
+        "manage_calendar",
+        "manage_course_content_add",
+        "manage_course_content_edit",
+        "manage_course_content_delete",
+        "manage_files_add",
+        "manage_files_edit",
+        "manage_files_delete",
+        "manage_students",
+        "manage_wiki_create",
+        "manage_wiki_delete",
+        "manage_wiki_update",
+        "moderate_forum",
+        "post_to_forum",
+        "create_forum",
+        "read_forum",
+        "read_announcements",
+        "read_roster",
+        "send_messages",
+        "send_messages_all",
+        "view_unpublished_items",
+        "read_files",
+    ] {
+        set(name, manage_groups_manage);
+    }
+
+    // `manage_groups_add` (`app/models/group.rb:710-714`) and
+    // `manage_groups_delete` (`app/models/group.rb:741-743`).
+    set("read", manage_groups_add);
+    set("read_files", manage_groups_add);
+    set("create", manage_groups_add);
+    set("read", manage_groups_delete);
+    set("read_files", manage_groups_delete);
+    set("delete", manage_groups_delete);
+
+    // `read_as_admin` in the context lets the caller post and open forums
+    // (`app/models/group.rb:745-750`).
+    let read_as_admin =
+        additional && group_context_grants(pool, facts, user_id, "read_as_admin").await?;
+    set(
+        "post_to_forum",
+        additional
+            && read_as_admin
+            && group_context_grants(pool, facts, user_id, "post_to_forum").await?,
+    );
+    set(
+        "create_forum",
+        additional
+            && read_as_admin
+            && group_context_grants(pool, facts, user_id, "create_forum").await?,
+    );
+
+    // `view_group_pages` (`app/models/group.rb:751-752`).
+    let view_group_pages =
+        additional && group_context_grants(pool, facts, user_id, "view_group_pages").await?;
+    set("read", view_group_pages);
+    set("read_forum", view_group_pages);
+    set("read_announcements", view_group_pages);
+    set("read_roster", view_group_pages);
+    set("read_files", view_group_pages);
+
+    // A communities group may always be created into
+    // (`app/models/group.rb:701-702`).
+    set("create", additional && facts.communities());
+
+    // The context's `participate_as_student` right
+    // (`app/models/group.rb:703-709`). The course setting
+    // `allow_student_organized_groups` is not carried by the port, so the
+    // second half of that condition stays denied.
+    let participate_as_student =
+        additional && group_context_grants(pool, facts, user_id, "participate_as_student").await?;
+    set("participate_as_student", participate_as_student);
+
+    // Joining needs the group to let the caller in freely
+    // (`app/models/group.rb:753-755`).
+    let allow_self_signup = allow_self_signup_for(pool, facts, user_id).await?;
+    set(
+        "join",
+        additional && facts.can_participate && facts.free_association(allow_self_signup),
+    );
+    set(
+        "read_roster",
+        additional && facts.can_participate && facts.free_association(allow_self_signup),
+    );
+
+    // Leaving (`app/models/group.rb:756-758`).
+    set(
+        "leave",
+        additional && (facts.allows_multiple_memberships() || allow_self_signup),
+    );
+
+    // Conferences need the group to manage course content and the context to
+    // allow conferences (`app/models/group.rb:759-765`).
+    set(
+        "create_conferences",
+        additional
+            && (base || manage_groups_manage)
+            && group_context_grants(pool, facts, user_id, "create_conferences").await?,
+    );
+
+    // The remaining context rights (`app/models/group.rb:766-787`).
+    set("read_as_admin", read_as_admin);
+    set(
+        "read_sis",
+        additional && group_context_grants(pool, facts, user_id, "read_sis").await?,
+    );
+    set(
+        "view_user_logins",
+        additional && group_context_grants(pool, facts, user_id, "view_user_logins").await?,
+    );
+    set(
+        "read_email_addresses",
+        additional && group_context_grants(pool, facts, user_id, "read_email_addresses").await?,
+    );
+
+    drop(set);
+    Ok(rights)
+}
+
+/// Canvas `Group#allow_self_signup?` (`app/models/group.rb:181-186`).
+///
+/// The category must allow it: either openly, or — for a restricted
+/// category — the caller shares a course section with the group.
+async fn allow_self_signup_for(
+    pool: &PgPool,
+    facts: &GroupPolicyFacts,
+    user_id: i64,
+) -> Result<bool, ApiError> {
+    let Some(self_signup) = facts.category_self_signup.as_deref() else {
+        return Ok(false);
+    };
+    if self_signup.is_empty() {
+        return Ok(false);
+    }
+    if self_signup != "restricted" {
+        // `unrestricted_self_signup?` (`app/models/group_category.rb:213-215`).
+        return Ok(true);
+    }
+    // `restricted_self_signup?` needs a common course section
+    // (`app/models/group.rb:1003-1008`).
+    let Some(course_id) = facts.course_id else {
+        return Ok(false);
+    };
+    let shared: Option<(i32,)> = sqlx::query_as(
+        r#"
+        SELECT 1
+        FROM enrollments mine
+        JOIN enrollments theirs ON theirs.course_section_id = mine.course_section_id
+        JOIN group_memberships gm ON gm.user_id = theirs.user_id AND gm.group_id = $3
+        WHERE mine.user_id = $1 AND mine.course_id = $2
+          AND mine.workflow_state IN ('active', 'invited')
+          AND theirs.workflow_state IN ('active', 'invited')
+          AND gm.workflow_state = 'accepted'
+        LIMIT 1
+        "#,
+    )
+    .bind(user_id)
+    .bind(course_id)
+    .bind(facts.group_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(shared.is_some())
+}
+
+/// GET /groups/{groupId}/permissions — the rights the caller holds on the
+/// group.
+///
+/// Canvas `GroupsController#permissions`
+/// (`app/controllers/groups_controller.rb:1139-1145`) renders the group's
+/// `rights_status`, and authorizes the read with the group's own `:read`
+/// right.
+async fn get_group_permissions(
+    State(state): State<AppState>,
+    Path(group_id): Path<i64>,
+    Query(params): Query<PermissionsQuery>,
+    auth: AuthUser,
+) -> Result<Json<GroupPermissions>, ApiError> {
+    let facts = load_group_policy_facts(&state.db, group_id, auth.id).await?;
+    let rights = group_policy_rights(&state.db, &facts, auth.id).await?;
+
+    // Canvas refuses the read with the group's own `:read` right
+    // (`app/controllers/groups_controller.rb:1141`).
+    if !rights.get("read").copied().unwrap_or(false) {
+        return Err(ApiError::Forbidden);
+    }
+
+    // Canvas answers only the rights the caller asked for
+    // (`Array(params[:permissions])`, `groups_controller.rb:1143`), in the
+    // order it was asked for; with no parameter it answers every right the
+    // group's policy declares.
+    let asked: Vec<&str> = match params.permissions.as_ref() {
+        Some(asked) if !asked.is_empty() => asked.iter().map(|name| name.as_str()).collect(),
+        _ => GROUP_POLICY_RIGHTS.to_vec(),
+    };
+    let body = asked
+        .into_iter()
+        .map(|name| {
+            let held = rights.get(name).copied().unwrap_or(false);
+            (name.to_string(), held)
+        })
+        .collect();
+
+    Ok(Json(GroupPermissions(body)))
 }
 
 /// POST /groups/{groupId}/files — stub for file creation (creates empty file record)
