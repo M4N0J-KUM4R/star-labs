@@ -602,12 +602,17 @@ impl BatchG2Mutations {
                 });
             }
         }
+        // The port's own audit trail: one event per change
+        // (`grade_change_events`, migration 0092). `uuid` is Canvas' event id
+        // and is NOT NULL there, so it is filled with the same md5-of-random
+        // pattern this file already uses for `grades_posted`.
         let res = sqlx::query(
             r#"
             INSERT INTO grade_change_events
-                (course_id, student_id, event_type, score_after, grader_id)
-            SELECT course_id, user_id, 'override_score_set', $2, $3
-            FROM enrollments WHERE id = $1
+                (uuid, course_id, student_id, event_type, score_after, grader_id)
+            SELECT md5(random()::text || clock_timestamp()::text || e.id::text),
+                   course_id, user_id, 'override_score_set', $2, $3
+            FROM enrollments e WHERE e.id = $1
             "#,
         )
         .bind(eid)
@@ -859,11 +864,16 @@ impl BatchG2Mutations {
                 });
             }
         }
+        // The port's own audit trail: one event per change
+        // (`grade_change_events`, migration 0092). `uuid` is Canvas' event id
+        // and is NOT NULL there, so it is filled with the same md5-of-random
+        // pattern this file already uses for `grades_posted`.
         let res = sqlx::query(
             r#"
             INSERT INTO grade_change_events
-                (course_id, assignment_id, student_id, event_type, grader_id)
-            SELECT a.course_id, a.id, s.user_id, 'grade_status_set', $2
+                (uuid, course_id, assignment_id, student_id, event_type, grader_id)
+            SELECT md5(random()::text || clock_timestamp()::text || s.id::text),
+                   a.course_id, a.id, s.user_id, 'grade_status_set', $2
             FROM submissions s JOIN assignments a ON a.id = s.assignment_id
             WHERE s.id = $1
             "#,
@@ -904,11 +914,16 @@ impl BatchG2Mutations {
             return Err(async_graphql::Error::new("insufficient permission"));
         }
         let sticker_name = input.sticker.map(|s| format!("{s:?}").to_lowercase());
+        // The port's own audit trail: one event per change
+        // (`grade_change_events`, migration 0092). `uuid` is Canvas' event id
+        // and is NOT NULL there, so it is filled with the same md5-of-random
+        // pattern this file already uses for `grades_posted`.
         let res = sqlx::query(
             r#"
             INSERT INTO grade_change_events
-                (course_id, assignment_id, student_id, event_type, grader_id)
-            SELECT a.course_id, a.id, s.user_id, 'sticker_set', $2
+                (uuid, course_id, assignment_id, student_id, event_type, grader_id)
+            SELECT md5(random()::text || clock_timestamp()::text || s.id::text),
+                   a.course_id, a.id, s.user_id, 'sticker_set', $2
             FROM submissions s JOIN assignments a ON a.id = s.assignment_id
             WHERE s.id = $1
             "#,
@@ -961,11 +976,16 @@ impl BatchG2Mutations {
                 });
             }
         }
+        // The port's own audit trail: one event per change
+        // (`grade_change_events`, migration 0092). `uuid` is Canvas' event id
+        // and is NOT NULL there, so it is filled with the same md5-of-random
+        // pattern this file already uses for `grades_posted`.
         let res = sqlx::query(
             r#"
             INSERT INTO grade_change_events
-                (course_id, assignment_id, student_id, event_type, score_after, grader_id)
-            SELECT a.course_id, a.id, s.user_id, 'student_entered_score_set', $2, $3
+                (uuid, course_id, assignment_id, student_id, event_type, score_after, grader_id)
+            SELECT md5(random()::text || clock_timestamp()::text || s.id::text),
+                   a.course_id, a.id, s.user_id, 'student_entered_score_set', $2, $3
             FROM submissions s JOIN assignments a ON a.id = s.assignment_id
             WHERE s.id = $1
             "#,
