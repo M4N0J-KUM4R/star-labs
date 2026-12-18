@@ -94,5 +94,89 @@
   {
     "operation": "getCoursePeopleQuery",
     "frontend_file": "ui/features/course_people_new/graphql/Queries.tsx"
+  },
+  {
+    "operation": "GetModulesQuery",
+    "frontend_file": "ui/shared/graphql/persistedQueries/GetModulesQuery.graphql"
+  },
+  {
+    "operation": "GetModulesStudentQuery",
+    "frontend_file": "ui/shared/graphql/persistedQueries/GetModulesStudentQuery.graphql"
+  },
+  {
+    "operation": "GetModuleItemsQuery",
+    "frontend_file": "ui/shared/graphql/persistedQueries/GetModuleItemsQuery.graphql"
+  },
+  {
+    "operation": "GetModuleItemsStudentQuery",
+    "frontend_file": "ui/shared/graphql/persistedQueries/GetModuleItemsStudentQuery.graphql"
+  },
+  {
+    "operation": "GetModuleItemTitlesQuery",
+    "frontend_file": "ui/shared/graphql/persistedQueries/GetModuleItemTitlesQuery.graphql"
+  },
+  {
+    "operation": "GetCourseStudentQuery",
+    "frontend_file": "ui/shared/graphql/persistedQueries/GetCourseStudentQuery.graphql"
+  },
+  {
+    "operation": "GetModuleSequence",
+    "frontend_file": "ui/shared/assignments/graphql/common/Queries.ts"
+  },
+  {
+    "operation": "GetCourseTeacherQuery",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/queriesTeacher/useCourseTeacher.ts"
+  },
+  {
+    "operation": "GetCourseModulesForPeerReviews",
+    "frontend_file": "ui/features/module_student_view_peer_reviews/graphql/Queries.ts"
+  },
+  {
+    "operation": "ReorderModuleItems",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/mutations/useReorderModuleItemsGQL.ts"
+  },
+  {
+    "operation": "GetExternalToolsQuery",
+    "frontend_file": "ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts"
+  },
+  {
+    "operation": "GradebookAssignmentsQuery",
+    "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx"
+  },
+  {
+    "operation": "GradebookAssignmentGroupsQuery",
+    "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx"
+  },
+  {
+    "operation": "GradebookEnrollmentsQuery",
+    "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx"
+  },
+  {
+    "operation": "GradebookSectionsQuery",
+    "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx"
+  },
+  {
+    "operation": "GradebookSubmissionsQuery",
+    "frontend_file": "ui/features/enhanced_individual_gradebook/queries/Queries.tsx"
+  },
+  {
+    "operation": "Gradebook__GetAssignments",
+    "frontend_file": "ui/features/gradebook/react/default_gradebook/stores/graphql/assignments/getAssignmentsQuery.ts"
+  },
+  {
+    "operation": "Gradebook__GetAssignmentGroups",
+    "frontend_file": "ui/features/gradebook/react/default_gradebook/stores/graphql/assignmentGroups/getAssignmentGroupsQuery.ts"
+  },
+  {
+    "operation": "Gradebook__GetEnrollments",
+    "frontend_file": "ui/features/gradebook/react/default_gradebook/stores/graphql/enrollments/getEnrollmentsQuery.ts"
+  },
+  {
+    "operation": "Gradebook__GetUsers",
+    "frontend_file": "ui/features/gradebook/react/default_gradebook/stores/graphql/users/getUsersQuery.ts"
+  },
+  {
+    "operation": "GetAssignmentRubricAssessments",
+    "frontend_file": "ui/features/gradebook/react/default_gradebook/queries/Queries.ts"
   }
 ]
