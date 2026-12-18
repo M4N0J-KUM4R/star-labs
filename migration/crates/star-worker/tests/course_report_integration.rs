@@ -925,7 +925,8 @@ async fn two_competing_workers_produce_one_report_file() {
         )
         .await;
     assert_eq!(response.status_code(), 200, "the owner downloads the file");
-    let text = document_text(&response.into_bytes().to_vec());
+    let bytes = response.into_bytes().to_vec();
+    let text = document_text(&bytes);
     assert!(text.contains("Course Name: Pace Course"), "{text}");
 }
 
@@ -1214,7 +1215,8 @@ async fn an_interrupted_report_is_retried_without_a_second_file() {
         )
         .await;
     assert_eq!(response.status_code(), 200, "the owner downloads the file");
-    let text = document_text(&response.into_bytes().to_vec());
+    let bytes = response.into_bytes().to_vec();
+    let text = document_text(&bytes);
     assert!(text.contains("First Assignment"), "{text}");
 }
 
