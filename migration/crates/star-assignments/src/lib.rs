@@ -1366,13 +1366,13 @@ async fn write_grade(
                     (assignment_id, user_id, score, grade, excused, graded_at,
                      posted_at, grader_id, workflow_state)
                 VALUES ($1, $2, $3, $4, false, now(),
-                        CASE WHEN $5 THEN NULL ELSE now() END, $6, 'graded')
+                        CASE WHEN $5::boolean THEN NULL ELSE now() END, $6, 'graded')
                 ON CONFLICT (assignment_id, user_id) DO UPDATE
                 SET score = EXCLUDED.score,
                     grade = EXCLUDED.grade,
                     excused = false,
                     graded_at = now(),
-                    posted_at = CASE WHEN $5 THEN submissions.posted_at
+                    posted_at = CASE WHEN $5::boolean THEN submissions.posted_at
                                      ELSE COALESCE(submissions.posted_at, now()) END,
                     grader_id = EXCLUDED.grader_id,
                     workflow_state = 'graded',
@@ -1415,13 +1415,13 @@ async fn write_grade(
                     (assignment_id, user_id, score, grade, excused, graded_at,
                      posted_at, grader_id, workflow_state)
                 VALUES ($1, $2, NULL, NULL, true, now(),
-                        CASE WHEN $3 THEN NULL ELSE now() END, $4, 'graded')
+                        CASE WHEN $3::boolean THEN NULL ELSE now() END, $4, 'graded')
                 ON CONFLICT (assignment_id, user_id) DO UPDATE
                 SET score = NULL,
                     grade = NULL,
                     excused = true,
                     graded_at = now(),
-                    posted_at = CASE WHEN $3 THEN submissions.posted_at
+                    posted_at = CASE WHEN $3::boolean THEN submissions.posted_at
                                      ELSE COALESCE(submissions.posted_at, now()) END,
                     grader_id = EXCLUDED.grader_id,
                     workflow_state = 'graded',
