@@ -494,7 +494,7 @@ const COURSE_WORKFLOW_STATES: &[&str] = &[
 /// Canvas' own defaults (`app/models/course.rb:1528-1538`): a blank name
 /// becomes "Unnamed Course" and the course code is derived from it. So every
 /// field here is optional, and an empty body is a valid create.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct CreateCourse {
     pub name: String,
     pub course_code: String,
@@ -504,6 +504,28 @@ pub struct CreateCourse {
     pub start_at: Option<DateTime<Utc>>,
     pub end_at: Option<DateTime<Utc>>,
     pub syllabus_body: Option<String>,
+}
+
+impl Default for CreateCourse {
+    /// The default of a create with NO body at all.
+    ///
+    /// `ApiJson` deserializes an empty body into `T::default()`
+    /// (`star-common`), so this is the create the recorded corpus sends
+    /// (`migration/rust/app-cases/http/courses-post-accounts-courses.toml`:
+    /// no body, no Content-Type). The derived `Default` would leave
+    /// `workflow_state` EMPTY, which is not a Canvas state at all, so the
+    /// workflow state is filled in here.
+    fn default() -> Self {
+        CreateCourse {
+            name: String::new(),
+            course_code: String::new(),
+            description: None,
+            workflow_state: default_workflow_state(),
+            start_at: None,
+            end_at: None,
+            syllabus_body: None,
+        }
+    }
 }
 
 /// The workflow state a NEW course is born in.

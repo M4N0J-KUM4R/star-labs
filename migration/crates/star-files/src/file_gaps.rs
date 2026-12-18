@@ -116,7 +116,18 @@ async fn group_manage_access(
 /// status 404, empty body), so the port must not answer with a captured
 /// attachment here.
 async fn api_capture() -> Result<Response, ApiError> {
-    Ok(StatusCode::NOT_FOUND.into_response())
+    // The content type is set here so the answer is NOT Canvas' HTML error
+    // page: a 404 with no content type of its own is the answer to a path
+    // Canvas' router cannot route
+    // (`migration/crates/star-canvas-response/src/lib.rs:142-157`), and that
+    // page carries `text/html` and `cache-control: no-store`. The recorded
+    // capture answer is an API answer: `application/json` and `no-cache`.
+    let mut response = StatusCode::NOT_FOUND.into_response();
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    Ok(response)
 }
 
 // ---------------------------------------------------------------------------

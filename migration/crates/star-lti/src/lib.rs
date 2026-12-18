@@ -647,8 +647,12 @@ pub(crate) async fn find_registration_in_account(
         .fetch_optional(pool)
         .await?;
         if site_admin != Some(row.account_id) {
-            return Err(ApiError::BadRequest(
-                "registration does not belong to account".to_string(),
+            // Canvas renders `render json: { errors: "registration does not belong to account" }`
+            // (`registrations_controller.rb:2301`): the `errors` value is a
+            // STRING, not the port's usual array of `{message}` objects.
+            return Err(ApiError::canvas_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "errors": "registration does not belong to account" }),
             ));
         }
     }

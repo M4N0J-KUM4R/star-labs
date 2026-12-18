@@ -279,15 +279,17 @@ async fn create_validates_configuration_and_derives_name() {
     let account = seed_account(&pool, &prefix, "root", None).await;
     let path = format!("/accounts/{account}/lti_registrations");
 
-    // Configuration is required.
+    // The configuration PARAM is required, and a missing parameter is Rails'
+    // `ActionController::ParameterMissing`, which the API rescues into a 400
+    // (`canvas-src/app/controllers/application_controller.rb:2307-2308`).
     let response = server
         .post(&path)
         .add_header(AUTHORIZATION, auth(admin, "admin"))
         .json(&json!({ "name": "No config" }))
         .await;
-    assert_eq!(response.status_code(), 422, "body: {}", response.text());
+    assert_eq!(response.status_code(), 400, "body: {}", response.text());
     let body: Value = response.json();
-    assert_eq!(body["errors"][0], "configuration is required");
+    assert_eq!(body["errors"][0]["message"], "configuration is missing");
 
     // Configuration must be an object.
     let response = server

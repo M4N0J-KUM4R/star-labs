@@ -32,20 +32,37 @@ Three ways, one answer:
 | the **port** | **403** |
 
 **The recording is not reproducible from the committed fixture — by the port OR
-by the oracle.** The oracle's own seed summary says why
-(`artifacts/rails-oracle-bootstrap-55/seed-summary.json`): the oracle's seeder
-**skips** the `pages`, `page_revisions`, `groups`, `group_categories` and
-`group_memberships` tables ("the pilot listing case does not read this table"),
-so the oracle has neither the group page nor the group, and Canvas answers its
-generic `404 {"errors":[{"message":"The specified resource does not exist."}]}`.
+by the oracle.** Read the oracle's seed summary before reading anything else
+into its 404 (`artifacts/rails-oracle-bootstrap-55/seed-summary.json`): the
+oracle's seeder **skips** `pages`, `page_revisions`, `groups`,
+`group_categories`, `group_memberships`, `folders`, `files`,
+`external_tools`, `lti_registrations`, `role_overrides`, `rubrics`,
+`submissions`, `assignments`, `discussion_topics`, `versions` … ("the pilot
+listing case does not read this table"). The oracle therefore has neither the
+group nor the group page, and Canvas answers its generic
+`404 {"errors":[{"message":"The specified resource does not exist."}]}`.
 
-The PORT's fixture is richer than the oracle's (the port seeds every table in
-`replay-seed.json`), so the port HAS group 1 — but still not the page. For the
-port's own fixture, Canvas answers **404 `{"message":"page not found"}`**
-(the page lookup precedes the authorization,
+**So the oracle's 404 is a fact about the REDUCED oracle fixture, not a
+verdict on the port.** It says the recorded case needs rows the committed
+fixture does not carry — which is the same conclusion the seed says directly,
+and the seed is the stronger evidence because the PORT is seeded from
+`replay-seed.json` in full.
+
+The PORT's fixture is richer than the oracle's: the port seeds every table in
+`replay-seed.json`, so the port HAS group 1 — but still not the page. For the
+port's own fixture, Canvas answers **404 `{"message":"page not found"}`** (the
+page lookup precedes the authorization,
 `app/controllers/wiki_pages_api_controller.rb:187` and `:776-784`), and the
 port answers 403. So the port is wrong in a second, independent way — and
 that part IS a port fix.
+
+### The same probe for `files-get-folders-files`
+
+`gh workflow run rails-oracle-bootstrap.yml -f "case=files-get-folders-files.toml"`
+→ run **https://github.com/M4N0J-KUM4R/star-labs/actions/runs/50383107476**:
+**Rust 403, Rails 404, recording 200** — the same shape, and the oracle's
+seeder skips `folders` and `files` too. See the lane-1 handoff for the
+port-side patch.
 
 ## The short answer
 
@@ -216,7 +233,31 @@ that exists; the port has none. Changing the 403 to a 404 without the
 group-page table would make the port's answer less precise, not more, so the
 table (1) and the body shape (2) come first.
 
-## The other 200→403 in this family: `files-get-folders-files`
+## A THIRD seed gap lane 2 hit: the course create's `enrollment_term_id`
+
+`POST /api/v1/accounts/6/courses` (the 415 case lane 2 fixed) records
+`"enrollment_term_id": 6`. The port resolves that term the way Canvas does
+(`migration/crates/star-courses/src/lib.rs:1168-1244`:
+`self.enrollment_term ||= root_account.default_enrollment_term`, i.e. the root
+account's active `Default Term`), and it **creates** one when there is none.
+
+**The seed carries no `enrollment_terms` table at all** — the dump tool's table
+list (`migration/tools/parity/dump_oracle_seed.py`) has no `enrollment_terms`
+entry, and `KEEP_IDS` has no `enrollment_terms` key — while the seed's
+`courses` rows already point at term 6. So the port's freshly created course
+gets whatever id the sequence hands out (1 on an empty table), not 6.
+
+**The rule this exposes:** the dump keeps the tables the recorded **requests**
+read. A recorded **response** can depend on a row the request never names —
+here the account's Default Term, there the group's wiki page. The dump's keep
+list has to cover both.
+
+The port-side part of this case is done in lane 2 (the extractor, the 200, the
+account-admin permission, Canvas' `assert_defaults`, and the `created` →
+`unpublished` workflow state). What is left is the seed's Default Term (id 6,
+root account) — lane 2 did not touch the seed.
+
+## The OTHER 200→403 in this family: `files-get-folders-files`
 
 `GET /api/v1/folders/7/files` → Canvas 200 `[]`, port 403. Folder 7 is an
 **Account** folder (`context_type "Account", context_id 1` in the seed).

@@ -220,6 +220,45 @@ pub struct UpdateToolRequest {
     pub not_selectable: Option<bool>,
 }
 
+impl UpdateToolRequest {
+    /// Whether the request carries no attribute at all.
+    ///
+    /// Canvas sets the attributes the body carries and then saves the tool
+    /// (`canvas-src/app/controllers/external_tools_controller.rb:1645-1650`).
+    /// A body with nothing in it leaves the record UNCHANGED, so Rails writes
+    /// no row and `updated_at` keeps its old value. The recorded corpus sends
+    /// exactly such a body
+    /// (`migration/rust/app-cases/http/external-tools-put-courses-external-tools.toml`).
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.description.is_none()
+            && self.url.is_none()
+            && self.domain.is_none()
+            && self.consumer_id.is_none()
+            && self.consumer_key.is_none()
+            && self.shared_secret.is_none()
+            && self.privacy_level.is_none()
+            && self.workflow_state.is_none()
+            && self.icon_url.is_none()
+            && self.text.is_none()
+            && self.enabled.is_none()
+            && self.visible.is_none()
+            && self.open_in_new_tab.is_none()
+            && self.root_url.is_none()
+            && self.ownership_type.is_none()
+            && self.tool_type.is_none()
+            && self.lti_version.is_none()
+            && self.developer_key_id.is_none()
+            && self.lti_registration_id.is_none()
+            && self.deployment_id.is_none()
+            && self.tool_configuration.is_none()
+            && self.custom_fields.is_none()
+            && self.selection_width.is_none()
+            && self.selection_height.is_none()
+            && self.not_selectable.is_none()
+    }
+}
+
 /// Body for `POST /courses/{course_id}/create_tool_with_verification` and
 /// `POST /accounts/{account_id}/create_tool_with_verification`.
 ///
@@ -1441,6 +1480,21 @@ async fn apply_update(
     id: i64,
     payload: UpdateToolRequest,
 ) -> Result<ExternalToolRow, ApiError> {
+    if payload.is_empty() {
+        // Canvas sets the attributes the body carries and saves the tool
+        // (`external_tools_controller.rb:1645-1650`); a body with nothing in
+        // it leaves the record alone, so Rails writes no row and `updated_at`
+        // keeps its old value.
+        let tool: ExternalToolRow = sqlx::query_as(&format!(
+            "SELECT {TOOL_COLUMNS} FROM external_tools \
+             WHERE id = $1 AND workflow_state <> 'deleted'"
+        ))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+        return Ok(tool);
+    }
     let sql = format!(
         "UPDATE external_tools SET \
          name = COALESCE($2, name), \
