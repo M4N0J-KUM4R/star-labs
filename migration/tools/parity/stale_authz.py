@@ -73,7 +73,7 @@ EXPECTED = {
         "canvas_citation":
             "canvas-src/lib/authentication_methods.rb:155 "
             "(raise ExpiredAccessTokenError if @access_token&.expired?) and "
-            "canvas-src/app/controllers/application_controller.rb:2301-2303 "
+            "canvas-src/app/controllers/application_controller.rb:2300-2302 "
             "({errors:[{message:'Expired access token.', expired_at: "
             "permanent_expires_at}]})",
     },
@@ -94,7 +94,7 @@ EXPECTED = {
         "canvas_citation":
             "canvas-src/lib/authentication_methods.rb:157 "
             "(raise AccessTokenError unless @access_token&.usable?) and "
-            "canvas-src/app/controllers/application_controller.rb:2304-2305 "
+            "canvas-src/app/controllers/application_controller.rb:2303-2305 "
             "({errors:[{message:'Invalid access token.'}]}) -- no row names "
             "the bearer at all, so it is not expired and not revoked either",
     },

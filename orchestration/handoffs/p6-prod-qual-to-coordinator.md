@@ -23,7 +23,7 @@ client reads two different strings for the same refusal.
 `raise AccessTokenError unless @access_token&.usable?`. With no row, `@access_token`
 is nil, so `usable?` is false and Canvas raises `AccessTokenError`, whose
 envelope is `{"errors":[{"message":"Invalid access token."}]}`
-(`canvas-src/app/controllers/application_controller.rb:2304-2305`). Canvas'
+(`canvas-src/app/controllers/application_controller.rb:2303-2305`). Canvas'
 own spec says the same (`canvas-src/spec/apis/auth_spec.rb:766-780`).
 
 **The port's source.** `migration/crates/star-auth/src/access_token.rs`: the
