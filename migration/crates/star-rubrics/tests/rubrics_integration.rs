@@ -197,7 +197,11 @@ async fn nested_aliases_get_update_delete_a_rubric_in_its_course() {
     assert_eq!(alias_get.status_code(), 200, "body: {}", alias_get.text());
     let alias_body: Value = alias_get.json();
     assert_eq!(alias_body["id"].as_i64(), Some(rubric));
-    assert_eq!(alias_body["course_id"].as_i64(), Some(course));
+    // Canvas answers the rubric in `API_ALLOWED_RUBRIC_OUTPUT_FIELDS`
+    // (`canvas-src/lib/api/v1/rubric.rb:27-43`): the course of the rubric
+    // rides in `context_id` and `context_type`.
+    assert_eq!(alias_body["context_id"].as_i64(), Some(course));
+    assert_eq!(alias_body["context_type"].as_str(), Some("Course"));
 
     let flat_get = server
         .get(&format!("/rubrics/{rubric}"))
