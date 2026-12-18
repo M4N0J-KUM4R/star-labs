@@ -86,8 +86,8 @@ pub use grading::{
     HIDE_SUBMISSIONS_TAG, POST_SUBMISSIONS_TAG, PROCESS_BULK_UPDATE_TAG,
 };
 pub use sis_import::{
-    enqueue_sis_import, sis_import_batch_id, sis_import_handler, sis_import_singleton,
-    SIS_IMPORT_JOB_TAG, SIS_IMPORT_MAX_ATTEMPTS,
+    enqueue_sis_import, sis_import_account_id, sis_import_handler, sis_import_singleton,
+    SIS_IMPORT_JOB_TAG, SIS_IMPORT_MAX_ATTEMPTS, SIS_IMPORT_PRIORITY,
 };
 
 // ---------------------------------------------------------------------------

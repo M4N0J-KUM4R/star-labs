@@ -72,41 +72,50 @@ pub fn sis_import_singleton(account_id: i64) -> String {
 }
 
 /// The handler string of a SIS import job: the tag and the payload that names
-/// the batch.
-pub fn sis_import_handler(batch_id: i64) -> String {
-    format!("{SIS_IMPORT_JOB_TAG} {}", json!({ "batch_id": batch_id }))
+/// the account.
+///
+/// Canvas' work carries the **account**, not the batch:
+/// `SisBatch::Work.new(SisBatch, :process_all_for_account, args: [account])`
+/// (`canvas-src/app/models/sis_batch.rb:181`). The job processes the account's
+/// pending batches, not one named batch
+/// (`canvas-src/app/models/sis_batch.rb:268-284`).
+pub fn sis_import_handler(account_id: i64) -> String {
+    format!(
+        "{SIS_IMPORT_JOB_TAG} {}",
+        json!({ "account_id": account_id })
+    )
 }
 
-/// The batch id a handler string names.
-pub fn sis_import_batch_id(handler: &str) -> Option<i64> {
+/// The account id a handler string names.
+pub fn sis_import_account_id(handler: &str) -> Option<i64> {
     let (tag, rest) = handler.trim().split_once(' ')?;
     // The tag is part of the identity of the handler: a payload that happens
-    // to carry a `batch_id` under some other handler's tag is that other
+    // to carry an `account_id` under some other handler's tag is that other
     // handler's payload, not this one's.
     if tag != SIS_IMPORT_JOB_TAG {
         return None;
     }
     let payload: serde_json::Value = serde_json::from_str(rest.trim()).ok()?;
-    payload.get("batch_id").and_then(serde_json::Value::as_i64)
+    payload
+        .get("account_id")
+        .and_then(serde_json::Value::as_i64)
 }
 
-/// Enqueue the SIS import job for a batch row.
+/// Enqueue the SIS import job of an account.
 ///
 /// The row is durable: it is the record that the import is pending. The
 /// `star-worker` process claims it, runs `SisBatch.process_all_for_account`
 /// and writes the import's effect.
 ///
 /// * `user_id` — the user the import was requested for.
-/// * `batch_id` — the `sis_batches` row the job works on.
 /// * `account_id` — the account the import belongs to; it names the singleton,
 ///   and with it the concurrency the job runs under.
 pub async fn enqueue_sis_import(
     db: &PgPool,
     user_id: Option<i64>,
-    batch_id: i64,
     account_id: i64,
 ) -> Result<Job, ApiError> {
-    let handler = sis_import_handler(batch_id);
+    let handler = sis_import_handler(account_id);
     let singleton = sis_import_singleton(account_id);
 
     let job: Job = sqlx::query_as(
@@ -114,14 +123,14 @@ pub async fn enqueue_sis_import(
         INSERT INTO jobs (tag, workflow_state, progress, user_id, context_type, context_id,
                           handler, strand, singleton, max_concurrent, priority,
                           attempts, max_attempts, run_at, queue)
-        VALUES ($1, 'queued', 0, $2, 'SisBatch', $3, $4, NULL, $5, 1, $6, 0, $7, now(), 'canvas_queue')
+        VALUES ($1, 'queued', 0, $2, 'Account', $3, $4, NULL, $5, 1, $6, 0, $7, now(), 'canvas_queue')
         RETURNING id, tag, workflow_state, progress, created_at, updated_at,
                   user_id, context_type, context_id
         "#,
     )
     .bind(SIS_IMPORT_JOB_TAG)
     .bind(user_id)
-    .bind(batch_id)
+    .bind(account_id)
     .bind(&handler)
     .bind(&singleton)
     .bind(SIS_IMPORT_PRIORITY)
@@ -137,19 +146,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_handler_names_the_tag_and_the_batch() {
-        let handler = sis_import_handler(42);
+    fn the_handler_names_the_tag_and_the_account() {
+        let handler = sis_import_handler(6);
         assert_eq!(
             handler,
-            "SisBatch.process_all_for_account {\"batch_id\":42}"
+            "SisBatch.process_all_for_account {\"account_id\":6}"
         );
-        assert_eq!(sis_import_batch_id(&handler), Some(42));
+        assert_eq!(sis_import_account_id(&handler), Some(6));
     }
 
     #[test]
-    fn a_handler_without_a_payload_names_no_batch() {
-        assert_eq!(sis_import_batch_id(SIS_IMPORT_JOB_TAG), None);
-        assert_eq!(sis_import_batch_id("Other#tag {\"batch_id\":7}"), None);
+    fn a_handler_without_a_payload_names_no_account() {
+        assert_eq!(sis_import_account_id(SIS_IMPORT_JOB_TAG), None);
+        assert_eq!(sis_import_account_id("Other#tag {\"account_id\":7}"), None);
     }
 
     #[test]
