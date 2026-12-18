@@ -951,7 +951,7 @@ pub async fn account_rubrics_by_import_id(
 
     Ok((
         StatusCode::OK,
-        Json(rubrics_api_json_list(&state, rows).await),
+        Json(rubrics_api_json_list(&state, rows).await?),
     )
         .into_response())
 }
@@ -988,7 +988,7 @@ pub async fn course_rubrics_by_import_id(
 
     Ok((
         StatusCode::OK,
-        Json(rubrics_api_json_list(&state, rows).await),
+        Json(rubrics_api_json_list(&state, rows).await?),
     )
         .into_response())
 }

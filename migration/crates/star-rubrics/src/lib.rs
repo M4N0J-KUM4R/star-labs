@@ -720,7 +720,7 @@ async fn list_course_rubrics(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-) -> Result<Json<Vec<Rubric>>, ApiError> {
+) -> Result<Json<Vec<RubricApiJson>>, ApiError> {
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
