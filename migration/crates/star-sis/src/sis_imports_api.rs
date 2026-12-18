@@ -929,28 +929,22 @@ async fn create(
     .await?;
 
     if attachment_id.is_some() {
-        // Canvas `SisBatch#process` enqueues `queue_job_for_account`:
+        // Canvas `SisBatch#process` calls `self.class.queue_job_for_account(account)`
+        // (`canvas-src/app/models/sis_batch.rb:137-139`), which enqueues
         // `Delayed::LOW_PRIORITY` work with `singleton: strand_for_account`
-        // (at most one import processes per account) and `max_attempts: 1`.
+        // (at most one import processes per account) and `max_attempts: 1`
+        // (`canvas-src/app/models/sis_batch.rb:167-182`).
         //
-        // The shared job-model convention (specs/p5-rest-misc-index.md §3)
-        // maps that onto the durable `jobs` row: tag `SisBatch#
-        // process_instructure_csv`, `strand`/`singleton` = `sis_batch:
-        // {account_id}` (`singleton` is a text column here; Canvas sets it to
-        // the strand string as well), priority 20 = `Delayed::LOW_PRIORITY`.
-        // star-lms has no SIS import worker, so the row is the only trace of
-        // the job.
-        let strand = format!("sis_batch:{account_id}");
-        let _ = sqlx::query(
-            "INSERT INTO jobs (tag, workflow_state, progress, user_id, context_type, context_id, \
-             strand, singleton, priority, max_attempts) \
-             VALUES ('SisBatch#process_instructure_csv', 'queued', 0, $1, 'SisBatch', $2, $3, $3, 20, 1)",
-        )
-        .bind(auth.id)
-        .bind(batch_id)
-        .bind(&strand)
-        .execute(&state.db)
-        .await;
+        // The tag is `SisBatch.process_all_for_account` — a **dot**, because
+        // the job runs a class method of the `SisBatch` class
+        // (`SisBatch::Work.new(SisBatch, :process_all_for_account, ...)`).
+        //
+        // The row used to carry the tag `SisBatch#process_instructure_csv`, a
+        // job Canvas never had and that no handler will ever run: every SIS
+        // import the port accepted was a queue row that could not do its
+        // work. The enqueue now goes through the one canonical entry point,
+        // `star_jobs::enqueue_sis_import`.
+        let _ = star_jobs::enqueue_sis_import(&state.db, Some(auth.id), account_id).await;
     }
 
     let batch = find_batch(&state.db, account_id, batch_id).await?;

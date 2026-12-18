@@ -6,9 +6,10 @@
 //! acceptance calls out:
 //!
 //! - `POST /accounts/{id}/sis_imports` stores the batch in `created` and
-//!   records the durable import job per the shared job-model convention
-//!   (`specs/p5-rest-misc-index.md` §3): tag `SisBatch#process_instructure_csv`,
-//!   `strand`/`singleton` `sis_batch:{account_id}` (Canvas
+//!   records the durable import job Canvas queues
+//!   (`canvas-src/app/models/sis_batch.rb:167-182`): the tag
+//!   `SisBatch.process_all_for_account` (a dot — the job runs a class method),
+//!   the singleton `sis_batch:account:{account_id}` (Canvas
 //!   `SisBatch.queue_job_for_account` sets `singleton: strand_for_account` —
 //!   one import processes at a time per account), priority 20
 //!   (`Delayed::LOW_PRIORITY`), `max_attempts` 1;
@@ -189,6 +190,8 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
         "DELETE FROM jobs WHERE context_type = 'SisBatch' AND context_id IN \
            (SELECT id FROM sis_batches WHERE account_id IN \
               (SELECT id FROM accounts WHERE name LIKE $1))",
+        "DELETE FROM jobs WHERE context_type = 'Account' AND context_id IN \
+           (SELECT id FROM accounts WHERE name LIKE $1)",
         "DELETE FROM progress WHERE context_type = 'SisBatch' AND context_id IN \
            (SELECT id FROM sis_batches WHERE account_id IN \
               (SELECT id FROM accounts WHERE name LIKE $1))",
@@ -239,25 +242,28 @@ async fn create_enqueues_the_account_strand_import_job() {
     assert_eq!(body["workflow_state"], "created");
     let batch_id = body["id"].as_i64().expect("id");
 
-    // The durable import job: the shared job-model convention maps Canvas's
-    // `queue_job_for_account` onto strand/singleton `sis_batch:{account_id}`.
+    // The durable import job: Canvas' `queue_job_for_account` enqueues
+    // `SisBatch::Work.new(SisBatch, :process_all_for_account, args: [account])`
+    // (`canvas-src/app/models/sis_batch.rb:181`), so the tag names the
+    // account's job — a dot, because it is a class method — and the singleton
+    // is Canvas' `strand_for_account` (`sis_batch:account:{id}`).
     let job: (String, String, Option<String>, Option<String>, i32, i32, String, i64) = sqlx::query_as(
         "SELECT tag, workflow_state, strand, singleton, priority, max_attempts, context_type, context_id \
-         FROM jobs WHERE context_type = 'SisBatch' AND context_id = $1",
+         FROM jobs WHERE context_type = 'Account' AND context_id = $1",
     )
-    .bind(batch_id)
+    .bind(account)
     .fetch_one(&pool)
     .await
     .expect("the import job row");
-    assert_eq!(job.0, "SisBatch#process_instructure_csv");
+    assert_eq!(job.0, "SisBatch.process_all_for_account");
     assert_eq!(job.1, "queued");
-    let strand = format!("sis_batch:{account}");
-    assert_eq!(job.2.as_deref(), Some(strand.as_str()), "strand");
-    assert_eq!(job.3.as_deref(), Some(strand.as_str()), "singleton");
+    let singleton = format!("sis_batch:account:{account}");
+    assert_eq!(job.2, None, "the account job names no strand of its own");
+    assert_eq!(job.3.as_deref(), Some(singleton.as_str()), "singleton");
     assert_eq!(job.4, 20, "Delayed::LOW_PRIORITY");
     assert_eq!(job.5, 1, "Canvas queue_job_for_account max_attempts");
-    assert_eq!(job.6, "SisBatch");
-    assert_eq!(job.7, batch_id);
+    assert_eq!(job.6, "Account");
+    assert_eq!(job.7, account);
 
     // The upload is stored as the batch attachment (Canvas
     // `Attachment.create_data_attachment(batch, ...)`).
