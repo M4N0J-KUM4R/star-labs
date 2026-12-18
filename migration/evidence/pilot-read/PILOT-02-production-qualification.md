@@ -146,15 +146,29 @@ cites the code that is actually there.
 * **Filters — not proved by this receipt.** `?search=`, `?enrollment_type=`
   and `?state=` are not exercised by the two live runs recorded here.
 * **SIS visibility — the carried-forward explanation does not hold on this
-  SHA.** The wave-2 ledger says the replay workaround "places account 6
-  under account 5". It does not any more:
+  SHA, and it never did.** The wave-2 ledger says the replay workaround
+  "places account 6 under account 5". It does not any more:
   `migration/tools/parity/replay-seed.json` carries account 6 ("Parity
   Account") with `parent_account_id: null` — it is its own root — and the
   `root-account-sis` profile in `seed_replay_db.py` no longer rewrites a row
-  (its own comment: "it no longer rewrites a row"). The recorded body has
-  `sis_import_id: null` for every course, and both live sides agree on it.
-  **The account-scoped listing therefore stays on Rails** until its own
-  authorization and pagination pass — that is a decision, not a finding.
+  (its own comment: "it no longer rewrites a row").
+
+  And the workaround was never about `sis_import_id`. Commit `77506773`
+  added it for a PORT bug: the dump rewrote account 6's `parent_account_id`
+  to 5 "so the port's account-scoped user removal — then a root-accounts-only
+  route that hard-deleted the user — could not take the parity student with
+  it". Commit `f1c77097` (2026-12-05, **before** this wave's base) removed
+  it: "The port follows Canvas' rule now: the user is looked up globally and
+  the right is checked on the domain root account
+  (`app/controllers/users_controller.rb`, the `destroy` action), so the
+  parity teacher is refused with 403 and the student survives without the
+  rewrite. The `CASE` is out of the dump, the profile's overlay is out of
+  the seed, and the accounts rows are re-dumped."
+
+  The recorded body has `sis_import_id: null` for every course and both live
+  sides agree on it. **The account-scoped listing therefore stays on Rails**
+  until its own authorization and pagination pass — that is a decision, not
+  a finding.
 
 ---
 

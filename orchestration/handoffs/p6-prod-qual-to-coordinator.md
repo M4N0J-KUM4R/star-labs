@@ -67,17 +67,41 @@ the divergence stands, on purpose.
    was left alone.
 
 2. **The carried-forward explanation for the missing root-scoped
-   `sis_import_id` does not hold on this SHA.** The wave-2 ledger says the
-   replay workaround "places account 6 under account 5". It does not any
-   more: `migration/tools/parity/replay-seed.json` carries account 6
-   ("Parity Account") with `parent_account_id: null` — it is its own root —
-   and the `root-account-sis` profile in `seed_replay_db.py` no longer
-   rewrites a row (its own comment says so: "it no longer rewrites a row").
-   The account-scoped listing is value- AND byte-equivalent on the live
-   oracle (run
-   [50373278192](https://github.com/M4N0J-KUM4R/star-labs/actions/runs/50373278192),
-   `accounts-get-accounts-courses`, 0 mismatches on all three verdicts).
-   The missing `sis_import_id` is not a seed artifact on this SHA.
+   `sis_import_id` does not hold on this SHA, and it never did.**
+   The wave-2 ledger says the replay workaround "places account 6 under
+   account 5". It does not any more, and it was never about `sis_import_id`.
+
+   * **What it was for.** Commit `77506773` added the opt-in
+     `root-account-sis` profile, and the dump rewrote account 6's
+     `parent_account_id` to 5 **so the port's account-scoped user removal —
+     then a root-accounts-only route that hard-deleted the user — could not
+     take the parity student with it.** It was a workaround for a PORT bug
+     in `users_controller`'s `destroy` action.
+   * **Why it is gone.** Commit `f1c77097` ("fix(parity): the expired
+     credential's moment, and the parity account's parent", 2026-12-05):
+     "The port follows Canvas' rule now: the user is looked up globally and
+     the right is checked on the domain root account
+     (`app/controllers/users_controller.rb`, the `destroy` action), so the
+     parity teacher is refused with 403 and the student survives without the
+     rewrite. The `CASE` is out of the dump, the profile's overlay is out of
+     the seed, and the accounts rows are re-dumped: the seeded parity
+     account hangs under no parent, the oracle's value and the recording's
+     value." That is **before** this wave's base `8ae4a6cc`.
+   * **What is left.** The `root-account-sis` NAME survives only because CI
+     asks for the profile by name; the profile is now the shared seed, and
+     `seed_replay_db.py`'s own comment says it ("it no longer rewrites a
+     row"). `replay-seed.json` carries account 6 ("Parity Account") with
+     `parent_account_id: null` — it is its own root.
+   * **And the listing is fine.** The account-scoped listing is value- AND
+     byte-equivalent on the live oracle (run
+     [50373278192](https://github.com/M4N0J-KUM4R/star-labs/actions/runs/50373278192),
+     `accounts-get-accounts-courses`, 0 mismatches on all three verdicts).
+     The recorded body has `sis_import_id: null` for every course and both
+     live sides agree on it.
+
+   So the "leading explanation" in the ledger should be struck: the
+   workaround was about a destroy route that has since been fixed, and the
+   missing `sis_import_id` is not a seed artifact on this SHA.
 
 ## What this lane did NOT do
 
