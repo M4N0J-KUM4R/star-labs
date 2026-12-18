@@ -1954,7 +1954,7 @@ async fn get_course_rubric(
     State(state): State<AppState>,
     Path((course_id, rubric_id)): Path<(i64, i64)>,
     auth: AuthUser,
-) -> Result<Json<RubricResponse>, ApiError> {
+) -> Result<Json<RubricApiJson>, ApiError> {
     // Canvas checks `manage_rubrics` on the course *before* it looks the
     // rubric up (`app/controllers/rubrics_api_controller.rb:293`), so a
     // caller without the right gets 403 even for a missing rubric.
@@ -2025,7 +2025,10 @@ fn csv_response(filename: &str, body: String) -> Response {
                 header::CONTENT_DISPOSITION,
                 format!("attachment; filename=\"{filename}\"; filename*=UTF-8''{filename}"),
             ),
-            (header::CONTENT_TRANSFER_ENCODING, "binary".to_string()),
+            (
+                axum::http::HeaderName::from_static("content-transfer-encoding"),
+                "binary".to_string(),
+            ),
         ],
         body,
     )

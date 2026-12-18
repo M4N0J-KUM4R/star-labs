@@ -47,10 +47,9 @@ use star_common::{ApiError, ApiJson, AppState};
 
 use crate::{
     check_teacher_or_admin, create_rubric_import, fetch_rubric_with_nested, is_admin,
-    load_criteria_for_rubrics, rubric_api_json, CriterionResponse, Rubric, RubricApiJson,
-    RubricApiRow, RubricAssessment, RubricAssociation, RubricImportResponse, RubricImportRow,
-    UploadRubricRequest, UsedLocationAssignment, UsedLocationCourse, ASSESSMENT_COLUMNS,
-    ASSOCIATION_COLUMNS, RUBRIC_API_COLUMNS,
+    rubrics_api_json_list, Rubric, RubricApiRow, RubricAssessment, RubricAssociation,
+    RubricImportResponse, RubricImportRow, UploadRubricRequest, UsedLocationAssignment,
+    UsedLocationCourse, ASSESSMENT_COLUMNS, ASSOCIATION_COLUMNS, RUBRIC_API_COLUMNS,
 };
 
 // ---------------------------------------------------------------------------
