@@ -644,3 +644,30 @@ impl ReportSink {
         }
     }
 }
+
+/// The mounted schema's OWN SDL, printed into the CI log.
+///
+/// The SDL is the source of truth for the operation walker
+/// (`tools/check_operation.py`). It is what the port's schema builder
+/// prints — the same builder the HTTP handler serves — so a field that is
+/// missing from it is missing from the port. The older summary file
+/// (`tools/schema_surface.json`) carries no field types and has empty
+/// interfaces, so a walker over it reports gaps it cannot prove.
+///
+/// The dump goes through the same child-process channel the probe report
+/// uses, because libtest captures the stdout of a passing test and the child
+/// inherits the runner's REAL stdout. The markers below are what the
+/// extraction reads.
+#[test]
+fn mounted_schema_sdl_is_dumped() {
+    let sdl = star_graphql::sdl();
+    let mut sink = ReportSink::start();
+    sink.write("\n=== MOUNTED SCHEMA SDL BEGIN ===\n");
+    sink.write(&format!("# {} bytes\n", sdl.len()));
+    sink.write(&sdl);
+    if !sdl.ends_with('\n') {
+        sink.write("\n");
+    }
+    sink.write("=== MOUNTED SCHEMA SDL END ===\n");
+    sink.close();
+}
