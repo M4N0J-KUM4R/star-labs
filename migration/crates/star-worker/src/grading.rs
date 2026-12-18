@@ -212,9 +212,13 @@ pub async fn post_submissions(ctx: &JobCtx<'_>) -> Result<(), JobError> {
 /// Canvas `AbstractAssignment#hide_submissions`
 /// (`canvas-src/app/models/abstract_assignment.rb:4417-4435`).
 ///
-/// The effect is the cleared `posted_at` (and `posted_comments_at`) of the
-/// assignment's active submissions. Clearing a stamp that is already clear is
-/// the same state, so a repeated run writes no second audit row.
+/// The effect is the cleared `posted_at` of the assignment's active
+/// submissions. Clearing a stamp that is already clear is the same state, so a
+/// repeated run writes no second audit row.
+///
+/// Canvas clears the `posted_comments_at` in the same breath
+/// (`canvas-src/app/models/abstract_assignment.rb:4428`); the port has no such
+/// column, so clearing the grade is the whole of the effect it can carry.
 pub async fn hide_submissions(ctx: &JobCtx<'_>) -> Result<(), JobError> {
     let assignment_id = assignment_id(ctx)?;
     let Some(course_id) = assignment_course(ctx.db, assignment_id).await? else {

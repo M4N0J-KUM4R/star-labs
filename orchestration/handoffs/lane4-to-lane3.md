@@ -197,15 +197,17 @@ row's `tag` column alone is enough to run the job.
 
 ## Two things lane 3 should know
 
-1. **`grade_change_events.uuid` is `NOT NULL`** and the port's own request
-   path does not write it — the inserts in
-   `migration/crates/star-graphql/src/mutations_batch_g2.rs` (lines 607, 864,
-   909) name `course_id`, `student_id`, `event_type`, `score_after` and
-   `grader_id` but no `uuid`, so they fail the `NOT NULL` constraint of
+1. **`grade_change_events.uuid` is `NOT NULL`** and four of the request
+   path's inserts do not write it: the ones in
+   `migration/crates/star-graphql/src/mutations_batch_g2.rs` at lines 607
+   (`override_score_set`), 864 (`grade_status_set`), 909 (`sticker_set`) and
+   966 (`student_entered_score_set`) name their columns without a `uuid`, so
+   they fail the `NOT NULL` constraint of
    `migration/crates/star-db/migrations/0092_grade_change_audit.sql:21`.
-   Lane 4's handlers write one (the same shape the migration's comment
-   describes). **This is lane 3's file, so lane 4 has not touched it** — but a
-   grade mutation that writes an audit row will fail until the `uuid` is
+   The other two inserts of that file — 1670 (`grades_posted`) and 2024 — do
+   write one, the same way lane 4's handlers do.
+   **These are lane 3's lines, so lane 4 has not touched them** — but a grade
+   mutation that writes one of those four audit rows fails until the `uuid` is
    written.
 
 2. **The grade posting and hiding also notify the students** in Canvas
