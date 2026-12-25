@@ -1422,7 +1422,6 @@ async fn assignment_posts_manually(
 /// (`canvas-src/db/migrate/20101210192618_init_canvas_db.rb:4905`).
 async fn write_grade(
     pool: &PgPool,
-    course_id: i64,
     assignment_id: i64,
     user_id: i64,
     grader_id: i64,
