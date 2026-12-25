@@ -577,3 +577,174 @@ async fn submission_file_metadata_is_recorded_and_returned() {
 
     cleanup(&pool, &prefix).await;
 }
+
+// ---------------------------------------------------------------------------
+// The status keys: the sticker and the custom grade status
+// ---------------------------------------------------------------------------
+
+/// PUT a body, returning the status code and the body.
+async fn put_raw(server: &TestServer, token: &str, path: &str, body: &Value) -> (u16, String) {
+    let resp = server
+        .put(path)
+        .add_header(axum::http::header::AUTHORIZATION, token)
+        .json(body)
+        .await;
+    let status = resp.status_code().as_u16();
+    let text = resp.text();
+    (status, text)
+}
+
+/// A teacher can put a STICKER on a submission and pick a CUSTOM GRADE
+/// STATUS, and the submission answers with both.
+///
+/// Canvas reads the status keys in one block
+/// (`canvas-src/app/controllers/submissions_api_controller.rb:963-996`):
+/// the block runs when one of `late_policy_status`, `seconds_late_override`
+/// or `custom_grade_status_id` is in the request, OR when `sticker` is; the
+/// custom grade status WINS over the late policy status (it is an `if/elsif`
+/// at `:975-984`); and the status must be one of the course's root account's
+/// ACTIVE statuses, because Canvas FINDS it in that scope
+/// (`app/models/course.rb:283`) — a status that is not there is a 404.
+///
+/// The port had nowhere to keep the sticker or the custom grade status — the
+/// `submissions` table had no column for either — so it answered `null` for
+/// both and dropped what the teacher sent.
+#[tokio::test]
+async fn the_sticker_and_the_custom_grade_status_round_trip() {
+    let Some((server, pool, prefix)) = setup().await else {
+        println!("SKIP: DATABASE_URL not set");
+        return;
+    };
+
+    let teacher = seed_user(&pool, &prefix, "StatusTeacher", "teacher").await;
+    let student = seed_user(&pool, &prefix, "StatusStudent", "student").await;
+    let course = seed_course(&pool, &prefix, "StatusCourse").await;
+    seed_enrollment(&pool, teacher, course, "teacher").await;
+    seed_enrollment(&pool, student, course, "student").await;
+    let assignment = seed_assignment(&pool, course, "Essay", 10.0).await;
+    seed_submission(&pool, assignment, student, "a body").await;
+
+    // The custom grade status, in the course's ROOT account — the scope
+    // Canvas' `Course#custom_grade_statuses` is
+    // (`canvas-src/app/models/course.rb:283`). An account whose
+    // `root_account_id` is 0 IS the root
+    // (`canvas-src/app/models/account.rb:854-872`).
+    let status: i64 = sqlx::query_scalar(
+        r#"
+        INSERT INTO custom_grade_statuses (color, name, root_account_id, created_by_id)
+        SELECT '#00ff00', 'Excelling',
+               COALESCE((SELECT root.id FROM accounts root WHERE root.id = account.root_account_id),
+                        account.id),
+               $2
+          FROM accounts account
+         WHERE account.id = (SELECT c.account_id FROM courses c WHERE c.id = $1)
+        RETURNING id
+        "#,
+    )
+    .bind(course)
+    .bind(teacher)
+    .fetch_one(&pool)
+    .await
+    .expect("seed custom grade status");
+
+    let path = format!("/courses/{course}/assignments/{assignment}/submissions/{student}");
+
+    // The sticker and the custom grade status are stored and answered.
+    let (status_code, body) = put_raw(
+        &server,
+        &auth(teacher, "teacher"),
+        &path,
+        &json!({ "submission": { "sticker": "aww", "custom_grade_status_id": status } }),
+    )
+    .await;
+    assert_eq!(status_code, 200, "{body}");
+    let answer: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(answer["sticker"], json!("aww"), "{answer}");
+    assert_eq!(answer["custom_grade_status_id"], json!(status), "{answer}");
+
+    // The late policy status is written on its own.
+    let (status_code, body) = put_raw(
+        &server,
+        &auth(teacher, "teacher"),
+        &path,
+        &json!({ "submission": { "late_policy_status": "late" } }),
+    )
+    .await;
+    assert_eq!(status_code, 200, "{body}");
+    let answer: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(answer["late_policy_status"], json!("late"), "{answer}");
+    // And the sticker is still there: a status key does not clear it.
+    assert_eq!(answer["sticker"], json!("aww"), "{answer}");
+
+    // Canvas' `if/elsif`: the custom grade status WINS over the late policy
+    // status, so the late policy status keeps the value it had.
+    let (status_code, body) = put_raw(
+        &server,
+        &auth(teacher, "teacher"),
+        &path,
+        &json!({ "submission": { "late_policy_status": "missing", "custom_grade_status_id": status } }),
+    )
+    .await;
+    assert_eq!(status_code, 200, "{body}");
+    let answer: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(answer["late_policy_status"], json!("late"), "{answer}");
+    assert_eq!(answer["custom_grade_status_id"], json!(status), "{answer}");
+
+    // A status that is NOT in the course's root account is a 404: Canvas
+    // finds the status in that scope.
+    let foreign_account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (name, root_account_id, workflow_state) \
+         VALUES ($1, 0, 'active') RETURNING id",
+    )
+    .bind(format!("{prefix}-ForeignAccount"))
+    .fetch_one(&pool)
+    .await
+    .expect("seed foreign account");
+    let foreign: i64 = sqlx::query_scalar(
+        "INSERT INTO custom_grade_statuses (color, name, root_account_id, created_by_id) \
+         VALUES ('#ff0000', 'Foreign', $1, $2) RETURNING id",
+    )
+    .bind(foreign_account)
+    .bind(teacher)
+    .fetch_one(&pool)
+    .await
+    .expect("seed foreign custom grade status");
+    let (status_code, body) = put_raw(
+        &server,
+        &auth(teacher, "teacher"),
+        &path,
+        &json!({ "submission": { "custom_grade_status_id": foreign } }),
+    )
+    .await;
+    assert_eq!(status_code, 404, "{body}");
+
+    // A DELETED status is not in the ACTIVE scope either.
+    sqlx::query("UPDATE custom_grade_statuses SET workflow_state = 'deleted' WHERE id = $1")
+        .bind(status)
+        .execute(&pool)
+        .await
+        .expect("delete the status");
+    let (status_code, body) = put_raw(
+        &server,
+        &auth(teacher, "teacher"),
+        &path,
+        &json!({ "submission": { "custom_grade_status_id": status } }),
+    )
+    .await;
+    assert_eq!(status_code, 404, "{body}");
+
+    // The rows this test made, so the shared database keeps no leftovers.
+    // The ORDER matters: the submission goes first, because the status is
+    // still referenced by it, and the status goes before the account, for
+    // the same reason.
+    cleanup(&pool, &prefix).await;
+    sqlx::query("DELETE FROM custom_grade_statuses WHERE name IN ('Excelling', 'Foreign')")
+        .execute(&pool)
+        .await
+        .expect("delete the seeded statuses");
+    sqlx::query("DELETE FROM accounts WHERE name = $1")
+        .bind(format!("{prefix}-ForeignAccount"))
+        .execute(&pool)
+        .await
+        .expect("delete the foreign account");
+}

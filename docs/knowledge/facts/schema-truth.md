@@ -209,13 +209,12 @@ user_id
 
 ## `submissions`
 
-Rust columns: 37  ·  missing vs Canvas: **13**
+Rust columns: 40  ·  missing vs Canvas: **11**
 
 ```
 author_id
 author_name
 comment
-custom_grade_status_id
 edited_at
 entered_grade
 entered_score
@@ -224,7 +223,6 @@ missing
 preview_url
 read
 seconds_late
-sticker
 ```
 
 ## `users`
@@ -247,7 +245,7 @@ needs_grading_count
 type
 ```
 
-**Total missing columns across these tables: 150.**
+**Total missing columns across these tables: 148.**
 
 To close one: add an idempotent migration in
 `migration/crates/star-db/migrations/` (never edit an existing one),
