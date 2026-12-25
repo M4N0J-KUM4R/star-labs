@@ -232,7 +232,7 @@ struct StoredGrade {
     workflow_state: String,
     excused: Option<bool>,
     graded_at: Option<chrono::DateTime<chrono::Utc>>,
-    posted_at: Option<chrono::DateTime<chrono::Utc>>,
+    posted_at: Option<chrono::NaiveDateTime>,
 }
 
 async fn stored_grade(pool: &PgPool, assignment_id: i64, user_id: i64) -> StoredGrade {
