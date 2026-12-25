@@ -21,8 +21,8 @@ verdict, not a passing one.
 | Canvas capabilities (controllers with API routes) | 222 |
 | Capabilities with a recorded answer | 30 |
 | Capabilities with no recorded answer | 192 |
-| Recorded cases the port reproduces | 313 |
-| Recorded cases the port does not reproduce | 139 |
+| Recorded cases the port reproduces | 329 |
+| Recorded cases the port does not reproduce | 123 |
 | Recorded cases not attributed to a capability | 24 |
 
 ## Every capability
@@ -81,7 +81,7 @@ verdict, not a passing one.
 | course_pacing/student_enrollment_paces_api | app/controllers/course_pacing/student_enrollment_paces_api_controller.rb | star-modules | 4 | 0 | 0 | 0 | not covered by the corpus |
 | course_reports | app/controllers/course_reports_controller.rb | star-account-reports | 3 | 0 | 0 | 0 | not covered by the corpus |
 | course_tag_conversion | app/controllers/course_tag_conversion_controller.rb | star-courses | 2 | 0 | 0 | 0 | not covered by the corpus |
-| courses | app/controllers/courses_controller.rb | star-accounts, star-courses, star-files, star-quizzes, star-ui | 38 | 38 | 20 | 18 | differs — status (200→415) ×5, header cache-control (missing key) ×4 |
+| courses | app/controllers/courses_controller.rb | star-accounts, star-courses, star-files, star-quizzes, star-ui | 38 | 38 | 24 | 14 | differs — body $.use_default_discussion_settings (value) ×2, body ×2 |
 | csp_settings | app/controllers/csp_settings_controller.rb | star-features | 8 | 0 | 0 | 0 | not covered by the corpus |
 | custom_data | app/controllers/custom_data_controller.rb | star-users | 6 | 0 | 0 | 0 | not covered by the corpus |
 | custom_gradebook_column_data_api | app/controllers/custom_gradebook_column_data_api_controller.rb | star-gradebook | 3 | 0 | 0 | 0 | not covered by the corpus |
@@ -99,10 +99,10 @@ verdict, not a passing one.
 | epub_exports | app/controllers/epub_exports_controller.rb | star-content | 3 | 0 | 0 | 0 | not covered by the corpus |
 | errors | app/controllers/errors_controller.rb | star-accounts | 1 | 0 | 0 | 0 | not covered by the corpus |
 | external_feeds | app/controllers/external_feeds_controller.rb | star-announcements | 6 | 0 | 0 | 0 | not covered by the corpus |
-| external_tools | app/controllers/external_tools_controller.rb | star-lti | 25 | 25 | 12 | 13 | differs — body $.errors (type) ×4, header cache-control (missing key) ×3 |
+| external_tools | app/controllers/external_tools_controller.rb | star-lti | 25 | 25 | 13 | 12 | differs — body $.errors (type) ×4, header cache-control (missing key) ×2 |
 | favorites | app/controllers/favorites_controller.rb | star-dashboard, star-users | 8 | 0 | 0 | 0 | not covered by the corpus |
 | feature_flags | app/controllers/feature_flags_controller.rb | star-features | 17 | 0 | 0 | 0 | not covered by the corpus |
-| files | app/controllers/files_controller.rb | star-files, star-groups, star-ui, star-users | 26 | 26 | 15 | 11 | differs — body ×3, header content-type ×2 |
+| files | app/controllers/files_controller.rb | star-files, star-groups, star-ui, star-users | 26 | 26 | 15 | 11 | differs — body ×3, header content-type ×3 |
 | folders | app/controllers/folders_controller.rb | star-files | 34 | 35 | 14 | 21 | differs — body ×10, header cache-control (missing key) ×3 |
 | grade_change_audit_api | app/controllers/grade_change_audit_api_controller.rb | star-audit | 12 | 0 | 0 | 0 | not covered by the corpus |
 | gradebook_filters_api | app/controllers/gradebook_filters_api_controller.rb | star-courses | 5 | 0 | 0 | 0 | not covered by the corpus |
@@ -114,7 +114,7 @@ verdict, not a passing one.
 | grading_standards_api | app/controllers/grading_standards_api_controller.rb | star-grading-standards | 10 | 0 | 0 | 0 | not covered by the corpus |
 | group_categories | app/controllers/group_categories_controller.rb | star-groups | 15 | 17 | 11 | 6 | differs — body $.progress (missing key) ×2, body $[0].progress (missing key) ×1 |
 | group_memberships | app/controllers/group_memberships_controller.rb | star-groups | 9 | 1 | 0 | 1 | differs |
-| groups | app/controllers/groups_controller.rb | star-groups | 16 | 19 | 13 | 6 | differs — header cache-control ×3, body ×3 |
+| groups | app/controllers/groups_controller.rb | star-groups | 16 | 19 | 14 | 5 | differs — header cache-control ×3, body ×3 |
 | history | app/controllers/history_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | immersive_reader | app/controllers/immersive_reader_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | inst_access_tokens | app/controllers/inst_access_tokens_controller.rb | star-auth | 1 | 0 | 0 | 0 | not covered by the corpus |
@@ -129,7 +129,7 @@ verdict, not a passing one.
 | live_assessments/results | app/controllers/live_assessments/results_controller.rb | star-courses | 2 | 0 | 0 | 0 | not covered by the corpus |
 | lmgb_user_details | app/controllers/lmgb_user_details_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | login | app/controllers/login_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
-| lti/account_external_tools | app/controllers/lti/account_external_tools_controller.rb | star-lti | 4 | 5 | 3 | 2 | differs — body $.errors (type) ×1, status (404→415) ×1 |
+| lti/account_external_tools | app/controllers/lti/account_external_tools_controller.rb | star-lti | 4 | 5 | 4 | 1 | differs — body $.errors (type) ×1 |
 | lti/account_lookup | app/controllers/lti/account_lookup_controller.rb | star-accounts | 1 | 2 | 0 | 2 | differs — body $.uuid (type) ×1, status (200→400) ×1 |
 | lti/asset_processor | app/controllers/lti/asset_processor_controller.rb | star-lti | 2 | 0 | 0 | 0 | not covered by the corpus |
 | lti/asset_processor_tii_migrations_api | app/controllers/lti/asset_processor_tii_migrations_api_controller.rb | star-lti | 3 | 0 | 0 | 0 | not covered by the corpus |
@@ -156,7 +156,7 @@ verdict, not a passing one.
 | lti/originality_reports_api | app/controllers/lti/originality_reports_api_controller.rb | star-lti | 5 | 0 | 0 | 0 | not covered by the corpus |
 | lti/plagiarism_assignments_api | app/controllers/lti/plagiarism_assignments_api_controller.rb | star-lti | 1 | 0 | 0 | 0 | not covered by the corpus |
 | lti/public_jwk | app/controllers/lti/public_jwk_controller.rb | star-lti | 1 | 0 | 0 | 0 | not covered by the corpus |
-| lti/registrations | app/controllers/lti/registrations_controller.rb | star-lti | 20 | 16 | 4 | 12 | differs — body $.errors[0].code (missing key) ×4, header cache-control (missing key) ×3 |
+| lti/registrations | app/controllers/lti/registrations_controller.rb | star-lti | 20 | 16 | 8 | 8 | differs — header cache-control (missing key) ×3, body $.errors[0].code (missing key) ×3 |
 | lti/resource_links | app/controllers/lti/resource_links_controller.rb | star-lti | 6 | 0 | 0 | 0 | not covered by the corpus |
 | lti/submissions_api | app/controllers/lti/submissions_api_controller.rb | star-lti | 3 | 0 | 0 | 0 | not covered by the corpus |
 | lti/subscriptions_api | app/controllers/lti/subscriptions_api_controller.rb | star-lti | 5 | 0 | 0 | 0 | not covered by the corpus |
@@ -177,7 +177,7 @@ verdict, not a passing one.
 | observer_alert_thresholds_api | app/controllers/observer_alert_thresholds_api_controller.rb | star-enrollments | 5 | 0 | 0 | 0 | not covered by the corpus |
 | observer_alerts_api | app/controllers/observer_alerts_api_controller.rb | star-users | 3 | 0 | 0 | 0 | not covered by the corpus |
 | observer_pairing_codes_api | app/controllers/observer_pairing_codes_api_controller.rb | star-users | 1 | 0 | 0 | 0 | not covered by the corpus |
-| outcome_groups_api | app/controllers/outcome_groups_api_controller.rb | star-outcomes | 40 | 40 | 34 | 6 | differs — header link ×2, status (404→415) ×2 |
+| outcome_groups_api | app/controllers/outcome_groups_api_controller.rb | star-outcomes | 40 | 40 | 36 | 4 | differs — header link ×2, status (400→200) ×1 |
 | outcome_imports_api | app/controllers/outcome_imports_api_controller.rb | star-outcomes | 8 | 0 | 0 | 0 | not covered by the corpus |
 | outcome_proficiency_api | app/controllers/outcome_proficiency_api_controller.rb | star-outcomes | 4 | 0 | 0 | 0 | not covered by the corpus |
 | outcome_results | app/controllers/outcome_results_controller.rb | star-outcomes | 6 | 0 | 0 | 0 | not covered by the corpus |
@@ -212,14 +212,14 @@ verdict, not a passing one.
 | quizzes/quiz_submission_questions | app/controllers/quizzes/quiz_submission_questions_controller.rb | star-quizzes | 6 | 0 | 0 | 0 | not covered by the corpus |
 | quizzes/quiz_submission_users | app/controllers/quizzes/quiz_submission_users_controller.rb | star-quizzes | 2 | 0 | 0 | 0 | not covered by the corpus |
 | quizzes/quiz_submissions_api | app/controllers/quizzes/quiz_submissions_api_controller.rb | star-quizzes, star-ui | 7 | 0 | 0 | 0 | not covered by the corpus |
-| quizzes/quizzes_api | app/controllers/quizzes/quizzes_api_controller.rb | star-courses, star-quizzes, star-ui | 7 | 1 | 0 | 1 | differs — status (204→415) ×1, body (lines added) ×1 |
+| quizzes/quizzes_api | app/controllers/quizzes/quizzes_api_controller.rb | star-courses, star-quizzes, star-ui | 7 | 1 | 1 | 0 | matches the recorded answers |
 | quizzes_next/quizzes_api | app/controllers/quizzes_next/quizzes_api_controller.rb | star-quizzes | 1 | 0 | 0 | 0 | not covered by the corpus |
 | release_notes | app/controllers/release_notes_controller.rb | star-accounts, star-dashboard | 8 | 0 | 0 | 0 | not covered by the corpus |
 | role_overrides | app/controllers/role_overrides_controller.rb | star-permissions | 8 | 0 | 0 | 0 | not covered by the corpus |
 | rubric_assessments | app/controllers/rubric_assessments_controller.rb | star-rubrics | 3 | 0 | 0 | 0 | not covered by the corpus |
 | rubric_associations | app/controllers/rubric_associations_controller.rb | star-rubrics | 3 | 0 | 0 | 0 | not covered by the corpus |
-| rubrics | app/controllers/rubrics_controller.rb | star-rubrics | 3 | 2 | 0 | 2 | differs — body $.context_id (missing key) ×1, body $[0].context_id (missing key) ×1 |
-| rubrics_api | app/controllers/rubrics_api_controller.rb | star-rubrics | 15 | 15 | 8 | 7 | differs — status (200→404) ×1, header cache-control (missing key) ×1 |
+| rubrics | app/controllers/rubrics_controller.rb | star-rubrics | 3 | 2 | 2 | 0 | matches the recorded answers |
+| rubrics_api | app/controllers/rubrics_api_controller.rb | star-rubrics | 15 | 15 | 12 | 3 | differs — status (200→404) ×1, header cache-control (missing key) ×1 |
 | scopes_api | app/controllers/scopes_api_controller.rb | star-courses | 1 | 0 | 0 | 0 | not covered by the corpus |
 | search | app/controllers/search_controller.rb | star-search | 4 | 1 | 0 | 1 | differs — body $ (length) ×1 |
 | sections | app/controllers/sections_controller.rb | star-courses | 9 | 0 | 0 | 0 | not covered by the corpus |

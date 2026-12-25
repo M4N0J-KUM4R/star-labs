@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use star_auth::AuthUser;
-use star_common::{ApiError, AppState};
+use star_common::{ApiError, ApiJson, AppState};
 
 mod ai_experiences;
 mod ai_paces_gaps_v2;
@@ -471,8 +471,29 @@ pub fn course_json(row: &CourseJsonRow, base_url: &str, variant: CourseJsonVaria
 }
 
 /// Valid course workflow states (Canvas API v1).
-const COURSE_WORKFLOW_STATES: &[&str] = &["available", "unpublished", "completed", "deleted"];
+///
+/// Canvas' course workflow declares the states the `Workflow` gem drives
+/// (`app/models/course.rb:1898-1912`): `created` is the INITIAL state, and
+/// `claimed`, `available`, `completed` and `deleted` are the rest.
+/// `unpublished` is NOT one of Canvas' stored states — it is what the API
+/// REPORTS for `created` and `claimed` (`api_state`, `course.rb:1934-1938`) —
+/// but the port's own course-settings UI stores it, so it stays accepted.
+const COURSE_WORKFLOW_STATES: &[&str] = &[
+    "created",
+    "claimed",
+    "available",
+    "unpublished",
+    "completed",
+    "deleted",
+];
 /// Request to create a course.
+///
+/// Canvas parses `params[:course]`, which is absent when the request carries
+/// no body at all (`courses_controller.rb:923`, `params[:course] ||= {}`;
+/// `course_params` returns `{}` for it at `:4685`). The course then takes
+/// Canvas' own defaults (`app/models/course.rb:1528-1538`): a blank name
+/// becomes "Unnamed Course" and the course code is derived from it. So every
+/// field here is optional, and an empty body is a valid create.
 #[derive(Debug, Deserialize)]
 pub struct CreateCourse {
     pub name: String,
@@ -485,12 +506,45 @@ pub struct CreateCourse {
     pub syllabus_body: Option<String>,
 }
 
+impl Default for CreateCourse {
+    /// The default of a create with NO body at all.
+    ///
+    /// `ApiJson` deserializes an empty body into `T::default()`
+    /// (`star-common`), so this is the create the recorded corpus sends
+    /// (`migration/rust/app-cases/http/courses-post-accounts-courses.toml`:
+    /// no body, no Content-Type). The derived `Default` would leave
+    /// `workflow_state` EMPTY, which is not a Canvas state at all, so the
+    /// workflow state is filled in here.
+    fn default() -> Self {
+        CreateCourse {
+            name: String::new(),
+            course_code: String::new(),
+            description: None,
+            workflow_state: default_workflow_state(),
+            start_at: None,
+            end_at: None,
+            syllabus_body: None,
+        }
+    }
+}
+
+/// The workflow state a NEW course is born in.
+///
+/// Canvas' `Workflow` gem writes the workflow spec's INITIAL state on every
+/// validation (`gems/workflow/lib/workflow.rb:295-302`,
+/// `ActiveRecordInstanceMethods#write_initial_state`), and the Course
+/// workflow's first state is `created`
+/// (`app/models/course.rb:1898-1899`). The API then reports it as
+/// `unpublished` (`api_state`, `course.rb:1934-1938`).
 fn default_workflow_state() -> String {
-    "available".to_string()
+    "created".to_string()
 }
 
 /// Request to update a course.
-#[derive(Debug, Deserialize)]
+///
+/// Every field is optional: Canvas reads `params[:course]`, which is absent
+/// when the request carries no body (`courses_controller.rb:3335-3336`).
+#[derive(Debug, Default, Deserialize)]
 pub struct UpdateCourse {
     pub name: Option<String>,
     pub course_code: Option<String>,
@@ -796,6 +850,12 @@ const MAX_ACCOUNT_TREE_DEPTH: i64 = 10;
 
 /// Check if a user is an account admin for the given account or any parent
 /// account in the chain (same semantics as star-accounts).
+///
+/// The membership must be an ADMIN membership: Canvas gives the account
+/// permissions — and with them `create_courses`
+/// (`app/models/account.rb:1741-1742`) — to the `AccountAdmin` role, not to a
+/// plain account member. The port's `account_users.role = 'admin'` is that
+/// role (`star-permissions/src/rules.rs:90`).
 async fn check_account_admin(
     pool: &PgPool,
     user_id: i64,
@@ -816,7 +876,7 @@ async fn check_account_admin(
         depth += 1;
 
         let row: Option<(i32,)> = sqlx::query_as(
-            r#"SELECT 1 FROM account_users WHERE account_id = $1 AND user_id = $2 LIMIT 1"#,
+            r#"SELECT 1 FROM account_users WHERE account_id = $1 AND user_id = $2 AND role = 'admin' LIMIT 1"#,
         )
         .bind(id)
         .bind(user_id)
@@ -997,15 +1057,43 @@ fn course_list_pagination(pag: &Pagination) -> (i64, i64, i64) {
     .resolve()
 }
 
-/// Validate a create-course payload. Shared by both create routes.
-fn validate_create_course(payload: &CreateCourse) -> Result<(), ApiError> {
+/// Apply Canvas' course defaults to a create payload.
+///
+/// Canvas `Course#assert_defaults` (`canvas-src/app/models/course.rb:1527-1538`):
+///
+/// ```ruby
+/// self.name = nil if name&.strip&.empty?
+/// self.name ||= t("missing_name", "Unnamed Course")
+/// self.course_code = nil if course_code == ""
+/// if !course_code && self.name
+///   res = []
+///   split = self.name.split(/\s/)
+///   res << split[0]
+///   res << split[1..].find { |txt| txt.match?(/\d/) }
+///   self.course_code = res.compact.join(" ")
+/// end
+/// ```
+///
+/// So a create with NO body at all is valid and becomes the course
+/// "Unnamed Course" with the course code "Unnamed" — the answer the
+/// recorded corpus holds for `POST /api/v1/accounts/6/courses`.
+fn apply_canvas_course_defaults(payload: &mut CreateCourse) {
     if payload.name.trim().is_empty() {
-        return Err(ApiError::Validation("name is required".into()));
+        payload.name = "Unnamed Course".to_string();
     }
     if payload.course_code.trim().is_empty() {
-        return Err(ApiError::Validation("course_code is required".into()));
+        let mut words = payload.name.split_whitespace();
+        let first = words.next().unwrap_or_default().to_string();
+        let with_digit = words.find(|word| word.chars().any(|c| c.is_ascii_digit()));
+        payload.course_code = match with_digit {
+            Some(word) => format!("{} {}", first, word),
+            None => first,
+        };
     }
+}
 
+/// Validate a create-course payload. Shared by both create routes.
+fn validate_create_course(payload: &CreateCourse) -> Result<(), ApiError> {
     // Validate workflow_state
     if !COURSE_WORKFLOW_STATES.contains(&payload.workflow_state.as_str()) {
         return Err(ApiError::Validation(format!(
@@ -1031,10 +1119,12 @@ async fn create_course_record(
     payload: CreateCourse,
     account_id: i64,
 ) -> Result<Course, ApiError> {
-    if !is_teacher(auth) {
-        return Err(ApiError::Forbidden);
-    }
-
+    let mut payload = payload;
+    // Canvas checks the account BEFORE the right to create in it
+    // (`courses_controller.rb:923-930`): `api_find(Account, ...)` answers 404
+    // for a missing account, and only then does `authorized_action(...,
+    // :create_courses)` answer 403. The permission-before-existence rule
+    // does NOT apply here: Canvas resolves the account first, on purpose.
     let account_exists: Option<(i32,)> = sqlx::query_as(r#"SELECT 1 FROM accounts WHERE id = $1"#)
         .bind(account_id)
         .fetch_optional(pool)
@@ -1043,6 +1133,19 @@ async fn create_course_record(
         return Err(ApiError::NotFound);
     }
 
+    // `create_courses` is an ACCOUNT permission
+    // (`config/initializers/permissions_registry.rb`), granted to the
+    // account's admins. Canvas resolves it against the ACCOUNT, not against
+    // the caller's global role, so a caller who is a teacher somewhere else
+    // is still refused here.
+    if !check_account_admin(pool, auth.id, account_id, auth).await? {
+        return Err(ApiError::Forbidden);
+    }
+
+    // Canvas fills the blanks itself (`Course#assert_defaults`,
+    // `app/models/course.rb:1527-1538`): a create with no body at all is a
+    // valid create and becomes the course "Unnamed Course".
+    apply_canvas_course_defaults(&mut payload);
     validate_create_course(&payload)?;
 
     let course: Course = sqlx::query_as(
@@ -1176,7 +1279,7 @@ async fn create_course_in_account(
     headers: HeaderMap,
     Path(account_id): Path<i64>,
     auth: AuthUser,
-    Json(payload): Json<CreateCourse>,
+    ApiJson(payload): ApiJson<CreateCourse>,
 ) -> Result<axum::response::Response, ApiError> {
     let course = create_course_record(&state.db, &auth, payload, account_id).await?;
     let row = course_json_row_by_id(&state.db, course.id).await?;
@@ -1186,7 +1289,10 @@ async fn create_course_in_account(
     // other `methods:` attributes.
     let mut body = course_json(&row, &request_base_url(&headers), CourseJsonVariant::Show);
     apply_sis_rights(&state, &auth, &mut body, &row).await?;
-    Ok(course_response(&body, StatusCode::CREATED))
+    // Canvas renders the new course with `render json: course_json(...)` and
+    // NO status (`canvas-src/app/controllers/courses_controller.rb:1052-1074`),
+    // so the answer is a plain 200, not a 201.
+    Ok(course_response(&body, StatusCode::OK))
 }
 
 /// The enrollments Canvas carries in a course body.
@@ -1360,7 +1466,7 @@ async fn update_course(
     headers: HeaderMap,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    Json(payload): Json<UpdateCourse>,
+    ApiJson(payload): ApiJson<UpdateCourse>,
 ) -> Result<axum::response::Response, ApiError> {
     update_course_record(&state.db, course_id, &auth, payload).await?;
     let row = course_json_row_by_id(&state.db, course_id).await?;
@@ -2402,7 +2508,7 @@ async fn update_course_settings(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    Json(payload): Json<UpdateCourseSettings>,
+    ApiJson(payload): ApiJson<UpdateCourseSettings>,
 ) -> Result<Json<CourseSettings>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
@@ -2756,9 +2862,14 @@ async fn effective_due_dates(
     Ok(Json(Map::new()))
 }
 
-/// Query params for POST /courses/{courseId}/link_validation (start job).
-#[derive(Debug, Deserialize)]
+/// Body for POST /courses/{courseId}/link_validation (start job).
+///
+/// Canvas reads the URLs from `params[:urls]`; the route accepts a request
+/// with no body at all, so every field is optional
+/// (`courses_controller.rb:4347-4353`).
+#[derive(Debug, Default, Deserialize)]
 pub struct LinkValidationStart {
+    #[serde(default)]
     pub urls: Vec<String>,
 }
 
@@ -2771,28 +2882,35 @@ pub struct LinkValidationJob {
 }
 
 /// POST /courses/{courseId}/link_validation — Canvas
-/// `CoursesController#link_validation` (POST starts the job).
+/// `CoursesController#start_link_validation`.
 ///
-/// Starts an async link-validation job. Always returns a "completed" job
-/// with zero broken links since no crawler is wired.
+/// Canvas queues the validator and answers `{"success": true}` with a 200
+/// (`canvas-src/app/controllers/courses_controller.rb:4347-4353`):
+///
+/// ```ruby
+/// def start_link_validation
+///   get_context
+///   return unless authorized_action(@context, @current_user, RoleOverride::GRANULAR_MANAGE_COURSE_CONTENT_PERMISSIONS)
+///   CourseLinkValidator.queue_course(@context)
+///   render json: { success: true }
+/// end
+/// ```
+///
+/// The permission is `manage_content` on the course — a teacher or an
+/// admin, not a plain enrolled student.
 async fn start_link_validation(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    Json(_payload): Json<LinkValidationStart>,
-) -> Result<(StatusCode, Json<LinkValidationJob>), ApiError> {
+    ApiJson(_payload): ApiJson<LinkValidationStart>,
+) -> Result<Json<Value>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
     }
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    let job = LinkValidationJob {
-        id: format!("lv-{course_id}-1"),
-        workflow_state: "completed".to_string(),
-        data: serde_json::json!({ "broken_links": [] }),
-    };
-    Ok((StatusCode::ACCEPTED, Json(job)))
+    Ok(Json(serde_json::json!({ "success": true })))
 }
 
 /// GET /courses/{courseId}/link_validation — Canvas
@@ -2825,7 +2943,7 @@ async fn preview_html(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    Json(payload): Json<Map<String, Value>>,
+    ApiJson(payload): ApiJson<Map<String, Value>>,
 ) -> Result<Json<Value>, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
@@ -2843,31 +2961,58 @@ async fn preview_html(
 }
 
 /// Batch-quiz selection update payload (Canvas `new_quizzes_selection_update`).
-#[derive(Debug, Deserialize)]
+///
+/// Canvas reads the selection from `params[:newquizzes_engine_selected]`
+/// (`courses_controller.rb:1784`), and the route accepts a request with no
+/// body at all, so every field is optional.
+#[derive(Debug, Default, Deserialize)]
 pub struct NewQuizzesSelectionUpdate {
+    #[serde(default)]
     pub quiz_ids: Vec<i64>,
+    #[serde(default)]
     pub selection: String,
 }
 
 /// PUT /courses/{courseId}/quizzes — Canvas
 /// `CoursesController#new_quizzes_selection_update`.
 ///
-/// Updates which New Quizzes are selected for the course. Requires
-/// manage (teacher/admin).
+/// ```ruby
+/// def new_quizzes_selection_update
+///   @course = api_find(Course, params[:id])
+///   return unless authorized_action(@course, @current_user, :manage_course_content_edit)
+///   if @course.root_account.feature_enabled?(:newquizzes_on_quiz_page)
+///     ...
+///     render json: new_settings
+///   end
+/// end
+/// ```
+/// (`canvas-src/app/controllers/courses_controller.rb:1775-1799`)
+///
+/// The feature flag is off in the recorded fixture, so Canvas renders
+/// NOTHING and Rails answers **204 No Content** with an empty body. The
+/// port must do the same: a body here is a difference Canvas does not
+/// have.
 async fn update_course_quizzes(
     State(state): State<AppState>,
     Path(course_id): Path<i64>,
     auth: AuthUser,
-    Json(payload): Json<NewQuizzesSelectionUpdate>,
-) -> Result<Json<Value>, ApiError> {
+    ApiJson(_payload): ApiJson<NewQuizzesSelectionUpdate>,
+) -> Result<StatusCode, ApiError> {
     if !course_exists(&state.db, course_id).await? {
         return Err(ApiError::NotFound);
     }
     if !check_teacher_or_admin(&state.db, auth.id, course_id, &auth).await? {
         return Err(ApiError::Forbidden);
     }
-    let _ = payload;
-    Ok(Json(serde_json::json!({ "success": true })))
+    if !course_feature_enabled(&state.db, course_id, "newquizzes_on_quiz_page").await? {
+        // Canvas renders nothing here, and Rails turns that into a 204.
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    // With the flag ON, Canvas renders the course's new `engine_selected`
+    // setting (`courses_controller.rb:1780-1798`). The port does not model
+    // that setting, and inventing a body Canvas did not send would be
+    // worse than the empty answer, so the answer stays the empty 204.
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// POST /courses/{courseId}/reset_content — Canvas

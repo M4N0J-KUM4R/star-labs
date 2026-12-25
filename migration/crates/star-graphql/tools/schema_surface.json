@@ -1,0 +1,6685 @@
+{
+  "enums": {
+    "AccountUsersSortField": [
+      "CreatedAt",
+      "LastLogin",
+      "Name",
+      "SisId"
+    ],
+    "AllowProvisionalGradingType": [
+      "Disabled",
+      "Enabled"
+    ],
+    "AssessmentType": [
+      "Grading",
+      "PeerReview",
+      "Provisonal",
+      "SelfAssessment"
+    ],
+    "AssignmentGroupState": [
+      "available",
+      "deleted"
+    ],
+    "AssignmentState": [
+      "deleted",
+      "duplicating",
+      "fail_to_import",
+      "failed_to_clone_outcome_alignment",
+      "failed_to_duplicate",
+      "failed_to_migrate",
+      "importing",
+      "migrating",
+      "outcome_alignment_cloning",
+      "published",
+      "unpublished"
+    ],
+    "AssignmentTargetSortField": [
+      "DueAt",
+      "Position",
+      "Title"
+    ],
+    "AssignmentTypeEnum": [
+      "Assignment",
+      "PeerReviewSubAssignment"
+    ],
+    "AutoLeaderPolicy": [
+      "Disabled",
+      "First",
+      "Random"
+    ],
+    "CourseFilterableEnrollmentState": [
+      "Active",
+      "Completed",
+      "CreationPending",
+      "Inactive",
+      "Invited",
+      "Rejected"
+    ],
+    "CourseFilterableEnrollmentType": [
+      "DesignerEnrollment",
+      "ObserverEnrollment",
+      "StudentEnrollment",
+      "StudentViewEnrollment",
+      "TaEnrollment",
+      "TeacherEnrollment"
+    ],
+    "CourseUsersSortDirectionType": [
+      "Asc",
+      "Desc"
+    ],
+    "CourseUsersSortFieldType": [
+      "LastActivityAt",
+      "LoginId",
+      "Name",
+      "Role",
+      "SectionName",
+      "SisId",
+      "TotalActivityTime"
+    ],
+    "CourseWorkSubmissionsOrderField": [
+      "GradedAt",
+      "PostedAt",
+      "Score",
+      "SubmittedAt"
+    ],
+    "CourseWorkflowState": [
+      "Available",
+      "Claimed",
+      "Completed",
+      "Created",
+      "Deleted",
+      "Unpublished"
+    ],
+    "DiscussionEntryPinningType": [
+      "Pinned",
+      "PinnedByMe",
+      "Unpinned"
+    ],
+    "DiscussionFilterType": [
+      "All",
+      "Assignment",
+      "Graded",
+      "Unpublished",
+      "Unread"
+    ],
+    "DiscussionParticipantFilter": [
+      "All",
+      "Replies",
+      "Unread"
+    ],
+    "DiscussionSortOrderType": [
+      "Asc",
+      "Desc"
+    ],
+    "DiscussionTopicAnonymousStateType": [
+      "full_anonymity",
+      "off",
+      "partial_anonymity"
+    ],
+    "DiscussionTopicContextType": [
+      "Course",
+      "Group"
+    ],
+    "DiscussionTopicDiscussionType": [
+      "flat",
+      "not_threaded",
+      "side_comment",
+      "threaded"
+    ],
+    "DraftableSubmissionType": [
+      "MediaRecording",
+      "OnlineTextEntry",
+      "OnlineUpload"
+    ],
+    "EligibilityIssueLevel": [
+      "Error",
+      "Info",
+      "Warning"
+    ],
+    "EnrollmentType": [
+      "DesignerEnrollment",
+      "ObserverEnrollment",
+      "StudentEnrollment",
+      "StudentViewEnrollment",
+      "TaEnrollment",
+      "TeacherEnrollment"
+    ],
+    "EnrollmentWorkflowState": [
+      "Active",
+      "Completed",
+      "CreationPending",
+      "Deleted",
+      "Inactive",
+      "Invited",
+      "Rejected",
+      "Suspended"
+    ],
+    "EnrollmentsSortDirectionType": [
+      "Asc",
+      "Desc"
+    ],
+    "EnrollmentsSortFieldType": [
+      "LastActivityAt",
+      "Role",
+      "SectionName"
+    ],
+    "ExternalToolPlacementType": [
+      "ActivityAssetProcessor",
+      "homework_submission",
+      "link_selection",
+      "resource_selection"
+    ],
+    "ExternalToolState": [
+      "Active",
+      "Deleted"
+    ],
+    "GradeState": [
+      "active",
+      "deleted"
+    ],
+    "GradingRole": [
+      "FinalGrader",
+      "Grader",
+      "ModeratedGrader"
+    ],
+    "GradingType": [
+      "GpaScale",
+      "LetterGrade",
+      "NotGraded",
+      "PassFail",
+      "Percent",
+      "Points"
+    ],
+    "GroupMembershipState": [
+      "Accepted",
+      "Deleted",
+      "Invited",
+      "Rejected",
+      "Requested"
+    ],
+    "GroupState": [
+      "Available",
+      "Deleted"
+    ],
+    "InstitutionalTagUsersSortDirection": [
+      "Asc",
+      "Desc"
+    ],
+    "InstitutionalTagUsersSortField": [
+      "CreatedAt",
+      "Name",
+      "SisId"
+    ],
+    "InstitutionalTagWorkflowState": [
+      "Active",
+      "Archived",
+      "Deleted"
+    ],
+    "LatePolicyStatusType": [
+      "Extended",
+      "Late",
+      "Missing",
+      "None"
+    ],
+    "MediaTrackWorkflowState": [
+      "Active",
+      "Deleted"
+    ],
+    "MediaType": [
+      "Audio",
+      "Video"
+    ],
+    "ModuleCompletionStatus": [
+      "Completed",
+      "InProgress",
+      "Locked",
+      "Started",
+      "Unlocked",
+      "Unstarted"
+    ],
+    "NodeType": [
+      "Account",
+      "AllocationRule",
+      "Assignment",
+      "AssignmentGroup",
+      "Conversation",
+      "Course",
+      "Discussion",
+      "DiscussionEntry",
+      "Enrollment",
+      "File",
+      "Folder",
+      "GradingPeriod",
+      "GradingPeriodGroup",
+      "Group",
+      "GroupSet",
+      "InstitutionalTag",
+      "InstitutionalTagAssociation",
+      "InstitutionalTagCategory",
+      "InternalSetting",
+      "LearningOutcomeGroup",
+      "MediaObject",
+      "Module",
+      "ModuleItem",
+      "ModuleProgression",
+      "OutcomeCalculationMethod",
+      "OutcomeProficiency",
+      "Page",
+      "PeerReviewSubAssignment",
+      "PostPolicy",
+      "Progress",
+      "Rubric",
+      "Section",
+      "SubAssignment",
+      "Submission",
+      "Term",
+      "UsageRights",
+      "User"
+    ],
+    "NotificationPreferencesContextType": [
+      "Account",
+      "Course"
+    ],
+    "OnlineSubmissionType": [
+      "basic_lti_launch",
+      "media_recording",
+      "online_text_entry",
+      "online_upload",
+      "online_url",
+      "student_annotation"
+    ],
+    "OrderDirection": [
+      "Asc",
+      "Desc"
+    ],
+    "OutcomeFriendlyDescriptionType": [
+      "Custom",
+      "Default"
+    ],
+    "PeerReviewStatus": [
+      "Assigned",
+      "Graded",
+      "Removed",
+      "Submitted"
+    ],
+    "ProgressState": [
+      "completed",
+      "failed",
+      "queued",
+      "running"
+    ],
+    "Requirement": [
+      "MinScore",
+      "MustContribute",
+      "MustMarkDone",
+      "MustSubmit",
+      "MustView"
+    ],
+    "SelfSignupPolicy": [
+      "Disabled",
+      "Enabled",
+      "Restricted"
+    ],
+    "Sticker": [
+      "Heart",
+      "RedFlag",
+      "Sunglasses",
+      "Surprised",
+      "ThumbsDown",
+      "ThumbsUp"
+    ],
+    "SubmissionCommentStatusType": [
+      "Read",
+      "Unread"
+    ],
+    "SubmissionGradingStatus": [
+      "Excused",
+      "Graded",
+      "NeedsGrading",
+      "NeedsReview"
+    ],
+    "SubmissionHistoryOrderField": [
+      "Attempt"
+    ],
+    "SubmissionOrderField": [
+      "GradedAt",
+      "PostedAt",
+      "Score",
+      "SubmittedAt"
+    ],
+    "SubmissionPostingStatus": [
+      "Hidden",
+      "Posted"
+    ],
+    "SubmissionSearchOrderField": [
+      "Score",
+      "SubmittedAt"
+    ],
+    "SubmissionState": [
+      "Deleted",
+      "Graded",
+      "PendingReview",
+      "Submitted",
+      "Ungraded",
+      "Unsubmitted"
+    ],
+    "SubmissionStatusTagType": [
+      "Excused",
+      "Extended",
+      "Late",
+      "Missing",
+      "Resubmitted"
+    ],
+    "SubmissionType": [
+      "Ams",
+      "Attendance",
+      "BasicLtiLaunch",
+      "DiscussionTopic",
+      "ExternalTool",
+      "MediaRecording",
+      "None",
+      "NotGraded",
+      "OnPaper",
+      "OnlineQuiz",
+      "OnlineTextEntry",
+      "OnlineUpload",
+      "OnlineUrl",
+      "PeerReview",
+      "StudentAnnotation",
+      "WikiPage"
+    ]
+  },
+  "inputs": {
+    "AcceptEnrollmentInvitationInput": [
+      "enrollmentUuid"
+    ],
+    "AccountUsersFilter": [
+      "enrollmentType",
+      "includeTermEnrollments",
+      "searchTerm"
+    ],
+    "AccountUsersSortInput": [
+      "direction",
+      "field"
+    ],
+    "AddConversationMessageInput": [
+      "body",
+      "conversationId"
+    ],
+    "AdhocStudents": [
+      "userIds"
+    ],
+    "AllocationRulesFilterInput": [
+      "assignmentIds",
+      "includeDeleted"
+    ],
+    "ApplyInstitutionalTagInput": [
+      "courseId",
+      "institutionalTagId",
+      "userId"
+    ],
+    "AssignedStudentsFilter": [
+      "sectionIds",
+      "studentIds"
+    ],
+    "AssignmentFilter": [
+      "gradingPeriodId",
+      "searchTerm",
+      "submissionTypes",
+      "userId"
+    ],
+    "AssignmentOverrideCreateOrUpdate": [
+      "courseId",
+      "courseSectionId",
+      "dueAt",
+      "groupId",
+      "id",
+      "lockAt",
+      "noopId",
+      "studentIds",
+      "title",
+      "unassignItem",
+      "unlockAt"
+    ],
+    "AssignmentTargetSortOrder": [
+      "direction",
+      "field"
+    ],
+    "AutoGradeSubmissionInput": [
+      "submissionId"
+    ],
+    "CourseSectionsFilter": [
+      "assignmentId"
+    ],
+    "CourseUsersFilter": [
+      "enrollmentRoleIds",
+      "enrollmentStates",
+      "enrollmentTypes",
+      "excludeTestStudents",
+      "searchTerm",
+      "userIds"
+    ],
+    "CourseUsersSortInputType": [
+      "direction",
+      "field"
+    ],
+    "CreateAllocationRuleInput": [
+      "assignmentId",
+      "data"
+    ],
+    "CreateAssignmentInput": [
+      "allowedExtensions",
+      "courseId",
+      "description",
+      "dueAt",
+      "lockAt",
+      "name",
+      "pointsPossible",
+      "state",
+      "submissionTypes",
+      "unlockAt"
+    ],
+    "CreateCommentBankItemInput": [
+      "comment",
+      "courseId"
+    ],
+    "CreateConversationInput": [
+      "body",
+      "recipientIds",
+      "subject"
+    ],
+    "CreateDiscussionEntryInput": [
+      "discussionTopicId",
+      "message",
+      "parentId"
+    ],
+    "CreateDiscussionTopicInput": [
+      "allowRating",
+      "anonymousState",
+      "contextId",
+      "contextType",
+      "delayedPostAt",
+      "discussionType",
+      "expanded",
+      "expandedLocked",
+      "fileId",
+      "groupCategoryId",
+      "isAnnouncement",
+      "isAnonymousAuthor",
+      "lockAt",
+      "locked",
+      "message",
+      "onlyGradersCanRate",
+      "onlyVisibleToOverrides",
+      "podcastEnabled",
+      "podcastHasStudentPosts",
+      "published",
+      "requireInitialPost",
+      "sortOrder",
+      "sortOrderLocked",
+      "specificSections",
+      "title",
+      "todoDate"
+    ],
+    "CreateGroupInSetInput": [
+      "groupSetId",
+      "name"
+    ],
+    "CreateGroupSetInput": [
+      "courseId",
+      "name"
+    ],
+    "CreateInstitutionalTagCategoryInput": [
+      "accountId",
+      "description",
+      "name"
+    ],
+    "CreateInstitutionalTagInput": [
+      "accountId",
+      "categoryId",
+      "description",
+      "name"
+    ],
+    "CreateInternalSettingInput": [
+      "name",
+      "value"
+    ],
+    "CreateLearningOutcomeGroupInput": [
+      "description",
+      "id",
+      "title",
+      "vendorGuid"
+    ],
+    "CreateLearningOutcomeInput": [
+      "calculationInt",
+      "calculationMethod",
+      "description",
+      "displayName",
+      "groupId",
+      "masteryPoints",
+      "ratings",
+      "title",
+      "vendorGuid"
+    ],
+    "CreateModuleInput": [
+      "courseId",
+      "name",
+      "position"
+    ],
+    "CreateOutcomeCalculationMethodInput": [
+      "calculationInt",
+      "calculationMethod",
+      "courseId"
+    ],
+    "CreateOutcomeProficiencyInput": [
+      "courseId",
+      "ratings"
+    ],
+    "CreateSubmissionCommentInput": [
+      "attempt",
+      "comment",
+      "draftComment",
+      "fileIds",
+      "groupComment",
+      "mediaObjectId",
+      "mediaObjectType",
+      "reviewerSubmissionId",
+      "submissionId"
+    ],
+    "CreateSubmissionDraftInput": [
+      "activeSubmissionType",
+      "body",
+      "submissionAttempt",
+      "submissionId",
+      "url"
+    ],
+    "CreateSubmissionInput": [
+      "assignmentId",
+      "body",
+      "fileIds",
+      "mediaId",
+      "resourceLinkLookupUuid",
+      "studentId",
+      "submissionType",
+      "url",
+      "userId"
+    ],
+    "CreateUserInboxLabelInput": [
+      "color",
+      "name"
+    ],
+    "DashboardObserveeFilter": [
+      "includeInactive",
+      "observeeIds"
+    ],
+    "DeleteAllocationRuleInput": [
+      "allocationRuleId"
+    ],
+    "DeleteCommentBankItemInput": [
+      "commentBankItemId"
+    ],
+    "DeleteConversationInput": [
+      "conversationId"
+    ],
+    "DeleteConversationMessagesInput": [
+      "conversationId",
+      "messageIds"
+    ],
+    "DeleteConversationsInput": [
+      "conversationIds"
+    ],
+    "DeleteCustomGradeStatusInput": [
+      "customGradeStatusId"
+    ],
+    "DeleteDiscussionEntryInput": [
+      "discussionEntryId"
+    ],
+    "DeleteDiscussionTopicInput": [
+      "id"
+    ],
+    "DeleteInternalSettingInput": [
+      "internalSettingId"
+    ],
+    "DeleteLearningOutcomeGroupInput": [
+      "outcomeGroupId"
+    ],
+    "DeleteLearningOutcomeInput": [
+      "outcomeId"
+    ],
+    "DeleteOutcomeCalculationMethodInput": [
+      "outcomeCalculationMethodId"
+    ],
+    "DeleteOutcomeLinksInput": [
+      "outcomeGroupId",
+      "outcomeIds"
+    ],
+    "DeleteOutcomeProficiencyInput": [
+      "outcomeProficiencyId"
+    ],
+    "DeleteSubmissionCommentInput": [
+      "submissionCommentId"
+    ],
+    "DeleteSubmissionDraftInput": [
+      "submissionDraftId"
+    ],
+    "DeleteUserInboxLabelInput": [
+      "inboxLabelId"
+    ],
+    "DiscussionFilter": [
+      "isAnnouncement",
+      "searchTerm",
+      "userId"
+    ],
+    "DismissAccountNotificationInput": [
+      "notificationId"
+    ],
+    "EnrollmentFilterInput": [
+      "roles",
+      "states",
+      "types"
+    ],
+    "EnrollmentsSortInputType": [
+      "direction",
+      "field"
+    ],
+    "FileFilter": [
+      "searchTerm",
+      "userId"
+    ],
+    "GradesEnrollmentFilter": [
+      "enrollmentIds"
+    ],
+    "HideAssignmentGradesForSectionsInput": [
+      "assignmentId",
+      "sectionIds"
+    ],
+    "HideAssignmentGradesInput": [
+      "assignmentId"
+    ],
+    "ImportOutcomesInput": [
+      "courseId",
+      "outcomeGroupId"
+    ],
+    "InstitutionalTagUsersSortInput": [
+      "direction",
+      "field"
+    ],
+    "MarkSubmissionCommentsReadInput": [
+      "submissionId"
+    ],
+    "ModuleFilterInput": [
+      "includeDeleted",
+      "published"
+    ],
+    "ModuleItemFilter": [
+      "includeDeleted",
+      "published"
+    ],
+    "MoveOutcomeLinksInput": [
+      "outcomeGroupId",
+      "outcomeIds",
+      "targetOutcomeGroupId"
+    ],
+    "PageFilter": [
+      "searchTerm",
+      "userId"
+    ],
+    "PostAssignmentGradesForSectionsInput": [
+      "assignmentId",
+      "gradedOnly",
+      "sectionIds"
+    ],
+    "PostAssignmentGradesInput": [
+      "assignmentId",
+      "gradedOnly",
+      "onlyStudentIds",
+      "sectionIds",
+      "skipStudentIds"
+    ],
+    "PostDraftSubmissionCommentInput": [
+      "comment",
+      "submissionId"
+    ],
+    "ProficiencyRatingInput": [
+      "description",
+      "points"
+    ],
+    "QuizFilter": [
+      "searchTerm",
+      "userId"
+    ],
+    "RejectEnrollmentInvitationInput": [
+      "enrollmentUuid"
+    ],
+    "RemoveInstitutionalTagInput": [
+      "courseId",
+      "institutionalTagId",
+      "userId"
+    ],
+    "ReorderModuleItemsInput": [
+      "itemIds",
+      "moduleId"
+    ],
+    "RestoreDeletedDiscussionEntryInput": [
+      "discussionEntryId"
+    ],
+    "SaveRubricAssessmentInput": [
+      "data",
+      "rubricId",
+      "score",
+      "submissionId"
+    ],
+    "SelectProvisionalGradeInput": [
+      "provisionalGradeId"
+    ],
+    "SetAssignmentPostPolicyInput": [
+      "assignmentId",
+      "postManually"
+    ],
+    "SetCoursePostPolicyInput": [
+      "courseId",
+      "postManually"
+    ],
+    "SetFriendlyDescriptionInput": [
+      "courseId",
+      "description",
+      "learningOutcomeId"
+    ],
+    "SetModuleItemCompletionInput": [
+      "done",
+      "moduleItemId"
+    ],
+    "SetOverrideScoreInput": [
+      "enrollmentId",
+      "overrideScore"
+    ],
+    "SetOverrideStatusInput": [
+      "enrollmentId",
+      "overrideStatusId"
+    ],
+    "SetRubricSelfAssessmentInput": [
+      "assignmentId",
+      "enabled"
+    ],
+    "SubmissionCommentFilterInput": [
+      "authorId"
+    ],
+    "SubmissionFilterInput": [
+      "gradedStates",
+      "postingStatuses",
+      "states"
+    ],
+    "SubmissionHistoryFilterInput": [
+      "attempts"
+    ],
+    "SubmissionHistoryOrder": [
+      "direction",
+      "field"
+    ],
+    "SubmissionOrderCriteria": [
+      "direction",
+      "field"
+    ],
+    "SubmissionSearchFilterInput": [
+      "includeUnsubmitted",
+      "states",
+      "text",
+      "userId"
+    ],
+    "SubmissionSearchOrder": [
+      "direction",
+      "field"
+    ],
+    "SubmitAutoGradeFeedbackInput": [
+      "accepted",
+      "autoGradeResultId"
+    ],
+    "SubscribeToDiscussionTopicInput": [
+      "discussionTopicId",
+      "subscribed"
+    ],
+    "UpdateAllocationRuleInput": [
+      "allocationRuleId",
+      "data"
+    ],
+    "UpdateAssignmentInput": [
+      "allowedExtensions",
+      "assignmentOverrides",
+      "description",
+      "dueAt",
+      "id",
+      "lockAt",
+      "name",
+      "pointsPossible",
+      "state",
+      "submissionTypes",
+      "unlockAt"
+    ],
+    "UpdateCommentBankItemInput": [
+      "comment",
+      "commentBankItemId"
+    ],
+    "UpdateConversationParticipantsInput": [
+      "conversationId",
+      "starred"
+    ],
+    "UpdateDiscussionEntriesReadStateInput": [
+      "discussionEntryIds",
+      "discussionTopicId",
+      "read"
+    ],
+    "UpdateDiscussionEntryInput": [
+      "discussionEntryId",
+      "message"
+    ],
+    "UpdateDiscussionEntryParticipantInput": [
+      "discussionEntryId",
+      "forcedReadState",
+      "rating"
+    ],
+    "UpdateDiscussionReadStateInput": [
+      "discussionTopicId",
+      "read"
+    ],
+    "UpdateDiscussionThreadReadStateInput": [
+      "discussionEntryId",
+      "discussionTopicId",
+      "read"
+    ],
+    "UpdateDiscussionTopicInput": [
+      "allowRating",
+      "anonymousState",
+      "assignment",
+      "checkpoints",
+      "delayedPostAt",
+      "discussionTopicId",
+      "discussionType",
+      "expanded",
+      "expandedLocked",
+      "fileId",
+      "groupCategoryId",
+      "lockAt",
+      "locked",
+      "message",
+      "notifyUsers",
+      "onlyGradersCanRate",
+      "onlyVisibleToOverrides",
+      "podcastEnabled",
+      "podcastHasStudentPosts",
+      "published",
+      "removeAttachment",
+      "requireInitialPost",
+      "setCheckpoints",
+      "sortOrder",
+      "sortOrderLocked",
+      "specificSections",
+      "title",
+      "todoDate"
+    ],
+    "UpdateDiscussionTopicParticipantInput": [
+      "discussionTopicId",
+      "sortOrder",
+      "subscribed"
+    ],
+    "UpdateGradebookGroupFilterInput": [
+      "courseId",
+      "filter",
+      "position"
+    ],
+    "UpdateInstitutionalTagArchivedStateInput": [
+      "archived",
+      "institutionalTagId"
+    ],
+    "UpdateInstitutionalTagCategoryArchivedStateInput": [
+      "archived",
+      "institutionalTagCategoryId"
+    ],
+    "UpdateInstitutionalTagCategoryInput": [
+      "description",
+      "institutionalTagCategoryId",
+      "name"
+    ],
+    "UpdateInstitutionalTagInput": [
+      "description",
+      "institutionalTagId",
+      "name"
+    ],
+    "UpdateInternalSettingInput": [
+      "internalSettingId",
+      "value"
+    ],
+    "UpdateLearnerDashboardTabSelectionInput": [
+      "contextId",
+      "contextType",
+      "tabHandle"
+    ],
+    "UpdateLearningOutcomeGroupInput": [
+      "description",
+      "id",
+      "parentOutcomeGroupId",
+      "title",
+      "vendorGuid"
+    ],
+    "UpdateLearningOutcomeInput": [
+      "calculationInt",
+      "calculationMethod",
+      "description",
+      "displayName",
+      "id",
+      "masteryPoints",
+      "ratings",
+      "title",
+      "vendorGuid"
+    ],
+    "UpdateMyInboxSettingsInput": [
+      "outOfOfficeFirstDate",
+      "outOfOfficeLastDate",
+      "outOfOfficeMessage",
+      "outOfOfficeSubject",
+      "signature",
+      "useOutOfOffice",
+      "useSignature"
+    ],
+    "UpdateNotificationPreferencesInput": [
+      "communicationChannelId",
+      "frequency",
+      "notification"
+    ],
+    "UpdateOutcomeCalculationMethodInput": [
+      "calculationInt",
+      "calculationMethod",
+      "outcomeCalculationMethodId"
+    ],
+    "UpdateOutcomeProficiencyInput": [
+      "outcomeProficiencyId",
+      "ratings"
+    ],
+    "UpdateRubricArchivedStateInput": [
+      "archived",
+      "rubricId"
+    ],
+    "UpdateRubricAssessmentReadStateInput": [
+      "read",
+      "rubricAssessmentId"
+    ],
+    "UpdateSpeedGraderSettingsInput": [
+      "courseId",
+      "settings"
+    ],
+    "UpdateSplitScreenViewDeeplyNestedAlertInput": [
+      "dismissed"
+    ],
+    "UpdateSubmissionGradeInput": [
+      "grade",
+      "score",
+      "submissionId"
+    ],
+    "UpdateSubmissionGradeStatusInput": [
+      "statusId",
+      "submissionId"
+    ],
+    "UpdateSubmissionStickerInput": [
+      "sticker",
+      "submissionId"
+    ],
+    "UpdateSubmissionStudentEnteredScoreInput": [
+      "enteredScore",
+      "submissionId"
+    ],
+    "UpdateSubmissionsReadStateInput": [
+      "read",
+      "submissionIds"
+    ],
+    "UpdateUserDiscussionsSplitscreenViewInput": [
+      "enabled"
+    ],
+    "UpdateWidgetDashboardConfigInput": [
+      "layout",
+      "settings",
+      "widget"
+    ],
+    "UpdateWidgetDashboardLayoutInput": [
+      "layout"
+    ],
+    "UpsertCustomGradeStatusInput": [
+      "appliesToFinalGrade",
+      "appliesToSubmissions",
+      "color",
+      "icon",
+      "id",
+      "name"
+    ],
+    "UpsertStandardGradeStatusInput": [
+      "color",
+      "hidden",
+      "id",
+      "statusName"
+    ],
+    "UserGroupMembershipsFilterInput": [
+      "includeInactive"
+    ]
+  },
+  "interfaces": {
+    "Node": []
+  },
+  "types": {
+    "AIGradeCriterionResult": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AIGradeRating": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AIGradeResult": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AcceptEnrollmentInvitationPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Account": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "outcomeProficiency": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "parentAccountsConnection": {
+          "args": [
+            "ctx",
+            "after"
+          ],
+          "type": "?"
+        },
+        "rootOutcomeGroup": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "state": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "AccountConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "AccountEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AccountNotification": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "accountId": {
+          "args": [],
+          "type": "ID"
+        },
+        "accountName": {
+          "args": [],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "endAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "icon": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "message": {
+          "args": [],
+          "type": "&str"
+        },
+        "notificationType": {
+          "args": [],
+          "type": "?"
+        },
+        "siteAdmin": {
+          "args": [],
+          "type": "bool"
+        },
+        "startAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "subject": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "ActivityStream": {
+      "fields": {
+        "items": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "userId": {
+          "args": [],
+          "type": "ID"
+        }
+      },
+      "kind": "object"
+    },
+    "AdhocStudents": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AllocationRule": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AllocationRulePayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AnonymousStudentIdentity": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AnonymousUser": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AssessmentRequest": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Assignment": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "allowedAttempts": {
+          "args": [],
+          "type": "?"
+        },
+        "allowedExtensions": {
+          "args": [],
+          "type": "?"
+        },
+        "assignmentGroup": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "assignmentGroupId": {
+          "args": [],
+          "type": "?"
+        },
+        "assignmentOverrides": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "courseId": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "description": {
+          "args": [],
+          "type": "?"
+        },
+        "dueAt": {
+          "args": [],
+          "type": "?"
+        },
+        "expectsSubmission": {
+          "args": [],
+          "type": "?"
+        },
+        "gradeGroupStudentsIndividually": {
+          "args": [],
+          "type": "?"
+        },
+        "gradesPublished": {
+          "args": [],
+          "type": "?"
+        },
+        "gradingPeriodId": {
+          "args": [],
+          "type": "?"
+        },
+        "gradingStandard": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "gradingType": {
+          "args": [],
+          "type": "?"
+        },
+        "groupCategoryId": {
+          "args": [],
+          "type": "?"
+        },
+        "groupSet": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "hasSubmittedSubmissions": {
+          "args": [],
+          "type": "?"
+        },
+        "htmlUrl": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "lockAt": {
+          "args": [],
+          "type": "?"
+        },
+        "lockInfo": {
+          "args": [],
+          "type": "?"
+        },
+        "ltiAssetProcessorsConnection": {
+          "args": [
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "modules": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "nonDigitalSubmission": {
+          "args": [],
+          "type": "?"
+        },
+        "omitFromFinalGrade": {
+          "args": [],
+          "type": "?"
+        },
+        "originalityReportVisibility": {
+          "args": [],
+          "type": "?"
+        },
+        "pointsPossible": {
+          "args": [],
+          "type": "f64"
+        },
+        "position": {
+          "args": [],
+          "type": "?"
+        },
+        "published": {
+          "args": [],
+          "type": "?"
+        },
+        "rubric": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "rubricAssociation": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "rubricSelfAssessmentEnabled": {
+          "args": [],
+          "type": "?"
+        },
+        "scoreStatistic": {
+          "args": [],
+          "type": "?"
+        },
+        "state": {
+          "args": [],
+          "type": "AssignmentState"
+        },
+        "submissionTypes": {
+          "args": [],
+          "type": "?"
+        },
+        "submissionsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "filter"
+          ],
+          "type": "?"
+        },
+        "suppressAssignment": {
+          "args": [],
+          "type": "bool"
+        },
+        "unlockAt": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "AssignmentAllocationRules": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AssignmentConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "AssignmentEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AssignmentGroup": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "assignmentsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "courseId": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "?"
+        },
+        "gradesConnection": {
+          "args": [
+            "ctx",
+            "filter"
+          ],
+          "type": "?"
+        },
+        "groupWeight": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "name": {
+          "args": [],
+          "type": "?"
+        },
+        "position": {
+          "args": [],
+          "type": "?"
+        },
+        "rules": {
+          "args": [],
+          "type": "?"
+        },
+        "sisId": {
+          "args": [],
+          "type": "?"
+        },
+        "state": {
+          "args": [],
+          "type": "AssignmentGroupState"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "AssignmentGroupConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "AssignmentGroupEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AssignmentGroupRules": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AssignmentMutations": {
+      "fields": {
+        "createAssignment": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateAssignment": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "AssignmentOverride": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "?"
+        },
+        "dueAt": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "lockAt": {
+          "args": [],
+          "type": "?"
+        },
+        "set": {
+          "args": [],
+          "type": "?"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        },
+        "unlockAt": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "AssignmentOverrideConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "AssignmentOverrideEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AssignmentOverrideSet": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AssignmentRubricAssessment": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AssignmentScoreStatistic": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AuditEvent": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AuditEventExternalTool": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AuditEventQuiz": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AuditEventRole": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AuditEventType": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AuditEventUser": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AuditLogs": {
+      "fields": {
+        "mutationLogs": {
+          "args": [
+            "assetString"
+          ],
+          "type": "MutationLogConnection"
+        }
+      },
+      "kind": "object"
+    },
+    "AutoGradeEligibility": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AutoGradeIssue": {
+      "fields": {},
+      "kind": "object"
+    },
+    "AutoGradeSubmissionPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchBConversation": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchBConversationMessage": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchBDiscussionEntry": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchBError": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchBGroup": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchBGroupSet": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchBModule": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchBMutations": {
+      "fields": {
+        "addConversationMessage": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createConversation": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createDiscussionEntry": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createGroupInSet": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createGroupSet": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createModule": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createSubmission": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteConversation": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "markSubmissionCommentsRead": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateSubmissionGrade": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "BatchCError": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchCMutations": {
+      "fields": {
+        "deleteDiscussionEntry": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteLearningOutcome": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteLearningOutcomeGroup": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteSubmissionComment": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "saveRubricAssessment": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateDiscussionEntry": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateNotificationPreferences": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "BatchCNotificationPolicy": {
+      "fields": {},
+      "kind": "object"
+    },
+    "BatchG1Mutations": {
+      "fields": {
+        "createOutcomeCalculationMethod": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createOutcomeProficiency": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteConversationMessages": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteConversations": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteOutcomeCalculationMethod": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteOutcomeLinks": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteOutcomeProficiency": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "importOutcomes": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "moveOutcomeLinks": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "reorderModuleItems": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "restoreDeletedDiscussionEntry": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "setFriendlyDescription": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "setModuleItemCompletion": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateConversationParticipants": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateDiscussionEntriesReadState": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateDiscussionEntryParticipant": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateDiscussionReadState": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateDiscussionThreadReadState": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateDiscussionTopicParticipant": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateOutcomeCalculationMethod": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateOutcomeProficiency": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "BatchG2Mutations": {
+      "fields": {
+        "autoGradeSubmission": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createCommentBankItem": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createSubmissionDraft": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteCommentBankItem": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteCustomGradeStatus": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteSubmissionDraft": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "hideAssignmentGrades": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "hideAssignmentGradesForSections": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "postAssignmentGrades": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "postAssignmentGradesForSections": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "postDraftSubmissionComment": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "selectProvisionalGrade": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "setAssignmentPostPolicy": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "setCoursePostPolicy": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "setOverrideScore": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "setOverrideStatus": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "setRubricSelfAssessment": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "submitAutoGradeFeedback": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateCommentBankItem": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateRubricArchivedState": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateRubricAssessmentReadState": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateSubmissionGradeStatus": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateSubmissionSticker": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateSubmissionStudentEnteredScore": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateSubmissionsReadState": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "upsertCustomGradeStatus": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "upsertStandardGradeStatus": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "BatchG3Mutations": {
+      "fields": {
+        "applyInstitutionalTag": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createAllocationRule": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createInstitutionalTag": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createInstitutionalTagCategory": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createUserInboxLabel": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteAllocationRule": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteUserInboxLabel": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "removeInstitutionalTag": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateAllocationRule": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateGradebookGroupFilter": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateInstitutionalTag": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateInstitutionalTagArchivedState": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateInstitutionalTagCategory": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateInstitutionalTagCategoryArchivedState": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateLearnerDashboardTabSelection": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateSpeedGraderSettings": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateSplitScreenViewDeeplyNestedAlert": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateUserDiscussionsSplitscreenView": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateWidgetDashboardConfig": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateWidgetDashboardLayout": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "Checkpoint": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CommentBankItem": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CommentBankItemPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CommunicationChannel": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ContentTag": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ContentTagConnection": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Conversation": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "canReply": {
+          "args": [],
+          "type": "?"
+        },
+        "conversationMessagesConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "conversationMessagesCount": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "conversationParticipantsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "isPrivate": {
+          "args": [],
+          "type": "bool"
+        },
+        "subject": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "ConversationMessage": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "author": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "body": {
+          "args": [],
+          "type": "&str"
+        },
+        "conversationId": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        }
+      },
+      "kind": "object"
+    },
+    "ConversationMessageConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "ConversationMessageEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ConversationParticipant": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "conversation": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "label": {
+          "args": [],
+          "type": "?"
+        },
+        "subscribed": {
+          "args": [],
+          "type": "bool"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "?"
+        },
+        "user": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "userId": {
+          "args": [],
+          "type": "ID"
+        },
+        "workflowState": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "ConversationParticipantConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "ConversationParticipantEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ConversationParticipantPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ConversationPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Course": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "account": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "assignmentGroups": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "assignmentGroupsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "assignmentsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "filter"
+          ],
+          "type": "?"
+        },
+        "courseCode": {
+          "args": [],
+          "type": "&str"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "discussionsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "filter"
+          ],
+          "type": "?"
+        },
+        "endAt": {
+          "args": [],
+          "type": "?"
+        },
+        "enrollmentsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "externalToolsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "filesConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "filter"
+          ],
+          "type": "?"
+        },
+        "foldersConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "gradingPeriods": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "gradingStandards": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "groupSets": {
+          "args": [
+            "ctx",
+            "includeNonCollaborative"
+          ],
+          "type": "?"
+        },
+        "groupSetsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "includeNonCollaborative"
+          ],
+          "type": "?"
+        },
+        "groupsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "modulesConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "outcomeGroups": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "outcomeProficiency": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "outcomesConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "pagesConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "filter"
+          ],
+          "type": "?"
+        },
+        "permissions": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "quizzesConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "filter"
+          ],
+          "type": "?"
+        },
+        "rubricsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "sectionsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "filter"
+          ],
+          "type": "?"
+        },
+        "settings": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "startAt": {
+          "args": [],
+          "type": "?"
+        },
+        "state": {
+          "args": [],
+          "type": "&str"
+        },
+        "syllabusBody": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "usersConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "filter",
+            "sort"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "CourseDashboardCard": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CourseDashboardCardLink": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CourseGradeStatus": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CourseOutcomeAlignmentStats": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CoursePermissions": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CourseProgression": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CourseRequirements": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CourseSettings": {
+      "fields": {
+        "allowFinalGradeOverride": {
+          "args": [],
+          "type": "bool"
+        },
+        "allowStudentAnonymousDiscussionTopics": {
+          "args": [],
+          "type": "bool"
+        },
+        "allowStudentDiscussionEditing": {
+          "args": [],
+          "type": "bool"
+        },
+        "allowStudentDiscussionReporting": {
+          "args": [],
+          "type": "bool"
+        },
+        "allowStudentDiscussionTopics": {
+          "args": [],
+          "type": "bool"
+        },
+        "allowStudentForumAttachments": {
+          "args": [],
+          "type": "bool"
+        },
+        "allowStudentOrganizedGroups": {
+          "args": [],
+          "type": "bool"
+        },
+        "bannerImageId": {
+          "args": [],
+          "type": "?"
+        },
+        "bannerImageUrl": {
+          "args": [],
+          "type": "?"
+        },
+        "conditionalRelease": {
+          "args": [],
+          "type": "bool"
+        },
+        "courseColor": {
+          "args": [],
+          "type": "?"
+        },
+        "defaultDueTime": {
+          "args": [],
+          "type": "String"
+        },
+        "filterSpeedGraderByStudentGroup": {
+          "args": [],
+          "type": "bool"
+        },
+        "friendlyName": {
+          "args": [],
+          "type": "?"
+        },
+        "gradePassbackSetting": {
+          "args": [],
+          "type": "?"
+        },
+        "gradingStandardEnabled": {
+          "args": [],
+          "type": "bool"
+        },
+        "gradingStandardId": {
+          "args": [],
+          "type": "?"
+        },
+        "hideDistributionGraphs": {
+          "args": [],
+          "type": "?"
+        },
+        "hideFinalGrades": {
+          "args": [],
+          "type": "bool"
+        },
+        "hideSectionsOnCourseUsersPage": {
+          "args": [],
+          "type": "bool"
+        },
+        "homePageAnnouncementLimit": {
+          "args": [],
+          "type": "?"
+        },
+        "homeroomCourse": {
+          "args": [],
+          "type": "?"
+        },
+        "imageId": {
+          "args": [],
+          "type": "?"
+        },
+        "imageUrl": {
+          "args": [],
+          "type": "?"
+        },
+        "lockAllAnnouncements": {
+          "args": [],
+          "type": "bool"
+        },
+        "restrictQuantitativeData": {
+          "args": [],
+          "type": "?"
+        },
+        "restrictStudentFutureView": {
+          "args": [],
+          "type": "?"
+        },
+        "restrictStudentPastView": {
+          "args": [],
+          "type": "?"
+        },
+        "showAnnouncementsOnHomePage": {
+          "args": [],
+          "type": "bool"
+        },
+        "showStudentOnlyModuleId": {
+          "args": [],
+          "type": "?"
+        },
+        "showTeacherOnlyModuleId": {
+          "args": [],
+          "type": "?"
+        },
+        "syllabusCourseSummary": {
+          "args": [],
+          "type": "bool"
+        },
+        "usageRightsRequired": {
+          "args": [],
+          "type": "bool"
+        }
+      },
+      "kind": "object"
+    },
+    "CreateAssignmentPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CreateDiscussionTopicPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CreateInternalSettingPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CreateLearningOutcomeGroupPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CreateLearningOutcomePayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CreateSubmissionCommentPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CustomGradeStatus": {
+      "fields": {},
+      "kind": "object"
+    },
+    "CustomGradeStatusPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DateHash": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DateHashSet": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DateTime": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DateTimeRange": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DeleteDiscussionTopicPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DeleteInternalSettingPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Discussion": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "&ID"
+        },
+        "contextId": {
+          "args": [],
+          "type": "&ID"
+        },
+        "contextType": {
+          "args": [],
+          "type": "&str"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "discussionType": {
+          "args": [],
+          "type": "&str"
+        },
+        "entriesConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "&ID"
+        },
+        "locked": {
+          "args": [],
+          "type": "bool"
+        },
+        "message": {
+          "args": [],
+          "type": "?"
+        },
+        "published": {
+          "args": [],
+          "type": "bool"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "DiscussionConnection": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionEntry": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionEntryConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "DiscussionEntryCounts": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionEntryEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionEntryPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionEntryPermissions": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionEntryReportTypeCounts": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionEntryVersion": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionParticipant": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DiscussionPermissions": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DismissAccountNotificationPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "DraftSubmissionCommentPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "EligibilityIssue": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Enrollment": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "associatedUser": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "canBeRemoved": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "courseId": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "htmlUrl": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "lastActivityAt": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "role": {
+          "args": [],
+          "type": "&str"
+        },
+        "section": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "sisRole": {
+          "args": [],
+          "type": "?"
+        },
+        "state": {
+          "args": [],
+          "type": "&str"
+        },
+        "totalActivityTime": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "type": {
+          "args": [],
+          "type": "EnrollmentType"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "userId": {
+          "args": [],
+          "type": "ID"
+        }
+      },
+      "kind": "object"
+    },
+    "EnrollmentConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "EnrollmentEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "EnrollmentRole": {
+      "fields": {},
+      "kind": "object"
+    },
+    "EnrollmentTerm": {
+      "fields": {
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "endAt": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "startAt": {
+          "args": [],
+          "type": "?"
+        },
+        "state": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "EntryParticipant": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ExternalTool": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "description": {
+          "args": [],
+          "type": "?"
+        },
+        "domain": {
+          "args": [],
+          "type": "?"
+        },
+        "iconUrl": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "labelFor": {
+          "args": [
+            "placement"
+          ],
+          "type": "?"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "placements": {
+          "args": [],
+          "type": "ExternalToolPlacements"
+        },
+        "settings": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "url": {
+          "args": [],
+          "type": "&str"
+        },
+        "workflowState": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "ExternalToolConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "ExternalToolEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ExternalToolPlacement": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ExternalToolPlacements": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ExternalToolSettings": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ExternalUrl": {
+      "fields": {},
+      "kind": "object"
+    },
+    "File": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "contentType": {
+          "args": [],
+          "type": "&str"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "displayName": {
+          "args": [],
+          "type": "&str"
+        },
+        "fileState": {
+          "args": [],
+          "type": "&str"
+        },
+        "folder": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "lockAt": {
+          "args": [],
+          "type": "?"
+        },
+        "locked": {
+          "args": [],
+          "type": "bool"
+        },
+        "mimeClass": {
+          "args": [],
+          "type": "&str"
+        },
+        "published": {
+          "args": [],
+          "type": "bool"
+        },
+        "size": {
+          "args": [],
+          "type": "String"
+        },
+        "sizeBytes": {
+          "args": [],
+          "type": "i64"
+        },
+        "submissionPreviewUrl": {
+          "args": [
+            "Ctx",
+            "SubmissionId"
+          ],
+          "type": "?"
+        },
+        "thumbnailUrl": {
+          "args": [],
+          "type": "?"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        },
+        "unlockAt": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "url": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "FileConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "FileEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Folder": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "canUpload": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "contextId": {
+          "args": [],
+          "type": "ID"
+        },
+        "contextType": {
+          "args": [],
+          "type": "&str"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "currentlyLocked": {
+          "args": [],
+          "type": "bool"
+        },
+        "files": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "filesCount": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "foldersCount": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "fullName": {
+          "args": [],
+          "type": "&str"
+        },
+        "hidden": {
+          "args": [],
+          "type": "bool"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "lockAt": {
+          "args": [],
+          "type": "?"
+        },
+        "locked": {
+          "args": [],
+          "type": "bool"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "parentFolder": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "parentFolderId": {
+          "args": [],
+          "type": "?"
+        },
+        "position": {
+          "args": [],
+          "type": "i32"
+        },
+        "rootFolder": {
+          "args": [],
+          "type": "bool"
+        },
+        "subFolders": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "unlockAt": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "FolderConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "FolderEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "FriendlyDescriptionPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "G1Error": {
+      "fields": {},
+      "kind": "object"
+    },
+    "G1SuccessPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "G2Error": {
+      "fields": {},
+      "kind": "object"
+    },
+    "G2SuccessPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "G3Error": {
+      "fields": {},
+      "kind": "object"
+    },
+    "G3SuccessPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "GradebookFilterPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "GraderIdentity": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Grades": {
+      "fields": {
+        "assignmentGroup": {
+          "args": [],
+          "type": "?"
+        },
+        "currentGrade": {
+          "args": [],
+          "type": "?"
+        },
+        "currentScore": {
+          "args": [],
+          "type": "?"
+        },
+        "customGradeStatusId": {
+          "args": [],
+          "type": "?"
+        },
+        "enrollment": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "finalGrade": {
+          "args": [],
+          "type": "?"
+        },
+        "finalScore": {
+          "args": [],
+          "type": "?"
+        },
+        "gradingPeriod": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "htmlUrl": {
+          "args": [],
+          "type": "?"
+        },
+        "overrideGrade": {
+          "args": [],
+          "type": "?"
+        },
+        "overrideScore": {
+          "args": [],
+          "type": "?"
+        },
+        "state": {
+          "args": [],
+          "type": "GradeState"
+        },
+        "unpostedCurrentGrade": {
+          "args": [],
+          "type": "?"
+        },
+        "unpostedCurrentScore": {
+          "args": [],
+          "type": "?"
+        },
+        "unpostedFinalGrade": {
+          "args": [],
+          "type": "?"
+        },
+        "unpostedFinalScore": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "GradesConnection": {
+      "fields": {},
+      "kind": "object"
+    },
+    "GradesEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "GradingPeriod": {
+      "fields": {},
+      "kind": "object"
+    },
+    "GradingPeriodGroup": {
+      "fields": {
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "gradingPeriods": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "title": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "weighted": {
+          "args": [],
+          "type": "bool"
+        }
+      },
+      "kind": "object"
+    },
+    "GradingStandard": {
+      "fields": {
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "data": {
+          "args": [],
+          "type": "?"
+        },
+        "gradingStandardItemData": {
+          "args": [],
+          "type": "&[GradingStandardItem]"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "pointsBased": {
+          "args": [],
+          "type": "bool"
+        },
+        "scalingFactor": {
+          "args": [],
+          "type": "f64"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "GradingStandardItem": {
+      "fields": {
+        "baseValue": {
+          "args": [],
+          "type": "f64"
+        },
+        "letterGrade": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "Group": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "groupCategory": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "membersConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "membersCount": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "state": {
+          "args": [],
+          "type": "GroupState"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "GroupConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "GroupEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "GroupMembership": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "group": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "state": {
+          "args": [],
+          "type": "GroupMembershipState"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "user": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "GroupMembershipConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "GroupMembershipEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "GroupPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "GroupSet": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "autoLeader": {
+          "args": [],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "currentGroup": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "groups": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "memberLimit": {
+          "args": [],
+          "type": "?"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "nonCollaborative": {
+          "args": [],
+          "type": "bool"
+        },
+        "selfSignup": {
+          "args": [],
+          "type": "SelfSignupPolicy"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "GroupSetConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "GroupSetEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "GroupSetPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ImportOutcomesPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InboxSettings": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "outOfOfficeFirstDate": {
+          "args": [],
+          "type": "?"
+        },
+        "outOfOfficeLastDate": {
+          "args": [],
+          "type": "?"
+        },
+        "outOfOfficeMessage": {
+          "args": [],
+          "type": "?"
+        },
+        "outOfOfficeSubject": {
+          "args": [],
+          "type": "?"
+        },
+        "signature": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "useOutOfOffice": {
+          "args": [],
+          "type": "bool"
+        },
+        "useSignature": {
+          "args": [],
+          "type": "bool"
+        },
+        "userId": {
+          "args": [],
+          "type": "ID"
+        }
+      },
+      "kind": "object"
+    },
+    "InstitutionalTag": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "associationsCount": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "category": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "description": {
+          "args": [],
+          "type": "&str"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "usersConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "workflowState": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "InstitutionalTagAssociation": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstitutionalTagAssociationPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstitutionalTagCategory": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "associationsCount": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "description": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "tagsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "workflowState": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "InstitutionalTagCategoryPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstitutionalTagConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "InstitutionalTagEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstitutionalTagPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstructorCourseInfo": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstructorEnrollmentInfo": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstructorUserInfo": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstructorWithEnrollments": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstructorWithEnrollmentsConnection": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InstructorWithEnrollmentsEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "InternalSetting": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "secret": {
+          "args": [],
+          "type": "bool"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "value": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "LearnerDashboardTabSelectionPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "LearningOutcome": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "alignments": {
+          "args": [
+            "ctx",
+            "contextId",
+            "contextType"
+          ],
+          "type": "?"
+        },
+        "assessed": {
+          "args": [],
+          "type": "bool"
+        },
+        "calculationInt": {
+          "args": [],
+          "type": "?"
+        },
+        "calculationMethod": {
+          "args": [],
+          "type": "?"
+        },
+        "canEdit": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "contextId": {
+          "args": [],
+          "type": "?"
+        },
+        "contextType": {
+          "args": [],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "description": {
+          "args": [],
+          "type": "?"
+        },
+        "displayName": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "masteryPoints": {
+          "args": [],
+          "type": "?"
+        },
+        "pointsPossible": {
+          "args": [],
+          "type": "?"
+        },
+        "ratings": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "vendorGuid": {
+          "args": [],
+          "type": "?"
+        },
+        "workflowState": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "LearningOutcomeConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "LearningOutcomeEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "LearningOutcomeGroup": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "canEdit": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "childGroupsCount": {
+          "args": [],
+          "type": "i32"
+        },
+        "contextId": {
+          "args": [],
+          "type": "?"
+        },
+        "contextType": {
+          "args": [],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "description": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "outcomes": {
+          "args": [
+            "ctx",
+            "filter",
+            "searchQuery",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "outcomesCount": {
+          "args": [
+            "ctx",
+            "searchQuery"
+          ],
+          "type": "?"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "vendorGuid": {
+          "args": [],
+          "type": "?"
+        },
+        "workflowState": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "LockInfo": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Lockable": {
+      "fields": {},
+      "kind": "object"
+    },
+    "LtiAsset": {
+      "fields": {},
+      "kind": "object"
+    },
+    "LtiAssetProcessor": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "externalTool": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "iconOrToolIconUrl": {
+          "args": [],
+          "type": "?"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "LtiAssetProcessorConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "LtiAssetProcessorEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "LtiAssetProcessorIframe": {
+      "fields": {},
+      "kind": "object"
+    },
+    "LtiAssetProcessorWindowSettings": {
+      "fields": {},
+      "kind": "object"
+    },
+    "LtiAssetReport": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "asset": {
+          "args": [],
+          "type": "?"
+        },
+        "comment": {
+          "args": [],
+          "type": "?"
+        },
+        "errorCode": {
+          "args": [],
+          "type": "?"
+        },
+        "indicationAlt": {
+          "args": [],
+          "type": "?"
+        },
+        "indicationColor": {
+          "args": [],
+          "type": "?"
+        },
+        "launchUrlPath": {
+          "args": [],
+          "type": "?"
+        },
+        "priority": {
+          "args": [],
+          "type": "?"
+        },
+        "processingProgress": {
+          "args": [],
+          "type": "?"
+        },
+        "processorId": {
+          "args": [],
+          "type": "?"
+        },
+        "resubmitAvailable": {
+          "args": [],
+          "type": "?"
+        },
+        "result": {
+          "args": [],
+          "type": "?"
+        },
+        "resultTruncated": {
+          "args": [],
+          "type": "?"
+        },
+        "title": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "LtiAssetReportAsset": {
+      "fields": {
+        "attachmentId": {
+          "args": [],
+          "type": "?"
+        },
+        "attachmentName": {
+          "args": [],
+          "type": "?"
+        },
+        "discussionEntryVersion": {
+          "args": [],
+          "type": "?"
+        },
+        "submissionAttempt": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "LtiAssetReportConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "LtiAssetReportDiscussionEntryVersion": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "?"
+        },
+        "messageIntro": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "LtiAssetReportEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "MediaObject": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "mediaId": {
+          "args": [],
+          "type": "&str"
+        },
+        "mediaSources": {
+          "args": [],
+          "type": "?"
+        },
+        "mediaTracks": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "mediaType": {
+          "args": [],
+          "type": "&str"
+        },
+        "title": {
+          "args": [],
+          "type": "?"
+        },
+        "userEnteredTitle": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "MediaSource": {
+      "fields": {},
+      "kind": "object"
+    },
+    "MediaTrack": {
+      "fields": {},
+      "kind": "object"
+    },
+    "MessagePermissions": {
+      "fields": {},
+      "kind": "object"
+    },
+    "MessageableContext": {
+      "fields": {},
+      "kind": "object"
+    },
+    "MessageableUser": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModeratedGrading": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Module": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "courseId": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "moduleItems": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "moduleItemsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "moduleItemsTotalCount": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "position": {
+          "args": [],
+          "type": "i32"
+        },
+        "prerequisites": {
+          "args": [],
+          "type": "?"
+        },
+        "published": {
+          "args": [],
+          "type": "bool"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "workflowState": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "ModuleCompletionRequirement": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModuleConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "ModuleEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModuleExternalTool": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModuleItem": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "content": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "indent": {
+          "args": [],
+          "type": "i32"
+        },
+        "masterCourseRestrictions": {
+          "args": [],
+          "type": "?"
+        },
+        "module": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "moduleId": {
+          "args": [],
+          "type": "ID"
+        },
+        "position": {
+          "args": [],
+          "type": "i32"
+        },
+        "published": {
+          "args": [],
+          "type": "bool"
+        },
+        "title": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "ModuleItemCompletionPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModuleItemConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "ModuleItemEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModuleItemMasterCourseRestriction": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModulePayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModulePrerequisite": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModuleProgression": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModuleProgressionStatistics": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ModuleStatistics": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Mutation": {
+      "fields": {
+        "acceptEnrollmentInvitation": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createDiscussionTopic": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createInternalSetting": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createLearningOutcome": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createLearningOutcomeGroup": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "createSubmissionComment": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteDiscussionTopic": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "deleteInternalSetting": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "dismissAccountNotification": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "rejectEnrollmentInvitation": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "subscribeToDiscussionTopic": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateDiscussionTopic": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateInternalSetting": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateLearningOutcome": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateLearningOutcomeGroup": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        },
+        "updateMyInboxSettings": {
+          "args": [
+            "ctx",
+            "input"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "MutationLog": {
+      "fields": {},
+      "kind": "object"
+    },
+    "MutationLogConnection": {
+      "fields": {},
+      "kind": "object"
+    },
+    "MutationLogEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Noop": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Notification": {
+      "fields": {},
+      "kind": "object"
+    },
+    "NotificationPolicy": {
+      "fields": {},
+      "kind": "object"
+    },
+    "NotificationPreferencePayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "NotificationPreferences": {
+      "fields": {},
+      "kind": "object"
+    },
+    "OutcomeAlignment": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "alignmentsCount": {
+          "args": [],
+          "type": "i32"
+        },
+        "assignmentContentType": {
+          "args": [],
+          "type": "?"
+        },
+        "assignmentWorkflowState": {
+          "args": [],
+          "type": "?"
+        },
+        "contentId": {
+          "args": [],
+          "type": "ID"
+        },
+        "contentType": {
+          "args": [],
+          "type": "&str"
+        },
+        "contextId": {
+          "args": [],
+          "type": "ID"
+        },
+        "contextType": {
+          "args": [],
+          "type": "&str"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "learningOutcomeId": {
+          "args": [],
+          "type": "ID"
+        },
+        "moduleId": {
+          "args": [],
+          "type": "?"
+        },
+        "moduleName": {
+          "args": [],
+          "type": "?"
+        },
+        "moduleUrl": {
+          "args": [],
+          "type": "?"
+        },
+        "moduleWorkflowState": {
+          "args": [],
+          "type": "?"
+        },
+        "quizItems": {
+          "args": [],
+          "type": "?"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "url": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "OutcomeCalculationMethod": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "calculationInt": {
+          "args": [],
+          "type": "?"
+        },
+        "calculationMethod": {
+          "args": [],
+          "type": "&str"
+        },
+        "contextId": {
+          "args": [],
+          "type": "ID"
+        },
+        "contextType": {
+          "args": [],
+          "type": "&str"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "locked": {
+          "args": [],
+          "type": "bool"
+        }
+      },
+      "kind": "object"
+    },
+    "OutcomeCalculationMethodPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "OutcomeProficiency": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "contextId": {
+          "args": [],
+          "type": "ID"
+        },
+        "contextType": {
+          "args": [],
+          "type": "&str"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "locked": {
+          "args": [],
+          "type": "bool"
+        },
+        "masteryPoints": {
+          "args": [],
+          "type": "f64"
+        },
+        "proficiencyRatingsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "OutcomeProficiencyPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "OverrideScorePayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "OverrideStatusPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Page": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "body": {
+          "args": [],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "frontPage": {
+          "args": [],
+          "type": "bool"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "published": {
+          "args": [],
+          "type": "bool"
+        },
+        "title": {
+          "args": [],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "url": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "PageConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "PageEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "PageInfo": {
+      "fields": {},
+      "kind": "object"
+    },
+    "PageViewAnalysis": {
+      "fields": {},
+      "kind": "object"
+    },
+    "PeerReviewDates": {
+      "fields": {},
+      "kind": "object"
+    },
+    "PeerReviewSubAssignment": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "assignmentType": {
+          "args": [],
+          "type": "AssignmentTypeEnum"
+        },
+        "courseId": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "description": {
+          "args": [],
+          "type": "?"
+        },
+        "dueAt": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "pointsPossible": {
+          "args": [],
+          "type": "f64"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "PeerReviews": {
+      "fields": {},
+      "kind": "object"
+    },
+    "PostAssignmentGradesForSectionsPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "PostAssignmentGradesPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "PostPolicy": {
+      "fields": {},
+      "kind": "object"
+    },
+    "PreferredLanguageType": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ProficiencyRating": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "color": {
+          "args": [],
+          "type": "?"
+        },
+        "description": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "mastery": {
+          "args": [],
+          "type": "bool"
+        },
+        "points": {
+          "args": [],
+          "type": "f64"
+        }
+      },
+      "kind": "object"
+    },
+    "ProficiencyRatingConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "ProficiencyRatingEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Progress": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "completion": {
+          "args": [],
+          "type": "?"
+        },
+        "contextId": {
+          "args": [],
+          "type": "?"
+        },
+        "contextType": {
+          "args": [],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "message": {
+          "args": [],
+          "type": "?"
+        },
+        "state": {
+          "args": [],
+          "type": "ProgressState"
+        },
+        "tag": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "ProgressContext": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ProvisionalGrade": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Query": {
+      "fields": {
+        "account": {
+          "args": [
+            "ctx",
+            "id",
+            "sisId"
+          ],
+          "type": "?"
+        },
+        "accountNotifications": {
+          "args": [
+            "ctx",
+            "accountId"
+          ],
+          "type": "?"
+        },
+        "allCourses": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "assignment": {
+          "args": [
+            "ctx",
+            "id",
+            "includeTypes",
+            "sisId"
+          ],
+          "type": "?"
+        },
+        "assignmentGroup": {
+          "args": [
+            "ctx",
+            "id",
+            "sisId"
+          ],
+          "type": "?"
+        },
+        "auditLogs": {
+          "args": [],
+          "type": "?"
+        },
+        "course": {
+          "args": [
+            "ctx",
+            "id",
+            "sisId"
+          ],
+          "type": "?"
+        },
+        "courseInstructorsConnection": {
+          "args": [
+            "ctx",
+            "after",
+            "before",
+            "courseIds",
+            "enrollmentTypes",
+            "first",
+            "last",
+            "observedUserId"
+          ],
+          "type": "?"
+        },
+        "courseSection": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "courses": {
+          "args": [
+            "ctx",
+            "ids",
+            "sisIds"
+          ],
+          "type": "?"
+        },
+        "enrollmentInvitations": {
+          "args": [
+            "ctx",
+            "includeEnrollmentUuid"
+          ],
+          "type": "?"
+        },
+        "enrollmentTerm": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "folder": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "institutionalTag": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "institutionalTagCategory": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "internalSetting": {
+          "args": [
+            "ctx",
+            "id",
+            "name"
+          ],
+          "type": "?"
+        },
+        "internalSettings": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "learningOutcome": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "learningOutcomeGroup": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "legacyNode": {
+          "args": [
+            "ctx"
+          ],
+          "type": ""
+        },
+        "mediaObject": {
+          "args": [
+            "ctx",
+            "mediaId"
+          ],
+          "type": "?"
+        },
+        "moduleItem": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "myInboxSettings": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "node": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "outcomeCalculationMethod": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "outcomeProficiency": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "peerReviewSubAssignment": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "progress": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "rubric": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        },
+        "submission": {
+          "args": [
+            "ctx",
+            "anonymousId",
+            "assignmentId",
+            "id",
+            "userId"
+          ],
+          "type": "?"
+        },
+        "term": {
+          "args": [
+            "ctx",
+            "id",
+            "sisId"
+          ],
+          "type": "?"
+        },
+        "user": {
+          "args": [
+            "ctx",
+            "id"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "Quiz": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "allowedAttempts": {
+          "args": [],
+          "type": "i32"
+        },
+        "availableFrom": {
+          "args": [],
+          "type": "?"
+        },
+        "availableUntil": {
+          "args": [],
+          "type": "?"
+        },
+        "courseId": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "description": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "pointsPossible": {
+          "args": [],
+          "type": "f64"
+        },
+        "published": {
+          "args": [],
+          "type": "bool"
+        },
+        "questionsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "quizType": {
+          "args": [],
+          "type": "&str"
+        },
+        "shuffleAnswers": {
+          "args": [],
+          "type": "bool"
+        },
+        "submissionsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "timeLimit": {
+          "args": [],
+          "type": "?"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "QuizConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "QuizEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "QuizQuestion": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "title": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "QuizQuestionConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "QuizQuestionEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "QuizSubmission": {
+      "fields": {},
+      "kind": "object"
+    },
+    "QuizSubmissionConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "QuizSubmissionEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Recipients": {
+      "fields": {},
+      "kind": "object"
+    },
+    "RejectEnrollmentInvitationPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Rubric": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "buttonDisplay": {
+          "args": [],
+          "type": "&str"
+        },
+        "canUpdateRubric": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "courseId": {
+          "args": [],
+          "type": "ID"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "?"
+        },
+        "criteria": {
+          "args": [],
+          "type": "?"
+        },
+        "criteriaCount": {
+          "args": [],
+          "type": "i32"
+        },
+        "freeFormCriterionComments": {
+          "args": [],
+          "type": "bool"
+        },
+        "hasRubricAssociations": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "hidePoints": {
+          "args": [],
+          "type": "?"
+        },
+        "hideScoreTotal": {
+          "args": [],
+          "type": "bool"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "pointsPossible": {
+          "args": [],
+          "type": "?"
+        },
+        "ratingOrder": {
+          "args": [],
+          "type": "&str"
+        },
+        "rubricAssociationForContext": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "title": {
+          "args": [],
+          "type": "?"
+        },
+        "unassessed": {
+          "args": [],
+          "type": "bool"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "?"
+        },
+        "workflowState": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "RubricAssessment": {
+      "fields": {},
+      "kind": "object"
+    },
+    "RubricAssessmentConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "RubricAssessmentEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "RubricAssessmentPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "RubricAssessmentRating": {
+      "fields": {},
+      "kind": "object"
+    },
+    "RubricAssociation": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "associationId": {
+          "args": [],
+          "type": "&str"
+        },
+        "associationType": {
+          "args": [],
+          "type": "&str"
+        },
+        "hideOutcomeResults": {
+          "args": [],
+          "type": "bool"
+        },
+        "hidePoints": {
+          "args": [],
+          "type": "bool"
+        },
+        "hideScoreTotal": {
+          "args": [],
+          "type": "bool"
+        },
+        "savedComments": {
+          "args": [],
+          "type": "?"
+        },
+        "useForGrading": {
+          "args": [],
+          "type": "bool"
+        }
+      },
+      "kind": "object"
+    },
+    "RubricConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "RubricCriterion": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "criterionUseRange": {
+          "args": [],
+          "type": "bool"
+        },
+        "description": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "ignoreForScoring": {
+          "args": [],
+          "type": "bool"
+        },
+        "learningOutcomeId": {
+          "args": [],
+          "type": "?"
+        },
+        "longDescription": {
+          "args": [],
+          "type": "?"
+        },
+        "masteryPoints": {
+          "args": [],
+          "type": "?"
+        },
+        "outcome": {
+          "args": [],
+          "type": "?"
+        },
+        "points": {
+          "args": [],
+          "type": "?"
+        },
+        "position": {
+          "args": [],
+          "type": "i32"
+        },
+        "ratings": {
+          "args": [],
+          "type": "?"
+        },
+        "rubricId": {
+          "args": [],
+          "type": "ID"
+        }
+      },
+      "kind": "object"
+    },
+    "RubricEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "RubricRating": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "criterionId": {
+          "args": [],
+          "type": "ID"
+        },
+        "description": {
+          "args": [],
+          "type": "&str"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "longDescription": {
+          "args": [],
+          "type": "?"
+        },
+        "points": {
+          "args": [],
+          "type": "f64"
+        },
+        "position": {
+          "args": [],
+          "type": "i32"
+        },
+        "rubricId": {
+          "args": [],
+          "type": "ID"
+        }
+      },
+      "kind": "object"
+    },
+    "RubricSelfAssessmentPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ScheduledPost": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SectionConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "SectionEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SelectProvisionalGradePayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SpeedGraderSettings": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SpeedGraderSettingsPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SplitscreenPreferencePayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "StandardGradeStatus": {
+      "fields": {},
+      "kind": "object"
+    },
+    "StandardGradeStatusPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "StreamSummaryItem": {
+      "fields": {},
+      "kind": "object"
+    },
+    "StringMap": {
+      "fields": {},
+      "kind": "object"
+    },
+    "StringMapEntry": {
+      "fields": {},
+      "kind": "object"
+    },
+    "StudentEnteredScorePayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "StudentSummaryAnalytics": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubAssignmentSubmission": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubHeader": {
+      "fields": {},
+      "kind": "object"
+    },
+    "Submission": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "assignedAssessments": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "assignmentId": {
+          "args": [],
+          "type": "ID"
+        },
+        "attachment": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "attachments": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "attempt": {
+          "args": [],
+          "type": "i32"
+        },
+        "autoGradeResultPresent": {
+          "args": [],
+          "type": "bool"
+        },
+        "body": {
+          "args": [],
+          "type": "?"
+        },
+        "commentsConnection": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "customGradeStatus": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "deductedPoints": {
+          "args": [],
+          "type": "?"
+        },
+        "enteredGrade": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "excused": {
+          "args": [],
+          "type": "?"
+        },
+        "extraAttempts": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "feedbackForCurrentAttempt": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "grade": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "gradeHidden": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "gradedAnonymously": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "gradedAt": {
+          "args": [],
+          "type": "?"
+        },
+        "gradingPeriodId": {
+          "args": [],
+          "type": "?"
+        },
+        "gradingStatus": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "hasUnreadRubricAssessment": {
+          "args": [],
+          "type": "bool"
+        },
+        "hideGradeFromStudent": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "late": {
+          "args": [],
+          "type": "bool"
+        },
+        "latePolicyStatus": {
+          "args": [],
+          "type": "?"
+        },
+        "ltiAssetReportsConnection": {
+          "args": [
+            "first",
+            "latest"
+          ],
+          "type": "?"
+        },
+        "mediaObject": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "originalityData": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "proxySubmitter": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "readState": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "resourceLinkLookupUuid": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "rubricAssessmentsConnection": {
+          "args": [],
+          "type": "?"
+        },
+        "score": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "state": {
+          "args": [],
+          "type": "SubmissionState"
+        },
+        "sticker": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "studentEnteredScore": {
+          "args": [],
+          "type": "?"
+        },
+        "submissionDraft": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "submissionStatus": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "submissionType": {
+          "args": [],
+          "type": "?"
+        },
+        "submittedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "turnitinData": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "unreadCommentCount": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "url": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "user": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "userId": {
+          "args": [],
+          "type": "ID"
+        }
+      },
+      "kind": "object"
+    },
+    "SubmissionComment": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "attachments": {
+          "args": [],
+          "type": "?"
+        },
+        "attempt": {
+          "args": [],
+          "type": "i32"
+        },
+        "author": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "authorVisibleName": {
+          "args": [],
+          "type": "?"
+        },
+        "canReply": {
+          "args": [],
+          "type": "?"
+        },
+        "comment": {
+          "args": [],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "draft": {
+          "args": [],
+          "type": "bool"
+        },
+        "htmlComment": {
+          "args": [],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "mediaCommentId": {
+          "args": [],
+          "type": "?"
+        },
+        "provisional": {
+          "args": [],
+          "type": "bool"
+        },
+        "publishable": {
+          "args": [],
+          "type": "bool"
+        },
+        "read": {
+          "args": [],
+          "type": "bool"
+        },
+        "submissionId": {
+          "args": [],
+          "type": "ID"
+        },
+        "updatedAt": {
+          "args": [],
+          "type": "DateTime"
+        }
+      },
+      "kind": "object"
+    },
+    "SubmissionCommentConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "SubmissionCommentEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubmissionConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "SubmissionDraft": {
+      "fields": {
+        "attachments": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "body": {
+          "args": [
+            "Ctx",
+            "rewriteUrls"
+          ],
+          "type": "?"
+        },
+        "externalTool": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "ltiLaunchUrl": {
+          "args": [
+            "Ctx"
+          ],
+          "type": "?"
+        },
+        "mediaObject": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "meetsAssignmentCriteria": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "meetsBasicLtiLaunchCriteria": {
+          "args": [
+            "Ctx"
+          ],
+          "type": "bool"
+        },
+        "meetsMediaRecordingCriteria": {
+          "args": [
+            "Ctx"
+          ],
+          "type": "bool"
+        },
+        "meetsStudentAnnotationCriteria": {
+          "args": [
+            "Ctx"
+          ],
+          "type": "bool"
+        },
+        "meetsTextEntryCriteria": {
+          "args": [
+            "Ctx"
+          ],
+          "type": "bool"
+        },
+        "meetsUploadCriteria": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "meetsUrlCriteria": {
+          "args": [
+            "Ctx"
+          ],
+          "type": "bool"
+        },
+        "resourceLinkLookupUuid": {
+          "args": [
+            "Ctx"
+          ],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "SubmissionDraftPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubmissionEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubmissionGradeStatusPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubmissionHistory": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubmissionPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubmissionStatistics": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubmissionStickerPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SubscribeToDiscussionTopicPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "SuccessPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "TardinessBreakdown": {
+      "fields": {},
+      "kind": "object"
+    },
+    "TotalCountPageInfo": {
+      "fields": {},
+      "kind": "object"
+    },
+    "TurnitinContext": {
+      "fields": {},
+      "kind": "object"
+    },
+    "TurnitinData": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UpdateAssignmentPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UpdateDiscussionEntryPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UpdateDiscussionTopicPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UpdateInternalSettingPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UpdateLearningOutcomeGroupPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UpdateLearningOutcomePayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UpdateMyInboxSettingsPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UpdatedDiscussionEntry": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UsageRights": {
+      "fields": {},
+      "kind": "object"
+    },
+    "User": {
+      "fields": {
+        "_id": {
+          "args": [],
+          "type": "ID"
+        },
+        "avatarUrl": {
+          "args": [],
+          "type": "?"
+        },
+        "communicationChannels": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "conversationsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after",
+            "scope",
+            "filter",
+            "showHorizonConversations"
+          ],
+          "type": "?"
+        },
+        "createdAt": {
+          "args": [],
+          "type": "DateTime"
+        },
+        "email": {
+          "args": [],
+          "type": "&str"
+        },
+        "enrollments": {
+          "args": [
+            "ctx",
+            "courseId",
+            "excludeConcluded",
+            "sort"
+          ],
+          "type": "?"
+        },
+        "enrollmentsConnection": {
+          "args": [
+            "ctx",
+            "first",
+            "after"
+          ],
+          "type": "?"
+        },
+        "id": {
+          "args": [],
+          "type": "ID"
+        },
+        "loginId": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "name": {
+          "args": [],
+          "type": "&str"
+        },
+        "notificationPreferences": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "notifications": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "pronouns": {
+          "args": [],
+          "type": "?"
+        },
+        "shortName": {
+          "args": [],
+          "type": "?"
+        },
+        "sisId": {
+          "args": [
+            "ctx"
+          ],
+          "type": "?"
+        },
+        "sisUserId": {
+          "args": [],
+          "type": "?"
+        },
+        "sortableName": {
+          "args": [],
+          "type": "&str"
+        }
+      },
+      "kind": "object"
+    },
+    "UserConnection": {
+      "fields": {
+        "nodes": {
+          "args": [],
+          "type": "?"
+        }
+      },
+      "kind": "object"
+    },
+    "UserEdge": {
+      "fields": {},
+      "kind": "object"
+    },
+    "UserInboxLabelPayload": {
+      "fields": {},
+      "kind": "object"
+    },
+    "ValidationError": {
+      "fields": {},
+      "kind": "object"
+    },
+    "VericiteContext": {
+      "fields": {},
+      "kind": "object"
+    },
+    "VericiteData": {
+      "fields": {},
+      "kind": "object"
+    },
+    "WidgetDashboardPayload": {
+      "fields": {},
+      "kind": "object"
+    }
+  },
+  "unions": {
+    "AssignmentOverrideSet": [
+      "AdhocStudents",
+      "Course",
+      "Group",
+      "Noop",
+      "Section"
+    ],
+    "ContentTagContent": [
+      "LearningOutcome"
+    ],
+    "ModuleItemInterface": [
+      "Assignment"
+    ]
+  }
+}

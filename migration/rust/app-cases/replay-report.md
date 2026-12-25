@@ -2,7 +2,7 @@
 
 Build: `target/release/star-http`
 
-Passed: 322/476
+Passed: 338/476
 
 Fallback rate: not reported by this build
 
@@ -10,39 +10,38 @@ Fallback rate: not reported by this build
 
 | Cases | Id | Where | Kind |
 | ---: | --- | --- | --- |
-| 43 | `d04de58a` | `header cache-control` | text |
+| 37 | `d04de58a` | `header cache-control` | text |
 | 23 | `6b521040` | `body` | text |
-| 10 | `8e66a14e` | `body $.id` | missing key |
+| 8 | `8e66a14e` | `body $.id` | missing key |
 | 8 | `5292d478` | `status` | 200→500 |
-| 8 | `9c827749` | `body $.errors` | type |
 | 8 | `59f5f078` | `status` | 200→403 |
 | 7 | `1388bc4e` | `body $` | length |
 | 7 | `0d525965` | `header link` | text |
 | 7 | `59f5f378` | `status` | 200→404 |
-| 7 | `7ec02a16` | `body $.errors[].message` | value |
-| 6 | `4e1b1758` | `header link` | missing key |
 | 6 | `862e729b` | `body $` | type |
-| 6 | `59f28678` | `status` | 200→415 |
-| 5 | `e9fdd959` | `status` | 400→415 |
+| 6 | `9c827749` | `body $.errors` | type |
+| 5 | `4e1b1758` | `header link` | missing key |
 | 5 | `0da8054c` | `header content-type` | text |
 | 5 | `fbfed8ad` | `body $.url` | missing key |
 | 4 | `f3a2de59` | `body $` | value |
-| 4 | `847351ab` | `status` | 404→415 |
-| 4 | `7a1c3f36` | `body $.errors[].code` | missing key |
 | 3 | `8b9b4fe5` | `body $[].created_at` | value |
 | 3 | `2867bf27` | `body $.created_at` | value |
+| 3 | `e9fdd959` | `status` | 400→415 |
 | 3 | `d088d7d7` | `body $.message` | missing key |
+| 3 | `7ec02a16` | `body $.errors[].message` | value |
+| 3 | `7a1c3f36` | `body $.errors[].code` | missing key |
 | 3 | `7ad71360` | `body $.revision_id` | missing key |
 | 2 | `3c4dd757` | `body $[].uuid` | missing key |
 | 2 | `ce5768af` | `body $.id` | value |
 | 2 | `59f5ef78` | `status` | 200→400 |
-| 2 | `5a352777` | `body` | lines added |
+| 2 | `16f83452` | `body $.use_default_discussion_settings` | value |
 | 2 | `bf07ea79` | `status` | 403→401 |
 | 2 | `84139eb4` | `header pragma` | missing key |
 | 2 | `8e791948` | `body $.status` | value |
 | 2 | `0198328c` | `status` | 201→422 |
 | 2 | `e0eac659` | `status` | 400→503 |
 | 2 | `d62ae6e8` | `body` | lines missing |
+| 2 | `5fbb16ad` | `body $.custom_fields` | type |
 | 2 | `5b4b23bb` | `body $.progress` | missing key |
 | 2 | `59ef8178` | `status` | 200→422 |
 | 2 | `795e7638` | `body $.errors` | value |
@@ -58,38 +57,26 @@ Fallback rate: not reported by this build
 | 1 | `d874e882` | `body $["1"]` | missing key |
 | 1 | `1c47c326` | `body $.id` | type |
 | 1 | `e05b6599` | `body $.read_outcomes` | missing key |
-| 1 | `16f83452` | `body $.use_default_discussion_settings` | value |
 | 1 | `9a628c86` | `body $.created_at` | missing key |
-| 1 | `2fd06ba3` | `body $.success` | missing key |
-| 1 | `7e12c68a` | `body $.html` | missing key |
-| 1 | `45192798` | `status` | 204→415 |
-| 1 | `139c3d9d` | `body $.allow_final_grade_override` | missing key |
 | 1 | `99774344` | `body $.unread_entries` | length |
 | 1 | `55a5f2eb` | `body $.updated_at` | value |
 | 1 | `4ecdc0ff` | `body $[].updated_at` | value |
 | 1 | `4b262163` | `body $[].id` | value |
 | 1 | `ea7fe228` | `status` | 500→400 |
 | 1 | `7a19789b` | `body $.migration_running` | missing key |
-| 1 | `5fbb16ad` | `body $.custom_fields` | type |
 | 1 | `f810c9ea` | `status` | 302→404 |
 | 1 | `946b26c3` | `header location` | missing key |
 | 1 | `96ce38d3` | `body $[].custom_fields` | type |
 | 1 | `9ab5ba25` | `body $.public_url` | value |
 | 1 | `6c093fbb` | `body $[].position` | type |
 | 1 | `062cfda0` | `body $[].progress` | missing key |
-| 1 | `bd14c25e` | `body $.participate` | missing key |
 | 1 | `b61a6128` | `status` | 500→201 |
 | 1 | `6645f4da` | `body $.permissions` | missing key |
-| 1 | `3ccb554f` | `status` | 422→415 |
 | 1 | `0868dc4f` | `status` | 422→200 |
 | 1 | `c99aa66e` | `body $.errors` | missing key |
 | 1 | `b59b6059` | `status` | 400→200 |
 | 1 | `8e5bf078` | `status` | 200→201 |
-| 1 | `ec1908f6` | `body $.context_id` | missing key |
 | 1 | `6591b220` | `body $.message` | value |
-| 1 | `cb72466e` | `body $[].context_id` | missing key |
-| 1 | `c7f2b919` | `header content-disposition` | text |
-| 1 | `e5f63a90` | `header content-transfer-encoding` | missing key |
 | 1 | `2b07d2b3` | `body $[].shortName` | value |
 | 1 | `361bdfc5` | `body $[].ignore` | value |
 | 1 | `ea00df59` | `status` | 400→403 |
@@ -253,7 +240,7 @@ body:
 
 ```diff
 - {"id":1,"created_at":"2026-11-27T08:49:56Z","updated_at":"2026-11-27T12:32:46Z","start_at":"2026-11-28T08:49:56Z","end_at":"2026-11-28T09:49:56Z","all_day":false,"all_day_date":null,"title":"Parity Event","workflow_state":"deleted","comments":null,"series_uuid":null,"rrule":null,"blackout_date":false,"location_address":null,"location_name":null,"type":"event","description":null,"child_events_count":0,"all_context_codes":"course_1","context_code":"course_1","context_name":"Parity Course","context_color":null,"parent_event_id":null,"hidden":false,"child_events":[],"url":"http://127.0.0.1:[..]/api/v1/calendar_events/1","html_url":"http://127.0.0.1:[..]/calendar?event_id=1\u0026include_contexts=course_1","duplicates":[],"important_dates":false}
-+ {"id":1,"created_at":"2026-11-27T08:49:56Z","updated_at":"2026-11-27T12:32:46Z","start_at":"2026-11-28T08:49:56Z","end_at":"2026-11-28T09:49:56Z","all_day":false,"all_day_date":null,"title":"Parity Event","workflow_state":"deleted","comments":null,"series_uuid":null,"rrule":null,"blackout_date":false,"location_address":null,"location_name":null,"type":"event","description":null,"child_events_count":0,"all_context_codes":"course_1","context_code":"course_1","context_name":"Parity Course","context_color":null,"parent_event_id":null,"hidden":false,"child_events":[],"url":"http://127.0.0.1:41201/api/v1/calendar_events/1","html_url":"http://127.0.0.1:41201/calendar?event_id=1&include_contexts=course_1","duplicates":[],"important_dates":false}
++ {"id":1,"created_at":"2026-11-27T08:49:56Z","updated_at":"2026-11-27T12:32:46Z","start_at":"2026-11-28T08:49:56Z","end_at":"2026-11-28T09:49:56Z","all_day":false,"all_day_date":null,"title":"Parity Event","workflow_state":"deleted","comments":null,"series_uuid":null,"rrule":null,"blackout_date":false,"location_address":null,"location_name":null,"type":"event","description":null,"child_events_count":0,"all_context_codes":"course_1","context_code":"course_1","context_name":"Parity Course","context_color":null,"parent_event_id":null,"hidden":false,"child_events":[],"url":"http://127.0.0.1:36887/api/v1/calendar_events/1","html_url":"http://127.0.0.1:36887/calendar?event_id=1&include_contexts=course_1","duplicates":[],"important_dates":false}
 ```
 
 ### conversations-get-conversations-find-recipients
@@ -279,7 +266,7 @@ body:
 
 ```diff
 - {"id":1,"name":"Parity Course","course_code":"PARITY","account_id":6,"created_at":"2026-11-26T20:10:16Z","start_at":null,"default_view":"modules","enrollment_term_id":6,"is_public":null,"grading_standard_id":null,"root_account_id":6,"uuid":"vjyH5dTcmA5kYHx39sliWmwHoWQjDUPZxcwwNz8f","license":null,"grade_passback_setting":null,"end_at":null,"public_syllabus":false,"public_syllabus_to_auth":false,"storage_quota_mb":500,"is_public_to_auth_users":false,"homeroom_course":false,"course_color":null,"friendly_name":null,"hide_final_grades":false,"apply_assignment_group_weights":false,"calendar":{"ics":"http://127.0.0.1:[..]/feeds/calendars/course_vjyH5dTcmA5kYHx39sliWmwHoWQjDUPZxcwwNz8f.ics"},"time_zone":"America/Denver","blueprint":false,"template":false,"sis_course_id":null,"sis_import_id":null,"integration_id":null,"enrollments":[{"type":"teacher","role":"TeacherEnrollment","role_id":44,"user_id":1,"enrollment_state":"active","limit_privileges_to_course_section":false}],"workflow_state":"available","restrict_enrollments_to_course_dates":false}
-+ {"id":1,"name":"Parity Course","course_code":"PARITY","workflow_state":"available","created_at":"2026-11-26T20:10:16Z","updated_at":"2026-12-18T03:01:37.890963Z"}
++ {"id":1,"name":"Parity Course","course_code":"PARITY","workflow_state":"available","created_at":"2026-11-26T20:10:16Z","updated_at":"2026-12-25T08:39:59.619506Z"}
 ```
 
 ### courses-get-courses-content-share-users
@@ -347,26 +334,26 @@ header link:
 (missing)
 ```
 
-at body $[0].created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-18T03:01:37.890…"
+at body $[0].created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-25T08:39:59.619…"
 
 body:
 
 ```diff
 - [{"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com","last_login":null},{"id":9,"name":"Parity Throwaway Student","created_at":"2026-11-27T14:31:24Z","sortable_name":"Student, Parity Throwaway","short_name":"Parity Throwaway Student","sis_user_id":null,"integration_id":null,"login_id":"throwaway@example.com","last_login":null}]
-+ [{"id":3,"name":"Parity Student","created_at":"2026-12-18T03:01:37.890963Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com","last_login":null},{"id":9,"name":"Parity Throwaway Student","created_at":"2026-12-18T03:01:37.890963Z","sortable_name":"Student, Parity Throwaway","short_name":"Parity Throwaway Student","sis_user_id":null,"integration_id":null,"login_id":"throwaway@example.com","last_login":null}]
++ [{"id":3,"name":"Parity Student","created_at":"2026-12-25T08:39:59.619506Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com","last_login":null},{"id":9,"name":"Parity Throwaway Student","created_at":"2026-12-25T08:39:59.619506Z","sortable_name":"Student, Parity Throwaway","short_name":"Parity Throwaway Student","sis_user_id":null,"integration_id":null,"login_id":"throwaway@example.com","last_login":null}]
 ```
 
 ### courses-get-courses-search-users
 
 Arguments: `GET /api/v1/courses/1/search_users`
 
-at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨4⟩1201/api/v1/cour…"
+at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨3⟩6887/api/v1/cour…"
 
 header link:
 
 ```diff
 - <http://127.0.0.1:[..]/api/v1/courses/1/users?page=1&per_page=10>; rel="current",<http://127.0.0.1:[..]/api/v1/courses/1/users?page=1&per_page=10>; rel="first",<http://127.0.0.1:[..]/api/v1/courses/1/users?page=1&per_page=10>; rel="last"
-+ <http://127.0.0.1:41201/api/v1/courses/1/search_users?page=1&per_page=10>; rel="current",<http://127.0.0.1:41201/api/v1/courses/1/search_users?page=1&per_page=10>; rel="first",<http://127.0.0.1:41201/api/v1/courses/1/search_users?page=1&per_page=10>; rel="last"
++ <http://127.0.0.1:36887/api/v1/courses/1/search_users?page=1&per_page=10>; rel="current",<http://127.0.0.1:36887/api/v1/courses/1/search_users?page=1&per_page=10>; rel="first",<http://127.0.0.1:36887/api/v1/courses/1/search_users?page=1&per_page=10>; rel="last"
 ```
 
 ### courses-get-courses-settings
@@ -412,25 +399,25 @@ body:
 
 Arguments: `GET /api/v1/courses/1/users/1`
 
-at body $.created_at, char 6: expected "2026-1⟨1⟩-26T20:10:15Z", got "2026-1⟨2⟩-18T03:01:37.890…"
+at body $.created_at, char 6: expected "2026-1⟨1⟩-26T20:10:15Z", got "2026-1⟨2⟩-25T08:39:59.619…"
 
 body:
 
 ```diff
 - {"id":1,"name":"Parity User","created_at":"2026-11-26T20:10:15Z","sortable_name":"User, Parity","short_name":"Parity User","sis_user_id":null,"integration_id":null,"login_id":"parity@example.com"}
-+ {"id":1,"name":"Parity User","sortable_name":"User, Parity","short_name":"Parity User","email":"parity@example.com","role":"teacher","created_at":"2026-12-18T03:01:37.890963Z"}
++ {"id":1,"name":"Parity User","sortable_name":"User, Parity","short_name":"Parity User","email":"parity@example.com","role":"teacher","created_at":"2026-12-25T08:39:59.619506Z"}
 ```
 
 ### courses-post-accounts-courses
 
 Arguments: `POST /api/v1/accounts/6/courses`
 
-at status (200→415)
+at status (200→500)
 
 status:
 
 ```diff
-expected 200, got 415
+expected 200, got 500
 ```
 
 at header cache-control, line 1, column 1, char 0: expected "⟨m⟩ax-age=0, privat…", got "⟨n⟩o-cache"
@@ -448,7 +435,7 @@ body:
 
 ```diff
 - {"id":[..],"name":"Unnamed Course","course_code":"Unnamed","account_id":6,"created_at":"2026-11-27T15:08:[..]","start_at":null,"default_view":"modules","enrollment_term_id":6,"is_public":null,"grading_standard_id":null,"root_account_id":6,"uuid":"[..]","license":null,"grade_passback_setting":null,"conclude_at":null,"allow_wiki_comments":null,"allow_student_forum_attachments":true,"open_enrollment":null,"self_enrollment":null,"restrict_enrollments_to_course_dates":false,"end_at":null,"public_syllabus":false,"public_syllabus_to_auth":false,"storage_quota_mb":500,"is_public_to_auth_users":false,"homeroom_course":false,"course_color":null,"friendly_name":null,"hide_final_grades":false,"apply_assignment_group_weights":false,"calendar":{"ics":"http://127.0.0.1:[..]/feeds/calendars/course_[..].ics"},"time_zone":"America/Denver","blueprint":false,"template":false,"sis_course_id":null,"sis_import_id":null,"integration_id":null,"workflow_state":"unpublished"}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
++ {"errors":[{"message":"An error occurred.","error_code":"internal_server_error"}]}
 ```
 
 ### courses-post-courses-files
@@ -464,158 +451,30 @@ body:
 + {"errors":[{"message":"An error occurred.","error_code":"internal_server_error"}]}
 ```
 
-### courses-post-courses-link-validation
-
-Arguments: `POST /api/v1/courses/1/link_validation`
-
-at status (200→415)
-
-status:
-
-```diff
-expected 200, got 415
-```
-
-at header cache-control, line 1, column 1, char 0: expected "⟨m⟩ax-age=0, privat…", got "⟨n⟩o-cache"
-
-header cache-control:
-
-```diff
-- max-age=0, private, must-revalidate
-+ no-cache
-```
-
-at body $.success (missing key)
-
-body:
-
-```diff
-- {"success":true}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-```
-
-### courses-post-courses-preview-html
-
-Arguments: `POST /api/v1/courses/1/preview_html`
-
-at status (200→415)
-
-status:
-
-```diff
-expected 200, got 415
-```
-
-at header cache-control, line 1, column 1, char 0: expected "⟨m⟩ax-age=0, privat…", got "⟨n⟩o-cache"
-
-header cache-control:
-
-```diff
-- max-age=0, private, must-revalidate
-+ no-cache
-```
-
-at body $.html (missing key)
-
-body:
-
-```diff
-- {"html":""}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-```
-
-### courses-put-courses-quizzes
-
-Arguments: `PUT /api/v1/courses/1/quizzes`
-
-at status (204→415)
-
-status:
-
-```diff
-expected 204, got 415
-```
-
-at body (lines added), line 1, length 0 expected, 81 got
-
-body:
-
-```diff
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-(trailing newline: expected true, got false)
-```
-
 ### courses-put-courses-settings
 
 Arguments: `PUT /api/v1/courses/1/settings`
 
-at status (200→415)
-
-status:
-
-```diff
-expected 200, got 415
-```
-
-at header cache-control, line 1, column 1, char 0: expected "⟨m⟩ax-age=0, privat…", got "⟨n⟩o-cache"
-
-header cache-control:
-
-```diff
-- max-age=0, private, must-revalidate
-+ no-cache
-```
-
-at body $.allow_final_grade_override (missing key)
+at body $.use_default_discussion_settings (value): expected false, got true
 
 body:
 
 ```diff
 - {"allow_final_grade_override":false,"allow_student_discussion_topics":true,"allow_student_forum_attachments":true,"allow_student_discussion_editing":true,"allow_student_discussion_reporting":true,"allow_student_anonymous_discussion_topics":false,"use_default_discussion_settings":false,"default_discussion_settings":{},"filter_speed_grader_by_student_group":false,"grading_standard_enabled":false,"grading_standard_id":null,"grade_passback_setting":null,"allow_student_organized_groups":true,"hide_final_grades":false,"hide_distribution_graphs":false,"hide_sections_on_course_users_page":false,"lock_all_announcements":false,"usage_rights_required":false,"restrict_student_past_view":false,"restrict_student_future_view":false,"restrict_quantitative_data":false,"show_announcements_on_home_page":false,"home_page_announcement_limit":null,"syllabus_course_summary":true,"homeroom_course":false,"image_url":null,"image_id":null,"image":null,"banner_image_url":null,"banner_image_id":null,"banner_image":null,"course_color":null,"friendly_name":null,"default_due_time":"23:59:59","conditional_release":false,"default_student_gradebook_view":false}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-```
-
-### courses-put-courses
-
-Arguments: `PUT /api/v1/courses/1`
-
-at status (200→415)
-
-status:
-
-```diff
-expected 200, got 415
-```
-
-at header cache-control, line 1, column 1, char 0: expected "⟨m⟩ax-age=0, privat…", got "⟨n⟩o-cache"
-
-header cache-control:
-
-```diff
-- max-age=0, private, must-revalidate
-+ no-cache
-```
-
-at body $.id (missing key)
-
-body:
-
-```diff
-- {"id":1,"name":"Parity Course","course_code":"PARITY","account_id":6,"created_at":"2026-11-26T20:10:16Z","start_at":null,"default_view":"modules","enrollment_term_id":6,"is_public":null,"grading_standard_id":null,"root_account_id":6,"uuid":"vjyH5dTcmA5kYHx39sliWmwHoWQjDUPZxcwwNz8f","license":null,"grade_passback_setting":null,"end_at":null,"public_syllabus":false,"public_syllabus_to_auth":false,"storage_quota_mb":500,"is_public_to_auth_users":false,"homeroom_course":false,"course_color":null,"friendly_name":null,"hide_final_grades":false,"apply_assignment_group_weights":false,"calendar":{"ics":"http://127.0.0.1:[..]/feeds/calendars/course_vjyH5dTcmA5kYHx39sliWmwHoWQjDUPZxcwwNz8f.ics"},"time_zone":"America/Denver","blueprint":false,"template":false,"sis_course_id":null,"sis_import_id":null,"integration_id":null,"workflow_state":"available","restrict_enrollments_to_course_dates":false}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
++ {"allow_final_grade_override":false,"allow_student_discussion_topics":true,"allow_student_forum_attachments":true,"allow_student_discussion_editing":true,"allow_student_discussion_reporting":true,"allow_student_anonymous_discussion_topics":false,"use_default_discussion_settings":true,"default_discussion_settings":{},"filter_speed_grader_by_student_group":false,"grading_standard_enabled":false,"grading_standard_id":null,"grade_passback_setting":null,"allow_student_organized_groups":true,"hide_final_grades":false,"hide_distribution_graphs":false,"hide_sections_on_course_users_page":false,"lock_all_announcements":false,"usage_rights_required":false,"restrict_student_past_view":false,"restrict_student_future_view":false,"restrict_quantitative_data":null,"show_announcements_on_home_page":false,"home_page_announcement_limit":null,"syllabus_course_summary":true,"homeroom_course":false,"image_url":null,"image_id":null,"image":null,"banner_image_url":null,"banner_image_id":null,"banner_image":null,"course_color":null,"friendly_name":null,"default_due_time":"23:59:59","conditional_release":false,"default_student_gradebook_view":null}
 ```
 
 ### discussion-topics-api-get-courses-discussion-topics-entry-list
 
 Arguments: `GET /api/v1/courses/1/discussion_topics/1/entry_list`
 
-at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨4⟩1201/api/v1/cour…"
+at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨3⟩6887/api/v1/cour…"
 
 header link:
 
 ```diff
 - <http://127.0.0.1:[..]/api/v1/courses/1/discussion_topics/1/entries?page=1&per_page=10>; rel="current",<http://127.0.0.1:[..]/api/v1/courses/1/discussion_topics/1/entries?page=1&per_page=10>; rel="first",<http://127.0.0.1:[..]/api/v1/courses/1/discussion_topics/1/entries?page=1&per_page=10>; rel="last"
-+ <http://127.0.0.1:41201/api/v1/courses/1/discussion_topics/1/entry_list?page=1&per_page=10>; rel="current",<http://127.0.0.1:41201/api/v1/courses/1/discussion_topics/1/entry_list?page=1&per_page=10>; rel="first",<http://127.0.0.1:41201/api/v1/courses/1/discussion_topics/1/entry_list?page=1&per_page=10>; rel="last"
++ <http://127.0.0.1:36887/api/v1/courses/1/discussion_topics/1/entry_list?page=1&per_page=10>; rel="current",<http://127.0.0.1:36887/api/v1/courses/1/discussion_topics/1/entry_list?page=1&per_page=10>; rel="first",<http://127.0.0.1:36887/api/v1/courses/1/discussion_topics/1/entry_list?page=1&per_page=10>; rel="last"
 ```
 
 ### discussion-topics-api-get-courses-discussion-topics-view
@@ -846,13 +705,13 @@ body:
 
 Arguments: `GET /api/v1/accounts/6/enrollments/12`
 
-at body $.updated_at, char 6: expected "2026-1⟨1⟩-27T15:[..]:[..]", got "2026-1⟨2⟩-18T03:01:37Z"
+at body $.updated_at, char 6: expected "2026-1⟨1⟩-27T15:[..]:[..]", got "2026-1⟨2⟩-25T08:39:59Z"
 
 body:
 
 ```diff
 - {"id":12,"root_account_id":6,"user_id":9,"course_id":1,"course_section_id":3,"associated_user_id":null,"limit_privileges_to_course_section":false,"updated_at":"2026-11-27T15:[..]:[..]","created_at":"2026-11-27T14:31:28Z","start_at":null,"end_at":null,"type":"StudentEnrollment","enrollment_state":"completed","role":"StudentEnrollment","role_id":43,"last_activity_at":null,"last_attended_at":null,"total_activity_time":0,"sis_import_id":null,"grades":{"html_url":"http://127.0.0.1:[..]/courses/1/grades/9","current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"unposted_current_score":null,"unposted_current_grade":null,"unposted_final_score":null,"unposted_final_grade":null},"sis_account_id":null,"sis_course_id":null,"course_integration_id":null,"sis_section_id":null,"section_integration_id":null,"sis_user_id":null,"html_url":"http://127.0.0.1:[..]/courses/1/users/9"}
-+ {"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-18T03:01:37Z","end_at":null,"enrollment_state":"completed","grades":{"current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"html_url":"http://127.0.0.1:41201/courses/1/grades/9","unposted_current_grade":null,"unposted_current_score":null,"unposted_final_grade":null,"unposted_final_score":null},"html_url":"http://127.0.0.1:41201/courses/1/users/9","id":12,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"StudentEnrollment","role_id":43,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"StudentEnrollment","updated_at":"2026-12-18T03:01:37Z","user_id":9}
++ {"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-25T08:39:59Z","end_at":null,"enrollment_state":"completed","grades":{"current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"html_url":"http://127.0.0.1:36887/courses/1/grades/9","unposted_current_grade":null,"unposted_current_score":null,"unposted_final_grade":null,"unposted_final_score":null},"html_url":"http://127.0.0.1:36887/courses/1/users/9","id":12,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"StudentEnrollment","role_id":43,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"StudentEnrollment","updated_at":"2026-12-25T08:39:59Z","user_id":9}
 ```
 
 ### enrollments-api-get-courses-enrollments
@@ -872,13 +731,13 @@ body:
 
 Arguments: `GET /api/v1/sections/3/enrollments`
 
-at body $[0].updated_at, char 6: expected "2026-1⟨1⟩-27T14:31:24Z", got "2026-1⟨2⟩-18T03:01:37Z"
+at body $[0].updated_at, char 6: expected "2026-1⟨1⟩-27T14:31:24Z", got "2026-1⟨2⟩-25T08:39:59Z"
 
 body:
 
 ```diff
 - [{"id":10,"root_account_id":6,"user_id":3,"course_id":1,"course_section_id":3,"associated_user_id":null,"limit_privileges_to_course_section":false,"updated_at":"2026-11-27T14:31:24Z","created_at":"2026-11-27T13:37:59Z","start_at":null,"end_at":null,"type":"StudentEnrollment","enrollment_state":"active","role":"StudentEnrollment","role_id":43,"last_activity_at":null,"last_attended_at":null,"total_activity_time":0,"sis_import_id":null,"grades":{"html_url":"http://127.0.0.1:[..]/courses/1/grades/3","current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"unposted_current_score":null,"unposted_current_grade":null,"unposted_final_score":null,"unposted_final_grade":null},"sis_account_id":null,"sis_course_id":null,"course_integration_id":null,"sis_section_id":null,"section_integration_id":null,"sis_user_id":null,"html_url":"http://127.0.0.1:[..]/courses/1/users/3","user":{"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com"}},{"id":11,"root_account_id":6,"user_id":8,"course_id":1,"course_section_id":3,"associated_user_id":null,"limit_privileges_to_course_section":false,"updated_at":"2026-11-27T13:51:40Z","created_at":"2026-11-27T13:51:40Z","start_at":null,"end_at":null,"type":"StudentViewEnrollment","enrollment_state":"active","role":"StudentEnrollment","role_id":43,"last_activity_at":null,"last_attended_at":null,"total_activity_time":0,"sis_import_id":null,"grades":{"html_url":"http://127.0.0.1:[..]/courses/1/grades/8","current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"unposted_current_score":null,"unposted_current_grade":null,"unposted_final_score":null,"unposted_final_grade":null},"sis_account_id":null,"sis_course_id":null,"course_integration_id":null,"sis_section_id":null,"section_integration_id":null,"sis_user_id":null,"html_url":"http://127.0.0.1:[..]/courses/1/users/8","user":{"id":8,"name":"Test Student","created_at":"2026-11-27T13:51:40Z","sortable_name":"Student, Test","short_name":"Test Student","sis_user_id":null,"integration_id":null,"login_id":"4c96f8dbf95063694a3d07b5f26dd8587cba9abb"}},{"id":9,"root_account_id":6,"user_id":1,"course_id":1,"course_section_id":3,"associated_user_id":null,"limit_privileges_to_course_section":false,"updated_at":"2026-11-27T13:37:59Z","created_at":"2026-11-27T13:37:59Z","start_at":null,"end_at":null,"type":"TeacherEnrollment","enrollment_state":"active","role":"TeacherEnrollment","role_id":44,"last_activity_at":"2026-11-27T15:08:30Z","last_attended_at":null,"total_activity_time":120,"sis_import_id":null,"sis_account_id":null,"sis_course_id":null,"course_integration_id":null,"sis_section_id":null,"section_integration_id":null,"sis_user_id":null,"html_url":"http://127.0.0.1:[..]/courses/1/users/1","user":{"id":1,"name":"Parity User","created_at":"2026-11-26T20:10:15Z","sortable_name":"User, Parity","short_name":"Parity User","sis_user_id":null,"integration_id":null,"login_id":"parity@example.com"}}]
-+ [{"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-18T03:01:37Z","end_at":null,"enrollment_state":"active","grades":{"current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"html_url":"http://127.0.0.1:41201/courses/1/grades/3","unposted_current_grade":null,"unposted_current_score":null,"unposted_final_grade":null,"unposted_final_score":null},"html_url":"http://127.0.0.1:41201/courses/1/users/3","id":10,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"StudentEnrollment","role_id":43,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"StudentEnrollment","updated_at":"2026-12-18T03:01:37Z","user":{"created_at":"2026-12-18T03:01:37Z","id":3,"integration_id":null,"login_id":"student@example.com","name":"Parity Student","short_name":"Parity Student","sis_user_id":null,"sortable_name":"Student, Parity"},"user_id":3},{"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-18T03:01:37Z","end_at":null,"enrollment_state":"active","grades":{"current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"html_url":"http://127.0.0.1:41201/courses/1/grades/8","unposted_current_grade":null,"unposted_current_score":null,"unposted_final_grade":null,"unposted_final_score":null},"html_url":"http://127.0.0.1:41201/courses/1/users/8","id":11,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"StudentEnrollment","role_id":43,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"StudentViewEnrollment","updated_at":"2026-12-18T03:01:37Z","user":{"created_at":"2026-12-18T03:01:37Z","id":8,"integration_id":null,"login_id":"4c96f8dbf95063694a3d07b5f26dd8587cba9abb","name":"Test Student","short_name":"Test Student","sis_user_id":null,"sortable_name":"Student, Test"},"user_id":8},{"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-18T03:01:37Z","end_at":null,"enrollment_state":"active","html_url":"http://127.0.0.1:41201/courses/1/users/1","id":9,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"TeacherEnrollment","role_id":44,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"TeacherEnrollment","updated_at":"2026-12-18T03:01:37Z","user":{"created_at":"2026-12-18T03:01:37Z","id":1,"integration_id":null,"login_id":"parity@example.com","name":"Parity User","short_name":"Parity User","sis_user_id":null,"sortable_name":"User, Parity"},"user_id":1}]
++ [{"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-25T08:39:59Z","end_at":null,"enrollment_state":"active","grades":{"current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"html_url":"http://127.0.0.1:36887/courses/1/grades/3","unposted_current_grade":null,"unposted_current_score":null,"unposted_final_grade":null,"unposted_final_score":null},"html_url":"http://127.0.0.1:36887/courses/1/users/3","id":10,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"StudentEnrollment","role_id":43,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"StudentEnrollment","updated_at":"2026-12-25T08:39:59Z","user":{"created_at":"2026-12-25T08:39:59Z","id":3,"integration_id":null,"login_id":"student@example.com","name":"Parity Student","short_name":"Parity Student","sis_user_id":null,"sortable_name":"Student, Parity"},"user_id":3},{"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-25T08:39:59Z","end_at":null,"enrollment_state":"active","grades":{"current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"html_url":"http://127.0.0.1:36887/courses/1/grades/8","unposted_current_grade":null,"unposted_current_score":null,"unposted_final_grade":null,"unposted_final_score":null},"html_url":"http://127.0.0.1:36887/courses/1/users/8","id":11,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"StudentEnrollment","role_id":43,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"StudentViewEnrollment","updated_at":"2026-12-25T08:39:59Z","user":{"created_at":"2026-12-25T08:39:59Z","id":8,"integration_id":null,"login_id":"4c96f8dbf95063694a3d07b5f26dd8587cba9abb","name":"Test Student","short_name":"Test Student","sis_user_id":null,"sortable_name":"Student, Test"},"user_id":8},{"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-25T08:39:59Z","end_at":null,"enrollment_state":"active","html_url":"http://127.0.0.1:36887/courses/1/users/1","id":9,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"TeacherEnrollment","role_id":44,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"TeacherEnrollment","updated_at":"2026-12-25T08:39:59Z","user":{"created_at":"2026-12-25T08:39:59Z","id":1,"integration_id":null,"login_id":"parity@example.com","name":"Parity User","short_name":"Parity User","sis_user_id":null,"sortable_name":"User, Parity"},"user_id":1}]
 ```
 
 ### enrollments-api-get-users-enrollments
@@ -891,7 +750,7 @@ body:
 
 ```diff
 - [{"id":3,"root_account_id":6,"user_id":3,"course_id":3,"course_section_id":1,"associated_user_id":null,"limit_privileges_to_course_section":false,"updated_at":"2026-11-27T12:32:51Z","created_at":"2026-11-27T05:33:48Z","start_at":null,"end_at":null,"type":"StudentEnrollment","enrollment_state":"active","role":"StudentEnrollment","role_id":43,"last_activity_at":"2026-11-27T09:48:46Z","last_attended_at":null,"total_activity_time":580,"sis_import_id":null,"grades":{"html_url":"http://127.0.0.1:[..]/courses/3/grades/3","current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"unposted_current_score":null,"unposted_current_grade":null,"unposted_final_score":null,"unposted_final_grade":null},"sis_account_id":null,"sis_course_id":null,"course_integration_id":null,"sis_section_id":null,"section_integration_id":null,"sis_user_id":null,"html_url":"http://127.0.0.1:[..]/courses/3/users/3","user":{"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","login_id":"student@example.com"}},{"id":7,"root_account_id":6,"user_id":3,"course_id":5,"course_section_id":2,"associated_user_id":null,"limit_privileges_to_course_section":false,"updated_at":"2026-11-27T13:00:45Z","created_at":"2026-11-27T12:55:33Z","start_at":null,"end_at":null,"type":"StudentEnrollment","enrollment_state":"active","role":"StudentEnrollment","role_id":43,"last_activity_at":null,"last_attended_at":null,"total_activity_time":0,"sis_import_id":null,"grades":{"html_url":"http://127.0.0.1:[..]/courses/5/grades/3","current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"unposted_current_score":null,"unposted_current_grade":null,"unposted_final_score":null,"unposted_final_grade":null},"sis_account_id":null,"sis_course_id":null,"course_integration_id":null,"sis_section_id":null,"section_integration_id":null,"sis_user_id":null,"html_url":"http://127.0.0.1:[..]/courses/5/users/3","user":{"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","login_id":"student@example.com"}},{"id":10,"root_account_id":6,"user_id":3,"course_id":1,"course_section_id":3,"associated_user_id":null,"limit_privileges_to_course_section":false,"updated_at":"2026-11-27T14:31:24Z","created_at":"2026-11-27T13:37:59Z","start_at":null,"end_at":null,"type":"StudentEnrollment","enrollment_state":"active","role":"StudentEnrollment","role_id":43,"last_activity_at":null,"last_attended_at":null,"total_activity_time":0,"sis_import_id":null,"grades":{"html_url":"http://127.0.0.1:[..]/courses/1/grades/3","current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"unposted_current_score":null,"unposted_current_grade":null,"unposted_final_score":null,"unposted_final_grade":null},"sis_account_id":null,"sis_course_id":null,"course_integration_id":null,"sis_section_id":null,"section_integration_id":null,"sis_user_id":null,"html_url":"http://127.0.0.1:[..]/courses/1/users/3","user":{"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","login_id":"student@example.com"}}]
-+ [{"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-18T03:01:37Z","end_at":null,"enrollment_state":"active","grades":{"current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"html_url":"http://127.0.0.1:41201/courses/1/grades/3","unposted_current_grade":null,"unposted_current_score":null,"unposted_final_grade":null,"unposted_final_score":null},"html_url":"http://127.0.0.1:41201/courses/1/users/3","id":10,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"StudentEnrollment","role_id":43,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"StudentEnrollment","updated_at":"2026-12-18T03:01:37Z","user":{"created_at":"2026-12-18T03:01:37Z","id":3,"login_id":"student@example.com","name":"Parity Student","short_name":"Parity Student","sortable_name":"Student, Parity"},"user_id":3}]
++ [{"associated_user_id":null,"course_id":1,"course_integration_id":null,"course_section_id":3,"created_at":"2026-12-25T08:39:59Z","end_at":null,"enrollment_state":"active","grades":{"current_grade":null,"current_score":null,"final_grade":null,"final_score":null,"html_url":"http://127.0.0.1:36887/courses/1/grades/3","unposted_current_grade":null,"unposted_current_score":null,"unposted_final_grade":null,"unposted_final_score":null},"html_url":"http://127.0.0.1:36887/courses/1/users/3","id":10,"last_activity_at":null,"last_attended_at":null,"limit_privileges_to_course_section":false,"role":"StudentEnrollment","role_id":43,"root_account_id":6,"section_integration_id":null,"sis_account_id":null,"sis_course_id":null,"sis_import_id":null,"sis_section_id":null,"sis_user_id":null,"start_at":null,"total_activity_time":0,"type":"StudentEnrollment","updated_at":"2026-12-25T08:39:59Z","user":{"created_at":"2026-12-25T08:39:59Z","id":3,"login_id":"student@example.com","name":"Parity Student","short_name":"Parity Student","sortable_name":"Student, Parity"},"user_id":3}]
 ```
 
 ### enrollments-api-post-accounts-bulk-enrollment
@@ -1151,55 +1010,17 @@ body:
 + {"errors":["Name can't be blank"]}
 ```
 
-### external-tools-put-accounts-external-tools
-
-Arguments: `PUT /api/v1/accounts/6/external_tools/1`
-
-at status (404→415)
-
-status:
-
-```diff
-expected 404, got 415
-```
-
-at body $.errors[0].message, char 0: expected "⟨T⟩he specified res…", got "⟨E⟩xpected request …"
-
-body:
-
-```diff
-- {"errors":[{"message":"The specified resource does not exist."}]}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-```
-
 ### external-tools-put-courses-external-tools
 
 Arguments: `PUT /api/v1/courses/1/external_tools/1`
 
-at status (200→415)
-
-status:
-
-```diff
-expected 200, got 415
-```
-
-at header cache-control, line 1, column 1, char 0: expected "⟨m⟩ax-age=0, privat…", got "⟨n⟩o-cache"
-
-header cache-control:
-
-```diff
-- max-age=0, private, must-revalidate
-+ no-cache
-```
-
-at body $.id (missing key)
+at body $.custom_fields (type), expected null, got object
 
 body:
 
 ```diff
 - {"id":1,"name":"Parity Tool","description":"Parity tool.","url":"https://example.invalid/parity","domain":null,"consumer_key":"parity-consumer-key","created_at":"2026-11-27T12:16:13Z","updated_at":"2026-11-27T14:51:05Z","privacy_level":"public","custom_fields":null,"workflow_state":"public","message_settings":null,"account_navigation":null,"analytics_hub":null,"assignment_edit":null,"assignment_group_menu":null,"assignment_index_menu":null,"assignment_menu":null,"assignment_selection":null,"assignment_view":null,"collaboration":null,"course_assignments_menu":null,"course_home_sub_navigation":null,"course_navigation":null,"course_settings_sub_navigation":null,"discussion_topic_index_menu":null,"discussion_topic_menu":null,"file_index_menu":null,"file_menu":null,"global_navigation":null,"homework_submission":null,"link_selection":null,"migration_selection":null,"module_group_menu":null,"module_index_menu":null,"module_index_menu_modal":null,"module_menu_modal":null,"module_menu":null,"post_grades":null,"quiz_index_menu":null,"quiz_menu":null,"resource_selection":null,"similarity_detection":null,"student_context_card":null,"submission_type_selection":null,"tool_configuration":null,"user_navigation":null,"wiki_index_menu":null,"wiki_page_menu":null,"editor_button":null,"not_selectable":false,"version":"1.1","unified_tool_id":null,"developer_key_id":1,"deployment_id":"1:34a568660fc7e61983c10ff732ab1ecb3021677e"}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
++ {"account_id":6,"consumer_id":null,"consumer_key":"parity-consumer-key","context_id":1,"context_type":"Course","course_id":1,"created_at":"2026-11-27T12:16:13Z","custom_fields":{},"deployment_id":null,"description":"Parity tool.","developer_key_id":null,"domain":null,"enabled":true,"icon_url":null,"id":1,"is_rce_favorite":false,"lti_registration_id":null,"lti_version":"1.3","message_settings":{},"name":"Parity Tool","not_selectable":false,"open_in_new_tab":false,"ownership_type":"account","placements":[],"privacy_level":"public","root_url":null,"selection_height":null,"selection_width":null,"text":null,"tool_configuration":{},"tool_type":"lti","unified_tool_id":null,"updated_at":"2026-11-27T14:51:05Z","url":"https://example.invalid/parity","version":"1.3","visible":true,"workflow_state":"active"}
 ```
 
 ### files-get-files-create-success
@@ -1251,7 +1072,7 @@ body:
 
 ```diff
 - {"id":7,"folder_id":null,"display_name":"parity-file.txt","filename":"parity-file.txt","uuid":"0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","upload_status":"success","content-type":"text/plain","url":"http://127.0.0.1:[..]/files/7/download?download_frd=1\u0026verifier=0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","size":21,"created_at":"2026-11-27T12:26:02Z","updated_at":"2026-11-27T13:00:59Z","unlock_at":null,"locked":false,"hidden":false,"lock_at":null,"hidden_for_user":false,"thumbnail_url":null,"modified_at":"2026-11-27T12:26:02Z","mime_class":"text","media_entry_id":null,"category":"uncategorized","locked_for_user":false,"canvadoc_session_url":null}
-+ {"id":7,"folder_id":null,"display_name":"parity-file.txt","filename":"parity-file.txt","uuid":"0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","upload_status":"success","content-type":"text/plain","url":"http://127.0.0.1:41201/files/7/download?download_frd=1&verifier=0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","size":21,"created_at":"2026-11-27T12:26:02Z","updated_at":"2026-11-27T13:00:59Z","unlock_at":null,"locked":false,"hidden":false,"lock_at":null,"hidden_for_user":false,"thumbnail_url":null,"modified_at":"2026-11-27T12:26:02Z","mime_class":"text","media_entry_id":null,"category":"uncategorized","locked_for_user":false,"canvadoc_session_url":null}
++ {"id":7,"folder_id":null,"display_name":"parity-file.txt","filename":"parity-file.txt","uuid":"0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","upload_status":"success","content-type":"text/plain","url":"http://127.0.0.1:36887/files/7/download?download_frd=1&verifier=0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","size":21,"created_at":"2026-11-27T12:26:02Z","updated_at":"2026-11-27T13:00:59Z","unlock_at":null,"locked":false,"hidden":false,"lock_at":null,"hidden_for_user":false,"thumbnail_url":null,"modified_at":"2026-11-27T12:26:02Z","mime_class":"text","media_entry_id":null,"category":"uncategorized","locked_for_user":false,"canvadoc_session_url":null}
 ```
 
 ### files-get-folders-files
@@ -1297,14 +1118,6 @@ body:
 
 Arguments: `POST /api/v1/files/capture`
 
-at status (404→415)
-
-status:
-
-```diff
-expected 404, got 415
-```
-
 at header content-type, line 1, column 17, char 16: expected "application/json⟨⟩", got "application/json⟨;⟩ charset=utf-8"
 
 header content-type:
@@ -1312,15 +1125,6 @@ header content-type:
 ```diff
 - application/json
 + application/json; charset=utf-8
-```
-
-at body (lines added), line 1, length 0 expected, 81 got
-
-body:
-
-```diff
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-(trailing newline: expected true, got false)
 ```
 
 ### files-post-files-create-success
@@ -1346,7 +1150,7 @@ body:
 
 ```diff
 - {"id":7,"folder_id":null,"display_name":"parity-file.txt","filename":"parity-file.txt","uuid":"0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","upload_status":"success","content-type":"text/plain","url":"http://127.0.0.1:[..]/files/7/download?download_frd=1\u0026verifier=0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","size":21,"created_at":"2026-11-27T12:26:02Z","updated_at":"2026-11-27T13:00:59Z","unlock_at":null,"locked":false,"hidden":false,"lock_at":null,"hidden_for_user":false,"thumbnail_url":null,"modified_at":"2026-11-27T12:26:02Z","mime_class":"text","media_entry_id":null,"category":"uncategorized","locked_for_user":false,"canvadoc_session_url":null}
-+ {"id":7,"folder_id":null,"display_name":"parity-file.txt","filename":"parity-file.txt","uuid":"0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","upload_status":"success","content-type":"text/plain","url":"http://127.0.0.1:41201/files/7/download?download_frd=1&verifier=0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","size":21,"created_at":"2026-11-27T12:26:02Z","updated_at":"2026-11-27T13:00:59Z","unlock_at":null,"locked":false,"hidden":false,"lock_at":null,"hidden_for_user":false,"thumbnail_url":null,"modified_at":"2026-11-27T12:26:02Z","mime_class":"text","media_entry_id":null,"category":"uncategorized","locked_for_user":false,"canvadoc_session_url":null}
++ {"id":7,"folder_id":null,"display_name":"parity-file.txt","filename":"parity-file.txt","uuid":"0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","upload_status":"success","content-type":"text/plain","url":"http://127.0.0.1:36887/files/7/download?download_frd=1&verifier=0GJ6OIpz3lyY0Ik8NvR80eY1jKpdBbQMMhiOymoa","size":21,"created_at":"2026-11-27T12:26:02Z","updated_at":"2026-11-27T13:00:59Z","unlock_at":null,"locked":false,"hidden":false,"lock_at":null,"hidden_for_user":false,"thumbnail_url":null,"modified_at":"2026-11-27T12:26:02Z","mime_class":"text","media_entry_id":null,"category":"uncategorized","locked_for_user":false,"canvadoc_session_url":null}
 ```
 
 ### folders-get-courses-folders-323
@@ -1359,7 +1163,7 @@ body:
 
 ```diff
 - {"id":1,"name":"course files","full_name":"course files","position":null,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-11-27T13:00:59Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/1/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/1/files","files_count":0,"folders_count":[..],"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
-+ {"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-18T03:01:37.890963Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":1,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
++ {"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-25T08:39:59.619506Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":1,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
 ```
 
 ### folders-get-courses-folders-by-path
@@ -1372,7 +1176,7 @@ body:
 
 ```diff
 - [{"id":1,"name":"course files","full_name":"course files","position":null,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-11-27T13:00:59Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/1/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/1/files","files_count":0,"folders_count":[..],"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}]
-+ [{"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-18T03:01:37.890963Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":1,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}]
++ [{"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-25T08:39:59.619506Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":1,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}]
 ```
 
 ### folders-get-courses-folders-icon-maker
@@ -1439,13 +1243,13 @@ body:
 
 Arguments: `GET /api/v1/courses/1/folders`
 
-at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨4⟩1201/api/v1/cour…"
+at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨3⟩6887/api/v1/cour…"
 
 header link:
 
 ```diff
 - <http://127.0.0.1:[..]/api/v1/courses/1/folders?page=1&per_page=10>; rel="current",<http://127.0.0.1:[..]/api/v1/courses/1/folders?page=2&per_page=10>; rel="next",<http://127.0.0.1:[..]/api/v1/courses/1/folders?page=1&per_page=10>; rel="first",<http://127.0.0.1:[..]/api/v1/courses/1/folders?page=2&per_page=10>; rel="last"
-+ <http://127.0.0.1:41201/api/v1/courses/1/folders?page=1&per_page=10>; rel="current",<http://127.0.0.1:41201/api/v1/courses/1/folders?page=1&per_page=10>; rel="first",<http://127.0.0.1:41201/api/v1/courses/1/folders?page=1&per_page=10>; rel="last"
++ <http://127.0.0.1:36887/api/v1/courses/1/folders?page=1&per_page=10>; rel="current",<http://127.0.0.1:36887/api/v1/courses/1/folders?page=1&per_page=10>; rel="first",<http://127.0.0.1:36887/api/v1/courses/1/folders?page=1&per_page=10>; rel="last"
 ```
 
 at body, line 1, column 70, char 69: expected "…les\",\"position\":⟨n⟩ull,\"parent_fold…", got "…les\",\"position\":⟨1⟩,\"parent_folder_…"
@@ -1454,20 +1258,20 @@ body:
 
 ```diff
 - [{"id":1,"name":"course files","full_name":"course files","position":null,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-11-27T13:00:59Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/1/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/1/files","files_count":0,"folders_count":[..],"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":24,"name":"Icon Maker Icons","full_name":"course files/Icon Maker Icons","position":5,"parent_folder_id":1,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T13:51:51Z","updated_at":"2026-11-27T13:51:51Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/24/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/24/files","files_count":0,"folders_count":0,"hidden":true,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":16,"name":"New Folder","full_name":"course files/New Folder","position":3,"parent_folder_id":1,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T12:33:09Z","updated_at":"2026-11-27T12:33:09Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/16/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/16/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":27,"name":"New Folder","full_name":"course files/unfiled/New Folder","position":1,"parent_folder_id":3,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T13:51:52Z","updated_at":"2026-11-27T13:51:52Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/27/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/27/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":21,"name":"New Folder 2","full_name":"course files/New Folder 2","position":4,"parent_folder_id":1,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T13:01:00Z","updated_at":"2026-11-27T13:01:00Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/21/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/21/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":33,"name":"New Folder 2","full_name":"course files/unfiled/New Folder 2","position":2,"parent_folder_id":3,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T14:12:10Z","updated_at":"2026-11-27T14:12:10Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/33/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/33/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":28,"name":"New Folder 3","full_name":"course files/New Folder 3","position":7,"parent_folder_id":1,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T13:51:52Z","updated_at":"2026-11-27T13:51:52Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/28/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/28/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":37,"name":"New Folder 3","full_name":"course files/unfiled/New Folder 3","position":3,"parent_folder_id":3,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T14:13:11Z","updated_at":"2026-11-27T14:13:11Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/37/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/37/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":34,"name":"New Folder 4","full_name":"course files/New Folder 4","position":8,"parent_folder_id":1,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T14:12:10Z","updated_at":"2026-11-27T14:12:10Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/34/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/34/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":40,"name":"New Folder 4","full_name":"course files/unfiled/New Folder 4","position":4,"parent_folder_id":3,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T14:53:33Z","updated_at":"2026-11-27T14:53:33Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/40/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/40/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}]
-+ [{"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-18T03:01:37.890963Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":1,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":2,"name":"Parity Folder","full_name":"course files/Parity Folder","position":1,"parent_folder_id":1,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-18T03:01:37.890963Z","category":null,"locked":false,"all_url":"/api/v1/folders/2/all","folders_url":"/api/v1/folders/2/folders","files_url":"/api/v1/folders/2/files","files_count":0,"folders_count":0,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}]
++ [{"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-25T08:39:59.619506Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":1,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true},{"id":2,"name":"Parity Folder","full_name":"course files/Parity Folder","position":1,"parent_folder_id":1,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-25T08:39:59.619506Z","category":null,"locked":false,"all_url":"/api/v1/folders/2/all","folders_url":"/api/v1/folders/2/folders","files_url":"/api/v1/folders/2/files","files_count":0,"folders_count":0,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}]
 ```
 
 ### folders-get-folders-folders
 
 Arguments: `GET /api/v1/folders/1/folders`
 
-at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨4⟩1201/api/v1/fold…"
+at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨3⟩6887/api/v1/fold…"
 
 header link:
 
 ```diff
 - <http://127.0.0.1:[..]/api/v1/folders/1/folders?page=1&per_page=10>; rel="current",<http://127.0.0.1:[..]/api/v1/folders/1/folders?page=2&per_page=10>; rel="next",<http://127.0.0.1:[..]/api/v1/folders/1/folders?page=1&per_page=10>; rel="first",<http://127.0.0.1:[..]/api/v1/folders/1/folders?page=2&per_page=10>; rel="last"
-+ <http://127.0.0.1:41201/api/v1/folders/1/folders?page=1&per_page=10>; rel="current",<http://127.0.0.1:41201/api/v1/folders/1/folders?page=1&per_page=10>; rel="first",<http://127.0.0.1:41201/api/v1/folders/1/folders?page=1&per_page=10>; rel="last"
++ <http://127.0.0.1:36887/api/v1/folders/1/folders?page=1&per_page=10>; rel="current",<http://127.0.0.1:36887/api/v1/folders/1/folders?page=1&per_page=10>; rel="first",<http://127.0.0.1:36887/api/v1/folders/1/folders?page=1&per_page=10>; rel="last"
 ```
 
 ### folders-get-folders
@@ -1480,7 +1284,7 @@ body:
 
 ```diff
 - {"id":1,"name":"course files","full_name":"course files","position":null,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-11-27T13:00:59Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/1/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/1/files","files_count":0,"folders_count":[..],"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
-+ {"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-18T03:01:37.890963Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":1,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
++ {"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-25T08:39:59.619506Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":1,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
 ```
 
 ### folders-get-groups-folders-by-path
@@ -1493,7 +1297,7 @@ body:
 
 ```diff
 - [{"id":4,"name":"files","full_name":"files","position":null,"parent_folder_id":null,"context_type":"Group","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:48:28Z","updated_at":"2026-11-26T20:48:28Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/4/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/4/files","files_count":0,"folders_count":2,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}]
-+ [{"id":4,"name":"files","full_name":"files","position":1,"parent_folder_id":null,"context_type":"Group","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:48:28Z","updated_at":"2026-12-18T03:01:37.890963Z","category":null,"locked":false,"all_url":"/api/v1/folders/4/all","folders_url":"/api/v1/folders/4/folders","files_url":"/api/v1/folders/4/files","files_count":0,"folders_count":0,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}]
++ [{"id":4,"name":"files","full_name":"files","position":1,"parent_folder_id":null,"context_type":"Group","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:48:28Z","updated_at":"2026-12-25T08:39:59.619506Z","category":null,"locked":false,"all_url":"/api/v1/folders/4/all","folders_url":"/api/v1/folders/4/folders","files_url":"/api/v1/folders/4/files","files_count":0,"folders_count":0,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}]
 ```
 
 ### folders-get-groups-folders-media
@@ -1506,7 +1310,7 @@ body:
 
 ```diff
 - {"id":12,"name":"Uploaded Media","full_name":"files/Uploaded Media","position":1,"parent_folder_id":4,"context_type":"Group","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T12:33:08Z","updated_at":"2026-11-27T12:33:08Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/12/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/12/files","files_count":0,"folders_count":0,"hidden":true,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
-+ {"id":3,"name":"Uploaded Media","full_name":"files/Uploaded Media","position":1,"parent_folder_id":4,"context_type":"Group","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-12-18T03:02:30.216345Z","updated_at":"2026-12-18T03:02:30.216345Z","category":null,"locked":false,"all_url":"/api/v1/folders/3/all","folders_url":"/api/v1/folders/3/folders","files_url":"/api/v1/folders/3/files","files_count":0,"folders_count":0,"hidden":true,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
++ {"id":3,"name":"Uploaded Media","full_name":"files/Uploaded Media","position":1,"parent_folder_id":4,"context_type":"Group","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-12-25T08:40:53.352190Z","updated_at":"2026-12-25T08:40:53.352190Z","category":null,"locked":false,"all_url":"/api/v1/folders/3/all","folders_url":"/api/v1/folders/3/folders","files_url":"/api/v1/folders/3/files","files_count":0,"folders_count":0,"hidden":true,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
 ```
 
 ### folders-get-users-folders-by-path
@@ -1605,7 +1409,7 @@ body:
 
 ```diff
 - {"id":[..],"name":"New Folder [..]","full_name":"course files/unfiled/New Folder [..]","position":[..],"parent_folder_id":3,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T15:[..]:[..]","updated_at":"2026-11-27T15:[..]:[..]","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/[..]/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/[..]/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
-+ {"id":6,"name":"New Folder","full_name":"course files/unfiled/New Folder","position":1,"parent_folder_id":5,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-12-18T03:02:30.249958Z","updated_at":"2026-12-18T03:02:30.249958Z","category":null,"locked":false,"all_url":"/api/v1/folders/6/all","folders_url":"/api/v1/folders/6/folders","files_url":"/api/v1/folders/6/files","files_count":0,"folders_count":0,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
++ {"id":6,"name":"New Folder","full_name":"course files/unfiled/New Folder","position":1,"parent_folder_id":5,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-12-25T08:40:53.402679Z","updated_at":"2026-12-25T08:40:53.402679Z","category":null,"locked":false,"all_url":"/api/v1/folders/6/all","folders_url":"/api/v1/folders/6/folders","files_url":"/api/v1/folders/6/files","files_count":0,"folders_count":0,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
 ```
 
 ### folders-post-folders-copy-file
@@ -1703,7 +1507,7 @@ body:
 
 ```diff
 - {"id":[..],"name":"New Folder [..]","full_name":"files/unfiled/New Folder [..]","position":[..],"parent_folder_id":17,"context_type":"Group","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-27T15:[..]:[..]","updated_at":"2026-11-27T15:[..]:[..]","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/[..]/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/[..]/files","files_count":0,"folders_count":0,"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
-+ {"id":9,"name":"New Folder","full_name":"files/unfiled/New Folder","position":1,"parent_folder_id":8,"context_type":"Group","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-12-18T03:02:30.274512Z","updated_at":"2026-12-18T03:02:30.274512Z","category":null,"locked":false,"all_url":"/api/v1/folders/9/all","folders_url":"/api/v1/folders/9/folders","files_url":"/api/v1/folders/9/files","files_count":0,"folders_count":0,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
++ {"id":9,"name":"New Folder","full_name":"files/unfiled/New Folder","position":1,"parent_folder_id":8,"context_type":"Group","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-12-25T08:40:53.429056Z","updated_at":"2026-12-25T08:40:53.429056Z","category":null,"locked":false,"all_url":"/api/v1/folders/9/all","folders_url":"/api/v1/folders/9/folders","files_url":"/api/v1/folders/9/files","files_count":0,"folders_count":0,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
 ```
 
 ### folders-put-folders
@@ -1716,7 +1520,7 @@ body:
 
 ```diff
 - {"id":1,"name":"course files","full_name":"course files","position":null,"parent_folder_id":1,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-11-27T13:00:59Z","locked":false,"folders_url":"http://127.0.0.1:[..]/api/v1/folders/1/folders","files_url":"http://127.0.0.1:[..]/api/v1/folders/1/files","files_count":0,"folders_count":[..],"hidden":null,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
-+ {"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-18T03:02:30.283887Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":2,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
++ {"id":1,"name":"course files","full_name":"course files","position":1,"parent_folder_id":null,"context_type":"Course","context_id":1,"unlock_at":null,"lock_at":null,"created_at":"2026-11-26T20:29:16Z","updated_at":"2026-12-25T08:40:53.437807Z","category":null,"locked":false,"all_url":"/api/v1/folders/1/all","folders_url":"/api/v1/folders/1/folders","files_url":"/api/v1/folders/1/files","files_count":0,"folders_count":2,"hidden":false,"locked_for_user":false,"hidden_for_user":false,"for_submissions":false,"can_upload":true}
 ```
 
 ### group-categories-get-courses-group-categories
@@ -1736,13 +1540,13 @@ body:
 
 Arguments: `GET /api/v1/group_categories/1/users`
 
-at body $[0].created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-18T03:01:37.890…"
+at body $[0].created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-25T08:39:59.619…"
 
 body:
 
 ```diff
 - [{"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com"}]
-+ [{"id":3,"name":"Parity Student","created_at":"2026-12-18T03:01:37.890963Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com"}]
++ [{"id":3,"name":"Parity Student","created_at":"2026-12-25T08:39:59.619506Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com"}]
 ```
 
 ### group-categories-get-group-categories
@@ -1801,47 +1605,17 @@ body:
 + {"id":1,"name":"Parity Category","role":"StudentEnrollment","self_signup":null,"self_signup_end_at":null,"group_limit":null,"auto_leader":null,"created_at":"2026-11-26T20:24:30Z","context_type":"Course","course_id":1,"sis_group_category_id":null,"sis_import_id":null,"protected":true,"allows_multiple_memberships":false,"is_member":true}
 ```
 
-### groups-get-groups-permissions
-
-Arguments: `GET /api/v1/groups/1/permissions`
-
-at status (200→500)
-
-status:
-
-```diff
-expected 200, got 500
-```
-
-at header cache-control, line 1, column 1, char 0: expected "⟨m⟩ax-age=0, privat…", got "⟨n⟩o-cache"
-
-header cache-control:
-
-```diff
-- max-age=0, private, must-revalidate
-+ no-cache
-```
-
-at body $.participate (missing key)
-
-body:
-
-```diff
-- {"participate":true,"manage_calendar":true,"manage_course_content_add":true,"manage_course_content_edit":true,"manage_course_content_delete":true,"manage_files_add":true,"manage_files_edit":true,"manage_files_delete":true,"manage_wiki_create":true,"manage_wiki_delete":true,"manage_wiki_update":true,"post_to_forum":true,"create_collaborations":true,"create_forum":true,"read_forum":true,"read":true,"read_announcements":true,"read_roster":true,"view_unpublished_items":true,"read_files":true,"send_messages":true,"send_messages_all":true,"moderate_forum":true,"delete":false,"manage":true,"allow_course_admin_actions":true,"manage_students":true,"update":true,"create":true,"participate_as_student":false,"join":false,"leave":false,"create_conferences":true,"read_as_admin":true,"read_sis":true,"view_user_logins":true,"read_email_addresses":true}
-+ {"errors":[{"message":"An error occurred.","error_code":"internal_server_error"}]}
-```
-
 ### groups-get-groups-users
 
 Arguments: `GET /api/v1/groups/1/users`
 
-at body $[0].created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-18T03:01:37.890…"
+at body $[0].created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-25T08:39:59.619…"
 
 body:
 
 ```diff
 - [{"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com"},{"id":1,"name":"Parity User","created_at":"2026-11-26T20:10:15Z","sortable_name":"User, Parity","short_name":"Parity User","sis_user_id":null,"integration_id":null,"login_id":"parity@example.com"}]
-+ [{"id":3,"name":"Parity Student","created_at":"2026-12-18T03:01:37.890963Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com"},{"id":1,"name":"Parity User","created_at":"2026-12-18T03:01:37.890963Z","sortable_name":"User, Parity","short_name":"Parity User","sis_user_id":null,"integration_id":null,"login_id":"parity@example.com"}]
++ [{"id":3,"name":"Parity Student","created_at":"2026-12-25T08:39:59.619506Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com"},{"id":1,"name":"Parity User","created_at":"2026-12-25T08:39:59.619506Z","sortable_name":"User, Parity","short_name":"Parity User","sis_user_id":null,"integration_id":null,"login_id":"parity@example.com"}]
 ```
 
 ### groups-post-group-categories-groups
@@ -1901,7 +1675,7 @@ body:
 
 ```diff
 - {"errors":[{"message":"An error occurred.","error_code":"internal_server_error"}],"error_report_id":[..]}
-+ {"id":1,"group_id":1,"folder":"Uploads","filename":"uploadedfile","display_name":"uploadedfile","content_type":"application/octet-stream","size":0,"created_at":"2026-12-18T03:02:30.501558Z","updated_at":"2026-12-18T03:02:30.501558Z"}
++ {"id":1,"group_id":1,"folder":"Uploads","filename":"uploadedfile","display_name":"uploadedfile","content_type":"application/octet-stream","size":0,"created_at":"2026-12-25T08:40:53.646436Z","updated_at":"2026-12-25T08:40:53.646436Z"}
 ```
 
 ### groups-post-groups
@@ -1945,19 +1719,6 @@ body:
 ```diff
 - {"id":1,"name":"Parity Group","description":null,"is_public":false,"join_level":"parent_context_only","group_category_id":1,"max_membership":null,"created_at":"2026-11-26T20:29:16Z","members_count":2,"storage_quota_mb":50,"permissions":{"create_discussion_topic":true,"join":false,"create_announcement":true},"context_type":"Course","course_id":1,"context_name":"Parity Course","avatar_url":null,"role":"StudentEnrollment","leader":null,"users":[{"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","sis_user_id":null,"integration_id":null,"login_id":"student@example.com"},{"id":1,"name":"Parity User","created_at":"2026-11-26T20:10:15Z","sortable_name":"User, Parity","short_name":"Parity User","sis_user_id":null,"integration_id":null,"login_id":"parity@example.com"}],"group_category":{"id":1,"name":"Parity Category","role":"StudentEnrollment","self_signup":null,"self_signup_end_at":null,"group_limit":null,"auto_leader":null,"created_at":"2026-11-26T20:24:30Z","context_type":"Course","course_id":1,"sis_group_category_id":null,"sis_import_id":null,"protected":true,"allows_multiple_memberships":false,"is_member":true},"sis_group_id":null,"sis_import_id":null,"has_submission":false,"concluded":false,"non_collaborative":false}
 + {"id":1,"name":"Parity Group","description":null,"is_public":false,"join_level":"parent_context_only","group_category_id":1,"max_membership":null,"created_at":"2026-11-26T20:29:16Z","members_count":2,"storage_quota_mb":50,"context_type":"Course","course_id":1,"context_name":"Parity Course","avatar_url":null,"role":"StudentEnrollment","leader":null,"sis_group_id":null,"sis_import_id":null,"has_submission":false,"concluded":false,"non_collaborative":false}
-```
-
-### lti-registrations-delete-accounts-lti-registrations
-
-Arguments: `DELETE /api/v1/accounts/6/lti_registrations/5`
-
-at body $.errors (type), expected string, got array
-
-body:
-
-```diff
-- {"errors":"registration does not belong to account"}
-+ {"errors":[{"message":"registration does not belong to account"}]}
 ```
 
 ### lti-registrations-get-accounts-lti-registration-by-client-id
@@ -2017,7 +1778,7 @@ body:
 
 ```diff
 - {"id":5,"account_id":5,"root_account_id":5,"internal_service":false,"vendor":null,"name":"Parity LTI Registration","admin_nickname":null,"workflow_state":"active","created_at":"2026-11-27T14:31:33Z","updated_at":"2026-11-27T14:31:33Z","description":"Parity LTI registration.","lock_deploying":false,"template_registration_id":null,"inherited":true,"lti_version":"1.3","icon_url":null,"developer_key_id":10000000000004,"ims_registration_id":null,"dynamic_registration_url":null,"reinstall_disabled":null,"manual_configuration_id":null,"created_by":"Instructure","updated_by":"Instructure","configuration":{},"pending_update":null}
-+ {"errors":[{"message":"registration does not belong to account"}]}
++ {"errors":"registration does not belong to account"}
 ```
 
 ### lti-registrations-get-accounts-lti-registrations-by-utid
@@ -2094,27 +1855,6 @@ body:
 + {"data":[],"total":0}
 ```
 
-### lti-registrations-post-accounts-lti-registrations-bind
-
-Arguments: `POST /api/v1/accounts/6/lti_registrations/5/bind`
-
-at status (422→415)
-
-status:
-
-```diff
-expected 422, got 415
-```
-
-at body $.errors[0].code (missing key)
-
-body:
-
-```diff
-- {"errors":[{"code":"invalid_workflow_state","message":"workflow_state must be one of 'on', 'off'"}]}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-```
-
 ### lti-registrations-post-accounts-lti-registrations-install-from-template
 
 Arguments: `POST /api/v1/accounts/6/lti_registrations/5/install_from_template`
@@ -2142,28 +1882,7 @@ body:
 
 ```diff
 - {"errors":[{"field":"lti_key","message":"tool configuration must have public jwk or public jwk url","error_code":"tool configuration must have public jwk or public jwk url"},{"field":"configuration","message":" /redirect_uris/0. Schema: {\"type\" =\u003e \"string\"}","error_code":" /redirect_uris/0. Schema: {\"type\" =\u003e \"string\"}"},{"field":"configuration","message":"The following fields are required: object at root is missing required properties: title, target_link_uri, oidc_initiation_url","error_code":"The following fields are required: object at root is missing required properties: title, target_link_uri, oidc_initiation_url"}]}
-+ {"account_binding":{"account_id":6,"created_at":"2026-12-18T03:02:30.590292Z","created_by":{"id":1,"name":"Parity User","sortable_name":"User, Parity"},"id":1,"registration_id":1,"root_account_id":6,"updated_at":"2026-12-18T03:02:30.590292Z","updated_by":{"id":1,"name":"Parity User","sortable_name":"User, Parity"},"workflow_state":"on"},"account_id":6,"admin_nickname":null,"configuration":{},"created_at":"2026-12-18T03:02:30.589451Z","created_by":{"id":1,"name":"Parity User","sortable_name":"User, Parity"},"description":"Parity LTI registration.","developer_key_id":null,"dynamic_registration_url":null,"icon_url":null,"id":1,"ims_registration_id":null,"inherited":false,"internal_service":false,"lock_deploying":false,"lti_version":"1.3","manual_configuration_id":null,"name":"Parity LTI Registration","pending_update":null,"reinstall_disabled":null,"root_account_id":6,"template_registration_id":5,"updated_at":"2026-12-18T03:02:30.589451Z","updated_by":{"id":1,"name":"Parity User","sortable_name":"User, Parity"},"vendor":null,"workflow_state":"active"}
-```
-
-### lti-registrations-post-accounts-lti-registrations
-
-Arguments: `POST /api/v1/accounts/6/lti_registrations`
-
-at status (400→415)
-
-status:
-
-```diff
-expected 400, got 415
-```
-
-at body $.errors[0].message, char 0: expected "⟨c⟩onfiguration is …", got "⟨E⟩xpected request …"
-
-body:
-
-```diff
-- {"errors":[{"message":"configuration is missing"}]}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
++ {"account_binding":{"account_id":6,"created_at":"2026-12-25T08:40:53.720293Z","created_by":{"id":1,"name":"Parity User","sortable_name":"User, Parity"},"id":1,"registration_id":1,"root_account_id":6,"updated_at":"2026-12-25T08:40:53.720293Z","updated_by":{"id":1,"name":"Parity User","sortable_name":"User, Parity"},"workflow_state":"on"},"account_id":6,"admin_nickname":null,"configuration":{},"created_at":"2026-12-25T08:40:53.719225Z","created_by":{"id":1,"name":"Parity User","sortable_name":"User, Parity"},"description":"Parity LTI registration.","developer_key_id":null,"dynamic_registration_url":null,"icon_url":null,"id":1,"ims_registration_id":null,"inherited":false,"internal_service":false,"lock_deploying":false,"lti_version":"1.3","manual_configuration_id":null,"name":"Parity LTI Registration","pending_update":null,"reinstall_disabled":null,"root_account_id":6,"template_registration_id":5,"updated_at":"2026-12-25T08:40:53.719225Z","updated_by":{"id":1,"name":"Parity User","sortable_name":"User, Parity"},"vendor":null,"workflow_state":"active"}
 ```
 
 ### lti-registrations-put-accounts-lti-registrations-reset
@@ -2179,27 +1898,6 @@ body:
 + {"errors":[{"message":"The specified resource does not exist."}]}
 ```
 
-### lti-registrations-put-accounts-lti-registrations
-
-Arguments: `PUT /api/v1/accounts/6/lti_registrations/5`
-
-at status (400→415)
-
-status:
-
-```diff
-expected 400, got 415
-```
-
-at body $.errors (type), expected string, got array
-
-body:
-
-```diff
-- {"errors":"registration does not belong to account"}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-```
-
 ### outcome-groups-api-get-accounts-outcome-groups-account-chain
 
 Arguments: `GET /api/v1/accounts/6/outcome_groups/account_chain`
@@ -2210,7 +1908,7 @@ header link:
 
 ```diff
 - </api/v1/accounts/6/outcome_groups/account_chain?page=1&per_page=10>; rel="current",</api/v1/accounts/6/outcome_groups/account_chain?page=1&per_page=10>; rel="first",</api/v1/accounts/6/outcome_groups/account_chain?page=1&per_page=10>; rel="last"
-+ <http://127.0.0.1:41201/api/v1/accounts/6/outcome_groups/account_chain?page=1&per_page=10>; rel="current",<http://127.0.0.1:41201/api/v1/accounts/6/outcome_groups/account_chain?page=1&per_page=10>; rel="first",<http://127.0.0.1:41201/api/v1/accounts/6/outcome_groups/account_chain?page=1&per_page=10>; rel="last"
++ <http://127.0.0.1:36887/api/v1/accounts/6/outcome_groups/account_chain?page=1&per_page=10>; rel="current",<http://127.0.0.1:36887/api/v1/accounts/6/outcome_groups/account_chain?page=1&per_page=10>; rel="first",<http://127.0.0.1:36887/api/v1/accounts/6/outcome_groups/account_chain?page=1&per_page=10>; rel="last"
 ```
 
 ### outcome-groups-api-get-courses-outcome-groups-account-chain
@@ -2223,49 +1921,7 @@ header link:
 
 ```diff
 - </api/v1/courses/1/outcome_groups/account_chain?page=1&per_page=10>; rel="current",</api/v1/courses/1/outcome_groups/account_chain?page=1&per_page=10>; rel="first",</api/v1/courses/1/outcome_groups/account_chain?page=1&per_page=10>; rel="last"
-+ <http://127.0.0.1:41201/api/v1/courses/1/outcome_groups/account_chain?page=1&per_page=10>; rel="current",<http://127.0.0.1:41201/api/v1/courses/1/outcome_groups/account_chain?page=1&per_page=10>; rel="first",<http://127.0.0.1:41201/api/v1/courses/1/outcome_groups/account_chain?page=1&per_page=10>; rel="last"
-```
-
-### outcome-groups-api-post-accounts-outcome-groups-outcomes
-
-Arguments: `POST /api/v1/accounts/6/outcome_groups/2/outcomes`
-
-at status (404→415)
-
-status:
-
-```diff
-expected 404, got 415
-```
-
-at body $.errors[0].message, char 0: expected "⟨T⟩he specified res…", got "⟨E⟩xpected request …"
-
-body:
-
-```diff
-- {"errors":[{"message":"The specified resource does not exist."}]}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
-```
-
-### outcome-groups-api-post-accounts-outcome-groups-subgroups
-
-Arguments: `POST /api/v1/accounts/6/outcome_groups/2/subgroups`
-
-at status (404→415)
-
-status:
-
-```diff
-expected 404, got 415
-```
-
-at body $.errors[0].message, char 0: expected "⟨T⟩he specified res…", got "⟨E⟩xpected request …"
-
-body:
-
-```diff
-- {"errors":[{"message":"The specified resource does not exist."}]}
-+ {"errors":[{"message":"Expected request with `Content-Type: application/json`"}]}
++ <http://127.0.0.1:36887/api/v1/courses/1/outcome_groups/account_chain?page=1&per_page=10>; rel="current",<http://127.0.0.1:36887/api/v1/courses/1/outcome_groups/account_chain?page=1&per_page=10>; rel="first",<http://127.0.0.1:36887/api/v1/courses/1/outcome_groups/account_chain?page=1&per_page=10>; rel="last"
 ```
 
 ### outcome-groups-api-post-courses-outcome-groups-import
@@ -2350,20 +2006,7 @@ body:
 
 ```diff
 - []
-+ [{"id":1,"course_id":1,"title":"Parity Rubric","points_possible":10.0,"workflow_state":"active","created_at":"2026-11-27T06:20:54Z","updated_at":"2026-11-27T06:20:54Z"}]
-```
-
-### rubrics-api-get-courses-rubrics-351
-
-Arguments: `GET /api/v1/courses/1/rubrics/1`
-
-at body $.context_id (missing key)
-
-body:
-
-```diff
-- {"id":1,"title":"Parity Rubric","context_id":1,"context_type":"Course","points_possible":10.0,"reusable":false,"public":false,"read_only":false,"free_form_criterion_comments":null,"hide_score_total":null,"data":null,"rating_order":"descending","button_display":"numeric"}
-+ {"id":1,"course_id":1,"title":"Parity Rubric","points_possible":10.0,"workflow_state":"active","created_at":"2026-11-27T06:20:54Z","updated_at":"2026-11-27T06:20:54Z","criteria":[]}
++ [{"id":1,"title":"Parity Rubric","context_id":1,"context_type":"Course","points_possible":10.0,"reusable":false,"public":false,"read_only":false,"free_form_criterion_comments":null,"hide_score_total":null,"data":null,"rating_order":"descending","button_display":"numeric"}]
 ```
 
 ### rubrics-api-get-courses-rubrics-upload
@@ -2379,54 +2022,6 @@ body:
 + {"message":"Couldn't find RubricImport with 'id'=1"}
 ```
 
-### rubrics-api-get-courses-rubrics-used-locations
-
-Arguments: `GET /api/v1/courses/1/rubrics/1/used_locations`
-
-at header link (missing key)
-
-header link:
-
-```diff
-- </api/v1/courses/1/rubrics/1/used_locations?include_host=true&page=1&per_page=100>; rel="current",</api/v1/courses/1/rubrics/1/used_locations?include_host=true&page=1&per_page=100>; rel="first",</api/v1/courses/1/rubrics/1/used_locations?include_host=true&page=1&per_page=100>; rel="last"
-(missing)
-```
-
-### rubrics-api-get-courses-rubrics
-
-Arguments: `GET /api/v1/courses/1/rubrics`
-
-at body $[0].context_id (missing key)
-
-body:
-
-```diff
-- [{"id":1,"title":"Parity Rubric","context_id":1,"context_type":"Course","points_possible":10.0,"reusable":false,"public":false,"read_only":false,"free_form_criterion_comments":null,"hide_score_total":null,"data":null,"rating_order":"descending","button_display":"numeric"}]
-+ [{"id":1,"course_id":1,"title":"Parity Rubric","points_possible":10.0,"workflow_state":"active","created_at":"2026-11-27T06:20:54Z","updated_at":"2026-11-27T06:20:54Z"}]
-```
-
-### rubrics-api-get-rubrics-upload-template
-
-Arguments: `GET /api/v1/rubrics/upload_template`
-
-at header content-disposition, line 1, column 50, char 49: expected "…ic_template.csv\"⟨;⟩ filename*=UTF-8…", got "…ic_template.csv\"⟨⟩"
-
-header content-disposition:
-
-```diff
-- attachment; filename="import_rubric_template.csv"; filename*=UTF-8''import_rubric_template.csv
-+ attachment; filename="import_rubric_template.csv"
-```
-
-at header content-transfer-encoding (missing key)
-
-header content-transfer-encoding:
-
-```diff
-- binary
-(missing)
-```
-
 ### submissions-api-put-courses-assignments-submissions
 
 Arguments: `PUT /api/v1/courses/1/assignments/1/submissions/3`
@@ -2437,7 +2032,7 @@ body:
 
 ```diff
 - {"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:[..]/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","submission_comments":[],"anonymous_id":"uRjPo","all_submissions":[{"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:[..]/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","anonymous_id":"uRjPo"}]}
-+ {"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:41201/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","submission_comments":[{"id":1,"author_id":1,"author_name":"Parity User","created_at":"2026-12-03T18:53:14Z","edited_at":"2026-12-03T18:55:04Z","attempt":null,"comment":"Parity teacher feedback, edited through the API.","author":{"id":1,"anonymous_id":"1","display_name":"Parity User","avatar_image_url":"http://127.0.0.1:41201/images/messages/avatar-50.png","html_url":"http://127.0.0.1:41201/courses/1/users/1","pronouns":null}},{"id":2,"author_id":3,"author_name":"Parity Student","created_at":"2026-12-03T18:53:15Z","edited_at":null,"attempt":null,"comment":"Parity student reply on the parity submission.","author":{"id":3,"anonymous_id":"3","display_name":"Parity Student","avatar_image_url":"http://127.0.0.1:41201/images/messages/avatar-50.png","html_url":"http://127.0.0.1:41201/courses/1/users/3","pronouns":null}}],"anonymous_id":"uRjPo","all_submissions":[{"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:41201/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","anonymous_id":"uRjPo"}]}
++ {"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:36887/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","submission_comments":[{"id":1,"author_id":1,"author_name":"Parity User","created_at":"2026-12-03T18:53:14Z","edited_at":"2026-12-03T18:55:04Z","attempt":null,"comment":"Parity teacher feedback, edited through the API.","author":{"id":1,"anonymous_id":"1","display_name":"Parity User","avatar_image_url":"http://127.0.0.1:36887/images/messages/avatar-50.png","html_url":"http://127.0.0.1:36887/courses/1/users/1","pronouns":null}},{"id":2,"author_id":3,"author_name":"Parity Student","created_at":"2026-12-03T18:53:15Z","edited_at":null,"attempt":null,"comment":"Parity student reply on the parity submission.","author":{"id":3,"anonymous_id":"3","display_name":"Parity Student","avatar_image_url":"http://127.0.0.1:36887/images/messages/avatar-50.png","html_url":"http://127.0.0.1:36887/courses/1/users/3","pronouns":null}}],"anonymous_id":"uRjPo","all_submissions":[{"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:36887/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","anonymous_id":"uRjPo"}]}
 ```
 
 ### submissions-api-put-sections-assignments-submissions
@@ -2450,7 +2045,7 @@ body:
 
 ```diff
 - {"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:[..]/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","submission_comments":[],"anonymous_id":"uRjPo","all_submissions":[{"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:[..]/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","anonymous_id":"uRjPo"}]}
-+ {"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:41201/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","submission_comments":[{"id":1,"author_id":1,"author_name":"Parity User","created_at":"2026-12-03T18:53:14Z","edited_at":"2026-12-03T18:55:04Z","attempt":null,"comment":"Parity teacher feedback, edited through the API.","author":{"id":1,"anonymous_id":"1","display_name":"Parity User","avatar_image_url":"http://127.0.0.1:41201/images/messages/avatar-50.png","html_url":"http://127.0.0.1:41201/courses/1/users/1","pronouns":null}},{"id":2,"author_id":3,"author_name":"Parity Student","created_at":"2026-12-03T18:53:15Z","edited_at":null,"attempt":null,"comment":"Parity student reply on the parity submission.","author":{"id":3,"anonymous_id":"3","display_name":"Parity Student","avatar_image_url":"http://127.0.0.1:41201/images/messages/avatar-50.png","html_url":"http://127.0.0.1:41201/courses/1/users/3","pronouns":null}}],"anonymous_id":"uRjPo","all_submissions":[{"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:41201/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","anonymous_id":"uRjPo"}]}
++ {"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:36887/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","submission_comments":[{"id":1,"author_id":1,"author_name":"Parity User","created_at":"2026-12-03T18:53:14Z","edited_at":"2026-12-03T18:55:04Z","attempt":null,"comment":"Parity teacher feedback, edited through the API.","author":{"id":1,"anonymous_id":"1","display_name":"Parity User","avatar_image_url":"http://127.0.0.1:36887/images/messages/avatar-50.png","html_url":"http://127.0.0.1:36887/courses/1/users/1","pronouns":null}},{"id":2,"author_id":3,"author_name":"Parity Student","created_at":"2026-12-03T18:53:15Z","edited_at":null,"attempt":null,"comment":"Parity student reply on the parity submission.","author":{"id":3,"anonymous_id":"3","display_name":"Parity Student","avatar_image_url":"http://127.0.0.1:36887/images/messages/avatar-50.png","html_url":"http://127.0.0.1:36887/courses/1/users/3","pronouns":null}}],"anonymous_id":"uRjPo","all_submissions":[{"id":14,"user_id":3,"url":null,"score":null,"grade":null,"excused":null,"attempt":1,"submission_type":"online_text_entry","submitted_at":"2026-11-27T14:51:04Z","body":"Parity submission body.","assignment_id":1,"graded_at":null,"grade_matches_current_submission":true,"grader_id":null,"workflow_state":"submitted","late_policy_status":null,"points_deducted":null,"grading_period_id":null,"cached_due_date":null,"extra_attempts":null,"posted_at":null,"redo_request":false,"sticker":null,"custom_grade_status_id":null,"late":false,"missing":false,"seconds_late":0,"entered_grade":null,"entered_score":null,"preview_url":"http://127.0.0.1:36887/courses/1/assignments/1/submissions/3?preview=1\u0026version=1","anonymous_id":"uRjPo"}]}
 ```
 
 ### users-get-accounts-users
@@ -2483,13 +2078,13 @@ body:
 
 Arguments: `GET /api/v1/users/activity_stream`
 
-at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨4⟩1201/api/v1/user…"
+at header link, line 1, column 19, char 18: expected "…ttp://127.0.0.1:⟨⟩", got "…ttp://127.0.0.1:⟨3⟩6887/api/v1/user…"
 
 header link:
 
 ```diff
 - <http://127.0.0.1:[..]/api/v1/users/self/activity_stream?page=1&per_page=21>; rel="current",<http://127.0.0.1:[..]/api/v1/users/self/activity_stream?page=1&per_page=21>; rel="first",<http://127.0.0.1:[..]/api/v1/users/self/activity_stream?page=1&per_page=21>; rel="last"
-+ <http://127.0.0.1:41201/api/v1/users/activity_stream?page=1&per_page=21>; rel="current",<http://127.0.0.1:41201/api/v1/users/activity_stream?page=1&per_page=21>; rel="first",<http://127.0.0.1:41201/api/v1/users/activity_stream?page=1&per_page=21>; rel="last"
++ <http://127.0.0.1:36887/api/v1/users/activity_stream?page=1&per_page=21>; rel="current",<http://127.0.0.1:36887/api/v1/users/activity_stream?page=1&per_page=21>; rel="first",<http://127.0.0.1:36887/api/v1/users/activity_stream?page=1&per_page=21>; rel="last"
 ```
 
 ### users-get-users-self-todo
@@ -2502,20 +2097,20 @@ body:
 
 ```diff
 - [{"context_type":"Course","course_id":1,"context_name":"Parity Course","context_short_name":"PARITY","type":"grading","ignore":"http://127.0.0.1:[..]/api/v1/users/self/todo/assignment_1/grading?permanent=0","ignore_permanently":"http://127.0.0.1:[..]/api/v1/users/self/todo/assignment_1/grading?permanent=1","assignment":{"id":1,"position":1,"description":null,"points_possible":100.0,"grading_type":"points","created_at":"2026-11-26T20:29:17Z","updated_at":"2026-11-27T14:51:03Z","due_at":null,"final_grader_id":null,"grader_count":0,"graders_anonymous_to_graders":false,"grader_comments_visible_to_graders":true,"grader_names_visible_to_final_grader":true,"lock_at":null,"unlock_at":null,"assignment_group_id":1,"peer_reviews":false,"anonymous_peer_reviews":false,"automatic_peer_reviews":false,"intra_group_peer_reviews":false,"post_to_sis":false,"grade_group_students_individually":false,"group_category_id":null,"grading_standard_id":null,"moderated_grading":false,"hide_in_gradebook":false,"omit_from_final_grade":false,"suppress_assignment":false,"anonymous_instructor_annotations":false,"anonymous_grading":false,"allowed_attempts":-1,"annotatable_attachment_id":null,"secure_params":"eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJsdGlfYXNzaWdubWVudF9pZCI6IjFjZTM5OGVlLTZjMzAtNDMzOS05MzIwLWQ2MGExYTQ0MjFjMyJ9.nf26L1W2MrwC_qn8fM3wW0BZwLAMYkiwM37Ru20S1eY","lti_context_id":"1ce398ee-6c30-4339-9320-d60a1a4421c3","course_id":1,"name":"Parity Assignment","submission_types":["online_text_entry"],"has_submitted_submissions":true,"due_date_required":false,"max_name_length":255,"in_closed_grading_period":false,"graded_submissions_exist":false,"is_quiz_assignment":false,"can_duplicate":true,"original_course_id":null,"original_assignment_id":null,"original_lti_resource_link_id":null,"original_assignment_name":null,"original_quiz_id":null,"workflow_state":"published","important_dates":false,"muted":true,"html_url":"http://127.0.0.1:[..]/courses/1/assignments/1","speed_grader_url":"http://127.0.0.1:[..]/courses/1/gradebook/speed_grader?assignment_id=1","has_overrides":false,"needs_grading_count":1,"sis_assignment_id":null,"integration_id":null,"integration_data":{},"all_dates":[{"due_at":null,"unlock_at":null,"lock_at":null,"title":"Everyone","base":true}],"published":true,"unpublishable":false,"only_visible_to_overrides":false,"visible_to_everyone":true,"locked_for_user":false,"submissions_download_url":"http://127.0.0.1:[..]/courses/1/assignments/1/submissions?zip=1","post_manually":false,"anonymize_students":false,"new_quizzes_anonymous_participants":false,"require_lockdown_browser":false,"restrict_quantitative_data":false},"html_url":"http://127.0.0.1:[..]/courses/1/gradebook/speed_grader?assignment_id=1","needs_grading_count":1}]
-+ [{"context_type":"Course","course_id":1,"context_name":"Parity Course","context_short_name":"PARITY","type":"grading","ignore":"/api/v1/users/self/todo/assignment_1/grading?permanent=0","ignore_permanently":"/api/v1/users/self/todo/assignment_1/grading?permanent=1","assignment":{"id":1,"course_id":1,"title":"Parity Assignment","points_possible":100.0,"created_at":"2026-12-18T03:01:37.890963Z","updated_at":"2026-12-18T03:01:37.890963Z"},"html_url":"/courses/1/gradebook/speed_grader?assignment_id=1","needs_grading_count":2}]
++ [{"context_type":"Course","course_id":1,"context_name":"Parity Course","context_short_name":"PARITY","type":"grading","ignore":"/api/v1/users/self/todo/assignment_1/grading?permanent=0","ignore_permanently":"/api/v1/users/self/todo/assignment_1/grading?permanent=1","assignment":{"id":1,"course_id":1,"title":"Parity Assignment","points_possible":100.0,"created_at":"2026-12-25T08:39:59.619506Z","updated_at":"2026-12-25T08:39:59.619506Z"},"html_url":"/courses/1/gradebook/speed_grader?assignment_id=1","needs_grading_count":2}]
 ```
 
 ### users-get-users
 
 Arguments: `GET /api/v1/users/3`
 
-at body $.created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-18T03:01:37.890…"
+at body $.created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-25T08:39:59.619…"
 
 body:
 
 ```diff
 - {"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","last_name":"Student","first_name":"Parity","locale":null,"permissions":{"can_update_name":true,"can_update_avatar":false,"limit_parent_app_web_access":false}}
-+ {"id":3,"name":"Parity Student","email":"student@example.com","role":"teacher","created_at":"2026-12-18T03:01:37.890963Z","sortable_name":"Student, Parity","short_name":"Parity Student","first_name":"Parity","last_name":"Student","locale":null,"effective_locale":"en","permissions":{"can_update_avatar":false,"can_update_name":true,"limit_parent_app_web_access":false}}
++ {"id":3,"name":"Parity Student","email":"student@example.com","role":"teacher","created_at":"2026-12-25T08:39:59.619506Z","sortable_name":"Student, Parity","short_name":"Parity Student","first_name":"Parity","last_name":"Student","locale":null,"effective_locale":"en","permissions":{"can_update_avatar":false,"can_update_name":true,"limit_parent_app_web_access":false}}
 ```
 
 ### users-put-users-text-editor-preference
@@ -2535,13 +2130,13 @@ header content-type:
 
 Arguments: `PUT /api/v1/users/3`
 
-at body $.created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-18T03:01:37.890…"
+at body $.created_at, char 6: expected "2026-1⟨1⟩-27T05:29:37Z", got "2026-1⟨2⟩-25T08:39:59.619…"
 
 body:
 
 ```diff
 - {"id":3,"name":"Parity Student","created_at":"2026-11-27T05:29:37Z","sortable_name":"Student, Parity","short_name":"Parity Student","locale":null,"time_zone":"Mountain Time (US \u0026 Canada)"}
-+ {"id":3,"name":"Parity Student","email":"student@example.com","role":"teacher","created_at":"2026-12-18T03:01:37.890963Z","sortable_name":"Student, Parity","short_name":"Parity Student","locale":null,"time_zone":null}
++ {"id":3,"name":"Parity Student","email":"student@example.com","role":"teacher","created_at":"2026-12-25T08:39:59.619506Z","sortable_name":"Student, Parity","short_name":"Parity Student","locale":null,"time_zone":null}
 ```
 
 ### wiki-pages-api-delete-groups-pages
@@ -2893,7 +2488,7 @@ body:
 
 ```diff
 - {"revision_id":1,"updated_at":"2026-11-27T12:16:09Z","latest":true,"url":"front-page","title":"Front Page","body":"Parity front page.","edited_by":{"id":1,"anonymous_id":"1","display_name":"Parity User","avatar_image_url":"http://127.0.0.1:[..]/images/messages/avatar-50.png","html_url":"http://127.0.0.1:[..]/courses/1/users/1","pronouns":null}}
-+ {"revision_id":2,"updated_at":"2026-12-18T03:02:31.320445Z","latest":true,"url":"front-page","title":"Front Page","body":"Parity front page.","edited_by":{"id":1,"anonymous_id":"1","display_name":"Parity User","avatar_image_url":null,"html_url":"/users/1","pronouns":null}}
++ {"revision_id":2,"updated_at":"2026-12-25T08:40:54.504797Z","latest":true,"url":"front-page","title":"Front Page","body":"Parity front page.","edited_by":{"id":1,"anonymous_id":"1","display_name":"Parity User","avatar_image_url":null,"html_url":"/users/1","pronouns":null}}
 ```
 
 ### wiki-pages-api-post-courses-pages
@@ -2957,7 +2552,7 @@ body:
 
 ```diff
 - {"url":"front-page","title":"Front Page","created_at":"2026-11-27T12:16:09Z","editing_roles":"teachers","page_id":5,"last_edited_by":{"id":1,"anonymous_id":"1","display_name":"Parity User","avatar_image_url":"http://127.0.0.1:[..]/images/messages/avatar-50.png","html_url":"http://127.0.0.1:[..]/courses/1/users/1","pronouns":null},"published":true,"hide_from_students":false,"front_page":true,"html_url":"http://127.0.0.1:[..]/courses/1/pages/front-page","todo_date":null,"publish_at":null,"updated_at":"2026-11-27T12:16:09Z","locked_for_user":false,"body":"Parity front page."}
-+ {"id":5,"page_id":5,"course_id":1,"title":"Front Page","body":"Parity front page.","url":"front-page","workflow_state":"published","editing_roles":"teachers","published":true,"hide_from_students":false,"front_page":true,"html_url":"/courses/1/pages/front-page","created_at":"2026-11-27T12:16:09Z","updated_at":"2026-12-18T03:02:31.320445Z"}
++ {"id":5,"page_id":5,"course_id":1,"title":"Front Page","body":"Parity front page.","url":"front-page","workflow_state":"published","editing_roles":"teachers","published":true,"hide_from_students":false,"front_page":true,"html_url":"/courses/1/pages/front-page","created_at":"2026-11-27T12:16:09Z","updated_at":"2026-12-25T08:40:54.504797Z"}
 ```
 
 ### wiki-pages-api-put-courses-pages

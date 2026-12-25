@@ -33,6 +33,7 @@ use sqlx::PgPool;
 use star_common::AppState;
 
 #[path = "support/frontend_operations.rs"]
+#[allow(dead_code)]
 mod frontend_operations;
 
 use frontend_operations::*;
@@ -120,6 +121,57 @@ async fn seed_assignment(pool: &PgPool, course_id: i64, title: &str) -> i64 {
     .expect("seed assignment")
 }
 
+/// A module in the course, the way Canvas leaves one behind.
+async fn seed_module(pool: &PgPool, course_id: i64, name: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO modules (course_id, name, position, workflow_state) \
+         VALUES ($1, $2, 1, 'active') RETURNING id",
+    )
+    .bind(course_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("seed module")
+}
+
+/// A module item pointing at one piece of course content.
+async fn seed_module_item(
+    pool: &PgPool,
+    module_id: i64,
+    item_type: &str,
+    item_id: i64,
+    title: &str,
+    position: i32,
+) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO module_items \
+         (module_id, item_type, item_id, position, title, indent, workflow_state) \
+         VALUES ($1, $2, $3, $4, $5, 0, 'active') RETURNING id",
+    )
+    .bind(module_id)
+    .bind(item_type)
+    .bind(item_id)
+    .bind(position)
+    .bind(title)
+    .fetch_one(pool)
+    .await
+    .expect("seed module item")
+}
+
+/// An assignment group — the gradebook's own grouping of a course's
+/// assignments.
+async fn seed_assignment_group(pool: &PgPool, course_id: i64, name: &str) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO assignment_groups (course_id, name, position, workflow_state) \
+         VALUES ($1, $2, 1, 'available') RETURNING id",
+    )
+    .bind(course_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("seed assignment group")
+}
+
 /// A graded submission, shaped the way Canvas leaves one behind.
 async fn seed_submission(
     pool: &PgPool,
@@ -159,6 +211,21 @@ async fn probe_prints_every_manifest_outcome() {
     // assignment and the submission together, so the probe runs it against
     // rows that exist rather than against ids that do not.
     let submission = seed_submission(&pool, assignment, teacher, 88.0, "88").await;
+    // The module journey reads modules and their items, so the probe seeds
+    // one module with one item pointing at the seeded assignment and one
+    // pointing at a page. The ids are the SEEDED ones: a literal id would
+    // measure the variable and not the port.
+    let module = seed_module(&pool, course, "Probe Module").await;
+    let module_item = seed_module_item(
+        &pool,
+        module,
+        "Assignment",
+        assignment,
+        "Probe Module Item",
+        1,
+    )
+    .await;
+    let group = seed_assignment_group(&pool, course, "Probe Group").await;
     let token = auth(teacher, "teacher");
 
     let id = course.to_string();
@@ -296,11 +363,143 @@ async fn probe_prints_every_manifest_outcome() {
             // probe would measure the variable and not the port.
             json!({ "courseId": id, "searchTerm": null, "enrollmentRoleIds": null, "sortField": "name", "sortDirection": null, "enrollmentsSortField": "role", "enrollmentsSortDirection": null }),
         ),
+        // The module journey: the teacher's module list, the student's module
+        // list, the items of one module for each of them, the item titles,
+        // the course views that hang off them, the sequence footer of one
+        // item, the peer-review view and the drag-and-drop reorder.
+        //
+        // Every id is the SEEDED one — the module, the item and the group
+        // the probe seeded above — because a literal id measures the
+        // variable and not the port.
+        (
+            "GetModulesQuery",
+            GETMODULESQUERY_DOCUMENT,
+            json!({ "courseId": id, "cursor": null }),
+        ),
+        (
+            "GetModulesStudentQuery",
+            GETMODULESSTUDENTQUERY_DOCUMENT,
+            json!({ "courseId": id, "cursor": null }),
+        ),
+        (
+            "GetModuleItemsQuery",
+            GETMODULEITEMSQUERY_DOCUMENT,
+            json!({ "moduleId": module.to_string(), "cursor": null, "first": 100 }),
+        ),
+        (
+            "GetModuleItemsStudentQuery",
+            GETMODULEITEMSSTUDENTQUERY_DOCUMENT,
+            json!({ "moduleId": module.to_string(), "cursor": null, "first": 100 }),
+        ),
+        (
+            "GetModuleItemTitlesQuery",
+            GETMODULEITEMTITLESQUERY_DOCUMENT,
+            json!({ "moduleId": module.to_string() }),
+        ),
+        (
+            "GetCourseStudentQuery",
+            GETCOURSESTUDENTQUERY_DOCUMENT,
+            json!({ "courseId": id }),
+        ),
+        (
+            "GetCourseTeacherQuery",
+            GETCOURSETEACHERQUERY_DOCUMENT,
+            json!({ "courseId": id }),
+        ),
+        (
+            "GetModuleSequence",
+            GETMODULESEQUENCE_DOCUMENT,
+            json!({ "moduleItemId": module_item.to_string() }),
+        ),
+        (
+            "GetCourseModulesForPeerReviews",
+            GETCOURSEMODULESFORPEERREVIEWS_DOCUMENT,
+            json!({ "courseId": id, "cursor": null }),
+        ),
+        (
+            "ReorderModuleItems",
+            REORDERMODULEITEMS_DOCUMENT,
+            // The input shape is the frontend's own
+            // (`ui/features/context_modules_v2/react/hooks/mutations/useReorderModuleItemsGQL.ts:24-30`):
+            // `courseId`, `moduleId`, `itemIds`, `oldModuleId` and
+            // `targetPosition`.
+            json!({
+                "input": {
+                    "courseId": id,
+                    "moduleId": module.to_string(),
+                    "itemIds": [module_item.to_string()],
+                    "oldModuleId": null,
+                    "targetPosition": 1
+                }
+            }),
+        ),
+        // The course-content journey's external tools — the LTI tools a
+        // course carries — and the grading journey's gradebook reads.
+        (
+            "GetExternalToolsQuery",
+            GETEXTERNALTOOLSQUERY_DOCUMENT,
+            json!({ "courseId": id, "after": null }),
+        ),
+        (
+            "GradebookAssignmentsQuery",
+            GRADEBOOKASSIGNMENTSQUERY_DOCUMENT,
+            json!({ "courseId": id, "cursor": null }),
+        ),
+        (
+            "GradebookAssignmentGroupsQuery",
+            GRADEBOOKASSIGNMENTGROUPSQUERY_DOCUMENT,
+            json!({ "courseId": id, "cursor": null }),
+        ),
+        (
+            "GradebookEnrollmentsQuery",
+            GRADEBOOKENROLLMENTSQUERY_DOCUMENT,
+            json!({ "courseId": id, "cursor": null }),
+        ),
+        (
+            "GradebookSectionsQuery",
+            GRADEBOOKSECTIONSQUERY_DOCUMENT,
+            json!({ "courseId": id, "cursor": null }),
+        ),
+        (
+            "GradebookSubmissionsQuery",
+            GRADEBOOKSUBMISSIONSQUERY_DOCUMENT,
+            json!({ "courseId": id, "cursor": null }),
+        ),
+        (
+            "Gradebook__GetAssignments",
+            GRADEBOOK__GETASSIGNMENTS_DOCUMENT,
+            json!({ "assignmentGroupId": group.to_string(), "gradingPeriodId": null, "after": null }),
+        ),
+        (
+            "Gradebook__GetAssignmentGroups",
+            GRADEBOOK__GETASSIGNMENTGROUPS_DOCUMENT,
+            json!({ "after": null, "courseId": id }),
+        ),
+        (
+            "Gradebook__GetEnrollments",
+            GRADEBOOK__GETENROLLMENTS_DOCUMENT,
+            json!({ "after": null, "courseId": id, "userIds": null }),
+        ),
+        (
+            "Gradebook__GetUsers",
+            GRADEBOOK__GETUSERS_DOCUMENT,
+            json!({ "after": null, "courseId": id, "first": 100, "userIds": null }),
+        ),
+        (
+            "GetAssignmentRubricAssessments",
+            GETASSIGNMENTRUBRICASSESSMENTS_DOCUMENT,
+            json!({ "assignmentId": assignment.to_string() }),
+        ),
     ];
 
     let manifest: Value = serde_json::from_str(MANIFEST).expect("manifest");
+    // The report is written to the CI log AS each operation is measured, not
+    // at the end: a resolver that panics on one operation would otherwise
+    // take the whole measurement with it, and every operation measured
+    // before it would be lost.
+    let mut sink = ReportSink::start();
+    sink.write("\n=== PROBE RESULTS ===\n");
     let mut report = String::new();
-    report.push_str("\n=== PROBE RESULTS ===\n");
     let mut divergences: Vec<String> = Vec::new();
     for (operation, document, variables) in cases {
         let resp = server
@@ -346,14 +545,18 @@ async fn probe_prints_every_manifest_outcome() {
             ));
         }
         use std::fmt::Write as _;
-        let _ = writeln!(
-            report,
-            "--- {operation}: recorded={recorded} actual={actual}"
-        );
+        let mut line = String::new();
+        let _ = writeln!(line, "--- {operation}: recorded={recorded} actual={actual}");
         for e in errors.iter() {
-            let _ = writeln!(report, "      err: {e}");
+            let _ = writeln!(line, "      err: {e}");
         }
+        // The line goes to the CI log now, before the next operation is
+        // measured, so the log holds the measurement of every operation that
+        // ran.
+        sink.write(&line);
+        report.push_str(&line);
     }
+    sink.write("=== END PROBE ===\n");
     report.push_str("=== END PROBE ===\n");
 
     println!("{report}");
@@ -363,7 +566,7 @@ async fn probe_prints_every_manifest_outcome() {
     // test runner's real stdout, which libtest does not capture, so the
     // report is in the CI log on every run. This is the channel
     // `tools/rewrite_manifest.py` is fed from.
-    print_report(&report);
+    sink.close();
 
     // The report also goes to the job summary, where the web UI shows it.
     if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
@@ -393,27 +596,78 @@ async fn probe_prints_every_manifest_outcome() {
     );
 }
 
-/// Write the report where the CI log keeps it.
+/// The CI log channel for the probe's report.
 ///
 /// libtest captures the stdout of a passing test and the job summary is not
 /// readable from the API, so a child process is the one channel that reaches
-/// the log every time.
-fn print_report(report: &str) {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
+/// the log every time. The child is started BEFORE the first operation is
+/// measured and every line is written to it as it is measured, so a panic in
+/// one resolver does not take the measurement of the operations before it
+/// with it.
+struct ReportSink {
+    child: Option<std::process::Child>,
+}
 
-    let Ok(mut child) = Command::new("sh")
-        .arg("-c")
-        .arg("cat")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return;
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(report.as_bytes());
+impl ReportSink {
+    /// Start the channel. A machine that cannot spawn `cat` still gets the
+    /// report through the job summary, so a failure here is not fatal.
+    fn start() -> Self {
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok();
+        ReportSink { child }
     }
-    let _ = child.wait();
+
+    /// Write one line to the log.
+    fn write(&mut self, text: &str) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        if let Some(stdin) = child.stdin.as_mut() {
+            use std::io::Write as _;
+            let _ = stdin.write_all(text.as_bytes());
+            let _ = stdin.flush();
+        }
+    }
+
+    /// Close the channel and wait for the child, so the log holds the whole
+    /// report when the test ends.
+    fn close(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            drop(child.stdin.take());
+            let _ = child.wait();
+        }
+    }
+}
+
+/// The mounted schema's OWN SDL, printed into the CI log.
+///
+/// The SDL is the source of truth for the operation walker
+/// (`tools/check_operation.py`). It is what the port's schema builder
+/// prints — the same builder the HTTP handler serves — so a field that is
+/// missing from it is missing from the port. The older summary file
+/// (`tools/schema_surface.json`) carries no field types and has empty
+/// interfaces, so a walker over it reports gaps it cannot prove.
+///
+/// The dump goes through the same child-process channel the probe report
+/// uses, because libtest captures the stdout of a passing test and the child
+/// inherits the runner's REAL stdout. The markers below are what the
+/// extraction reads.
+#[test]
+fn mounted_schema_sdl_is_dumped() {
+    let sdl = star_graphql::sdl();
+    let mut sink = ReportSink::start();
+    sink.write("\n=== MOUNTED SCHEMA SDL BEGIN ===\n");
+    sink.write(&format!("# {} bytes\n", sdl.len()));
+    sink.write(&sdl);
+    if !sdl.ends_with('\n') {
+        sink.write("\n");
+    }
+    sink.write("=== MOUNTED SCHEMA SDL END ===\n");
+    sink.close();
 }

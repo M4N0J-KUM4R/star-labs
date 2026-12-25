@@ -17,6 +17,7 @@ from pathlib import Path
 
 CANVAS = Path("/Users/manojkumar/lms-migration/canvas-src")
 UI = CANVAS / "ui"
+PERSISTED_DIR = UI / "shared" / "graphql" / "persistedQueries"
 
 GQL_BLOCK = re.compile(r"gql`(.*?)`", re.DOTALL)
 FRAGMENT_DEF = re.compile(
@@ -60,6 +61,23 @@ def find_operation(name):
     return None, None
 
 
+def find_persisted_operation(name):
+    """Return (path, body) of a persisted-query document.
+
+    Canvas ships some of the frontend's GraphQL as Apollo persisted queries:
+    the document lives in its own `.graphql` file under
+    `ui/shared/graphql/persistedQueries/`, and the frontend asks for it by
+    name (`persistedQueries.GetModulesQuery.query`). Those documents are the
+    frontend's own text too, so they are resolved from here as well.
+    """
+    pattern = re.compile(rf"\b(?:query|mutation)\s+{re.escape(name)}\b")
+    for path in sorted(PERSISTED_DIR.glob("*.graphql")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if pattern.search(text):
+            return path, text
+    return None, None
+
+
 def find_fragment(name):
     """Return (path, gql_body) of the gql block declaring `fragment <name> on ...`."""
     pattern = re.compile(rf"\bfragment\s+{re.escape(name)}\s+on\b")
@@ -80,6 +98,8 @@ def resolve(name, seen=None):
     """Return the operation body plus every fragment body it needs."""
     seen = seen or set()
     path, body = find_operation(name)
+    if body is None:
+        path, body = find_persisted_operation(name)
     if body is None:
         raise SystemExit(f"operation {name} not found")
     fragments = {}

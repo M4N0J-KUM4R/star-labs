@@ -322,7 +322,11 @@ async fn account_rubrics_are_listed_for_account_administrators() {
     assert_eq!(items.len(), 1, "body: {list}");
     assert_eq!(items[0]["id"].as_i64(), Some(rubric));
     assert_eq!(items[0]["title"], "Account rubric");
-    assert_eq!(items[0]["course_id"].as_i64(), Some(course));
+    // Canvas answers the rubric in `API_ALLOWED_RUBRIC_OUTPUT_FIELDS`
+    // (`canvas-src/lib/api/v1/rubric.rb:27-43`): the course of the rubric
+    // rides in `context_id` and `context_type`.
+    assert_eq!(items[0]["context_id"].as_i64(), Some(course));
+    assert_eq!(items[0]["context_type"].as_str(), Some("Course"));
 
     // A course teacher is not an account administrator.
     let resp = server

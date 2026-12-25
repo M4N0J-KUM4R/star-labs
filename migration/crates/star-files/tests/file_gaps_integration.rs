@@ -195,7 +195,7 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn api_capture_records_user_attachment_metadata() {
+async fn api_capture_answers_the_disabled_plugin_404() {
     let Some((server, pool, prefix)) = setup().await else {
         println!("SKIP: DATABASE_URL not set");
         return;
@@ -203,28 +203,20 @@ async fn api_capture_records_user_attachment_metadata() {
 
     let student = seed_user(&pool, &prefix, "CapStudent", "student").await;
 
-    // Anonymous -> 401.
-    let resp = server.post("/files/capture").await;
-    assert_eq!(resp.status_code(), 401, "anonymous capture");
-
-    // No file parameter -> 400.
+    // Canvas `files#api_capture` (`app/controllers/files_controller.rb:1096-1100`)
+    // answers `head :not_found` when the `inst_fs` plugin is off, and the port
+    // ships no such plugin: a 404 with an EMPTY body, whatever the request
+    // carries. The recorded corpus holds that answer
+    // (`migration/rust/app-cases/http/files-post-files-capture.toml`).
     let resp = server
         .post("/files/capture")
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
         .json(&json!({}))
         .await;
-    assert_eq!(resp.status_code(), 400, "body: {}", resp.text());
-    assert!(resp.text().contains("file parameter"));
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+    assert_eq!(resp.text(), "", "Canvas' `head :not_found` renders no body");
 
-    // Blank filename -> 400.
-    let resp = server
-        .post("/files/capture")
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
-        .json(&json!({ "file": { "name": "   " } }))
-        .await;
-    assert_eq!(resp.status_code(), 400, "blank filename");
-
-    // Documented `file` shape.
+    // A capture body does not change the answer, and nothing is stored.
     let resp = server
         .post("/files/capture")
         .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
@@ -236,41 +228,15 @@ async fn api_capture_records_user_attachment_metadata() {
             }
         }))
         .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let captured: Value = resp.json();
-    let file_id = captured["id"].as_i64().expect("captured id");
-    assert_eq!(captured["user_id"], student);
-    assert_eq!(captured["filename"], "capture.webm");
-    assert_eq!(captured["display_name"], "capture.webm");
-    assert_eq!(captured["content_type"], "video/webm");
-    assert_eq!(captured["size"], 2048);
-    assert_eq!(captured["folder"], "unfiled");
+    assert_eq!(resp.status_code(), 404, "body: {}", resp.text());
+    assert_eq!(resp.text(), "", "no body");
 
-    // Legacy `attachment` alias with an explicit display_name.
-    let resp = server
-        .post("/files/capture")
-        .add_header(axum::http::header::AUTHORIZATION, auth(student, "student"))
-        .json(&json!({
-            "attachment": {
-                "filename": "notes.txt",
-                "display_name": "Lecture notes"
-            }
-        }))
-        .await;
-    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
-    let aliased: Value = resp.json();
-    assert_eq!(aliased["filename"], "notes.txt");
-    assert_eq!(aliased["display_name"], "Lecture notes");
-    assert_eq!(aliased["content_type"], "application/octet-stream");
-
-    let rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM user_files WHERE user_id = $1 AND id = ANY($2)")
-            .bind(student)
-            .bind(vec![file_id, aliased["id"].as_i64().expect("aliased id")])
-            .fetch_one(&pool)
-            .await
-            .expect("count captured rows");
-    assert_eq!(rows, 2, "both captures stored in user_files");
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_files WHERE user_id = $1")
+        .bind(student)
+        .fetch_one(&pool)
+        .await
+        .expect("count captured rows");
+    assert_eq!(rows, 0, "a disabled plugin stores nothing");
 
     cleanup(&pool, &prefix).await;
 }

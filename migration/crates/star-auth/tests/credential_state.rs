@@ -483,3 +483,85 @@ async fn resolve_bearer_answers_the_credential_state() {
         r#"{"errors":[{"message":"Expired access token.","expired_at":"2020-01-01T00:00:00Z"}]}"#
     );
 }
+
+/// A bearer that names NO `access_tokens` row is an invalid credential, not
+/// an absent one.
+///
+/// Canvas only looks at the access token when a token string was PRESENT
+/// (`lib/authentication_methods.rb:152`: `if token_string`). A bearer that
+/// matches no row leaves `@access_token` nil, so
+/// `raise AccessTokenError unless @access_token&.usable?`
+/// (`lib/authentication_methods.rb:157`) fires and Canvas answers
+/// "Invalid access token."
+/// (`app/controllers/application_controller.rb:2303-2305`) — not the
+/// anonymous refusal it gives a request that carried no credential.
+///
+/// This is the fourth state, and it is the one the port used to confuse
+/// with "no credential at all".
+#[tokio::test]
+async fn resolve_bearer_refuses_a_bearer_that_names_no_row() {
+    let Some(pool) = db_pool().await else {
+        eprintln!("SKIP: DATABASE_URL is not set");
+        return;
+    };
+    let prefix = run_prefix();
+    seed_user(&pool, &prefix, "teacher").await;
+
+    // No row names this token — it was never minted.
+    let error = star_auth::resolve_bearer(
+        &pool,
+        SECRET,
+        &format!("{prefix}-no-such-token"),
+        "/api/v1/courses/1",
+    )
+    .await
+    .expect_err("a bearer that names no row is refused");
+    let (status, body) = rendered(error).await;
+    assert_eq!(status, 401);
+    assert_eq!(body, r#"{"errors":[{"message":"Invalid access token."}]}"#);
+}
+
+/// The port's own signed session token is still accepted on the same API
+/// path — the refusal above waits for that check to fail, so this is what
+/// keeps the port's login working.
+#[tokio::test]
+async fn resolve_bearer_keeps_the_port_session_token_on_an_api_path() {
+    let Some(pool) = db_pool().await else {
+        eprintln!("SKIP: DATABASE_URL is not set");
+        return;
+    };
+    let prefix = run_prefix();
+    let user_id = seed_user(&pool, &prefix, "teacher").await;
+
+    let token = star_auth::create_token(user_id, "teacher", SECRET).expect("mint a session token");
+    let auth = star_auth::resolve_bearer(&pool, SECRET, &token, "/api/v1/courses/1")
+        .await
+        .expect("the session token resolves")
+        .expect("the session token names a caller");
+    assert_eq!(auth.user_id, user_id);
+    assert_eq!(auth.role, "teacher");
+    assert_eq!(auth.access_token_id, None);
+}
+
+/// Outside an API path Canvas never looks at the access token
+/// (`lib/authentication_methods.rb:145-147`: `return unless api_request?`),
+/// so an unrecognised bearer there is simply no caller.
+#[tokio::test]
+async fn resolve_bearer_leaves_a_non_api_path_unrefused() {
+    let Some(pool) = db_pool().await else {
+        eprintln!("SKIP: DATABASE_URL is not set");
+        return;
+    };
+    let prefix = run_prefix();
+    seed_user(&pool, &prefix, "teacher").await;
+
+    let auth = star_auth::resolve_bearer(
+        &pool,
+        SECRET,
+        &format!("{prefix}-no-such-token"),
+        "/auth/me",
+    )
+    .await
+    .expect("a non-API path does not refuse the bearer");
+    assert!(auth.is_none(), "a non-API path has no caller to name");
+}
