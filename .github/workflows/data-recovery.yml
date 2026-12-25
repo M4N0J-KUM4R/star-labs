@@ -653,6 +653,28 @@ jobs:
                     f"{restore.get('lost_writes', 0)}; the replay reached the "
                     f"uninterrupted end state: "
                     f"{'yes' if restore.get('end_state_matches') else 'NO'}")
+          print()
+          print("### What this run is, and what it is not")
+          print()
+          print("- The source was the LIVE pinned Canvas, seeded with two "
+                "synthetic tenants, and the import is the real extraction "
+                "path. The source is Rails-shaped.")
+          print("- **PENDING: an end-to-end conversion of historical Rails "
+                "data.** There is no approved sanitized Rails snapshot in "
+                "this workspace, so that run was NOT executed and no claim "
+                "is made about it. The portable rehearsal "
+                "(`scripts/rr-release-rehearsal.sh`) starts from a synthetic "
+                "older RUST schema instead, which is a different thing.")
+          print("- The families are imported in the order "
+                "`migration/docs/schema-mapping.md` defines: accounts and "
+                "hierarchy, users and pseudonyms, terms, courses and "
+                "sections, roles and enrollments, assignments, submissions "
+                "and grades, attachments and the file bytes.")
+          print()
+          print("- Every unmapped row is QUARANTINED with its reason, never "
+                "dropped: the ledger's `quarantined` bucket above is that "
+                "count, and `**unexplained**` above is the number of rows "
+                "the ledger cannot account for at all.")
           PY
           } >> "$GITHUB_STEP_SUMMARY"
 

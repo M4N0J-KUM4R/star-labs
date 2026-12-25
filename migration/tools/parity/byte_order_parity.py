@@ -16,6 +16,16 @@ order (`canvas-src/lib/api/v1/course_json.rb:22-35` BASE_ATTRIBUTES, then
 `calendar`/`time_zone`/`blueprint`/`template`). A client that compares the
 bytes sees two different documents that a structural walk calls equal.
 
+THE PORT HAS SINCE BEEN FIXED, AND THIS TOOL MUST NOT CITE THE OLD DEFECT.
+On `8ae4a6cc` the course body is built from a TYPED `CourseJson` with a
+hand-written `Serialize` impl that writes the keys in Canvas' order
+(`migration/crates/star-courses/src/lib.rs:272-348`), the body is escaped the
+way Canvas escapes it (`:376-383`) and the instants are rendered with Canvas'
+precision (`:357-359`). The three divergences below are therefore reported as
+they are MEASURED on the run -- `matched` when the two answers agree, `observed`
+when they do not, `latent` when the fixture did not exercise the class at all
+-- and the citations name the code that is actually there.
+
 So this tool answers three questions separately and never merges them:
 
 * VALUES: does every field of the live Rust answer carry the same value as
@@ -171,14 +181,23 @@ def escaping_report(rails_body: str, rust_body: str) -> dict:
     }
 
 
-def timestamp_report(rails_body: str, rust_body: str) -> dict:
+def timestamp_report(rails_body: str, rust_body: str,
+                    source_fractional_paths: list | None = None) -> dict:
     """Whether the two answers render instants with the same precision.
 
     Canvas renders seconds; a `DateTime<Utc>` rendered with microseconds
     carries a fractional part whenever the stored value has one. The
     divergence is only OBSERVABLE when a compared instant actually has a
     fractional part, so this reports both.
+
+    `source_fractional_paths` names the instants whose SOURCE value carried a
+    fractional part. It is what turns "latent" into "matched": when both
+    answers render the instant with seconds, the fact that the stored value
+    had a fraction is the evidence that the class was exercised at all --
+    without it, a whole-second fixture cannot tell a truncating renderer from
+    a renderer that was never asked to truncate.
     """
+    source_fractional_paths = source_fractional_paths or []
     rails = timestamp_fields(rails_body)
     rust = timestamp_fields(rust_body)
     shared = sorted(set(rails) & set(rust))
@@ -191,7 +210,7 @@ def timestamp_report(rails_body: str, rust_body: str) -> dict:
                                                     for path in rust)
     if differing:
         state = "observed"
-    elif any_fractional:
+    elif source_fractional_paths or any_fractional:
         state = "matched"
     else:
         # Every compared instant is a whole second, so the two renderings
@@ -202,6 +221,7 @@ def timestamp_report(rails_body: str, rust_body: str) -> dict:
         "instants_compared": len(shared),
         "paths_with_differing_precision": differing,
         "any_compared_instant_has_fractional_seconds": any_fractional,
+        "source_instants_that_carried_a_fraction": list(source_fractional_paths),
     }
 
 
@@ -289,7 +309,8 @@ def first_byte_difference(left: str, right: str) -> dict:
     }
 
 
-def byte_verdict(rails_body: str, rust_body: str) -> dict:
+def byte_verdict(rails_body: str, rust_body: str,
+                 source_fractional_paths: list | None = None) -> dict:
     """The byte-level comparison of two live bodies.
 
     The raw comparison is reported, and so is the comparison with the
@@ -336,9 +357,10 @@ def byte_verdict(rails_body: str, rust_body: str) -> dict:
                     "canvas-src/lib/api/v1/course_json.rb:22-35 (BASE_ATTRIBUTES), "
                     ":65-72 (methods_to_send), :74-93 (to_hash)",
                 "port_citation":
-                    "migration/crates/star-courses/src/lib.rs:168 (course_json "
-                    "builds a serde_json::Value through json!; serde_json::Map is "
-                    "a BTreeMap without the preserve_order feature)",
+                    "migration/crates/star-courses/src/lib.rs:272-348 (the "
+                    "hand-written Serialize impl for the typed CourseJson; it "
+                    "writes the keys in Canvas' order, so the body is NOT a "
+                    "serde_json::Map and NOT alphabetical)",
                 "client_observable": False,
                 **key_order_report(rails_order, rust_order),
             },
@@ -349,23 +371,25 @@ def byte_verdict(rails_body: str, rust_body: str) -> dict:
                     "(ActiveSupport::JSON::Encoding.escape_html_entities_in_json "
                     "= true, so >, < and & are written as \\u003e, \\u003c, \\u0026)",
                 "port_citation":
-                    "migration/crates/star-courses/src/lib.rs:168 (serde_json "
-                    "escapes none of them)",
+                    "migration/crates/star-courses/src/lib.rs:376-383 "
+                    "(canvas_json escapes >, <, & and the two line separators "
+                    "the way ActiveSupport does)",
                 "client_observable": False,
                 **escaping_report(rails_body, rust_body),
             },
             {
                 "class": "timestamp_precision",
                 "canvas_citation":
-                    "Canvas renders instants with SECONDS "
-                    "(canvas-src/app/models/course.rb and the API serializer's "
-                    "iso8601 rendering)",
+                    "canvas-src/config/initializers/json.rb:24 "
+                    "(ActiveSupport::JSON::Encoding.time_precision = 0, so an "
+                    "instant is rendered with SECONDS and no fraction)",
                 "port_citation":
-                    "migration/crates/star-courses/src/lib.rs:168 (a "
-                    "DateTime<Utc> is rendered with MICROSECONDS whenever the "
-                    "stored value has a fractional part)",
+                    "migration/crates/star-courses/src/lib.rs:357-359 "
+                    "(canvas_timestamp renders with chrono::SecondsFormat::Secs, "
+                    "so a DateTime<Utc> never carries a fractional part)",
                 "client_observable": False,
-                **timestamp_report(rails_body, rust_body),
+                **timestamp_report(rails_body, rust_body,
+                                   source_fractional_paths=source_fractional_paths),
             },
         ],
     }
@@ -424,6 +448,12 @@ def main(argv=None, request=None) -> int:
                         help="read the live Rails answer's bearer token from "
                              "this file (mode 0600)")
     parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--source-fractional", action="append", default=[],
+                        metavar="BODY_PATH",
+                        help="a body path whose SOURCE instant carried a "
+                             "fractional second; it says the fixture "
+                             "exercised the timestamp class even when both "
+                             "answers render the instant with seconds")
     parser.add_argument("--out", type=Path, help="write the JSON verdict file")
     args = parser.parse_args(argv)
 
@@ -486,7 +516,8 @@ def main(argv=None, request=None) -> int:
     headers = header_verdict(rails_answer[1], rust_answer[1])
 
     # BYTES: the two live bodies, as text.
-    byte_entry = byte_verdict(rails_answer[2], rust_answer[2])
+    byte_entry = byte_verdict(rails_answer[2], rust_answer[2],
+                               source_fractional_paths=args.source_fractional)
     byte_entry["difference_kind"] = classify_bytes(byte_entry, values_equal)
 
     report = {

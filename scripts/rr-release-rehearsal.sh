@@ -26,6 +26,16 @@
 # on PATH (or set PGBIN), a Linux host that can execute the release artifact,
 # and gh authenticated for read-only access to the Actions run.
 #
+# WHAT THIS IS, AND WHAT IT IS NOT.
+# It starts from a SYNTHETIC OLDER RUST SCHEMA -- the schema one release
+# behind, plus deterministic synthetic fixtures -- and proves the migration,
+# the snapshot restore and the post-write recovery paths. It is NOT an
+# end-to-end conversion of historical Rails data: there is no approved
+# sanitized Rails snapshot in this workspace, so that run is PENDING and is
+# not executed here. The CI lane (`data-recovery.yml`) is the one that
+# imports from a real, Rails-shaped source: the live pinned Canvas seeded
+# with two synthetic tenants.
+#
 # Nothing touches shared or production state: everything happens in
 # /tmp/rr-rehearsal-* and a throwaway database on a throwaway cluster.
 set -euo pipefail
@@ -179,6 +189,31 @@ BEFORE_COUNTS=$(psqlq "SELECT (SELECT count(*) FROM users WHERE email LIKE 'rr-%
     + (SELECT count(*) FROM assignments) + (SELECT count(*) FROM submissions)")
 echo "pre-release fingerprint: $BEFORE_FP (rows: $BEFORE_COUNTS)"
 
+# The sequences have to be AHEAD of the data BEFORE a new write is tested.
+# A sequence that is behind hands out an id that already exists, and the
+# write then either collides with a row or silently overwrites one -- so the
+# check is made before the write, not after.
+check_sequences_ahead() {
+    local pair seq_name table seq_value max_id
+    for pair in "users_id_seq users" "courses_id_seq courses" \
+                "assignments_id_seq assignments"; do
+        seq_name=${pair%% *}
+        table=${pair##* }
+        seq_value=$(psqlq "SELECT last_value FROM ${seq_name}")
+        max_id=$(psqlq "SELECT coalesce(max(id), 0) FROM ${table}")
+        if [ -z "$seq_value" ] || [ -z "$max_id" ]; then
+            echo "SEQUENCE CHECK FAILED: ${seq_name} or ${table}.id could not be read"
+            exit 1
+        fi
+        if [ "$seq_value" -le "$max_id" ]; then
+            echo "SEQUENCE CHECK FAILED: ${seq_name} is at ${seq_value} and ${table}.id reaches ${max_id}"
+            exit 1
+        fi
+        echo "sequence ${seq_name} is ahead of ${table} (${seq_value} > ${max_id})"
+    done
+}
+check_sequences_ahead
+
 # The pre-migration snapshot — the rollback target.
 pg_dump -d rehearsal -f "$WORK/pre-release.dump"
 
@@ -279,9 +314,18 @@ curl -fsS -o /dev/null -X POST "http://127.0.0.1:$HEALTH_PORT/api/v1/auth/regist
     -H 'Content-Type: application/json' \
     -d '{"name":"RR Post-Write User","email":"rr-postwrite@rehearsal.invalid","password":"rehearsal-pass-123"}'
 POSTWRITE_COUNT=$(psqlq "SELECT count(*) FROM users WHERE email LIKE 'rr-%'")
+# The new row has to have a FRESH id, not one that already existed: the
+# sequence handed it out, and nothing collided with it.
+POSTWRITE_ID=$(psqlq "SELECT id FROM users WHERE email = 'rr-postwrite@rehearsal.invalid'")
+PREWRITE_MAX_ID=$(psqlq "SELECT coalesce(max(id), 0) FROM users WHERE email LIKE 'rr-%' AND email <> 'rr-postwrite@rehearsal.invalid'")
 kill "$BOOT_PID" 2>/dev/null || true; wait "$BOOT_PID" 2>/dev/null || true; BOOT_PID=
 echo "users after the write: $POSTWRITE_COUNT (pre-release had 3)"
 [ "$POSTWRITE_COUNT" = "4" ] || { echo "post-write through the binary failed"; cat "$WORK/boot2.log" | tail -5; exit 1; }
+if [ -z "$POSTWRITE_ID" ] || [ "$POSTWRITE_ID" -le "$PREWRITE_MAX_ID" ]; then
+    echo "NEW-WRITE ID CHECK FAILED: the new user got id ${POSTWRITE_ID}, and the pre-write maximum was ${PREWRITE_MAX_ID}"
+    exit 1
+fi
+echo "the new row got a fresh id from the sequence: ${POSTWRITE_ID} (pre-write maximum ${PREWRITE_MAX_ID})"
 
 POSTWRITE_FP=$(sha)
 pg_dump -d rehearsal -f "$WORK/postwrites.dump"
