@@ -45,6 +45,7 @@ import hmac
 import json
 import os
 import pathlib
+import re
 import sys
 from pathlib import Path
 
@@ -342,6 +343,33 @@ def corpus_aliases(case_dir: pathlib.Path | None = None) -> list[str]:
     return sorted(actor_tool.aliases_in_corpus(case_dir))
 
 
+def realign_sequences(conn, tables: set[str]) -> list[str]:
+    """Advance id sequences after inserting the oracle's explicit ids.
+
+    Without this, the next route that creates a group, folder or revision
+    receives an already seeded primary key and fails with a 500.
+    """
+    moved = []
+    with conn.cursor() as cur:
+        for table in sorted(tables):
+            # Table names come from the checked-in seed, not a request, but
+            # validate them before using one as a SQL identifier.
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", table):
+                raise ValueError(f"invalid seed table name: {table!r}")
+            cur.execute("SELECT pg_get_serial_sequence(%s, 'id')", (table,))
+            sequence = cur.fetchone()[0]
+            if sequence is None:
+                continue
+            cur.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}")
+            maximum = cur.fetchone()[0]
+            cur.execute(
+                "SELECT setval(%s::regclass, GREATEST(%s, 1), %s > 0)",
+                (sequence, maximum, maximum),
+            )
+            moved.append(table)
+    return moved
+
+
 def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
     url = os.environ.get("DATABASE_URL") if url is None else url
     if not url:
@@ -376,6 +404,7 @@ def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
         return 3
 
     ok, failed = 0, []
+    seeded_tables: set[str] = set()
     rows = oracle_rows(profile) + access_token_rows()
     with psycopg.connect(url) as conn:
         with conn.cursor() as cur:
@@ -416,9 +445,11 @@ def seed(profile: str = PROFILE_DEFAULT, url: str | None = None) -> int:
                     cur.execute(sql, params)
                     cur.execute(f"RELEASE SAVEPOINT {savepoint}")
                     ok += 1
+                    seeded_tables.add(table)
                 except Exception as exc:  # noqa: BLE001 - report and continue
                     cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
                     failed.append(f"{table}: {exc}")
+        realign_sequences(conn, seeded_tables)
         conn.commit()
 
     print(f"seed_replay_db: seeded {ok}/{len(rows)} tables")
