@@ -18,11 +18,11 @@ Canvas something.
 | API routes mounted | 1292 | 918 | **3** |
 | Permissions declared | 160 | 160 | **0** |
 | Models with a table | 351 | 32 | **319** |
-| Columns missing (models with a table) | — | — | **438** |
+| Columns missing (models with a table) | — | — | **437** |
 | GraphQL types | 621 | 265 | **413** |
 | GraphQL query fields | 28 | 32 | **0** |
 | GraphQL mutations | 100 | 103 | **0** |
-| Behavioural cases passing | 476 recorded | 322 pass / 154 fail | **154** |
+| Behavioural cases passing | 476 recorded | 326 pass / 150 fail | **150** |
 
 ## Routes Canvas mounts that the port does not
 
@@ -79,7 +79,7 @@ the port invented. Each needs a decision: keep as an alias, or delete.
 
 ## Columns the port's tables still owe
 
-31 models, 438 columns total.
+31 models, 437 columns total.
 
 ### `Announcement` — 47 missing
 
@@ -391,7 +391,7 @@ was_preview
 workflow_state
 ```
 
-### `Submission` — 24 missing
+### `Submission` — 23 missing
 
 ```
 attachment_id
@@ -406,7 +406,6 @@ last_comment_at
 lti_id
 lti_user_id
 media_object_id
-posted_comments_at
 proxy_submitter_id
 published_grade
 published_score

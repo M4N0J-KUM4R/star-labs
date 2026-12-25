@@ -3,8 +3,8 @@
  "free": [
   "0111"
  ],
- "max_merged": "0289",
- "next_available": "0290",
+ "max_merged": "0294",
+ "next_available": "0295",
  "reservations": {
   "0001": {
    "issue": null,
@@ -1014,6 +1014,21 @@
   "0289": {
    "issue": null,
    "note": "lane H (the accounts and groups lane): the groups and group categories with the SIS fields Canvas carries",
+   "status": "merged"
+  },
+  "0292": {
+   "issue": null,
+   "note": "lane 3 (GRADE-02), star-assignments: the `hidden` flag on a submission comment -- the flag that separates the grader's comment set from the student's (Submission#comments_excluding_drafts_for, canvas-src/app/models/submission.rb:3007-3014)",
+   "status": "merged"
+  },
+  "0293": {
+   "issue": null,
+   "note": "lane 3 (GRADE-02), star-assignments: submissions.posted_comments_at -- the second posting stamp Canvas keeps, the one that decides whether the comment of a bulk grade update is hidden (Submission#comments_posted?, canvas-src/app/models/submission.rb:3275-3277)",
+   "status": "merged"
+  },
+  "0294": {
+   "issue": null,
+   "note": "lane 3 (GRADE-02), star-rubrics: the rubric flags Canvas' own schema carries -- reusable, public, read_only, free_form_criterion_comments, hide_score_total, rating_order and button_display (canvas-src/db/migrate/20101210192618_init_canvas_db.rb:4555-4577) -- so the rubric body is the one API_ALLOWED_RUBRIC_OUTPUT_FIELDS names (canvas-src/lib/api/v1/rubric.rb:27-43)",
    "status": "merged"
   }
  }
