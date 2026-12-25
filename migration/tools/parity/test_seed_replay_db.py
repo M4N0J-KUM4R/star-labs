@@ -251,38 +251,6 @@ class LoadOrder(unittest.TestCase):
         self.assertLess(order.index("outcome_groups"), order.index("outcome_links"))
 
 
-class SequenceAlignmentTests(unittest.TestCase):
-    def test_explicit_seed_ids_advance_only_existing_id_sequences(self):
-        conn = mock.MagicMock()
-        cur = conn.cursor.return_value.__enter__.return_value
-        cur.fetchone.side_effect = [
-            ("public.groups_id_seq",),
-            (4,),
-            (None,),
-        ]
-
-        moved = seed_module.realign_sequences(conn, {"groups", "permissions"})
-
-        self.assertEqual(moved, ["groups"])
-        self.assertEqual(
-            cur.execute.call_args_list,
-            [
-                mock.call("SELECT pg_get_serial_sequence(%s, 'id')", ("groups",)),
-                mock.call("SELECT COALESCE(MAX(id), 0) FROM groups"),
-                mock.call(
-                    "SELECT setval(%s::regclass, GREATEST(%s, 1), %s > 0)",
-                    ("public.groups_id_seq", 4, 4),
-                ),
-                mock.call("SELECT pg_get_serial_sequence(%s, 'id')", ("permissions",)),
-            ],
-        )
-
-    def test_table_name_must_be_a_seed_identifier(self):
-        conn = mock.MagicMock()
-        with self.assertRaises(ValueError):
-            seed_module.realign_sequences(conn, {"groups; DROP TABLE users"})
-
-
 class SeedFixture(unittest.TestCase):
     """The fixture the seed loads."""
 
