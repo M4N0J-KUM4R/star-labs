@@ -18,7 +18,7 @@ Canvas something.
 | API routes mounted | 1292 | 918 | **3** |
 | Permissions declared | 160 | 160 | **0** |
 | Models with a table | 351 | 32 | **319** |
-| Columns missing (models with a table) | — | — | **435** |
+| Columns missing (models with a table) | — | — | **434** |
 | GraphQL types | 621 | 265 | **413** |
 | GraphQL query fields | 28 | 32 | **0** |
 | GraphQL mutations | 100 | 103 | **0** |
@@ -79,7 +79,7 @@ the port invented. Each needs a decision: keep as an alias, or delete.
 
 ## Columns the port's tables still owe
 
-31 models, 435 columns total.
+31 models, 434 columns total.
 
 ### `Announcement` — 47 missing
 
@@ -444,7 +444,7 @@ unpublished_question_count
 workflow_state
 ```
 
-### `Submission` — 21 missing
+### `Submission` — 20 missing
 
 ```
 attachment_id
@@ -458,7 +458,6 @@ last_comment_at
 lti_id
 lti_user_id
 media_object_id
-posted_comments_at
 proxy_submitter_id
 published_grade
 published_score

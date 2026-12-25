@@ -27,7 +27,7 @@ names. Do not explore the repo.
 | GET | `/api/v1/courses/:course_id/rubrics/:id/used_locations` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/rubrics/upload/:id` | yes | - | - |
 | GET | `/api/v1/courses/:course_id/rubrics/upload/:id/rubrics` | yes | - | - |
-| GET | `/api/v1/rubrics/upload_template` | yes | `200` | pass |
+| GET | `/api/v1/rubrics/upload_template` | yes | `200` | **FAIL** |
 | POST | `/api/v1/accounts/:account_id/rubrics/download_rubrics` | yes | - | - |
 | POST | `/api/v1/accounts/:account_id/rubrics/upload` | yes | - | - |
 | POST | `/api/v1/courses/:course_id/rubrics/download_rubrics` | yes | - | - |
