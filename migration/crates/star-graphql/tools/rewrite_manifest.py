@@ -22,6 +22,12 @@ INPUT_RE = re.compile(
     r'Invalid value for argument "(?P<a>[^"]+)", unknown field "(?P<f>[^"]+)" of type "(?P<t>[^"]+)"'
 )
 SPREAD_RE = re.compile(r'Fragment "(?P<frag>[^"]+)" cannot be spread here')
+# The port declares a field as a scalar and the frontend selects subfields of
+# it. Canvas declares the same field as an object, so the document is
+# invalid against the port and valid against Canvas.
+SHAPE_RE = re.compile(
+    r'Field "(?P<f>[^"]+)" must not have a selection since type "(?P<t>[^"]+)" has no subfields'
+)
 
 # The reason for an operation the probe answered and that has no reason of
 # its own yet. It states the evidence and nothing more.
@@ -246,6 +252,7 @@ def describe(errors: list[str]) -> str:
     missing_args = defaultdict(set)
     missing_types = set()
     bad_spreads = set()
+    shapes = []
     for e in errors:
         if m := FIELD_RE.search(e):
             missing_fields[m.group("t")].add(m.group("f"))
@@ -262,13 +269,24 @@ def describe(errors: list[str]) -> str:
         if m := SPREAD_RE.search(e):
             bad_spreads.add(m.group("frag"))
             continue
+        if m := SHAPE_RE.search(e):
+            shapes.append((m.group("f"), m.group("t")))
+            continue
         missing_fields["?"].add(e)
 
     def plural(n: int, word: str) -> str:
         return word if n == 1 else word + "s"
 
+    # A field the port declares as a scalar and the document selects
+    # subfields of. The follow-on "Unknown field X on type String" errors
+    # are the same gap seen from the other side, so the scalar's own type
+    # is not reported as a type with missing fields.
+    scalar_types = {t for _, t in shapes}
+
     parts = []
     for t in sorted(missing_fields):
+        if t in scalar_types:
+            continue
         names = sorted(missing_fields[t])
         joined = ", ".join(names)
         parts.append(
@@ -279,6 +297,10 @@ def describe(errors: list[str]) -> str:
         joined = ", ".join(names)
         parts.append(
             f"{f} takes no {joined} {plural(len(names), 'argument')}"
+        )
+    for field, t in shapes:
+        parts.append(
+            f"the port's `{field}` is a `{t}` and the document selects subfields of it"
         )
     if missing_types:
         names = sorted(missing_types)
@@ -315,7 +337,19 @@ for entry in manifest["operations"]:
             entry["reason"] = PASS_REASONS.get(name, GENERIC_PASS_REASON)
     else:
         entry["verdict"] = "FAIL"
-        entry["reason"] = "Run against the mounted schema and rejected. " + describe(block["errors"]) + "."
+        # The gap list is the MEASUREMENT: the schema errors the mounted
+        # schema actually returned. The prose around it — what the port
+        # carries, and where Canvas answers the same question — is the
+        # entry's own note, so a regenerated manifest never loses the
+        # pinned Canvas citation.
+        reason = "Run against the mounted schema and rejected. " + describe(block["errors"]) + "."
+        note = entry.get("port_note", "").strip()
+        if note:
+            reason += " " + note
+        canvas = entry.get("canvas_reference", "").strip()
+        if canvas:
+            reason += " " + canvas
+        entry["reason"] = reason
 
 
 def summarise(entries: list[dict]) -> dict:
@@ -326,15 +360,18 @@ def summarise(entries: list[dict]) -> dict:
     answered = [e["operation"] for e in entries if e["verdict"] == "PASS"]
     remaining = counts["FAIL"]
     note = (
-        "Run against the mounted schema and answered: "
+        "Every entry was run against the mounted schema at /api/graphql by "
+        "tests/manifest_verdict_probe.rs and its verdict is re-checked there on "
+        "every run. Run against the mounted schema and answered: "
         + ", ".join(answered)
         + ". Each PASS entry names, in its own reason, what the port carries and where "
         "Canvas answers it. The "
         + str(remaining)
         + " FAIL entries are unchanged and each still names the exact remaining gap "
         "— the field, argument or type the frontend asks for that the mounted schema "
-        "still does not have. The verdict of every entry is re-checked against the "
-        "mounted schema by tests/operations_manifest_integration.rs."
+        "still does not have — together with the pinned Canvas source that does have "
+        "it. The verdict of every entry is re-checked against the mounted schema by "
+        "tests/operations_manifest_integration.rs."
     )
     return {
         "total": len(entries),

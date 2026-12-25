@@ -1650,6 +1650,25 @@ pub fn router() -> Router<AppState> {
     Router::new().route("/", get(graphql_handler).post(graphql_handler))
 }
 
+/// The SDL of the schema the HTTP handler serves.
+///
+/// This is the schema's OWN description, produced by the same builder the
+/// handler uses, so a tool that reads it reads what the port actually
+/// answers — not a hand-maintained list that can drift away from the code.
+///
+/// It is the source of truth for the operation walker
+/// (`tools/check_operation.py`): a field that is missing from this text is
+/// missing from the port. The dump is produced by
+/// `tests/manifest_verdict_probe.rs`, which prints it into the CI log, and
+/// the committed copy is checked against it by
+/// `tests/mounted_schema_sdl.rs` so a schema change cannot pass unnoticed.
+pub fn sdl() -> String {
+    Schema::build(Query, Mutation::new(), EmptySubscription)
+        .register_output_type::<student_assignment::SubmissionInterface>()
+        .finish()
+        .sdl()
+}
+
 async fn graphql_handler(
     State(state): State<AppState>,
     auth: Result<AuthUser, ApiError>,

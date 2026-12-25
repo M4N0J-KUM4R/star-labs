@@ -1327,3 +1327,1189 @@ pub const GETCOURSEPEOPLEQUERY_DOCUMENT: &str = r#"query getCoursePeopleQuery(
       }
     }
   }"#;
+
+/// `ui/shared/graphql/persistedQueries/GetModulesQuery.graphql` — `GetModulesQuery`.
+pub const GETMODULESQUERY_DOCUMENT: &str = r#"query GetModulesQuery($courseId: ID!, $cursor: String) {
+  legacyNode(_id: $courseId, type: Course) {
+    ... on Course {
+      modulesConnection(first: 100, after: $cursor) {
+        edges {
+          cursor
+          node {
+            id
+            _id
+            name
+            moduleItemsTotalCount
+            position
+            published
+            unlockAt
+            requirementCount
+            requireSequentialProgress
+            hasActiveOverrides
+            prerequisites {
+              id
+              name
+              type
+            }
+            completionRequirements {
+              id
+              type
+              minScore
+              minPercentage
+            }
+            progression {
+              id
+              _id
+              collapsed
+            }
+            moduleItemsTotalCount
+          }
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }
+}"#;
+
+/// `ui/shared/graphql/persistedQueries/GetModulesStudentQuery.graphql` — `GetModulesStudentQuery`.
+pub const GETMODULESSTUDENTQUERY_DOCUMENT: &str = r#"query GetModulesStudentQuery($courseId: ID!, $cursor: String) {
+  legacyNode(_id: $courseId, type: Course) {
+    ... on Course {
+      modulesConnection(first: 100, after: $cursor) {
+        edges {
+          cursor
+          node {
+            id
+            _id
+            name
+            position
+            published
+            unlockAt
+            requirementCount
+            requireSequentialProgress
+            prerequisites {
+              id
+              name
+              type
+            }
+            completionRequirements {
+              id
+              type
+              minScore
+              minPercentage
+            }
+            progression {
+              id
+              _id
+              workflowState
+              collapsed
+              completedAt
+              completed
+              locked
+              unlocked
+              started
+              currentPosition
+              requirementsMet {
+                id
+                minPercentage
+                minScore
+                score
+                type
+              }
+              incompleteRequirements {
+                id
+                minPercentage
+                minScore
+                score
+                type
+              }
+            }
+            submissionStatistics {
+              latestDueAt
+              missingAssignmentCount
+            }
+            moduleItemsTotalCount
+          }
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }
+}"#;
+
+/// `ui/shared/graphql/persistedQueries/GetModuleItemsQuery.graphql` — `GetModuleItemsQuery`.
+pub const GETMODULEITEMSQUERY_DOCUMENT: &str = r#"query GetModuleItemsQuery($moduleId: ID!, $cursor: String, $first: Int) {
+  legacyNode(_id: $moduleId, type: Module) {
+    ... on Module {
+      moduleItemsConnection(first: $first, after: $cursor) {
+        edges {
+          cursor
+          node {
+            _id
+            id
+            url
+            moduleItemUrl
+            title
+            published
+            indent
+            newTab
+            position
+            masterCourseRestrictions {
+              content
+              points
+              availabilityDates
+              settings
+              dueDates
+              all
+            }
+            content {
+              ... on Assignment {
+                _id
+                id
+                title
+                type: __typename
+                pointsPossible
+                graded
+                dueAt(applyOverrides: false)
+                lockAt(applyOverrides: false)
+                unlockAt(applyOverrides: false)
+                isNewQuiz
+                canUnpublish
+                isLockedByMasterCourse
+                canDuplicate
+                canManageAssignTo
+                assignmentOverrides(first: 100) {
+                  edges {
+                    cursor
+                    node {
+                      _id
+                      dueAt
+                      lockAt
+                      unlockAt
+                      set {
+                        ... on AdhocStudents {
+                          students {
+                            id
+                          }
+                        }
+                        ... on Course {
+                          courseId: id
+                        }
+                        ... on Group {
+                          groupId: id
+                        }
+                        ... on Section {
+                          sectionId: id
+                        }
+                      }
+                    }
+                  }
+                }
+                assignedToDates {
+                  id
+                  dueAt
+                  unlockAt
+                  lockAt
+                  title
+                  base
+                  set {
+                    id
+                    type
+                  }
+                }
+                submissionsConnection(filter: { includeUnsubmitted: true }) {
+                  nodes {
+                    _id
+                    cachedDueDate
+                    missing
+                  }
+                }
+              }
+              ... on Discussion {
+                _id
+                id
+                title
+                type: __typename
+                lockAt
+                todoDate
+                discussionType
+                canUnpublish
+                isLockedByMasterCourse
+                canDuplicate
+                canManageAssignTo
+                graded
+                replyToEntryRequiredCount
+                submissionsConnection(filter: { includeUnsubmitted: true }) {
+                  nodes {
+                    _id
+                    cachedDueDate
+                    missing
+                  }
+                }
+                checkpoints {
+                  dueAt(applyOverrides: true)
+                  name
+                  tag
+                  assignedToDates {
+                    id
+                    dueAt
+                    unlockAt
+                    lockAt
+                    title
+                    base
+                    set {
+                      id
+                      type
+                    }
+                  }
+                }
+                assignment {
+                  _id
+                  dueAt(applyOverrides: false)
+                  assignmentOverrides(first: 100) {
+                    edges {
+                      cursor
+                      node {
+                        _id
+                        dueAt
+                        lockAt
+                        unlockAt
+                        set {
+                          ... on AdhocStudents {
+                            students {
+                              id
+                            }
+                          }
+                          ... on Course {
+                            courseId: id
+                          }
+                          ... on Group {
+                            groupId: id
+                          }
+                          ... on Section {
+                            sectionId: id
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                assignedToDates {
+                  id
+                  dueAt
+                  unlockAt
+                  lockAt
+                  title
+                  base
+                  set {
+                    id
+                    type
+                  }
+                }
+              }
+              ... on File {
+                _id
+                id
+                title: displayName
+                type: __typename
+                contentType
+                size
+                thumbnailUrl
+                url
+                canUnpublish
+                isLockedByMasterCourse
+                canDuplicate
+                fileState
+                locked
+                lockAt
+                unlockAt
+                graded
+              }
+              ... on Page {
+                _id
+                id
+                title
+                canUnpublish
+                type: __typename
+                isLockedByMasterCourse
+                canDuplicate
+                canManageAssignTo
+                graded
+              }
+              ... on Quiz {
+                _id
+                id
+                title
+                type: __typename
+                pointsPossible
+                canUnpublish
+                isLockedByMasterCourse
+                canDuplicate
+                canManageAssignTo
+                graded
+                assignedToDates {
+                  id
+                  dueAt
+                  unlockAt
+                  lockAt
+                  title
+                  base
+                  set {
+                    id
+                    type
+                  }
+                }
+                submissionsConnection(filter: { includeUnsubmitted: true }) {
+                  nodes {
+                    _id
+                    cachedDueDate
+                    missing
+                  }
+                }
+              }
+              ... on ExternalUrl {
+                title
+                type: __typename
+                canUnpublish
+                newTab
+                graded
+              }
+              ... on ModuleExternalTool {
+                title
+                type: __typename
+                canUnpublish
+                graded
+              }
+              ... on ExternalTool {
+                type: __typename
+                canUnpublish
+                graded
+              }
+              ... on SubHeader {
+                title
+                type: __typename
+              }
+            }
+          }
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }
+}"#;
+
+/// `ui/shared/graphql/persistedQueries/GetModuleItemsStudentQuery.graphql` — `GetModuleItemsStudentQuery`.
+pub const GETMODULEITEMSSTUDENTQUERY_DOCUMENT: &str = r#"query GetModuleItemsStudentQuery($moduleId: ID!, $cursor: String, $first: Int) {
+  legacyNode(_id: $moduleId, type: Module) {
+    ... on Module {
+      moduleItemsConnection(first: $first, after: $cursor) {
+        edges {
+          cursor
+          node {
+            _id
+            id
+            url
+            title
+            published
+            newTab
+
+            indent
+            position
+            masteryPaths {
+              locked
+              chooseUrl
+              awaitingChoice
+              stillProcessing
+              assignmentSetCount
+            }
+            content {
+              ... on Assignment {
+                _id
+                id
+                title
+                type: __typename
+                pointsPossible
+                isNewQuiz
+                submissionsConnection(filter: { includeUnsubmitted: true }) {
+                  nodes {
+                    _id
+                    cachedDueDate
+                    missing
+                  }
+                }
+              }
+              ... on Discussion {
+                _id
+                id
+                title
+                type: __typename
+                lockAt
+                todoDate
+                discussionType
+                graded
+                replyToEntryRequiredCount
+                submissionsConnection(filter: { includeUnsubmitted: true }) {
+                  nodes {
+                    _id
+                    cachedDueDate
+                    missing
+                  }
+                }
+                checkpoints {
+                  dueAt(applyOverrides: true)
+                  name
+                  tag
+                }
+              }
+              ... on File {
+                _id
+                id
+                title: displayName
+                type: __typename
+                contentType
+                size
+                thumbnailUrl
+                url
+              }
+              ... on Page {
+                _id
+                id
+                title
+                type: __typename
+              }
+              ... on Quiz {
+                _id
+                id
+                title
+                type: __typename
+                pointsPossible
+                submissionsConnection(filter: { includeUnsubmitted: true }) {
+                  nodes {
+                    _id
+                    cachedDueDate
+                    missing
+                  }
+                }
+              }
+              ... on ExternalUrl {
+                title
+                type: __typename
+                url
+                newTab
+              }
+              ... on ModuleExternalTool {
+                title
+                type: __typename
+                url
+              }
+              ... on ExternalTool {
+                type: __typename
+                url
+              }
+              ... on SubHeader {
+                title
+                type: __typename
+              }
+            }
+          }
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }
+}"#;
+
+/// `ui/shared/graphql/persistedQueries/GetModuleItemTitlesQuery.graphql` — `GetModuleItemTitlesQuery`.
+pub const GETMODULEITEMTITLESQUERY_DOCUMENT: &str = r#"query GetModuleItemTitlesQuery($moduleId: ID!) {
+  legacyNode(_id: $moduleId, type: Module) {
+    ... on Module {
+      moduleItemsConnection(first: 1000) {
+        edges {
+          node {
+            _id
+            id
+            title
+            content {
+              type: __typename
+              ... on Assignment {
+                isNewQuiz
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}"#;
+
+/// `ui/shared/graphql/persistedQueries/GetCourseStudentQuery.graphql` — `GetCourseStudentQuery`.
+pub const GETCOURSESTUDENTQUERY_DOCUMENT: &str = r#"query GetCourseStudentQuery($courseId: ID!) {
+  legacyNode(_id: $courseId, type: Course) {
+    ... on Course {
+      name
+      submissionStatistics {
+        missingSubmissionsCount
+        submissionsDueThisWeekCount
+      }
+      settings {
+        showStudentOnlyModuleId
+      }
+    }
+  }
+}"#;
+
+/// `ui/shared/assignments/graphql/common/Queries.ts` — `GetModuleSequence`.
+pub const GETMODULESEQUENCE_DOCUMENT: &str = r#"query GetModuleSequence($moduleItemId: ID!) {
+    moduleItem(id: $moduleItemId) {
+      next {
+        id
+        position
+        title
+        url
+      }
+      previous {
+        id
+        position
+        title
+        url
+      }
+    }
+  }"#;
+
+/// `ui/features/context_modules_v2/react/hooks/queriesTeacher/useCourseTeacher.ts` — `GetCourseTeacherQuery`.
+pub const GETCOURSETEACHERQUERY_DOCUMENT: &str = r#"query GetCourseTeacherQuery($courseId: ID!) {
+    legacyNode(_id: $courseId, type: Course) {
+      ... on Course {
+        name
+        settings {
+          showStudentOnlyModuleId
+          showTeacherOnlyModuleId
+        }
+      }
+    }
+  }"#;
+
+/// `ui/features/module_student_view_peer_reviews/graphql/Queries.ts` — `GetCourseModulesForPeerReviews`.
+pub const GETCOURSEMODULESFORPEERREVIEWS_DOCUMENT: &str = r#"query GetCourseModulesForPeerReviews($courseId: ID!, $cursor: String) {
+    course(id: $courseId) {
+      modulesConnection(first: 100, after: $cursor) {
+        nodes {
+          id: _id
+          moduleItems {
+            content {
+              ... on Assignment {
+                name
+                _id
+                peerReviews {
+                  anonymousReviews
+                  count
+                  pointsPossible
+                }
+                peerReviewSubAssignment {
+                  dueAt
+                }
+                assessmentRequestsForCurrentUser {
+                  id: _id
+                  anonymousId
+                  available
+                  createdAt
+                  workflowState
+                  user {
+                    id: _id
+                    name
+                  }
+                  anonymizedUser {
+                    id: _id
+                    name
+                  }
+                }
+              }
+            }
+          }
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }"#;
+
+/// `ui/features/context_modules_v2/react/hooks/mutations/useReorderModuleItemsGQL.ts` — `ReorderModuleItems`.
+pub const REORDERMODULEITEMS_DOCUMENT: &str = r#"mutation ReorderModuleItems($input: ReorderModuleItemsInput!) {
+    reorderModuleItems(input: $input) {
+      module {
+        id
+        name
+        moduleItems {
+          id
+          title
+          position
+        }
+      }
+      oldModule {
+        id
+        name
+        moduleItems {
+          id
+          title
+          position
+        }
+      }
+      errors {
+        attribute
+        message
+      }
+    }
+  }"#;
+
+/// `ui/features/context_modules_v2/react/hooks/queries/useModuleItemContent.ts` — `GetExternalToolsQuery`.
+pub const GETEXTERNALTOOLSQUERY_DOCUMENT: &str = r#"query GetExternalToolsQuery($courseId: ID!, $after: String) {
+    course: legacyNode(_id: $courseId, type: Course) {
+      ... on Course {
+        externalToolsConnection(first: 100, after: $after, filter: {placementList: [link_selection, resource_selection]}) {
+          nodes {
+            _id
+            name
+            description
+            domain
+            url
+            placements {
+              courseAssignmentsMenu {
+                title
+                url
+              }
+              moduleIndexMenuModal {
+                title
+                url
+              }
+              assignmentSelection {
+                title
+                url
+              }
+              linkSelection {
+                title
+                url
+              }
+              moduleMenuModal {
+                title
+                url
+              }
+            }
+          }
+          pageInfo {
+            hasNextPage
+            hasPreviousPage
+            endCursor
+            startCursor
+          }
+        }
+      }
+    }
+  }"#;
+
+/// `ui/features/enhanced_individual_gradebook/queries/Queries.tsx` — `GradebookAssignmentsQuery`.
+pub const GRADEBOOKASSIGNMENTSQUERY_DOCUMENT: &str = r#"query GradebookAssignmentsQuery($courseId: ID!, $cursor: String) {
+    course(id: $courseId) {
+      assignmentsConnection(after: $cursor, first: 100, filter: {gradingPeriodId: null}) {
+        nodes {
+          anonymizeStudents
+          assignmentGroupId
+          gradingType
+          id: _id
+          name
+          omitFromFinalGrade
+          pointsPossible
+          position
+          submissionTypes
+          dueAt
+          groupCategoryId
+          gradeGroupStudentsIndividually
+          allowedAttempts
+          anonymousGrading
+          courseId
+          gradesPublished
+          htmlUrl
+          moderatedGrading: moderatedGradingEnabled
+          postManually
+          published
+          hasSubmittedSubmissions
+          inClosedGradingPeriod
+          checkpoints {
+            unlockAt
+            lockAt
+            dueAt
+            name
+            pointsPossible
+            tag
+          }
+          peerReviewSubAssignment {
+            anonymizeStudents
+            assignmentGroupId
+            gradingType
+            id: _id
+            name
+            omitFromFinalGrade
+            pointsPossible
+            position
+            submissionTypes
+            dueAt
+            groupCategoryId
+            gradeGroupStudentsIndividually
+            allowedAttempts
+            anonymousGrading
+            courseId
+            gradesPublished
+            htmlUrl
+            moderatedGrading: moderatedGradingEnabled
+            postManually
+            published
+            hasSubmittedSubmissions
+            inClosedGradingPeriod
+          }
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }"#;
+
+/// `ui/features/enhanced_individual_gradebook/queries/Queries.tsx` — `GradebookAssignmentGroupsQuery`.
+pub const GRADEBOOKASSIGNMENTGROUPSQUERY_DOCUMENT: &str = r#"query GradebookAssignmentGroupsQuery($courseId: ID!, $cursor: String) {
+    course(id: $courseId) {
+      assignmentGroupsConnection(after: $cursor, first: 100) {
+        nodes {
+          id: _id
+          name
+          groupWeight
+          rules {
+            dropHighest
+            dropLowest
+          }
+          sisId
+          state
+          position
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }"#;
+
+/// `ui/features/enhanced_individual_gradebook/queries/Queries.tsx` — `GradebookEnrollmentsQuery`.
+pub const GRADEBOOKENROLLMENTSQUERY_DOCUMENT: &str = r#"query GradebookEnrollmentsQuery($courseId: ID!, $cursor: String) {
+    course(id: $courseId) {
+      enrollmentsConnection(
+        first: 100
+        after: $cursor
+        filter: {
+          states: [active, invited, completed]
+          types: [StudentEnrollment, StudentViewEnrollment]
+        }
+      ) {
+        nodes {
+          user {
+            id: _id
+            name
+            sortableName
+          }
+          courseSectionId
+          state
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }"#;
+
+/// `ui/features/enhanced_individual_gradebook/queries/Queries.tsx` — `GradebookSectionsQuery`.
+pub const GRADEBOOKSECTIONSQUERY_DOCUMENT: &str = r#"query GradebookSectionsQuery($courseId: ID!, $cursor: String) {
+    course(id: $courseId) {
+      sectionsConnection(first: 100, after: $cursor) {
+        nodes {
+          id: _id
+          name
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }"#;
+
+/// `ui/features/enhanced_individual_gradebook/queries/Queries.tsx` — `GradebookSubmissionsQuery`.
+pub const GRADEBOOKSUBMISSIONSQUERY_DOCUMENT: &str = r#"query GradebookSubmissionsQuery($courseId: ID!, $cursor: String) {
+    course(id: $courseId) {
+      submissionsConnection(
+        after: $cursor
+        first: 100
+        filter: {
+          states: [graded, pending_review, submitted, ungraded, unsubmitted]
+          includePeerReviewSubmissions: true
+        }
+      ) {
+        nodes {
+          grade
+          id: _id
+          score
+          assignmentId
+          redoRequest
+          submittedAt
+          userId
+          state
+          gradingPeriodId
+          excused
+          subAssignmentSubmissions {
+            grade
+            score
+            publishedGrade
+            publishedScore
+            assignmentId
+            gradeMatchesCurrentSubmission
+            subAssignmentTag
+            enteredGrade
+            enteredScore
+            excused
+          }
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }"#;
+
+/// `ui/features/gradebook/react/default_gradebook/stores/graphql/assignments/getAssignmentsQuery.ts` — `Gradebook__GetAssignments`.
+pub const GRADEBOOK__GETASSIGNMENTS_DOCUMENT: &str = r#"query Gradebook__GetAssignments(
+    $assignmentGroupId: ID!
+    $gradingPeriodId: ID
+    $after: String
+  ) {
+    assignmentGroup(id: $assignmentGroupId) {
+      assignmentsConnection(
+        filter: {
+          gradingPeriodId: $gradingPeriodId
+          submissionTypes: [
+            attendance
+            basic_lti_launch
+            discussion_topic
+            external_tool
+            media_recording
+            none
+            not_graded
+            on_paper
+            online_quiz
+            online_text_entry
+            online_upload
+            online_url
+            student_annotation
+          ]
+        }
+        first: 100
+        after: $after
+      ) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          ...GradebookAssignmentFields
+          peerReviewSubAssignment {
+            ...GradebookPeerReviewSubAssignmentFields
+          }
+        }
+      }
+    }
+  }
+fragment GradebookAssignmentFields on Assignment {
+    _id
+    allowedAttempts
+    allowedExtensions
+    anonymizeStudents
+    anonymousGrading
+    anonymousInstructorAnnotations
+    assignmentGroupId
+    assignmentVisibility
+    checkpoints {
+      dueAt
+      lockAt
+      name
+      onlyVisibleToOverrides
+      pointsPossible
+      tag
+      unlockAt
+    }
+    courseId
+    createdAt
+    dueAt(applyOverrides: false)
+    dueDateRequired
+    gradedSubmissionsExist
+    gradeGroupStudentsIndividually
+    gradesPublished
+    gradingStandardId
+    gradingType
+    groupCategoryId
+    hasRubric
+    hasSubAssignments
+    hasSubmittedSubmissions
+    htmlUrl
+    importantDates
+    lockAt(applyOverrides: false)
+    moderatedGradingEnabled
+    moduleItems {
+      position
+      module {
+        _id
+      }
+    }
+    muted
+    name
+    newQuizzesAnonymousParticipants
+    omitFromFinalGrade
+    onlyVisibleToOverrides
+    peerReviews {
+      anonymousReviews
+      automaticReviews
+      enabled
+      intraReviews
+    }
+    pointsPossible
+    position
+    postManually
+    postToSis
+    published
+    state
+    submissionTypes
+    unlockAt(applyOverrides: false)
+    updatedAt
+    visibleToEveryone
+  }
+fragment GradebookPeerReviewSubAssignmentFields on PeerReviewSubAssignment {
+    _id
+    allowedAttempts
+    allowedExtensions
+    anonymizeStudents
+    anonymousGrading
+    anonymousInstructorAnnotations
+    assignmentGroupId
+    assignmentVisibility
+    checkpoints {
+      dueAt
+      lockAt
+      name
+      onlyVisibleToOverrides
+      pointsPossible
+      tag
+      unlockAt
+    }
+    courseId
+    createdAt
+    dueAt(applyOverrides: false)
+    dueDateRequired
+    gradedSubmissionsExist
+    gradeGroupStudentsIndividually
+    gradesPublished
+    gradingStandardId
+    gradingType
+    groupCategoryId
+    hasRubric
+    hasSubAssignments
+    hasSubmittedSubmissions
+    htmlUrl
+    importantDates
+    lockAt(applyOverrides: false)
+    moderatedGradingEnabled
+    moduleItems {
+      position
+      module {
+        _id
+      }
+    }
+    muted
+    name
+    newQuizzesAnonymousParticipants
+    omitFromFinalGrade
+    onlyVisibleToOverrides
+    peerReviews {
+      anonymousReviews
+      automaticReviews
+      enabled
+      intraReviews
+    }
+    pointsPossible
+    position
+    postManually
+    postToSis
+    published
+    state
+    submissionTypes
+    unlockAt(applyOverrides: false)
+    updatedAt
+    visibleToEveryone
+  }"#;
+
+/// `ui/features/gradebook/react/default_gradebook/stores/graphql/assignmentGroups/getAssignmentGroupsQuery.ts` — `Gradebook__GetAssignmentGroups`.
+pub const GRADEBOOK__GETASSIGNMENTGROUPS_DOCUMENT: &str = r#"query Gradebook__GetAssignmentGroups(
+  $after: String,
+  $courseId: ID!,
+) {
+  course(id: $courseId) {
+    assignmentGroupsConnection (
+      after: $after
+      first: 100
+    ) {
+      pageInfo{
+        hasNextPage
+        endCursor
+      }
+      nodes{
+        _id
+        name
+        position
+        groupWeight
+        sisId
+        rules {
+          dropHighest
+          dropLowest
+          neverDrop {
+            _id
+          }
+        }
+      }
+    }
+  }
+}"#;
+
+/// `ui/features/gradebook/react/default_gradebook/stores/graphql/enrollments/getEnrollmentsQuery.ts` — `Gradebook__GetEnrollments`.
+pub const GRADEBOOK__GETENROLLMENTS_DOCUMENT: &str = r#"query Gradebook__GetEnrollments($after: String, $courseId: ID!, $userIds: [ID!]) {
+  course(id: $courseId) {
+    enrollmentsConnection(
+      after: $after
+      filter: {
+        states: [active, completed, inactive, invited]
+        types: [StudentEnrollment, StudentViewEnrollment]
+        userIds: $userIds
+      }
+      first: 100
+    ) {
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+      nodes {
+        _id
+        courseSectionId
+        createdAt
+        endAt
+        enrollmentState
+        htmlUrl
+        lastActivityAt
+        limitPrivilegesToCourseSection
+        sisSectionId
+        startAt
+        state
+        type
+        updatedAt
+        userId
+        associatedUser {
+          _id
+        }
+        course {
+          _id
+        }
+        grades(gradingPeriodId: null) {
+          currentGrade
+          currentScore
+          finalGrade
+          finalScore
+          htmlUrl
+          htmlUrl
+          unpostedCurrentGrade
+          unpostedCurrentScore
+          unpostedFinalGrade
+          unpostedFinalScore
+        }
+        role {
+          _id
+          name
+        }
+        userId
+      }
+    }
+  }
+}"#;
+
+/// `ui/features/gradebook/react/default_gradebook/stores/graphql/users/getUsersQuery.ts` — `Gradebook__GetUsers`.
+pub const GRADEBOOK__GETUSERS_DOCUMENT: &str = r#"query Gradebook__GetUsers($after: String, $courseId: ID!, $first: Int!, $userIds: [ID!]) {
+  course(id: $courseId) {
+    usersConnection(
+      after: $after
+      filter: {
+        userIds: $userIds,
+        enrollmentStates: [active, completed, inactive, invited],
+        enrollmentTypes:[StudentEnrollment, StudentViewEnrollment]
+      }
+      first: $first
+    ) {
+      pageInfo {
+        endCursor
+        hasNextPage
+      }
+      nodes {
+        _id
+        avatarUrl
+        createdAt
+        email
+        firstName
+        integrationId
+        lastName
+        loginId
+        name
+        shortName
+        sisId
+        sortableName
+        groupMemberships(
+          filter: {
+            groupCourseId: [$courseId]
+            state:[accepted, invited, rejected, requested]
+            groupState: [available]
+          }) {
+          group{
+            _id
+            nonCollaborative
+          }
+        }
+      }
+    }
+  }
+}"#;
+
+/// `ui/features/gradebook/react/default_gradebook/queries/Queries.ts` — `GetAssignmentRubricAssessments`.
+pub const GETASSIGNMENTRUBRICASSESSMENTS_DOCUMENT: &str = r#"query GetAssignmentRubricAssessments($assignmentId: ID!) {
+    assignment(id: $assignmentId) {
+      _id
+      rubricAssessment {
+        assessmentsCount
+      }
+    }
+  }"#;
