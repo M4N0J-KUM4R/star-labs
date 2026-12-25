@@ -29,6 +29,7 @@ pub mod account_report;
 pub mod course_copy;
 pub mod course_export;
 pub mod course_report;
+pub mod grading;
 pub mod handlers;
 pub mod zip;
 
@@ -351,22 +352,40 @@ async fn claim_delayed_jobs(
 }
 
 /// Claim from the port's `jobs` table.
+///
+/// A row is claimable when it is **queued**, or when it is **running** and its
+/// lease has expired — the second case is the worker that died after the
+/// claim. Without it a row whose worker was killed would sit in `running`
+/// forever: the lease would expire and nobody would ever take the work again.
+///
+/// A row that **finished** keeps its lock cleared and its state `completed`,
+/// `failed` or `queued` (`0033_jobs.sql:28-31`), so it is never claimable
+/// again.
+///
+/// A reclaimed row also **counts its attempt**: the worker that died had
+/// already taken the attempt, and the port counts attempts when the work
+/// finishes. Without this a row whose worker keeps dying would be recovered
+/// for ever and never reach its limit.
 async fn claim_jobs(db: &PgPool, config: &WorkerConfig) -> Result<Vec<ClaimedJob>, sqlx::Error> {
     let sql = r#"
         UPDATE jobs AS j
            SET locked_at = now(),
                locked_by = $1,
                workflow_state = 'running',
+               attempts = CASE WHEN j.workflow_state = 'running'
+                               THEN j.attempts + 1
+                               ELSE j.attempts END,
                updated_at = now()
          WHERE j.id IN (
                SELECT id
                  FROM jobs
-                WHERE workflow_state = 'queued'
+                WHERE (workflow_state = 'queued'
+                       OR (workflow_state = 'running'
+                           AND locked_at IS NOT NULL
+                           AND locked_at < now() - make_interval(secs => $2)))
                   AND run_at <= now()
                   AND next_in_strand
                   AND failed_at IS NULL
-                  AND (locked_at IS NULL
-                       OR locked_at < now() - make_interval(secs => $2))
                 ORDER BY priority ASC, run_at ASC, id ASC
                 LIMIT $3
                 FOR UPDATE SKIP LOCKED

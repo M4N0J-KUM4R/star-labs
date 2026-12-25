@@ -1,9 +1,21 @@
 //! The course report job — Canvas' `CourseReport#run_report`.
 //!
-//! Canvas runs the report through delayed job
-//! (`canvas-src/app/models/course_report.rb:34-37`,
-//! `handle_asynchronously :run_report`), so the tag is
-//! `CourseReport#run_report`. The port enqueues that same tag
+//! Canvas runs the report through delayed job, so the tag is
+//! `CourseReport#run_report`. The enqueue is in the **controller**, not on
+//! the model: `progress.process_job(report, :run_report, { priority:
+//! Delayed::LOW_PRIORITY, strand: })`
+//! (`canvas-src/app/controllers/course_reports_controller.rb:130-136`).
+//! `Progress#process_job` (`canvas-src/app/models/progress.rb:124-136`)
+//! writes a `Progress::Work` — a `Delayed::PerformableMethod` over the
+//! report and the method `:run_report` — so the delayed-job tag names the
+//! target's class and the method.
+//!
+//! (`course_report.rb` had `handle_asynchronously :run_report` until upstream
+//! commit `90797b3d` — "add progress modal to course pace download",
+//! 2025-04-22 — replaced it with the progress job. At this pin there is no
+//! `handle_asynchronously` left in `app/models/course_report.rb`.)
+//!
+//! The port enqueues that same tag
 //! (`crates/star-account-reports/src/course_reports_api.rs:206-213`); this
 //! module is the consume side — the handler that turns a queued row into the
 //! report's file.
@@ -1233,6 +1245,20 @@ fn docx(body: &str) -> Vec<u8> {
 /// `files` row names the attachment it belongs to, and the bytes are stored
 /// once — under the key the attachment id and the file name name, the key
 /// Canvas' file store uses.
+///
+/// # The pair is created once
+///
+/// Canvas builds a **new** attachment on every run
+/// (`course_pace_docx_generator.rb:83-86`) and repoints the report at it, so a
+/// second run of the same report leaves the first attachment behind. The port
+/// does not: a run that finds the report's attachment already there reuses it
+/// and stores the bytes again under the same key. That is what keeps a retried
+/// job, a job whose worker died after the claim and a repeated delivery of the
+/// same work from leaving **two** downloadable files for **one** report.
+///
+/// The observable effect is the same either way — the report carries one file
+/// and the file is the one the owner downloads — and the port's rows stay one
+/// attachment and one file per report.
 async fn store_artifact(
     db: &PgPool,
     report: &ReportRow,
@@ -1242,56 +1268,68 @@ async fn store_artifact(
 ) -> Result<i64, JobError> {
     let md5 = star_storage::md5_hex(bytes);
 
-    let attachment_id: i64 = sqlx::query_scalar(
-        "INSERT INTO attachments (context_id, context_type, size, content_type, filename, \
-                                 uuid, display_name, created_at, updated_at, workflow_state, \
-                                 user_id, file_state, md5, modified_at, category, \
-                                 visibility_level) \
+    let attachment_id = match find_attachment(db, report.id).await? {
+        Some(id) => id,
+        None => {
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO attachments (context_id, context_type, size, content_type, filename, \
+                                         uuid, display_name, created_at, updated_at, workflow_state, \
+                                         user_id, file_state, md5, modified_at, category, \
+                                         visibility_level) \
          VALUES ($1, 'CourseReport', $2, $3, $4, gen_random_uuid()::text, $4, now(), now(), \
                  'available', $5, 'available', $6, now(), 'uncategorized', 'inherit') \
          RETURNING id",
-    )
-    .bind(report.id)
-    .bind(bytes.len() as i64)
-    .bind(content_type)
-    .bind(filename)
-    .bind(report.user_id)
-    .bind(&md5)
-    .fetch_one(db)
-    .await
-    .map_err(|error| {
-        JobError::Retryable(format!(
-            "creating the attachment of course report {} failed: {error}",
-            report.id
-        ))
-    })?;
+            )
+            .bind(report.id)
+            .bind(bytes.len() as i64)
+            .bind(content_type)
+            .bind(filename)
+            .bind(report.user_id)
+            .bind(&md5)
+            .fetch_one(db)
+            .await
+            .map_err(|error| {
+                JobError::Retryable(format!(
+                    "creating the attachment of course report {} failed: {error}",
+                    report.id
+                ))
+            })?;
+            id
+        }
+    };
 
     // The downloadable file. Its `context_type` is the report, so the file
     // stays out of the course's file listing the way Canvas keeps a
     // report's attachment out of it (`star-files`: the listing answers the
     // course's own attachments).
-    let file_id: i64 = sqlx::query_scalar(
-        "INSERT INTO files (course_id, uploader_id, filename, display_name, content_type, \
+    let file_id = match find_file(db, attachment_id).await? {
+        Some(id) => id,
+        None => {
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO files (course_id, uploader_id, filename, display_name, content_type, \
                             size, folder, file_state, context_type, context_id, \
                             attachment_id, modified_at) \
          VALUES ($1, $2, $3, $3, $4, $5, 'unfiled', 'available', 'CourseReport', $6, $7, now()) \
          RETURNING id",
-    )
-    .bind(report.course_id)
-    .bind(report.user_id)
-    .bind(filename)
-    .bind(content_type)
-    .bind(bytes.len() as i64)
-    .bind(report.id)
-    .bind(attachment_id)
-    .fetch_one(db)
-    .await
-    .map_err(|error| {
-        JobError::Retryable(format!(
-            "creating the file of course report {} failed: {error}",
-            report.id
-        ))
-    })?;
+            )
+            .bind(report.course_id)
+            .bind(report.user_id)
+            .bind(filename)
+            .bind(content_type)
+            .bind(bytes.len() as i64)
+            .bind(report.id)
+            .bind(attachment_id)
+            .fetch_one(db)
+            .await
+            .map_err(|error| {
+                JobError::Retryable(format!(
+                    "creating the file of course report {} failed: {error}",
+                    report.id
+                ))
+            })?;
+            id
+        }
+    };
 
     let store = star_storage::global_store()
         .map_err(|error| JobError::Retryable(format!("the byte store is not usable: {error}")))?;
@@ -1308,13 +1346,16 @@ async fn store_artifact(
 
     sqlx::query(
         "UPDATE attachments \
-         SET storage_key = $2, size = $3, md5 = $4, updated_at = now() \
+         SET storage_key = $2, size = $3, md5 = $4, filename = $5, display_name = $5, \
+             content_type = $6, updated_at = now() \
          WHERE id = $1",
     )
     .bind(attachment_id)
     .bind(&key)
     .bind(bytes.len() as i64)
     .bind(&md5)
+    .bind(filename)
+    .bind(content_type)
     .execute(db)
     .await
     .map_err(|error| {
@@ -1327,13 +1368,15 @@ async fn store_artifact(
     sqlx::query(
         "UPDATE files \
          SET storage_key = $2, size = $3, md5 = $4, file_state = 'available', \
-             updated_at = now() \
+             filename = $5, display_name = $5, content_type = $6, updated_at = now() \
          WHERE id = $1",
     )
     .bind(file_id)
     .bind(&key)
     .bind(bytes.len() as i64)
     .bind(&md5)
+    .bind(filename)
+    .bind(content_type)
     .execute(db)
     .await
     .map_err(|error| {
@@ -1344,6 +1387,48 @@ async fn store_artifact(
     })?;
 
     Ok(attachment_id)
+}
+
+/// The report's attachment, when a run already made one.
+///
+/// The attachment's context is the report (`canvas-src/lib/course_pace_docx_generator.rb:83`),
+/// so the report owns it and the port finds it by that context.
+///
+/// The state is compared NULL-safely: a row whose state was never written is
+/// still the report's attachment, and a row that cannot be seen here would be
+/// a second attachment for the same report.
+async fn find_attachment(db: &PgPool, report_id: i64) -> Result<Option<i64>, JobError> {
+    sqlx::query_scalar(
+        "SELECT id FROM attachments \
+         WHERE context_type = 'CourseReport' AND context_id = $1 \
+           AND (workflow_state IS NULL OR workflow_state <> 'deleted') \
+         ORDER BY id LIMIT 1",
+    )
+    .bind(report_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|error| {
+        JobError::Retryable(format!(
+            "reading the attachment of course report {report_id} failed: {error}"
+        ))
+    })
+}
+
+/// The file that belongs to an attachment, when a run already made one.
+async fn find_file(db: &PgPool, attachment_id: i64) -> Result<Option<i64>, JobError> {
+    sqlx::query_scalar(
+        "SELECT id FROM files \
+         WHERE attachment_id = $1 AND (workflow_state IS NULL OR workflow_state <> 'deleted') \
+         ORDER BY id LIMIT 1",
+    )
+    .bind(attachment_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|error| {
+        JobError::Retryable(format!(
+            "reading the file of attachment {attachment_id} failed: {error}"
+        ))
+    })
 }
 
 #[cfg(test)]
