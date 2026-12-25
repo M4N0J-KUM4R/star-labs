@@ -92,6 +92,8 @@ cause, fix.
 | [[traps/recording-compared-only-with-itself]] | a recording compared only with a stand-in that replays it proves nothing — compare the port's own copy too |
 | [[traps/canvas-url-scalar-not-object]] | Canvas' `Url` is a SCALAR — a wrapper object makes every document that selects a url fail validation |
 | [[traps/nginx-compiled-temp-paths]] | nginx creates every temp directory it was compiled with at startup — name all five, or an unprivileged edge dies on `/var/lib/nginx/fastcgi` |
+| [[traps/recorded-corpus-keeps-canvas-answer]] | the recorded corpus keeps Canvas' answer — the harness already wildcards the volatile cookie header around every run, so never commit a normalized `.toml` |
+| [[traps/recorded-case-vs-later-seed]] | a recording can contradict a seed that changed AFTER it was made — when the seed moved, the port is right and the recording is stale; re-record, don't "fix" the port |
 
 ## Decisions — why things are the way they are
 
